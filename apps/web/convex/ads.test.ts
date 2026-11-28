@@ -3101,7 +3101,11 @@ describe("the weekly run", () => {
     // A single finished photo: the hype headline is sent back, the second answer is kept.
     const made = await owner.as.action(api.ads.createImageAd, { service: "cabinets", type: "photo" });
     expect(made.made.map((m) => m.headline)).toEqual(["Cabinets, freshly painted"]);
-    const asks = calls.filter((c) => c.url.includes("api.anthropic.com")).map((c) => JSON.parse(c.body!).messages[0].content as Array<{ text?: string }>);
+    // Only the asks to write the image ad: a competitor ad being read in the background can land among them.
+    const asks = calls
+      .filter((c) => c.url.includes("api.anthropic.com"))
+      .map((c) => JSON.parse(c.body!).messages[0].content as Array<{ text?: string }>)
+      .filter((c) => (c[0].text ?? "").includes("You write one static image ad"));
     expect(asks.at(-1)!.at(-1)!.text).toContain("hype");
     // Only finished work is offered: not the before, not the work in progress.
     expect(asks[0][0].text).not.toContain("Dated oak");
@@ -3708,7 +3712,10 @@ describe("the weekly run", () => {
     const batch = await draft();
     expect(batch.skipped).toEqual([]);
     expect(batch.creatives.length).toBe(2);
-    const asks = to(calls, "anthropic").map((c) => JSON.parse(c.body!).messages[0].content as Array<any>);
+    // Only the asks to write the ad: a competitor ad being read in the background can land among them.
+    const asks = to(calls, "anthropic")
+      .map((c) => JSON.parse(c.body!).messages[0].content as Array<any>)
+      .filter((c) => String(c[0].text ?? "").includes("You write one short animated ad"));
     expect(asks.length).toBe(2);
     expect(asks[1][asks[1].length - 1].text).toMatch(/^Your last answer had these problems: .*0 lines \(write 3 to 14\)/);
   });
