@@ -207,6 +207,11 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   frames look upside down), or the owner presses "Flip upside down" / "Turn a quarter" in the clip editor
   (`footage:turnBy`). The clip is then looked through again turned, and drawn turned (`joinParts`). **Look at a job
   site ad's frames for which way up it is before showing it.**
+- **Clips are looked through by the render watcher.** The app holds no token to start a GitHub run, so
+  `ads:waitingCount` (what `ads-render-timer.yml` asks every minute) counts clips waiting to be looked through as
+  well as ads to draw; the `ads-render.yml` run it starts scans them first (`footage:scanWaitingCount`,
+  `scan-clips.mjs`), then draws (`ads:drawWaitingCount`). Expect a minute or two between opening a clip for editing
+  and its frames showing. `ads-clips.yml` runs the same scan after a Drive import.
 - **A clip is cut to its good parts before it becomes an ad** (the owner, Nov 2026: clips ran whole, dead time and
   all). The clips runner looks through it (`ads-video/scripts/scan-clips.mjs` in `ads-clips.yml`: a frame every
   second or two on contact sheets, `adAssets.scan`); `footage:proposeCuts` shows Claude the sheets and what is said

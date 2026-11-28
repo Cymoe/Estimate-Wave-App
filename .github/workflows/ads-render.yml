@@ -68,13 +68,26 @@ jobs:
         if: github.event_name != 'push'
         run: npm ci --no-audit --no-fund
 
+      # Clips opened for editing wait to be looked through (apps/web/convex/footage.ts): a frame every second or two,
+      # so the app and the owner can choose the good parts. The watcher counts them as work, so this run is what
+      # picks them up; it is quick, and done before the renderer is fetched.
+      - name: Look through the clips waiting to be edited
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          s=$(cd apps/web && npx convex run footage:scanWaitingCount '{}' | tr -dc '0-9')
+          echo "Clips waiting to be looked through: ${s:-0}"
+          if [ "${s:-0}" != "0" ]; then
+            command -v ffmpeg >/dev/null || { sudo apt-get update -qq || true; sudo apt-get install -y -qq ffmpeg >/dev/null; }
+            node ads-video/scripts/scan-clips.mjs
+          fi
+
       # A timed run stops here when nothing waits to be drawn, before the renderer and its browser are fetched.
       - name: Anything waiting?
         id: waiting
         if: github.event_name == 'workflow_dispatch' && inputs.timed
         working-directory: apps/web
         run: |
-          n=$(npx convex run ads:waitingCount '{}' | tr -dc '0-9')
+          n=$(npx convex run ads:drawWaitingCount '{}' | tr -dc '0-9')
           echo "Waiting to be drawn: ${n:-0}"
           echo "n=${n:-0}" >> "$GITHUB_OUTPUT"
 

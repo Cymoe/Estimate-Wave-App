@@ -3003,7 +3003,22 @@ export const recentRequests = query({
 });
 
 /** How many ads wait to be drawn, so the scheduled renderer can stop at once when there are none. */
+/**
+ * What the watcher asks every minute (ads-render-timer.yml on the default branch): how much work waits for the
+ * runner. Ads to draw, and clips waiting to be looked through for editing (footage.ts): the app can't start a run
+ * itself without a token, so a clip opened for editing is picked up the same way a new ad is.
+ */
 export const waitingCount = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<number> => {
+    const draw: number = await ctx.runQuery(internal.ads.drawWaitingCount, {});
+    const scan: number = await ctx.runQuery(internal.footage.scanWaitingCount, {});
+    return draw + scan;
+  },
+});
+
+/** How many ads wait to be drawn (voiced, or claimed long ago by a runner that stopped). */
+export const drawWaitingCount = internalQuery({
   args: {},
   handler: async (ctx) => {
     const voiced = await ctx.db

@@ -249,6 +249,13 @@ export const startScan = internalAction({
   },
 });
 
+/** How many clips wait to be looked through: what the watcher counts as work, with the ads to draw (ads:waitingCount). */
+export const scanWaitingCount = internalQuery({
+  args: {},
+  handler: async (ctx) =>
+    (await ctx.db.query("adAssets").withIndex("by_kind", (q) => q.eq("kind", "video")).take(1000)).filter((a) => a.scanAskedAt && !a.scan && (a.durationSec ?? 0) <= CLIP_MAX_SEC).length,
+});
+
 /** The runner asks for clips to look through: ones asked for, not yet looked through and short enough. */
 export const scanClaim = internalMutation({
   args: { limit: v.number() },
