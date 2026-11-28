@@ -370,6 +370,14 @@ export const SMART_EDIT_MAX_SEC = 20;
 export const GOOD_CLIP_SEC = 8;
 export const THIN_CLIP_SEC = 3;
 
+/** No second shown twice: where two parts overlap (a short run stretched into the next), the later-starting one starts after the other ends. */
+function apart<T extends { from: number; to: number }>(parts: T[]): T[] {
+  const out = parts.map((p) => ({ ...p }));
+  const inTime = [...out].sort((a, b) => a.from - b.from);
+  for (let i = 1; i < inTime.length; i++) if (inTime[i].from < inTime[i - 1].to) inTime[i].from = Math.min(inTime[i].to, inTime[i - 1].to);
+  return out;
+}
+
 interface Run {
   kind: FrameKind;
   from: number;
@@ -405,6 +413,11 @@ function runsOf(labels: FrameLabel[], every: number, shaky: boolean[], kinds: Fr
     if (to - from >= Math.min(PART_MIN_SEC, every) * 0.9) runs.push({ kind: labels[at].kind, from: tenth(from), to: tenth(to), score });
     at = -1;
   };
+  // A single frame between two frames of the kind wanted doesn't break the run when it is other work, or the same
+  // kind scored 0 (the gun still on, the framing off for a second): the ad plays through rather than jump-cutting.
+  const wanted = (i: number) => i >= 0 && i < labels.length && kinds.includes(labels[i].kind) && labels[i].score >= 1 && !shaky[i];
+  const bridge = (i: number) => !shaky[i] && (labels[i].kind === "W" || kinds.includes(labels[i].kind)) && wanted(i - 1) && wanted(i + 1) && labels[i - 1].kind === labels[i + 1].kind;
+  labels = labels.map((l, i) => (!wanted(i) && bridge(i) ? { kind: labels[i - 1].kind, score: 1 } : l));
   labels.forEach((l, i) => {
     const ok = kinds.includes(l.kind) && l.score >= 1 && !shaky[i];
     if (ok && at >= 0 && labels[at].kind !== l.kind) close(i);
@@ -426,7 +439,10 @@ export function buildCuts(labels: FrameLabel[], every: number, durationSec: numb
   const spraySec = secOf("S");
   const finishSec = secOf("F");
   const rating: ClipRating = spraySec + finishSec >= GOOD_CLIP_SEC ? "good" : spraySec + finishSec >= THIN_CLIP_SEC ? "thin" : "none";
-  const byScore = (a: Run, b: Run) => b.score - a.score || b.to - b.from - (a.to - a.from) || a.from - b.from;
+  // The best first: how good it looks, weighted by how long it runs (a strong second beats a weak six, but of two
+  // as strong the longer one makes the steadier ad).
+  const worth = (r: Run) => r.score * Math.sqrt(r.to - r.from);
+  const byScore = (a: Run, b: Run) => worth(b) - worth(a) || a.from - b.from;
   const spray = runsOf(labels, every, shaky, ["S"], durationSec).sort(byScore);
   const finish = runsOf(labels, every, shaky, ["F"], durationSec).sort(byScore);
   let opener = spray[0] ?? finish[0];
@@ -453,5 +469,5 @@ export function buildCuts(labels: FrameLabel[], every: number, durationSec: numb
   }
   picked.push(...middle.sort((a, b) => a.from - b.from));
   if (closing) picked.push(closing);
-  return { cuts: cleanCuts(picked, durationSec), rating, spraySec, finishSec };
+  return { cuts: cleanCuts(apart(picked), durationSec), rating, spraySec, finishSec };
 }

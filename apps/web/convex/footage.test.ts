@@ -278,6 +278,11 @@ describe("a job site video", () => {
     expect(buildCuts(L("O0O0S2S2S2O0O0O0"), 1, 8)).toMatchObject({ cuts: [{ from: 2, to: 4.6 }], rating: "thin" });
     expect(buildCuts(L("O0W2W2W2O0O0"), 1, 6)).toMatchObject({ cuts: [{ from: 1, to: 3.6 }], rating: "none", spraySec: 0, finishSec: 0 });
     expect(buildCuts(L("O0O0O0"), 1, 3)).toMatchObject({ cuts: [], rating: "none" });
+    // One frame of other work between two of spraying doesn't break the run, and no second is ever shown twice.
+    expect(buildCuts(L("O0S2S2W1S2S2O0O0"), 1, 8).cuts).toEqual([{ from: 1, to: 5.6 }]);
+    const tight = buildCuts(L("O0O0S3F3O0O0"), 1, 6).cuts;
+    expect(tight[0]).toEqual({ from: 2, to: 3.9 });
+    expect(tight[1].from).toBeGreaterThanOrEqual(tight[0].to);
     // Only the finish: the best of it opens.
     expect(buildCuts(L("O0F2F2O0F3F3F3O0"), 1, 8).cuts).toEqual([{ from: 4, to: 6.6 }, { from: 1, to: 2.9 }]);
     // The labels as Claude gives them, by the second stamped on each frame; and as they are stored.
