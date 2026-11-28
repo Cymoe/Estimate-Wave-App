@@ -254,3 +254,29 @@ export function readCuts(reply: string, durationSec: number): { cuts: Cut[]; not
   const turn = out.turn === 90 || out.turn === 180 || out.turn === 270 ? out.turn : undefined;
   return { cuts, ...(note ? { note } : {}), ...(turn ? { turn } : {}) };
 }
+
+
+export const UPRIGHT_MARK = "Decide which way up a phone video is";
+
+/**
+ * The brief for checking which way up a clip is, on its own (asked alongside the edit, the app missed an upside-down
+ * clip). The frames follow it.
+ */
+export function uprightPrompt(): string {
+  return [
+    `${UPRIGHT_MARK}. Its frames are attached on a contact sheet, each stamped with its second. A phone held pointing up at a ceiling or a tall cabinet often records the picture upside down or on its side.`,
+    "Look for what shows which way is down: people (heads above feet, arms reaching up to high things, not hanging down from the top of the frame), floors and ceilings (a floor with things standing on it is at the bottom; a ceiling with lights or vents is at the top), cabinets and doors (upper cabinets meet the ceiling at the top; base cabinets and baseboards sit on the floor), and anything hanging, pouring or resting.",
+    "Ignore the time stamps: they are always printed upright.",
+    'Answer with JSON only: {"turn": 0, "sure": true, "why": "one short sentence on what shows it"}',
+    "turn is how far to turn the picture CLOCKWISE to stand it upright: 0 (already upright), 180 (upside down), 90 or 270 (on its side). Set sure to false when the frames don't settle it (a shot straight up or down, a close-up of a surface).",
+  ].join("\n");
+}
+
+/** Claude's answer on which way up a clip is; a turn only when it is sure. */
+export function readUpright(reply: string): { turn: 0 | 90 | 180 | 270; sure: boolean; why?: string } | null {
+  const out = parseJson<{ turn?: number; sure?: boolean; why?: string }>(reply);
+  if (!out) return null;
+  const turn = out.turn === 90 || out.turn === 180 || out.turn === 270 ? out.turn : 0;
+  const why = typeof out.why === "string" ? out.why.replace(/\s+/g, " ").trim().slice(0, 200) : undefined;
+  return { turn, sure: out.sure === true, ...(why ? { why } : {}) };
+}

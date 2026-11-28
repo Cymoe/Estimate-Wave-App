@@ -23,7 +23,9 @@ import {
   footagePrompt,
   linesFromHeard,
   readCuts,
+  readUpright,
   scanEvery,
+  uprightPrompt,
   wordsInCuts,
   type FootageCopy,
 } from "./lib/footage";
@@ -290,6 +292,12 @@ export const scanDone = internalMutation({
     }
     for (const old of a.scan?.sheets ?? []) await ctx.storage.delete(old);
     await ctx.db.patch(id, { scan: { every, frames, cols, per, tileW, tileH, sheets, at: nowIso() }, cutsError: undefined, ...(durationSec && !a.durationSec ? { durationSec } : {}) });
+    // First, which way up it is (once): a clip found upside down is turned and looked through again before its
+    // parts are chosen, so they are chosen from upright frames.
+    if (!a.turnCheckedAt && !a.turn && a.turnBy !== "person") {
+      await ctx.scheduler.runAfter(0, internal.footage.checkUpright, { assetId: id });
+      return;
+    }
     // The owner's own parts are never replaced by a proposal; nor are parts already chosen, when the clip was only
     // looked through again after being turned upright (the times are the same either way up).
     if (a.cutsBy !== "person" && !(a.cuts && a.turn)) await ctx.scheduler.runAfter(0, internal.footage.proposeCuts, { assetId: id });
@@ -497,6 +505,8 @@ export const cutsReport = internalQuery({
       frames: a.scan?.frames,
       cuts: a.cuts,
       turn: a.turn,
+      turnBy: a.turnBy,
+      turnNote: a.turnNote,
       cutsBy: a.cutsBy,
       note: a.cutsNote,
       error: a.cutsError,
@@ -529,5 +539,63 @@ export const proposeAll = internalMutation({
       asked++;
     }
     return { asked };
+  },
+});
+
+
+/**
+ * Which way up a clip is, asked on its own from its frames. One the app is sure is upside down or on its side is
+ * turned and looked through again (its parts are then chosen from upright frames); otherwise its parts are chosen.
+ */
+export const checkUpright = internalAction({
+  args: { assetId: v.id("adAssets"), thenPropose: v.optional(v.boolean()) },
+  handler: async (ctx, { assetId, thenPropose }) => {
+    const input: { sheets: string[] } | null = await ctx.runQuery(internal.footage.cutsInput, { assetId });
+    if (!input) return;
+    let found: ReturnType<typeof readUpright> = null;
+    try {
+      const content: unknown[] = [{ type: "text", text: uprightPrompt() }, ...input.sheets.slice(0, 2).map((url) => ({ type: "image", source: { type: "url", url } }))];
+      const reply = await callClaude({ model: AD_MODEL, max_tokens: 1000, messages: [{ role: "user", content }] });
+      found = readUpright(reply.content.map((b) => (typeof b.text === "string" ? b.text : "")).join(""));
+    } catch (e) {
+      console.error("check which way up", errText(e));
+    }
+    await ctx.runMutation(internal.footage.saveUpright, { assetId, turn: found?.sure ? found.turn : 0, note: found ? `${found.sure ? "" : "Not sure. "}${found.why ?? ""}`.trim() : "Couldn't be checked", propose: thenPropose !== false });
+  },
+});
+
+export const saveUpright = internalMutation({
+  args: { assetId: v.id("adAssets"), turn: v.union(v.literal(0), v.literal(90), v.literal(180), v.literal(270)), note: v.optional(v.string()), propose: v.boolean() },
+  handler: async (ctx, { assetId, turn, note, propose }) => {
+    const a = await ctx.db.get(assetId);
+    if (!a) return;
+    await ctx.db.patch(assetId, { turnCheckedAt: nowIso(), turnNote: note });
+    if (a.turnBy === "person" || a.turn) return;
+    // Turned: it is looked through again, and scanDone then chooses its parts from the upright frames.
+    if (turn) return await turnClip(ctx, assetId, turn, "app");
+    if (propose && a.cutsBy !== "person" && !a.cuts) await ctx.scheduler.runAfter(0, internal.footage.proposeCuts, { assetId });
+  },
+});
+
+/** From the deployment: checks which way up every looked-through clip is (ones the owner hasn't turned). */
+export const checkAllUpright = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let asked = 0;
+    for (const a of await ctx.db.query("adAssets").withIndex("by_kind", (q) => q.eq("kind", "video")).take(1000)) {
+      if (!a.scan || a.turnBy === "person" || a.turn) continue;
+      await ctx.scheduler.runAfter(asked * 3000, internal.footage.checkUpright, { assetId: a._id, thenPropose: false });
+      asked++;
+    }
+    return { asked };
+  },
+});
+
+/** From the deployment: turns one clip (as the owner's button does), to set right one the check got wrong. */
+export const turnOutside = internalMutation({
+  args: { assetId: v.id("adAssets"), turn: v.union(v.literal(0), v.literal(90), v.literal(180), v.literal(270)) },
+  handler: async (ctx, { assetId, turn }) => {
+    await turnClip(ctx, assetId, turn, "person");
+    return { turn };
   },
 });

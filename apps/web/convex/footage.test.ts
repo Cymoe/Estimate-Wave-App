@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { cleanCuts, cutTotal, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -251,6 +251,11 @@ describe("a job site video", () => {
     expect(readCuts('{"parts":[{"from":1,"to":4}],"turn":180}', 20)).toEqual({ cuts: [{ from: 1, to: 4 }], turn: 180 });
     expect(readCuts('{"parts":[{"from":1,"to":4}],"turn":45}', 20)).toEqual({ cuts: [{ from: 1, to: 4 }] });
     expect(readCuts("no", 20)).toBeNull();
+    // Which way up: a turn only counts when the app is sure, and only a quarter or half turn.
+    expect(readUpright('{"turn":180,"sure":true,"why":"The ceiling is along the bottom."}')).toEqual({ turn: 180, sure: true, why: "The ceiling is along the bottom." });
+    expect(readUpright('{"turn":180,"sure":false}')).toEqual({ turn: 180, sure: false });
+    expect(readUpright('{"turn":45,"sure":true}')).toEqual({ turn: 0, sure: true });
+    expect(readUpright("no")).toBeNull();
     // A frame a second for a short clip; fewer for a long one, so it still fits on four sheets.
     expect([scanEvery(30), scanEvery(64), scanEvery(140), scanEvery(600)]).toEqual([1, 1, 3, 10]);
   });

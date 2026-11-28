@@ -2544,6 +2544,9 @@ export default defineSchema({
     // plays upright. Applied when it is looked through, shown and drawn.
     turn: v.optional(v.union(v.literal(90), v.literal(180), v.literal(270))),
     turnBy: v.optional(v.union(v.literal("app"), v.literal("person"))),
+    // What the app saw when it checked which way up the clip is, and when (checked once).
+    turnNote: v.optional(v.string()),
+    turnCheckedAt: v.optional(v.string()),
     thumbStorageId: v.optional(v.id("_storage")),
     // What it shows in detail, from the trade's list (doors, trim, front door...): Claude's, or as a person fixed them.
     items: v.optional(v.array(v.string())),
