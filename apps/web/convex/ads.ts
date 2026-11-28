@@ -3153,7 +3153,9 @@ async function startVideoAds(ctx: MutationCtx, { service: key, kind, swipeId, fr
   }
 }
 
-/** The Library's video clips of a service, newest first: what a job site clip ad can be made from. */
+const RATING_ORDER: Record<string, number> = { good: 0, thin: 1, unrated: 2, none: 3 };
+
+/** The Library's video clips of a service, the best for an ad first: what a job site clip ad can be made from. */
 export const serviceClips = query({
   args: { service: v.string(), trade: v.optional(v.string()) },
   handler: async (ctx, { service: key, trade: slug }) => {
@@ -3163,12 +3165,16 @@ export const serviceClips = query({
     if (!service) return [];
     const clips = (await ctx.db.query("adAssets").withIndex("by_kind", (q) => q.eq("kind", "video")).take(500))
       .filter((a) => inTrade(a, trade.slug) && a.tags.some((t) => t === service.scope || service.works.includes(t)) && !(service.notTag && a.tags.includes(service.notTag)))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      // The clips with the most spraying and finish in them first, then the newest.
+      .sort((a, b) => RATING_ORDER[a.rating ?? "unrated"] - RATING_ORDER[b.rating ?? "unrated"] || b.createdAt.localeCompare(a.createdAt))
       .slice(0, 24);
     return await Promise.all(
       clips.map(async (a) => ({
         id: a._id,
         fileName: a.fileName,
+        rating: a.rating,
+        spraySec: a.spraySec,
+        finishSec: a.finishSec,
         seconds: a.durationSec ? Math.round(a.durationSec) : undefined,
         description: a.description,
         posterUrl: a.posterStorageId ? ((await ctx.storage.getUrl(a.posterStorageId)) ?? undefined) : undefined,

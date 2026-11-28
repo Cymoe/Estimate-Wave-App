@@ -34,7 +34,7 @@ const budgetMs = Number(flag("minutes") ?? 20) * 60_000;
 const COLS = 4;
 const PER = 16;
 const TILE_W = 360;
-const MAX_FRAMES = 64;
+const MAX_FRAMES = 128;
 
 /** Runs one backend function and gives back what it returned (nothing it returns is printed). */
 async function convex(fn, args = {}) {
@@ -107,7 +107,28 @@ async function sheetsOf(file, dir, every, turn = 0) {
     maxBuffer: 16 * 1024 * 1024,
   });
   const sheets = (await readdir(dir)).filter((f) => /^sheet\d+\.jpg$/.test(f)).sort().map((f) => path.join(dir, f));
-  return { sheets, every: gap, frames: count, cols: COLS, per: PER, tileW: TILE_W, tileH, durationSec };
+  // Each frame measured, so shaky seconds can be left out of the edit: how blurred it is, and how much the picture
+  // changed from the frame before. A measure ffmpeg can't take is simply left out.
+  const frameList = path.join(frames, "f%03d.jpg");
+  const blur = await measure(frameList, "blurdetect=block_pct=80", "lavfi.blur", count);
+  const moved = await measure(frameList, "tblend=all_mode=difference,signalstats", "lavfi.signalstats.YAVG", count - 1);
+  // The first frame has none before it.
+  const motion = moved ? [0, ...moved] : undefined;
+  return { sheets, every: gap, frames: count, cols: COLS, per: PER, tileW: TILE_W, tileH, durationSec, ...(blur ? { blur } : {}), ...(motion ? { motion } : {}) };
+}
+
+/** One number per frame from an ffmpeg measuring filter (its metadata key), or nothing when it can't be taken. */
+async function measure(frameList, filter, key, expect) {
+  try {
+    const { stderr, stdout } = await run(ffmpeg, ["-hide_banner", "-loglevel", "info", "-framerate", "1", "-i", frameList, "-vf", `${filter},metadata=print:key=${key}:file=-`, "-f", "null", "-"], {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const values = [...`${stdout}\n${stderr}`.matchAll(new RegExp(`${key.replace(/\./g, "\\.")}=([0-9.]+)`, "g"))].map((m) => Math.round(Number(m[1]) * 100) / 100);
+    return values.length >= Math.max(1, expect - 1) ? values.slice(0, Math.max(expect, values.length)) : undefined;
+  } catch (e) {
+    console.error(`a measure couldn't be taken (${key}): ${short(e).slice(0, 120)}`);
+    return undefined;
+  }
 }
 
 async function store(file, type) {
@@ -148,7 +169,19 @@ async function main() {
         const out = await sheetsOf(file, dir, c.every, c.turn ?? 0);
         const sheets = [];
         for (const s of out.sheets) sheets.push(await store(s, "image/jpeg"));
-        await convex("footage:scanDone", { id: c.id, sheets, every: out.every, frames: out.frames, cols: out.cols, per: out.per, tileW: out.tileW, tileH: out.tileH, durationSec: out.durationSec });
+        await convex("footage:scanDone", {
+          id: c.id,
+          sheets,
+          every: out.every,
+          frames: out.frames,
+          cols: out.cols,
+          per: out.per,
+          tileW: out.tileW,
+          tileH: out.tileH,
+          durationSec: out.durationSec,
+          ...(out.blur ? { blur: out.blur } : {}),
+          ...(out.motion ? { motion: out.motion } : {}),
+        });
         done++;
         console.log(`a clip looked through: ${out.frames} frames on ${sheets.length} sheet${sheets.length === 1 ? "" : "s"} in ${Math.round((Date.now() - t) / 1000)}s`);
       } catch (e) {

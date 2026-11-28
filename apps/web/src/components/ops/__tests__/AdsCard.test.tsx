@@ -334,7 +334,7 @@ describe('Ops → Ads', () => {
   });
 
   it('Create ads: static image or video, and which kind of video; a job site clip is picked from the Library', async () => {
-    clips = [{ id: 'v7', fileName: 'spraying-doors.mp4', seconds: 34, description: 'Spraying cabinet doors.' }];
+    clips = [{ id: 'v7', fileName: 'spraying-doors.mp4', seconds: 34, description: 'Spraying cabinet doors.', rating: 'good', spraySec: 12, finishSec: 5 } as never];
     makeFootage.mockClear();
     createVideoAd.mockClear();
     createImageAd.mockClear();
@@ -354,8 +354,10 @@ describe('Ops → Ads', () => {
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
     expect((byText('Choose a clip') as HTMLButtonElement).disabled).toBe(true);
     expect(radios('Clip')[0].textContent).toContain('spraying-doors.mp4');
+    // How much spraying and finish the app found in it shows on the clip.
+    expect(radios('Clip')[0].textContent).toContain('Good · 12s spraying, 5s finish');
     // Picking a clip opens it for editing: it is looked through, and the parts the app proposes show, the opener first.
-    clipEdit = { id: 'v7', fileName: 'spraying-doors.mp4', videoUrl: 'https://files.example/v7.mp4', durationSec: 34, looking: false, choosing: false, tooLong: false, cuts: [{ from: 12, to: 15 }, { from: 2, to: 6.5 }], total: 7.5, cutsBy: 'app', note: 'Spray going on, then the doors laid out.', canLook: true };
+    clipEdit = { id: 'v7', fileName: 'spraying-doors.mp4', videoUrl: 'https://files.example/v7.mp4', durationSec: 34, looking: false, choosing: false, tooLong: false, cuts: [{ from: 12, to: 15 }, { from: 2, to: 6.5 }], total: 7.5, cutsBy: 'app', note: 'Spray going on, then the doors laid out.', canLook: true, labels: 'O0S3F2', rating: 'good', spraySec: 12, finishSec: 5 };
     prepareClip.mockClear();
     setCuts.mockClear();
     await act(async () => radios('Clip')[0].click());
@@ -364,6 +366,7 @@ describe('Ops → Ads', () => {
     const editor = () => dialog().querySelector('[data-testid="clip-editor"]')!;
     expect(editor().textContent).toContain('2 parts, 7.5s of 34s');
     expect(editor().textContent).toContain("The app's edit: Spray going on, then the doors laid out.");
+    expect(editor().textContent).toContain('Good: 12s spraying, 5s finish found');
     expect(Array.from(editor().querySelectorAll('[aria-label="Parts kept"] li')).map((li) => li.textContent!.slice(0, 6))).toEqual(['Opener', 'Part 2']);
     // The owner ends the opener half a second later and drops nothing: their change is saved before the ad is made.
     await act(async () => (editor().querySelector('[aria-label="End part 1 half a second later"]') as HTMLButtonElement).click());

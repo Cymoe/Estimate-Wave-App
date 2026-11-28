@@ -2532,7 +2532,28 @@ export default defineSchema({
     // A small JPEG (about 480 pixels) the library grid shows, so the page loads fast; the still is for the big view.
     // A clip looked through for editing (footage.ts): frames taken every `every` seconds, laid out on contact sheets
     // (`cols` across, `per` to a sheet), each `tileW` by `tileH`. What the app and the owner choose the good parts from.
-    scan: v.optional(v.object({ every: v.number(), frames: v.number(), cols: v.number(), per: v.number(), tileW: v.number(), tileH: v.number(), sheets: v.array(v.id("_storage")), at: v.string() })),
+    scan: v.optional(
+      v.object({
+        every: v.number(),
+        frames: v.number(),
+        cols: v.number(),
+        per: v.number(),
+        tileW: v.number(),
+        tileH: v.number(),
+        sheets: v.array(v.id("_storage")),
+        at: v.string(),
+        // Measured per frame by the scan: how blurred it is (higher is blurrier) and how much the picture changed
+        // from the frame before (a swinging camera changes it a lot). Used to leave shaky seconds out of the edit.
+        blur: v.optional(v.array(v.number())),
+        motion: v.optional(v.array(v.number())),
+      }),
+    ),
+    // What each frame shows, as the app labelled it ("S3F2O0…": spraying, finish, other work, leave out, each with a
+    // 0 to 3 score), and what that makes the clip: good, thin or with nothing to use, and the seconds of each found.
+    labels: v.optional(v.string()),
+    rating: v.optional(v.union(v.literal("good"), v.literal("thin"), v.literal("none"))),
+    spraySec: v.optional(v.number()),
+    finishSec: v.optional(v.number()),
     scanAskedAt: v.optional(v.string()),
     // The parts of the clip an ad is made from, in the order shown (the opener first), in seconds. Proposed by the
     // app from the scan, then the owner's once they change them.

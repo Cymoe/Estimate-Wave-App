@@ -17,12 +17,14 @@ import {
   FOOTAGE_MAX_SEC,
   cleanCuts,
   cutTotal,
-  cutsPrompt,
   fitTitle,
   footageProblems,
   footagePrompt,
   linesFromHeard,
-  readCuts,
+  buildCuts,
+  labelsPrompt,
+  packLabels,
+  readLabels,
   readUpright,
   scanEvery,
   uprightPrompt,
@@ -285,9 +287,11 @@ export const scanDone = internalMutation({
     tileW: v.optional(v.number()),
     tileH: v.optional(v.number()),
     durationSec: v.optional(v.number()),
+    blur: v.optional(v.array(v.number())),
+    motion: v.optional(v.array(v.number())),
     error: v.optional(v.string()),
   },
-  handler: async (ctx, { id, sheets, every, frames, cols, per, tileW, tileH, durationSec, error }) => {
+  handler: async (ctx, { id, sheets, every, frames, cols, per, tileW, tileH, durationSec, blur, motion, error }) => {
     const a = await ctx.db.get(id);
     if (!a) {
       for (const s of sheets ?? []) await ctx.storage.delete(s);
@@ -298,7 +302,7 @@ export const scanDone = internalMutation({
       return;
     }
     for (const old of a.scan?.sheets ?? []) await ctx.storage.delete(old);
-    await ctx.db.patch(id, { scan: { every, frames, cols, per, tileW, tileH, sheets, at: nowIso() }, cutsError: undefined, ...(durationSec && !a.durationSec ? { durationSec } : {}) });
+    await ctx.db.patch(id, { scan: { every, frames, cols, per, tileW, tileH, sheets, at: nowIso(), ...(blur?.length ? { blur } : {}), ...(motion?.length ? { motion } : {}) }, cutsError: undefined, ...(durationSec && !a.durationSec ? { durationSec } : {}) });
     // First, which way up it is (once): a clip found upside down is turned and looked through again before its
     // parts are chosen, so they are chosen from upright frames.
     if (!a.turnCheckedAt && !a.turn && a.turnBy !== "person") {
@@ -321,40 +325,65 @@ export const cutsInput = internalQuery({
       const url = await ctx.storage.getUrl(s);
       if (url) sheets.push(url);
     }
-    return { storageId: a.storageId, durationSec: a.durationSec ?? a.scan.frames * a.scan.every, every: a.scan.every, frames: a.scan.frames, seen: a.description, trade: tradeOf(a.trade).label, sheets, cutsBy: a.cutsBy };
+    return {
+      storageId: a.storageId,
+      durationSec: a.durationSec ?? a.scan.frames * a.scan.every,
+      every: a.scan.every,
+      frames: a.scan.frames,
+      seen: a.description,
+      trade: tradeOf(a.trade).label,
+      sheets,
+      cutsBy: a.cutsBy,
+      blur: a.scan.blur,
+      motion: a.scan.motion,
+    };
   },
 });
 
-/** The app's own edit: Claude is shown the clip's frames and what is said when, and names the parts to keep. */
+/**
+ * The app's own edit. Claude is shown the clip's frames and labels each one (spraying, the finish, other work, leave
+ * out); the parts are then built from those labels in code (lib/footage.ts buildCuts): spraying first, the finish
+ * last, shaky seconds left out. The clip is also rated by how much spraying and finish was found.
+ */
 export const proposeCuts = internalAction({
   args: { assetId: v.id("adAssets"), force: v.optional(v.boolean()) },
   handler: async (ctx, { assetId, force }) => {
-    const input: { storageId: Id<"_storage">; durationSec: number; every: number; frames: number; seen?: string; trade: string; sheets: string[]; cutsBy?: "app" | "person" } | null =
-      await ctx.runQuery(internal.footage.cutsInput, { assetId });
+    const input: {
+      durationSec: number;
+      every: number;
+      frames: number;
+      seen?: string;
+      trade: string;
+      sheets: string[];
+      cutsBy?: "app" | "person";
+      blur?: number[];
+      motion?: number[];
+    } | null = await ctx.runQuery(internal.footage.cutsInput, { assetId });
     if (!input || (input.cutsBy === "person" && !force)) return;
     try {
-      // What is said when, so a part doesn't cut a sentence in half. A clip that can't be heard is cut by eye alone.
-      let lines: ReturnType<typeof linesFromHeard> = [];
-      try {
-        const clip = await ctx.storage.get(input.storageId);
-        if (clip) lines = linesFromHeard(await heardWords(clip));
-      } catch (e) {
-        console.error("hear clip for cuts", errText(e));
-      }
       const content: unknown[] = [
-        { type: "text", text: cutsPrompt({ trade: input.trade, durationSec: input.durationSec, every: input.every, frames: input.frames, seen: input.seen, lines }) },
+        { type: "text", text: labelsPrompt({ trade: input.trade, durationSec: input.durationSec, every: input.every, frames: input.frames, seen: input.seen }) },
         ...input.sheets.flatMap((url, i) => [
           { type: "text", text: `Sheet ${i + 1} of ${input.sheets.length}:` },
           { type: "image", source: { type: "url", url } },
         ]),
       ];
-      let found: ReturnType<typeof readCuts> = null;
+      let found: ReturnType<typeof readLabels> = null;
       for (let attempt = 0; attempt < 2 && !found; attempt++) {
-        const reply = await callClaude({ model: AD_MODEL, max_tokens: 2000, messages: [{ role: "user", content }] });
-        found = readCuts(reply.content.map((b) => (typeof b.text === "string" ? b.text : "")).join(""), input.durationSec);
+        const reply = await callClaude({ model: AD_MODEL, max_tokens: 8000, messages: [{ role: "user", content }] });
+        found = readLabels(reply.content.map((b) => (typeof b.text === "string" ? b.text : "")).join(""), input.frames, input.every);
       }
-      if (!found) throw new Error("No usable edit came back. Choose the parts yourself, or ask again.");
-      await ctx.runMutation(internal.footage.saveCuts, { assetId, cuts: found.cuts, note: found.note, turn: found.turn });
+      if (!found) throw new Error("The clip's frames couldn't be read. Choose the parts yourself, or ask again.");
+      const built = buildCuts(found.labels, input.every, input.durationSec, input.blur, input.motion);
+      await ctx.runMutation(internal.footage.saveCuts, {
+        assetId,
+        cuts: built.cuts,
+        note: found.note,
+        labels: packLabels(found.labels),
+        rating: built.rating,
+        spraySec: built.spraySec,
+        finishSec: built.finishSec,
+      });
     } catch (e) {
       await ctx.runMutation(internal.footage.saveCuts, { assetId, error: errText(e) });
     }
@@ -367,19 +396,30 @@ export const saveCuts = internalMutation({
     cuts: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
     note: v.optional(v.string()),
     error: v.optional(v.string()),
-    turn: v.optional(v.union(v.literal(90), v.literal(180), v.literal(270))),
+    labels: v.optional(v.string()),
+    rating: v.optional(v.union(v.literal("good"), v.literal("thin"), v.literal("none"))),
+    spraySec: v.optional(v.number()),
+    finishSec: v.optional(v.number()),
   },
-  handler: async (ctx, { assetId, cuts, note, error, turn }) => {
+  handler: async (ctx, { assetId, cuts, note, error, labels, rating, spraySec, finishSec }) => {
     const a = await ctx.db.get(assetId);
     if (!a) return;
     if (!cuts) {
       await ctx.db.patch(assetId, { cutsError: (error ?? "No edit could be proposed").slice(0, 300) });
       return;
     }
-    await ctx.db.patch(assetId, { cuts: cleanCuts(cuts, a.durationSec ?? Infinity), cutsBy: "app", cutsNote: note, cutsError: undefined });
-    // The frames were the wrong way up: the clip is turned (unless a person already set which way), and looked
-    // through again so its frames show upright.
-    if (turn && !a.turn && a.turnBy !== "person") await turnClip(ctx, assetId, turn, "app");
+    const clean = cleanCuts(cuts, a.durationSec ?? Infinity);
+    await ctx.db.patch(assetId, {
+      cuts: clean,
+      cutsBy: "app",
+      cutsNote: note,
+      // Nothing worth keeping was found: said plainly, with nothing proposed.
+      cutsError: clean.length === 0 ? "No spraying or finish was found in this clip. Choose the parts yourself if there is something worth showing." : undefined,
+      labels,
+      rating,
+      spraySec,
+      finishSec,
+    });
   },
 });
 
@@ -408,6 +448,11 @@ export const clipForEdit = query({
       choosing: Boolean(a.scan && !a.cuts && !a.cutsError),
       tooLong: durationSec > CLIP_MAX_SEC,
       cuts,
+      // What the app made of each frame, and of the clip: for the marks under the frames and the rating.
+      labels: a.labels,
+      rating: a.rating,
+      spraySec: a.spraySec,
+      finishSec: a.finishSec,
       turn: a.turn ?? 0,
       turnedBy: a.turnBy,
       total: cutTotal(cuts),
@@ -511,6 +556,10 @@ export const cutsReport = internalQuery({
       scanned: Boolean(a.scan),
       frames: a.scan?.frames,
       cuts: a.cuts,
+      rating: a.rating,
+      spraySec: a.spraySec,
+      finishSec: a.finishSec,
+      labels: a.labels,
       turn: a.turn,
       turnBy: a.turnBy,
       turnNote: a.turnNote,
@@ -604,5 +653,31 @@ export const turnOutside = internalMutation({
   handler: async (ctx, { assetId, turn }) => {
     await turnClip(ctx, assetId, turn, "person");
     return { turn };
+  },
+});
+
+
+/**
+ * From the deployment, after a change to how clips are looked through: every clip is looked through again (its
+ * frames taken afresh), and the app's own edits are made again from them. A clip's turn and the owner's own edits stay.
+ */
+export const rescanAll = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let asked = 0;
+    for (const a of await ctx.db.query("adAssets").withIndex("by_kind", (q) => q.eq("kind", "video")).take(1000)) {
+      if ((a.durationSec ?? 0) > CLIP_MAX_SEC) continue;
+      for (const s of a.scan?.sheets ?? []) await ctx.storage.delete(s);
+      await ctx.db.patch(a._id, {
+        scan: undefined,
+        scanAskedAt: nowIso(),
+        cutsError: undefined,
+        // Checked already (or turned): not asked again which way up it is.
+        turnCheckedAt: a.turnCheckedAt ?? nowIso(),
+        ...(a.cutsBy === "person" ? {} : { cuts: undefined, cutsBy: undefined, cutsNote: undefined, labels: undefined, rating: undefined }),
+      });
+      asked++;
+    }
+    return { asked };
   },
 });

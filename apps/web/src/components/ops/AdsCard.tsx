@@ -661,9 +661,22 @@ const IDEA_MAKES: Array<[string, string]> = [
   ['quick', 'Quick offer videos'],
   ['oncamera', 'On camera (UGC) videos'],
 ];
+/** How much spraying and finish the app found in a clip, in words. */
+const CLIP_RATINGS: Record<string, [string, string]> = {
+  good: ['Good', 'text-emerald-300'],
+  thin: ['Thin', 'text-amber-200'],
+  none: ['Not enough to use', 'text-red-300'],
+};
+const foundLine = (c: { spraySec?: number; finishSec?: number }) => `${Math.round(c.spraySec ?? 0)}s spraying, ${Math.round(c.finishSec ?? 0)}s finish`;
+/** The colour under a frame for what the app saw in it: spraying, the finish, other work; nothing for what it leaves out. */
+const FRAME_MARKS: Record<string, string> = { S: 'bg-sky-400', F: 'bg-[#e2b350]', W: 'bg-gray-500', O: 'bg-transparent' };
+
 interface ServiceClip {
   id: string;
   fileName: string;
+  rating?: 'good' | 'thin' | 'none';
+  spraySec?: number;
+  finishSec?: number;
   seconds?: number;
   description?: string;
   posterUrl?: string;
@@ -683,6 +696,11 @@ interface ClipEdit {
   choosing: boolean;
   tooLong: boolean;
   cuts: ClipCut[];
+  /** What the app saw in each frame ("S3F2O0…": spraying, finish, other work, leave out, each scored 0 to 3). */
+  labels?: string;
+  rating?: 'good' | 'thin' | 'none';
+  spraySec?: number;
+  finishSec?: number;
   /** How far the clip is turned clockwise so it plays upright (it is stored as filmed). */
   turn?: number;
   turnedBy?: 'app' | 'person';
@@ -782,6 +800,7 @@ const ClipEditor: React.FC<{ assetId: string; act: Act; onReady: (ready: boolean
     }
   };
   const kept = (t: number) => parts.some((c) => t >= c.from && t < c.to);
+  const marks = data.labels?.match(/[SFWO][0-3]/g) ?? [];
   const small = `${secondary} min-h-[36px] px-2 text-xs`;
   return (
     <div className="space-y-3" data-testid="clip-editor">
@@ -845,9 +864,29 @@ const ClipEditor: React.FC<{ assetId: string; act: Act; onReady: (ready: boolean
               className={`flex-none rounded-sm ${kept(t) ? 'ring-2 ring-[#e2b350]' : ''}`}
             >
               <ClipFrame scan={data.scan!} at={t} width={54} dim={parts.length > 0 && !kept(t)} />
+              {/* What the app saw in this frame: spraying, the finish, other work, or nothing worth showing. */}
+              {marks.length > 0 && <span className={`block h-1 mt-0.5 rounded-sm ${FRAME_MARKS[marks[Math.round(t / data.scan!.every)]?.[0] ?? 'O']}`} />}
             </button>
           ))}
         </div>
+      )}
+      {marks.length > 0 && (
+        <p className="text-xs text-gray-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {data.rating && (
+            <span className={CLIP_RATINGS[data.rating][1]}>
+              {CLIP_RATINGS[data.rating][0]}: {foundLine(data)} found
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-3 h-1 rounded-sm bg-sky-400" /> spraying
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-3 h-1 rounded-sm bg-[#e2b350]" /> finish
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-3 h-1 rounded-sm bg-gray-500" /> other work
+          </span>
+        </p>
       )}
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <p className="text-sm text-white">
@@ -1109,6 +1148,11 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
                       >
                         {c.posterUrl && <img src={c.posterUrl} alt="" className="w-full aspect-video object-cover" loading="lazy" />}
                         <span className="block px-2 pt-1.5 text-xs text-white truncate">{c.fileName}</span>
+                        {c.rating && (
+                          <span className={`block px-2 text-xs ${CLIP_RATINGS[c.rating][1]}`}>
+                            {CLIP_RATINGS[c.rating][0]} · {foundLine(c)}
+                          </span>
+                        )}
                         <span className="block px-2 pb-1.5 text-xs text-gray-400 line-clamp-2">
                           {c.seconds ? `${c.seconds}s` : ''}
                           {c.seconds && c.description ? ' · ' : ''}

@@ -212,6 +212,15 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   well as ads to draw; the `ads-render.yml` run it starts scans them first (`footage:scanWaitingCount`,
   `scan-clips.mjs`), then draws (`ads:drawWaitingCount`). Expect a minute or two between opening a clip for editing
   and its frames showing. `ads-clips.yml` runs the same scan after a Drive import.
+- **The edit is spraying and the shiny finish, found by the app** (the owner, Nov 2026: the first cuts kept a hand
+  opening a door and empty shelves). The scan takes up to 128 frames and measures each one's blur and movement
+  (`scan.blur`, `scan.motion`). `proposeCuts` has Claude label every frame S spraying, F finish, W other work or
+  O leave out, scored 0 to 3 (`labelsPrompt`, stored as `adAssets.labels`), and `buildCuts` builds the parts in code:
+  best spraying first, more spraying in order, best finish last, shaky seconds dropped, 20 seconds at most, never
+  padded. Each clip is rated good / thin / none by the seconds of spraying and finish found (`rating`), shown in
+  the clip picker with the best first. `footage:rescanAll` looks through every clip again and remakes the app's edits.
+- **A faded watermark sits in the centre of every job site clip** (the owner, Nov 2026): the white spray gun mark
+  and the name at 20% (`ads-video/src/parts/Footage.tsx` `WATERMARK`).
 - **A clip is cut to its good parts before it becomes an ad** (the owner, Nov 2026: clips ran whole, dead time and
   all). The clips runner looks through it (`ads-video/scripts/scan-clips.mjs` in `ads-clips.yml`: a frame every
   second or two on contact sheets, `adAssets.scan`); `footage:proposeCuts` shows Claude the sheets and what is said

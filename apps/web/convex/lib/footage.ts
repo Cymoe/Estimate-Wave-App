@@ -210,8 +210,10 @@ export function wordsInCuts<W extends { text: string; start: number; end: number
   return out;
 }
 
-/** How often a frame is taken for a clip of this length, so the whole clip fits on a few sheets (at most 64 frames). */
-export const scanEvery = (durationSec: number): number => Math.max(1, Math.ceil(durationSec / 64));
+/** How often a frame is taken for a clip of this length, so the whole clip fits on a few sheets. */
+/** The most frames taken from one clip: a clip of two minutes or less gets one a second. */
+export const SCAN_FRAMES_MAX = 128;
+export const scanEvery = (durationSec: number): number => Math.max(1, Math.ceil(durationSec / SCAN_FRAMES_MAX));
 
 export const CUTS_MARK = "You are editing a clip filmed on a job site into a short ad";
 
@@ -279,4 +281,177 @@ export function readUpright(reply: string): { turn: 0 | 90 | 180 | 270; sure: bo
   const turn = out.turn === 90 || out.turn === 180 || out.turn === 270 ? out.turn : 0;
   const why = typeof out.why === "string" ? out.why.replace(/\s+/g, " ").trim().slice(0, 200) : undefined;
   return { turn, sure: out.sure === true, ...(why ? { why } : {}) };
+}
+
+
+// ------------------------------------------------------------------ Finding the spraying and the shine
+//
+// The first edits kept whatever looked "striking" in a few stills: a hand opening a door, empty shelves. The owner
+// wants spraying and the shiny finish (Nov 2026). So every frame is labelled for what it shows, and the edit is
+// built in code from the runs of spraying and finish, leaving out seconds the scan measured as blurred or lurching.
+
+/** What one frame of a clip shows: S spraying, F the finish, W other work, O leave out. */
+export type FrameKind = "S" | "F" | "W" | "O";
+export interface FrameLabel {
+  kind: FrameKind;
+  /** How good it looks, 0 to 3. */
+  score: number;
+}
+export type ClipRating = "good" | "thin" | "none";
+
+/** The brief for labelling a clip's frames. It opens as the old edit brief did, so it is recognised the same way. */
+export function labelsPrompt(input: { trade: string; durationSec: number; every: number; frames: number; seen?: string }): string {
+  return [
+    `${CUTS_MARK} for Facebook and Instagram, for a ${input.trade.toLowerCase()} company. The clip runs ${Math.round(input.durationSec)} seconds.`,
+    `Its frames are attached as contact sheets, one frame every ${input.every} second${input.every === 1 ? "" : "s"}, read left to right, top to bottom. Each frame is stamped with its time in seconds. There are ${input.frames} frames.`,
+    input.seen ? `What the clip shows, as described when it was filed: ${input.seen.replace(/\s+/g, " ").slice(0, 300)}` : "",
+    "",
+    "The ad will show only two things: paint or finish being SPRAYED, and the FINISH itself looking good. Label every frame as one of:",
+    '- "S" spraying: a spray gun in use, with paint, stain or clear coat visibly going onto a surface, or mist in the air in front of the work.',
+    '- "F" finish: a freshly sprayed or finished surface filling most of the frame, wet or glossy, with shine or reflection you can see. The surface is the subject, not a person.',
+    '- "W" other work: masking, sanding, filling, setting up equipment, a gun held but not spraying.',
+    '- "O" leave out: walking, the camera pointing at the floor, ceiling or a wall, a hand opening a door or drawer, empty shelves or the inside of a cabinet, a person or face filling the frame, clutter, blur, anything else.',
+    "Be strict. A gun in someone's hand that isn't spraying is W, not S. A cabinet that is simply there, dry and unlit, is O, not F.",
+    "Give each frame a score from 0 to 3 for how good it looks as an ad: 3 the spray or the shine is unmistakable and well framed; 2 clear; 1 you can tell but it is weak; 0 not worth showing.",
+    "",
+    'Return only JSON, one entry per frame in order, as [second, label, score]: {"frames":[[0,"O",0],[1,"S",3],[2,"S",2]],"note":"one plain sentence on what the best of it shows"}',
+  ]
+    .filter((l, i, all) => l !== "" || all[i - 1] !== "")
+    .join("\n");
+}
+
+/** Claude's labels, one per frame in order (a frame it skipped is left out); null when the reply can't be read. */
+export function readLabels(reply: string, frames: number, every: number): { labels: FrameLabel[]; note?: string } | null {
+  const out = parseJson<{ frames?: unknown[]; note?: string }>(reply);
+  if (!out || !Array.isArray(out.frames) || out.frames.length === 0) return null;
+  const labels: FrameLabel[] = Array.from({ length: frames }, () => ({ kind: "O" as FrameKind, score: 0 }));
+  let read = 0;
+  for (const row of out.frames) {
+    if (!Array.isArray(row)) continue;
+    const i = Math.round(Number(row[0]) / every);
+    const kind = String(row[1] ?? "").toUpperCase();
+    if (!Number.isInteger(i) || i < 0 || i >= frames || !["S", "F", "W", "O"].includes(kind)) continue;
+    labels[i] = { kind: kind as FrameKind, score: Math.max(0, Math.min(3, Math.round(Number(row[2]) || 0))) };
+    read++;
+  }
+  if (read === 0) return null;
+  const note = typeof out.note === "string" ? out.note.replace(/\s+/g, " ").trim().slice(0, 200) : undefined;
+  return { labels, ...(note ? { note } : {}) };
+}
+
+/** Labels as stored on the clip: a letter and a score per frame ("S3F2O0…"), and read back. */
+export const packLabels = (labels: FrameLabel[]): string => labels.map((l) => `${l.kind}${l.score}`).join("");
+export const unpackLabels = (packed: string | undefined): FrameLabel[] =>
+  (packed?.match(/[SFWO][0-3]/g) ?? []).map((x) => ({ kind: x[0] as FrameKind, score: Number(x[1]) }));
+
+const median = (xs: number[]): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s.length ? s[Math.floor(s.length / 2)] : 0;
+};
+
+/**
+ * The frames the scan measured as not worth showing whatever they are of: much blurrier than the clip's usual, or
+ * changed so much from the second before that the camera was swinging (both relative to the clip, since phones differ).
+ */
+export function shakyFrames(frames: number, blur?: number[], motion?: number[]): boolean[] {
+  const b = median(blur ?? []);
+  const m = median(motion ?? []);
+  return Array.from({ length: frames }, (_, i) => {
+    const blurry = blur?.[i] !== undefined && b > 0 && blur[i] > b * 1.6 && blur[i] > b + 1.5;
+    const lurch = motion?.[i] !== undefined && motion[i] > Math.max(m * 3, 40);
+    return blurry || lurch;
+  });
+}
+
+/** How long one part of the edit may run, how long the edit runs, and how much spraying and finish makes a clip good. */
+export const PART_MIN_SEC = 2;
+export const PART_MAX_SEC = 6;
+export const SMART_EDIT_MAX_SEC = 20;
+export const GOOD_CLIP_SEC = 8;
+export const THIN_CLIP_SEC = 3;
+
+interface Run {
+  kind: FrameKind;
+  from: number;
+  to: number;
+  score: number;
+}
+
+/** Runs of frames of one kind in a row (scored 1 or more, not shaky), each as the seconds it covers and its average score. */
+function runsOf(labels: FrameLabel[], every: number, shaky: boolean[], kinds: FrameKind[], durationSec: number): Run[] {
+  const runs: Run[] = [];
+  let at = -1;
+  const close = (end: number) => {
+    if (at < 0) return;
+    const part = labels.slice(at, end);
+    // Each frame stands for the seconds around it: the run ends half a step after its last frame.
+    let from = at * every;
+    let to = Math.min(durationSec, (end - 1) * every + every * 0.6);
+    if (to - from < PART_MIN_SEC) to = Math.min(durationSec, from + Math.max(every * 0.9, PART_MIN_SEC * (every >= 2 ? 1 : 0.95)));
+    let score = part.reduce((n, l) => n + l.score, 0) / part.length;
+    // Too long: the stretch of it that scores best.
+    const most = Math.max(1, Math.floor(PART_MAX_SEC / every));
+    if (part.length > most) {
+      let best = 0;
+      let bestSum = -1;
+      for (let i = 0; i + most <= part.length; i++) {
+        const sum = part.slice(i, i + most).reduce((n, l) => n + l.score, 0);
+        if (sum > bestSum) [best, bestSum] = [i, sum];
+      }
+      from = (at + best) * every;
+      to = Math.min(durationSec, from + PART_MAX_SEC);
+      score = bestSum / most;
+    }
+    if (to - from >= Math.min(PART_MIN_SEC, every) * 0.9) runs.push({ kind: labels[at].kind, from: tenth(from), to: tenth(to), score });
+    at = -1;
+  };
+  labels.forEach((l, i) => {
+    const ok = kinds.includes(l.kind) && l.score >= 1 && !shaky[i];
+    if (ok && at >= 0 && labels[at].kind !== l.kind) close(i);
+    if (ok && at < 0) at = i;
+    if (!ok) close(i);
+  });
+  close(labels.length);
+  return runs;
+}
+
+/**
+ * The edit, built from the labels: it opens on the best spraying, keeps more spraying in the order it happened, and
+ * ends on the best of the finish. Nothing is padded: a clip with little of either gets a short edit and a low rating.
+ * With no spraying or finish at all, the best of the other work is kept so there is something to start from.
+ */
+export function buildCuts(labels: FrameLabel[], every: number, durationSec: number, blur?: number[], motion?: number[]): { cuts: Cut[]; rating: ClipRating; spraySec: number; finishSec: number } {
+  const shaky = shakyFrames(labels.length, blur, motion);
+  const secOf = (kind: FrameKind) => labels.filter((l, i) => l.kind === kind && l.score >= 1 && !shaky[i]).length * every;
+  const spraySec = secOf("S");
+  const finishSec = secOf("F");
+  const rating: ClipRating = spraySec + finishSec >= GOOD_CLIP_SEC ? "good" : spraySec + finishSec >= THIN_CLIP_SEC ? "thin" : "none";
+  const byScore = (a: Run, b: Run) => b.score - a.score || b.to - b.from - (a.to - a.from) || a.from - b.from;
+  const spray = runsOf(labels, every, shaky, ["S"], durationSec).sort(byScore);
+  const finish = runsOf(labels, every, shaky, ["F"], durationSec).sort(byScore);
+  let opener = spray[0] ?? finish[0];
+  let closer: Run | undefined = spray[0] ? finish[0] : finish[1];
+  let rest = (spray[0] ? spray.slice(1) : []).slice(0, 3);
+  if (!opener) {
+    const work = runsOf(labels, every, shaky, ["W"], durationSec).sort(byScore);
+    opener = work[0];
+    rest = work.slice(1, 3);
+    closer = undefined;
+  }
+  if (!opener) return { cuts: [], rating, spraySec, finishSec };
+  // The opener first, then the rest as they happened, then the finish; never over the longest an edit may run.
+  const picked: Run[] = [opener];
+  let total = opener.to - opener.from;
+  const room = (r: Run) => total + (r.to - r.from) <= SMART_EDIT_MAX_SEC;
+  const closing = closer && room(closer) ? closer : undefined;
+  if (closing) total += closing.to - closing.from;
+  const middle: Run[] = [];
+  for (const r of rest) {
+    if (!room(r)) continue;
+    middle.push(r);
+    total += r.to - r.from;
+  }
+  picked.push(...middle.sort((a, b) => a.from - b.from));
+  if (closing) picked.push(closing);
+  return { cuts: cleanCuts(picked, durationSec), rating, spraySec, finishSec };
 }

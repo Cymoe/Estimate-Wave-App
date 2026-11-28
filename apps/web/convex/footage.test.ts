@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -132,9 +132,9 @@ function stub(calls: Call[], opts: { badFirst?: boolean; alwaysBad?: boolean; si
       calls.push({ url, body: typeof init?.body === "string" ? init.body : undefined });
       if (url.includes("speech-to-text"))
         return new Response(JSON.stringify({ words: opts.silent ? [] : [at("We", 0.5), at("spray", 0.9), at("every", 1.3), at("door.", 1.7), at("Smooth.", 2.4)] }));
-      // The edit: the opener (a later moment) first, then the start of the clip.
+      // The frames, labelled: two of spraying, two of the finish, the rest left out.
       if (url.includes("api.anthropic.com") && String(init?.body).includes("You are editing a clip filmed on a job site"))
-        return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ parts: [{ from: 2, to: 3.5, why: "the finish" }, { from: 0.2, to: 1.9, why: "spraying" }, { from: 9, to: 9.3 }], note: "The finish, then the spraying." }) }], stop_reason: "end_turn" }));
+        return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ frames: [[0, "O", 0], [3, "S", 3], [6, "S", 2], [9, "O", 0], [12, "F", 3], [15, "F", 2], [18, "W", 2]], note: "Spraying the doors, then the wet finish." }) }], stop_reason: "end_turn" }));
       if (url.includes("api.anthropic.com")) {
         asked++;
         const bad = opts.alwaysBad || (opts.badFirst && asked === 1);
@@ -257,7 +257,35 @@ describe("a job site video", () => {
     expect(readUpright('{"turn":45,"sure":true}')).toEqual({ turn: 0, sure: true });
     expect(readUpright("no")).toBeNull();
     // A frame a second for a short clip; fewer for a long one, so it still fits on four sheets.
-    expect([scanEvery(30), scanEvery(64), scanEvery(140), scanEvery(600)]).toEqual([1, 1, 3, 10]);
+    expect([scanEvery(30), scanEvery(128), scanEvery(140), scanEvery(600)]).toEqual([1, 1, 2, 5]);
+  });
+
+  test("the edit is built from what each frame shows: spraying opens it, more spraying follows in order, the finish closes it, and shaky seconds are left out", () => {
+    const L = (text: string) => unpackLabels(text);
+    // 20 frames, one a second: a weak spray, dead time, a strong spray, a door opened, the finish, more dead time.
+    const labels = L("O0S1S1O0O0S3S3S3O0O0W2O0F3F3F2O0O0S2S2O0");
+    const built = buildCuts(labels, 1, 20);
+    // The best spraying (5 to 7) opens; the other spraying follows as it happened; the finish (12 to 14) closes.
+    expect(built.cuts).toEqual([{ from: 5, to: 7.6 }, { from: 1, to: 2.9 }, { from: 17, to: 18.9 }, { from: 12, to: 14.6 }]);
+    expect(built).toMatchObject({ rating: "good", spraySec: 7, finishSec: 3 });
+    // A blurry or lurching second is left out whatever it shows: the strong spray loses its last second.
+    const blur = labels.map((_, i) => (i === 7 ? 30 : 8));
+    expect(buildCuts(labels, 1, 20, blur).cuts[0]).toEqual({ from: 5, to: 6.9 });
+    expect(shakyFrames(3, [8, 8, 30], [10, 200, 10])).toEqual([false, true, true]);
+    // A long run keeps its best six seconds; nothing is padded.
+    expect(buildCuts(L("S1S1S1S3S3S3S3S3S3S1"), 1, 10).cuts).toEqual([{ from: 3, to: 9 }]);
+    // Little of either: a short edit and a thin rating. None: the other work is offered, rated as nothing to use.
+    expect(buildCuts(L("O0O0S2S2S2O0O0O0"), 1, 8)).toMatchObject({ cuts: [{ from: 2, to: 4.6 }], rating: "thin" });
+    expect(buildCuts(L("O0W2W2W2O0O0"), 1, 6)).toMatchObject({ cuts: [{ from: 1, to: 3.6 }], rating: "none", spraySec: 0, finishSec: 0 });
+    expect(buildCuts(L("O0O0O0"), 1, 3)).toMatchObject({ cuts: [], rating: "none" });
+    // Only the finish: the best of it opens.
+    expect(buildCuts(L("O0F2F2O0F3F3F3O0"), 1, 8).cuts).toEqual([{ from: 4, to: 6.6 }, { from: 1, to: 2.9 }]);
+    // The labels as Claude gives them, by the second stamped on each frame; and as they are stored.
+    const read = readLabels('{"frames":[[0,"o",0],[6,"S",9],[3,"F",2],[99,"S",3],["x"]],"note":" Spray. "}', 4, 3)!;
+    expect(packLabels(read.labels)).toBe("O0F2S3O0");
+    expect(read.note).toBe("Spray.");
+    expect(readLabels('{"frames":[]}', 4, 3)).toBeNull();
+    expect(labelsPrompt({ trade: "Painting", durationSec: 20, every: 1, frames: 20 })).toContain("A gun in someone's hand that isn't spraying is W");
   });
 
   test("a long clip is looked through, the app proposes its parts, the owner's own parts stick, and the ad is made from those parts only", async () => {
@@ -273,17 +301,20 @@ describe("a job site video", () => {
     expect(calls.some((c) => c.url.includes("workflows/ads-clips.yml/dispatches"))).toBe(true);
     expect(await owner.as.query(api.footage.clipForEdit, { assetId })).toMatchObject({ looking: true, cuts: [], durationSec: 140 });
     const [job] = await t.mutation(internal.footage.scanClaim, { limit: 5 });
-    expect(job).toMatchObject({ id: assetId, durationSec: 140, every: 3 });
+    expect(job).toMatchObject({ id: assetId, durationSec: 140, every: 2 });
     // The runner hands in the frames; the app then proposes the parts (the opener first), dropping one under a second.
     const sheets = await t.run(async (ctx) => [await ctx.storage.store(new Blob(["s1"], { type: "image/jpeg" })), await ctx.storage.store(new Blob(["s2"], { type: "image/jpeg" }))]);
     await run(t, () => t.mutation(internal.footage.scanDone, { id: assetId, sheets, every: 3, frames: 47, cols: 4, per: 16, tileW: 360, tileH: 640 }));
     const proposed = await owner.as.query(api.footage.clipForEdit, { assetId });
-    expect(proposed).toMatchObject({ looking: false, cuts: [{ from: 2, to: 3.5 }, { from: 0.2, to: 1.9 }], total: 3.2, cutsBy: "app", note: "The finish, then the spraying." });
+    // The edit is built from the labels: the spraying first, then the finish. The clip is rated by how much was found.
+    expect(proposed).toMatchObject({ looking: false, cuts: [{ from: 3, to: 7.8 }, { from: 12, to: 16.8 }], total: 9.6, cutsBy: "app", note: "Spraying the doors, then the wet finish.", rating: "good", spraySec: 6, finishSec: 6 });
+    expect(proposed!.labels!.startsWith("O0S3S2O0F3F2W2O0")).toBe(true);
     expect(proposed!.scan).toMatchObject({ every: 3, frames: 47, cols: 4, per: 16 });
     expect(proposed!.scan!.sheets).toHaveLength(2);
     const brief = JSON.parse(calls.find((c) => c.body?.includes("You are editing a clip filmed on a job site"))!.body!).messages[0].content;
     expect(brief.filter((c: { type: string }) => c.type === "image")).toHaveLength(2);
-    expect(brief[0].text).toContain("- 0.5 to 2.0: We spray every door.");
+    expect(brief[0].text).toContain('"S" spraying');
+    expect(brief[0].text).toContain("There are 47 frames.");
     // The owner changes them: theirs are kept, and a new proposal doesn't replace them unless asked for.
     await expect(owner.as.mutation(api.footage.setCuts, { assetId, cuts: [{ from: 5, to: 5.4 }] })).rejects.toThrow("Keep at least one part");
     expect(await owner.as.mutation(api.footage.setCuts, { assetId, cuts: [{ from: 2.2, to: 3.4 }, { from: 0.4, to: 2 }] })).toEqual({ parts: 2, total: 2.8 });
