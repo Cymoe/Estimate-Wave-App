@@ -405,7 +405,10 @@ describe('Ops → Ads', () => {
     const about = Array.from(dialog().querySelectorAll('[aria-label="What it is about"] [role="radio"]'));
     expect(about.map((b) => b.textContent)).toEqual(['Cabinet painting', 'Exterior painting']);
     expect((byText('Choose what it is about first') as HTMLButtonElement).disabled).toBe(true);
+    // Nothing else is on offer until it is: no image or video choice, no type, no competitor ad, no count.
+    for (const label of ['Static image or video', 'Type of ad', 'Competitor ad to model', 'How many']) expect(dialog().querySelector(`[aria-label="${label}"]`)).toBeNull();
     await act(async () => (about[0] as HTMLButtonElement).click());
+    expect(dialog().querySelector('[aria-label="Static image or video"]')).not.toBeNull();
     const types = Array.from(dialog().querySelectorAll('[aria-label="Type of ad"] [role="radio"]'));
     expect(types.map((b) => b.querySelector('span')!.textContent)).toEqual(['Mix (recommended)', 'Plain photo', 'Plain before and after', 'Finished photo', 'Before and after', 'Showcase', 'Offer', 'Seasonal offer']);
     // A mix of kinds is the usual; one kind can be picked.

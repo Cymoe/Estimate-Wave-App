@@ -1077,6 +1077,9 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
               </div>
               <p className="text-xs text-gray-500 mt-1">Every ad in the set shows and talks about this, and nothing else.</p>
             </fieldset>
+            {/* What it is about comes first: nothing else can be chosen until it is (the owner, Nov 2026). */}
+            {picked && (
+              <>
             <fieldset>
               <legend className="text-sm font-medium text-white mb-2">2. Static image or video?</legend>
               <div role="radiogroup" aria-label="Static image or video" className="flex flex-wrap gap-2">
@@ -1279,6 +1282,8 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
                 </div>
               ))}
             </details>
+              </>
+            )}
             <div className="flex items-center gap-3">
               <button type="button" className={`${primary} flex-1`} disabled={busy || !picked || (isClip && (!clip || !clipReady))} onClick={create}>
                 {busy
