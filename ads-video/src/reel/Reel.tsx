@@ -217,7 +217,7 @@ const Hook: React.FC<{ text: string; ratio: Ratio; accent: string; until: number
               color: last ? INK : "#fff",
               backgroundColor: last ? accent : undefined,
               padding: last ? `${size * 0.02}px ${size * 0.16}px` : undefined,
-              borderRadius: last ? size * 0.14 : undefined,
+              borderRadius: last ? 10 : undefined,
               opacity: interpolate(land, [0, 0.25], [0, 1], { extrapolateRight: "clamp" }),
               transform: `scale(${interpolate(land, [0, 1], [1.7, 1])}) rotate(${last ? interpolate(land, [0, 1], [-9, -2.5]) : 0}deg)`,
               textShadow: last ? undefined : "0 6px 0 rgba(8,13,20,0.55), 0 14px 40px rgba(0,0,0,0.6)",
