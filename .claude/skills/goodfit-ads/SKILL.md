@@ -198,6 +198,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   become captions. With `song` (lyrics of a radio or song in the background, e.g. "Wicked Game"), there are no
   captions and the clip plays silent under our music (`design.muteClip`): a copyrighted song gets an ad muted or
   blocked.
+- **A job site clip never carries captions** (the owner, Nov 2026: one ad captioned the crew's background chatter).
+  What is heard is read only to tell a song from talk; `footage:write` always stores no lines.
 - **No music is ever added to a job site clip, and no competitor ad is followed for one** (the owner, Nov 2026,
   firmly). It plays with its own sound only; when that sound is a song that can't be used, it plays silent. Its words
   are written from the clip alone (`footagePrompt` takes no swipe; `footage:make` needs none on file). The older

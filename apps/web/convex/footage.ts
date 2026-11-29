@@ -216,10 +216,11 @@ export const write = internalAction({
         if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), speech: plan!.speech };
       }
       if (!copy) throw new Error(`The words for the video still broke the rules: ${problems.join("; ")}`);
-      // Only the crew's own words become captions. A song playing in the clip gives no captions and the clip plays
-      // silent (a copyrighted song gets an ad muted or blocked). No music of ours is added.
+      // No captions on a job site clip, ever (the owner, Nov 2026: one ad captioned the crew's background chatter).
+      // What is heard is still read, only to tell a song from talk: a clip with a song in it plays silent (a
+      // copyrighted song gets an ad muted or blocked). No music of ours is added.
       const { speech, ...words } = copy;
-      await ctx.runMutation(internal.footage.addFootage, { batchId, hookId, assetId, copy: words, lines: speech === "crew" ? lines : [], durationSec, muteClip: speech === "song", ...(cut ? { cuts: input.cuts } : {}), ...(input.turn ? { turn: input.turn } : {}) });
+      await ctx.runMutation(internal.footage.addFootage, { batchId, hookId, assetId, copy: words, lines: [], durationSec, muteClip: speech === "song", ...(cut ? { cuts: input.cuts } : {}), ...(input.turn ? { turn: input.turn } : {}) });
       await ctx.scheduler.runAfter(0, internal.ads.startRenders, {});
     } catch (e) {
       await ctx.runMutation(internal.ads.failBatch, { batchId, error: `The job site ad couldn't be made: ${errText(e)}` });

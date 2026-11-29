@@ -192,20 +192,18 @@ describe("a job site video", () => {
     const rows = await t.run(async (ctx) => (await ctx.db.query("adCreatives").collect()).filter((c) => c.batchId === made.batchId));
     const asset = await t.run((ctx) => ctx.db.get(assetId));
     expect(rows.every((c) => c.audioStorageId === asset!.storageId && c.audioDurationSec === 9 && c.design?.style === "footage")).toBe(true);
-    expect(rows[0].script.shots!.map((s) => [s.voice, s.start, s.end])).toEqual([
-      ["We spray every door.", 0.5, 2],
-      ["Smooth.", 2.4, 2.7],
-    ]);
+    // The crew talks in it, and none of it is captioned: a job site clip never carries captions (the owner, Nov 2026).
+    expect(rows[0].script.shots).toEqual([]);
     expect(asset!.uses).toBe(1);
     // The weekly run never drafts the clip's idea on its own.
     expect((await t.run((ctx) => ctx.db.get(rows[0].hookId)))!.active).toBe(false);
 
-    // The renderer is handed the clip as the picture and the sound, with the captions.
+    // The renderer is handed the clip as the picture and the sound, with no captions.
     const jobs = await t.mutation(internal.ads.claimRenders, {});
     const url = await t.run((ctx) => ctx.storage.getUrl(asset!.storageId));
     const props = jobs[0].props as Record<string, any>;
     expect(props).toMatchObject({ style: { kind: "footage" }, headline: "Doors off, sprayed", footage: { src: url }, audio: url, audioSec: 9, photos: [] });
-    expect(props.lines.map((l: { voice: string }) => l.voice)).toEqual(["We spray every door.", "Smooth."]);
+    expect(props.lines).toEqual([]);
     expect(props.engine).toBeUndefined();
     // The Tesseract copies are handed out the same, marked for Tesseract.
     const tx = jobs.find((j: { name: string }) => j.name.endsWith("_tx"))!.props as Record<string, any>;
@@ -336,7 +334,7 @@ describe("a job site video", () => {
     const rows = await t.run((ctx) => ctx.db.query("adCreatives").collect());
     expect(rows[0].design!.cuts).toEqual([{ from: 2.2, to: 3.4 }, { from: 0.4, to: 2 }]);
     expect(rows[0].audioDurationSec).toBe(2.8);
-    expect(rows[0].script.shots!.map((x) => [x.voice, x.start])).toEqual([["Smooth.", 0.2], ["We spray every door.", 1.3]]);
+    expect(rows[0].script.shots).toEqual([]);
     // The words are written about the kept parts, from the clip's frames, not its poster.
     const wrote = JSON.parse(calls.filter((c) => c.body?.includes("a clip") && c.url.includes("anthropic") && !c.body.includes("You are editing a clip")).at(-1)!.body!).messages[0].content;
     expect(wrote[0].text).toContain("The ad shows ONLY these seconds of the clip, in this order: 2.2 to 3.4, 0.4 to 2.");
