@@ -481,7 +481,7 @@ describe('Ops → Ads', () => {
     const titles = (label: string) => Array.from(document.body.querySelectorAll(`[aria-label="${label}"] [data-testid="ad-tile"] p:first-of-type`)).map((p) => p.textContent);
     // The three waiting on the owner are one row, newest first, whichever run made them.
     expect(titles('Ads to review')).toEqual(['Ad b', 'Ad c', 'Ad a']);
-    expect(document.body.querySelector('[aria-label="To review"] header')!.textContent).toBe('To review · 32 in Meta, paused · 1 drawn, not in Meta yet');
+    expect(document.body.querySelector('[aria-label="To review"] header')!.textContent).toBe('To review · 31 ready to approve · 2 already in Meta, paused');
     expect(titles('Ads running')).toEqual(['Ad d']);
     // A still's tile carries the text that runs above the picture.
     expect(document.body.querySelector('[aria-label="Ads to review"] [data-testid="primary-text"]')!.textContent).toBe('Tired of them? Get a free quote.');
@@ -533,7 +533,7 @@ describe('Ops → Ads', () => {
     await flush();
     expect(activate).toHaveBeenCalledWith('c1');
     expect(activate).toHaveBeenCalledWith('c2');
-    expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Both sizes are live.');
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Approved: both sizes are going into Meta.');
     activate.mockClear();
     await act(async () => (cards[0].querySelector('button') as HTMLButtonElement).click());
     await flush();
@@ -704,21 +704,32 @@ describe('Ops → Ads', () => {
     window.localStorage.clear();
   });
 
-  it('a rendered creative with no Meta ad cannot be approved', async () => {
+  it('a drawn ad that is not in Meta can be approved, which is what sends it there; on its way it says so, and a refusal shows with Approve still there', async () => {
     batches = [
       {
         id: 'b1',
         weekOf: '2026-11-02',
         status: 'ready',
         createdAt: new Date().toISOString(),
-        creatives: [creative({ status: 'rendered', meta: undefined, error: "Meta isn't set up" })],
+        creatives: [creative({ status: 'rendered', meta: undefined, error: "Meta's ad set is full (it takes 50 ads). Reject or archive some, then approve again." })],
       },
     ];
-    await render();
-    const approve = document.body.querySelector('[data-testid="creative"] button') as HTMLButtonElement;
-    expect(approve.textContent).toBe('Approve');
-    expect(approve.disabled).toBe(true);
-    expect(document.body.textContent).toContain("Meta isn't set up");
+    await render(true, { openAds: false });
+    const tile = () => Array.from(document.body.querySelectorAll('[data-testid="ad-tile"]')).at(-1)!;
+    const approve = () => Array.from(tile().querySelectorAll('button')).find((b) => b.textContent === 'Approve') as HTMLButtonElement;
+    expect(tile().textContent).toContain('Ready to approve');
+    expect(tile().textContent).toContain("Meta's ad set is full");
+    expect(approve().disabled).toBe(false);
+    activate.mockClear();
+    await act(async () => approve().click());
+    await flush();
+    expect(activate).toHaveBeenCalledWith('c1');
+    expect(document.body.textContent).toContain('Approved: going into Meta.');
+    // Approved and on its way: the tile says so, and it can't be approved twice.
+    batches = [{ ...batches[0], creatives: [creative({ status: 'rendered', meta: undefined, approvedAt: new Date().toISOString() })] }];
+    await render(true, { openAds: false });
+    expect(tile().textContent).toContain('Going into Meta…');
+    expect(approve().disabled).toBe(true);
   });
 
   it('Live lists each ad with spend, clicks, what intake brought and a fatigue flag, and retires one', async () => {

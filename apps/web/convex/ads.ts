@@ -3282,6 +3282,8 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
     fatigued: c.week ? isFatigued({ frequency: c.week.frequency, ctr: c.week.ctr, baselineCtr: c.baselineCtr ?? null }) : false,
     createdAt: c.createdAt,
     activatedAt: c.activatedAt,
+    // Approved and on its way into Meta.
+    approvedAt: c.approvedAt,
     retiredAt: c.retiredAt,
     suggestRetire: c.suggestRetire,
   };
@@ -3479,16 +3481,59 @@ async function setStatus(ctx: MutationCtx, id: Id<"adCreatives">, status: Doc<"a
   return c;
 }
 
-/** Turns a paused ad on in Meta. */
+/**
+ * Approve. This is what puts an ad into Meta: a drawn ad waits in the app until staff approve it, then it is uploaded
+ * and turned on (publishPaused, which reads approvedAt). An ad already in Meta, from before this rule, is switched on.
+ */
 export const activate = mutation({
   args: { id: v.id("adCreatives") },
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const c = await ctx.db.get(id);
     if (c === null) fail("NOT_FOUND", "That ad is gone");
-    if (!c.meta?.adId) fail("INVALID", "This one isn't in Meta yet (no ad id), so it can't go live from here");
-    await ctx.db.patch(id, { status: "live", activatedAt: nowIso(), error: undefined });
-    await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "ACTIVE" });
+    if (c.meta?.adId) {
+      await ctx.db.patch(id, { status: "live", activatedAt: nowIso(), error: undefined });
+      await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "ACTIVE" });
+      return;
+    }
+    if (c.status !== "rendered") fail("INVALID", "This one isn't drawn yet, so it can't be approved");
+    // Pressed twice: it is already on its way.
+    if (c.approvedAt) return;
+    await ctx.db.patch(id, { approvedAt: nowIso(), error: undefined });
+    await ctx.scheduler.runAfter(0, internal.ads.publishPaused, { id });
+  },
+});
+
+/** Meta's refusal of an ad, in words the owner can act on. */
+export function metaRefusal(text: string): string {
+  if (/limit of \d+ ads|run more ads/i.test(text))
+    return "Meta's ad set is full (it takes 50 ads). Reject or archive some, then approve again.";
+  if (/token|session|OAuth|\b190\b/i.test(text)) return "Meta has signed the app out. Connect Meta again in Settings, then approve again.";
+  return `Meta didn't take it: ${text}`.slice(0, 400);
+}
+
+/** How an approved ad's trip into Meta ended. A refusal puts it back to be approved again, with the reason. */
+export const approvalLanded = internalMutation({
+  args: {
+    id: v.id("adCreatives"),
+    error: v.optional(v.string()),
+    meta: v.optional(v.object({ creativeId: v.string(), adId: v.string(), adsetId: v.string() })),
+  },
+  handler: async (ctx, { id, error, meta }) => {
+    const c = await ctx.db.get(id);
+    if (c === null) return;
+    if (!meta) {
+      await ctx.db.patch(id, { approvedAt: undefined, error: error ?? "It didn't go into Meta" });
+      return;
+    }
+    const merged = { ...c.meta, ...meta };
+    // Rejected while it was going in: it stays set aside, and is paused in Meta.
+    if (c.status !== "rendered") {
+      await ctx.db.patch(id, { meta: merged, approvedAt: undefined });
+      await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "PAUSED" });
+      return;
+    }
+    await ctx.db.patch(id, { status: "live", activatedAt: nowIso(), approvedAt: undefined, error: undefined, meta: merged });
   },
 });
 
@@ -4354,12 +4399,13 @@ export const renderDone = internalMutation({
     if (c.kind === "image") {
       if (c.imageStorageId) await ctx.storage.delete(c.imageStorageId);
       await ctx.db.patch(id, { status: "rendered", imageStorageId: storageId, error: undefined });
-      await ctx.scheduler.runAfter(0, internal.ads.publishPaused, { id });
+      // It waits in the app: Approve is what sends an ad to Meta.
+      await ctx.scheduler.runAfter(0, internal.ads.finishIfDone, { batchId: c.batchId });
       return { kept: true };
     }
     if (c.videoStorageId) await ctx.storage.delete(c.videoStorageId);
     await ctx.db.patch(id, { status: "rendered", videoStorageId: storageId, error: undefined });
-    await ctx.scheduler.runAfter(0, internal.ads.publishPaused, { id });
+    await ctx.scheduler.runAfter(0, internal.ads.finishIfDone, { batchId: c.batchId });
     return { kept: true };
   },
 });
@@ -4411,12 +4457,12 @@ export const finishIfDone = internalMutation({
       .withIndex("by_batch", (q) => q.eq("batchId", batchId))
       .collect();
     const resting = new Set(["rendered", "paused", "failed", "rejected", "live", "retired"]);
-    // "rendered" rests only once publishPaused has said why it stayed here (no Meta account); before that it is still on its way.
-    if (rows.length === 0 || !rows.every((c) => resting.has(c.status) && (c.status !== "rendered" || c.error))) return;
+    // A drawn ad rests: it waits in the app to be approved.
+    if (rows.length === 0 || !rows.every((c) => resting.has(c.status))) return;
     const paused = rows.filter((c) => c.status === "paused").length;
     const rendered = rows.filter((c) => c.status === "rendered").length;
     const failed = rows.filter((c) => c.status === "failed").length;
-    const summary = [`${paused} paused in Meta`, rendered ? `${rendered} rendered but not in Meta` : "", failed ? `${failed} failed` : ""]
+    const summary = [`${rendered} ready to approve`, paused ? `${paused} paused in Meta` : "", failed ? `${failed} failed` : ""]
       .filter(Boolean)
       .join(" · ");
     await ctx.db.patch(batchId, { status: "ready", summary });
@@ -5514,7 +5560,8 @@ async function base64Of(url: string): Promise<string> {
 }
 
 /**
- * Puts a rendered creative into Meta as a PAUSED ad. A video: the video, then the creative, then the ad. A still: the
+ * Puts a rendered creative into Meta. One staff approved (approvedAt) goes in switched on; one sent by hand from the
+ * deployment (sendToMeta) goes in as a PAUSED ad. A video: the video, then the creative, then the ad. A still: the
  * picture (as an ad image), then an image creative with the same words and the quote form, then the ad.
  */
 export const publishPaused = internalAction({
@@ -5525,6 +5572,11 @@ export const publishPaused = internalAction({
     const cfg = await ctx.runQuery(internal.ads.config, {});
     const adsetId = cfg.adsetId;
     const token = await metaToken(ctx);
+    const approved = !!c.approvedAt;
+    if (approved && (!token || !cfg.adAccountId || !cfg.pageId || !adsetId)) {
+      await ctx.runMutation(internal.ads.approvalLanded, { id, error: "Meta isn't connected yet. Connect it in Settings (token, ad account, page and ad set), then approve again." });
+      return;
+    }
     if (!token || !cfg.adAccountId || !cfg.pageId || !adsetId) {
       // Rendered and watchable in Ops; it goes to Meta by hand until the account is set up.
       await ctx.runMutation(internal.ads.patchCreative, {
@@ -5590,15 +5642,23 @@ export const publishPaused = internalAction({
         token,
       );
       }
-      const ad = await graph(`${act}/ads`, { name: c.name, adset_id: adsetId, creative: { creative_id: creative.id }, status: "PAUSED" }, "Meta ad", token);
-      await ctx.runMutation(internal.ads.patchCreative, {
-        id,
-        status: "paused",
-        error: undefined,
-        meta: { creativeId: creative.id, adId: ad.id, adsetId },
-      });
+      const ad = await graph(
+        `${act}/ads`,
+        { name: c.name, adset_id: adsetId, creative: { creative_id: creative.id }, status: approved ? "ACTIVE" : "PAUSED" },
+        "Meta ad",
+        token,
+      );
+      if (approved) await ctx.runMutation(internal.ads.approvalLanded, { id, meta: { creativeId: creative.id, adId: ad.id, adsetId } });
+      else
+        await ctx.runMutation(internal.ads.patchCreative, {
+          id,
+          status: "paused",
+          error: undefined,
+          meta: { creativeId: creative.id, adId: ad.id, adsetId },
+        });
     } catch (e) {
-      await ctx.runMutation(internal.ads.patchCreative, { id, error: errText(e) });
+      if (approved) await ctx.runMutation(internal.ads.approvalLanded, { id, error: metaRefusal(errText(e)) });
+      else await ctx.runMutation(internal.ads.patchCreative, { id, error: errText(e) });
     }
     await ctx.runMutation(internal.ads.finishIfDone, { batchId: c.batchId });
   },

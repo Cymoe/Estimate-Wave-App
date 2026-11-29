@@ -1956,6 +1956,8 @@ describe("the library, hooks and settings", () => {
 });
 
 type StubOpts = {
+  /** Meta's ad set at its limit while `on` is true: a new ad is refused. */
+  full?: { on: boolean };
   /** The shortlist picks the photos whose description has this word (none: Claude names none, the usual picking runs). */
   fits?: string;
   /** The headline a static image ad's writer gives first (a second ask gets a plain one). */
@@ -2127,6 +2129,8 @@ function picksFor(prompt: string) {
 
 /** What each outside service answers during a weekly run. */
 function stubServices(calls: Array<{ url: string; body?: string; auth?: string | null }>, opts: StubOpts = {}) {
+  // Meta's ad set at its limit, for as long as the test leaves this on.
+  const full = opts.full ?? { on: false };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -2234,6 +2238,11 @@ function stubServices(calls: Array<{ url: string; body?: string; auth?: string |
       if (url.includes("/api/storage/")) return new Response(new Uint8Array([137, 80, 78, 71]));
       if (url.includes("graph.facebook.com")) {
         const path = new URL(url).pathname;
+        if (path.endsWith("/ads") && full.on)
+          return new Response(
+            JSON.stringify({ error: { message: "Invalid parameter", error_user_title: "Can’t run more ads", error_user_msg: "Ad set 900 has reached its limit of 50 ads, including all non-archived and non-deleted ads." } }),
+            { status: 400 },
+          );
         return new Response(
           JSON.stringify({
             id: path.endsWith("/advideos") ? "vid1" : path.endsWith("/adcreatives") ? "cr1" : path.endsWith("/ads") ? "ad1" : "ok",
@@ -2493,7 +2502,7 @@ describe("the weekly run", () => {
     batch.creatives.map((c) => `${c.ratio} ${c.status}${c.error ? `: ${c.error}` : ""}`);
   const to = (calls: Call[], host: string) => calls.filter((c) => c.url.includes(host));
 
-  test("two ideas are written and voiced in two sizes and wait to be drawn; the renderer takes them once, hands in the files, and each is created PAUSED in Meta", async () => {
+  test("two ideas are written and voiced in two sizes and wait to be drawn; the renderer takes them once, hands in the files, and each waits in the app until it is approved, which is what puts it into Meta", async () => {
     const { t, owner, calls, settle, latest, draft, claim, handIn } = await ready({ hooks: 2, meta: true, token: true });
     stubServices(calls);
     let batch = await draft();
@@ -2590,14 +2599,11 @@ describe("the weekly run", () => {
     expect((await latest()).status).toBe("drafting");
     await handIn(jobs[3]);
     batch = await latest();
-    expect(states(batch)).toEqual(["9x16 paused", "4x5 paused", "9x16 paused", "4x5 paused"]);
-    expect(batch).toMatchObject({ status: "ready", summary: "4 paused in Meta" });
-    expect(batch.creatives.every((c) => c.videoUrl && c.meta?.adId === "ad1" && c.meta?.adsetId === "900")).toBe(true);
-    const ads = calls.filter((c) => c.url.endsWith("/ads"));
-    expect(ads.length).toBe(4);
-    expect(new URLSearchParams(ads[0].body).get("status")).toBe("PAUSED");
-    const story = JSON.parse(new URLSearchParams(calls.find((c) => c.url.endsWith("/adcreatives"))!.body).get("object_story_spec")!);
-    expect(story.video_data.call_to_action).toEqual({ type: "GET_QUOTE", value: { lead_gen_form_id: "f1" } });
+    // Drawn, they wait in the app: nothing has gone to Meta.
+    expect(states(batch)).toEqual(["9x16 rendered", "4x5 rendered", "9x16 rendered", "4x5 rendered"]);
+    expect(batch).toMatchObject({ status: "ready", summary: "4 ready to approve" });
+    expect(batch.creatives.every((c) => c.videoUrl && !c.meta?.adId && !c.error)).toBe(true);
+    expect(to(calls, "graph.facebook.com")).toEqual([]);
 
     // From outside the app: each ad with a link to its file and to what it was drawn from, newest first.
     const recent = await t.query(internal.ads.recentCreatives, { limit: 2 });
@@ -2605,11 +2611,19 @@ describe("the weekly run", () => {
     expect(recent[0]).toMatchObject({ style: "lightUp", ratio: expect.stringMatching(/^(9x16|4x5)$/), file: expect.stringContaining("/api/storage/") });
     expect(recent[0].shots).toBe(4);
 
-    // Approve one: live here, ACTIVE in Meta.
+    // Approve one: it is uploaded to Meta and switched on there, and is live here.
     const tall = batch.creatives.find((c) => c.id === cabinets.id)!;
     await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
-    expect(new URLSearchParams(calls[calls.length - 1].body).get("status")).toBe("ACTIVE");
-    expect(calls[calls.length - 1].url).toContain("/ad1");
+    let ads = calls.filter((c) => c.url.endsWith("/ads"));
+    expect(ads.length).toBe(1);
+    expect(new URLSearchParams(ads[0].body).get("status")).toBe("ACTIVE");
+    const story = JSON.parse(new URLSearchParams(calls.find((c) => c.url.endsWith("/adcreatives"))!.body).get("object_story_spec")!);
+    expect(story.video_data.call_to_action).toEqual({ type: "GET_QUOTE", value: { lead_gen_form_id: "f1" } });
+    expect((await latest()).creatives.find((c) => c.id === tall.id)).toMatchObject({ status: "live", meta: { adId: "ad1", adsetId: "900" } });
+    // The other three, sent in by hand from the deployment, go in paused; approving one of those just switches it on.
+    await settle(() => t.mutation(internal.ads.sendToMeta, { names: batch.creatives.filter((c) => c.id !== tall.id).map((c) => c.name) }));
+    ads = calls.filter((c) => c.url.endsWith("/ads"));
+    expect(ads.slice(1).map((c) => new URLSearchParams(c.body).get("status"))).toEqual(["PAUSED", "PAUSED", "PAUSED"]);
     // Live lists everything in Meta: the one approved and the three still paused.
     const live = await owner.as.query(api.ads.live, {});
     expect(live.length).toBe(4);
@@ -2648,11 +2662,12 @@ describe("the weekly run", () => {
   });
 
   test("pulling the unpublished ads rejects every one that hasn't gone live, and leaves alone one already created in Meta", async () => {
-    const { t, calls, draft, latest, draw } = await ready({ meta: true });
+    const { t, calls, draft, latest, draw, settle } = await ready({ meta: true });
     stubServices(calls);
     await draft();
-    // Both sizes are drawn and created paused in Meta: those are a person's to retire.
+    // Both sizes are drawn and put in Meta, paused: those are a person's to retire.
     await draw();
+    await settle(async () => t.mutation(internal.ads.sendToMeta, { names: (await latest()).creatives.map((c) => c.name) }));
     expect(states(await latest())).toEqual(["9x16 paused", "4x5 paused"]);
     expect(await t.mutation(internal.ads.pullUnpublished, {})).toMatchObject({ pulled: [], leftInMeta: [expect.stringMatching(/^WL_/), expect.stringMatching(/^WL_/)] });
     // A second idea, written and voiced but never drawn, is pulled.
@@ -2664,19 +2679,45 @@ describe("the weekly run", () => {
     expect(states(await latest())).toEqual(["9x16 rejected", "4x5 rejected"]);
   });
 
-  test("with no token GitHub is never asked and the ads wait; without a Meta account the finished videos wait here, watchable, and can't be approved", async () => {
-    const { t, owner, calls, draft, draw, latest } = await ready();
-    stubServices(calls);
+  test("with no token GitHub is never asked and the ads wait; without a Meta account an approved ad stays here, saying to connect Meta; a full ad set is said plainly and Approve tries again", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready();
+    const full = { on: false };
+    stubServices(calls, { full });
     expect(states(await draft())).toEqual(["9x16 voiced", "4x5 voiced"]);
     expect(await t.action(internal.ads.startRenders, {})).toEqual({ started: false, why: "no ADS_RENDER_TOKEN" });
     expect(to(calls, "api.github.com")).toEqual([]);
     // Someone starts the renderer by hand.
     expect((await draw()).length).toBe(2);
     const batch = await latest();
-    expect(batch).toMatchObject({ status: "ready", summary: "0 paused in Meta · 2 rendered but not in Meta" });
-    expect(batch.creatives.every((c) => c.status === "rendered" && c.videoUrl && c.error?.includes("Meta isn't set up"))).toBe(true);
-    await expect(owner.as.mutation(api.ads.activate, { id: batch.creatives[0].id })).rejects.toThrow("isn't in Meta yet");
+    expect(batch).toMatchObject({ status: "ready", summary: "2 ready to approve" });
+    expect(batch.creatives.every((c) => c.status === "rendered" && c.videoUrl && !c.error)).toBe(true);
+    const id = batch.creatives[0].id;
+    const mine = async () => (await latest()).creatives.find((c) => c.id === id)!;
+    // Approved with Meta not connected: it stays, drawn, and says what to do.
+    await settle(() => owner.as.mutation(api.ads.activate, { id }));
+    expect(await mine()).toMatchObject({ status: "rendered", error: expect.stringContaining("Meta isn't connected yet") });
+    expect((await mine()).approvedAt).toBeUndefined();
     expect(to(calls, "graph.facebook.com")).toEqual([]);
+    // Meta connected, but its ad set is full: the reason in plain words, and the ad is still there to approve.
+    vi.stubEnv("META_ACCESS_TOKEN", "m");
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query("adSettings").first())!;
+      await ctx.db.patch(row._id, { adAccountId: "1", pageId: "2", adsetId: "900" });
+    });
+    full.on = true;
+    await settle(() => owner.as.mutation(api.ads.activate, { id }));
+    expect(await mine()).toMatchObject({ status: "rendered", error: "Meta's ad set is full (it takes 50 ads). Reject or archive some, then approve again." });
+    expect((await mine()).meta?.adId).toBeUndefined();
+    // Room made: the same button sends it in, switched on.
+    full.on = false;
+    await settle(() => owner.as.mutation(api.ads.activate, { id }));
+    expect(await mine()).toMatchObject({ status: "live", meta: { adId: "ad1" } });
+    expect((await mine()).error).toBeUndefined();
+    expect(new URLSearchParams(calls.filter((c) => c.url.endsWith("/ads")).at(-1)!.body).get("status")).toBe("ACTIVE");
+    // One still being made can't be approved.
+    await draft();
+    const waiting = (await latest()).creatives[0];
+    await expect(owner.as.mutation(api.ads.activate, { id: waiting.id })).rejects.toThrow("isn't drawn yet");
   });
 
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
@@ -3515,7 +3556,7 @@ describe("the weekly run", () => {
   });
 
   test("with stills on, a reel that shows a before and its after from one job also gets a still of that pair, drawn as a picture", async () => {
-    const { t, calls, draft, claim, handIn, latest } = await ready({ meta: true });
+    const { t, owner, calls, draft, claim, handIn, latest, settle } = await ready({ meta: true });
     stubServices(calls, { style: "reel" });
     await t.mutation(internal.ads.setStills, { on: true });
     const batch = await draft();
@@ -3532,9 +3573,11 @@ describe("the weekly run", () => {
     expect(props.pair[0].src).not.toBe(props.pair[1].src);
     expect(jobs.filter((j) => j.kind === "video").length).toBe(jobs.length - 1);
     await handIn(job);
+    expect((await latest()).creatives.find((c) => c.name === still!.name)).toMatchObject({ status: "rendered" });
+    await settle(() => owner.as.mutation(api.ads.activate, { id: still!.id }));
     const after = (await latest()).creatives.find((c) => c.name === still!.name)!;
-    // Into Meta like the reels: the picture uploaded, an image creative with the quote form, a paused ad.
-    expect(after).toMatchObject({ status: "paused", meta: { adId: "ad1" } });
+    // Approved, into Meta like the reels: the picture uploaded, an image creative with the quote form, the ad switched on.
+    expect(after).toMatchObject({ status: "live", meta: { adId: "ad1" } });
     expect(after.error).toBeUndefined();
     const story = JSON.parse(new URLSearchParams(calls.filter((c) => c.url.endsWith("/adcreatives")).at(-1)!.body).get("object_story_spec")!);
     expect(story.link_data).toMatchObject({ image_hash: "hash1", link: "http://fb.me/", call_to_action: { type: "GET_QUOTE", value: { lead_gen_form_id: "f1" } } });
@@ -3546,7 +3589,7 @@ describe("the weekly run", () => {
     const drafted = await draft();
     await draw("the photo wouldn't load");
     let batch = await latest();
-    expect(batch).toMatchObject({ status: "ready", summary: "0 paused in Meta · 2 failed" });
+    expect(batch).toMatchObject({ status: "ready", summary: "0 ready to approve · 2 failed" });
     expect(batch.creatives.map((c) => c.error)).toEqual(["Couldn't draw the video: the photo wouldn't load", "Couldn't draw the video: the photo wouldn't load"]);
 
     // After a fix to how ads are drawn, the same ad goes back in the queue: nothing is rewritten or re-read.

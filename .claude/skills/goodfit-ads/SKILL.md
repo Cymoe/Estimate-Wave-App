@@ -173,6 +173,9 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   Each frame is keyed in the page (`keyGreen`): any pixel the green dominates goes see-through and green spill
   is pulled back. No key colour has to be picked, but green clothes vanish too: the brief says so. The end card
   covers the creator at the ask.
+- Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
+  uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
+  50 ads) puts it back with the reason. `ads:sendToMeta {names}` still puts ads in paused, from a cloud session only.
 - An ad already in Meta can't take one: reject it, make it again, and add the take to the new one.
 - A creator on camera must speak as the company's spokesperson, never as a customer or as the person who did
   the work. Real people only: never an AI presenter.

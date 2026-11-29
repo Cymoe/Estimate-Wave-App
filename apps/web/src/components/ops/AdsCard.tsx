@@ -120,6 +120,8 @@ export interface AdCreative {
   fatigued: boolean;
   createdAt: string;
   activatedAt?: string;
+  /** Approved and on its way into Meta. */
+  approvedAt?: string;
   retiredAt?: string;
   /** Why the daily pull suggests retiring this one. */
   suggestRetire?: string;
@@ -270,12 +272,24 @@ export interface ResearchRun {
   error?: string;
 }
 
+/** An ad's state in words: one approved but not yet in Meta is on its way there. */
+const statusOf = (c: AdCreative) =>
+  c.status === 'rendered' && c.approvedAt
+    ? 'Going into Meta…'
+    : c.status === 'recording' && c.presenter
+      ? 'Timing the take'
+      : c.status === 'recording' && c.awaitsTake
+        ? 'Waiting for the take'
+        : STATUS_LABELS[c.status];
+/** Drawn and waiting on a yes or no: Approve sends it to Meta (or switches it on, if it is already there). */
+const awaitsReview = (c: AdCreative) => (c.status === 'paused' || c.status === 'rendered') && !c.approvedAt;
+
 const STATUS_LABELS: Record<AdCreative['status'], string> = {
   draft: 'Writing',
   recording: 'With the voice actor',
   voiced: 'Waiting to render',
   rendering: 'Rendering',
-  rendered: 'Rendered',
+  rendered: 'Ready to approve',
   paused: 'Paused in Meta',
   live: 'Live',
   retired: 'Retired',
@@ -553,7 +567,7 @@ const ThisWeek: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
       {owner && <CreateAd act={act} />}
       <Ideas owner={owner} act={act} />
       <p className="text-sm text-gray-400">
-        Ads you create, and ideas you keep and make, show below as static image ads. Each is created paused in Meta once it is drawn. Approve the ones to run.
+        Ads you create, and ideas you keep and make, show below as static image ads. Nothing goes to Meta until you approve it: Approve sends an ad to Meta and turns it on.
       </p>
       {batches.length === 0 ? (
         <div className="border border-dashed border-[#333] rounded p-8 text-center">
@@ -611,7 +625,9 @@ const AdGroups: React.FC<{ batches: AdBatch[]; act: Act }> = ({ batches, act }) 
               </h3>
               {stage === 'review' && (
                 <span className="text-xs text-gray-500">
-                  {inMeta} in Meta, paused{drawn > 0 ? ` · ${drawn} drawn, not in Meta yet` : ''}
+                  {drawn > 0 ? `${drawn} ready to approve` : ''}
+                  {drawn > 0 && inMeta > 0 ? ' · ' : ''}
+                  {inMeta > 0 ? `${inMeta} already in Meta, paused` : ''}
                 </span>
               )}
             </header>
@@ -1308,7 +1324,7 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
                 Cancel
               </button>
             </div>
-            <p className="text-xs text-gray-500">It is made paused. Nothing runs until you approve it and the campaign is on.</p>
+            <p className="text-xs text-gray-500">It waits here once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.</p>
           </div>
         </Dialog>
       )}
@@ -1417,12 +1433,14 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   const [open, setOpen] = useState(false);
   // The tall size leads; a still shows its picture.
   const lead = group.items.find((c) => c.ratio === '9x16' && (c.videoUrl || c.imageUrl)) ?? group.items.find((c) => c.videoUrl || c.imageUrl) ?? group.items[0];
-  const reviewable = group.items.filter((c) => (c.status === 'paused' || c.status === 'rendered') && c.meta?.adId);
+  const reviewable = group.items.filter(awaitsReview);
   const rejectable = group.items.filter((c) => c.status === 'paused' || c.status === 'rendered');
   const title = lead.script.onScreen[0] || lead.script.headline || group.hook?.textEn || lead.name;
   const onCamera = group.items.some((c) => c.awaitsTake || c.presenter);
   const kind = lead.kind === 'image' ? 'Still' : onCamera ? 'On camera' : lead.style ? lead.style.label : KIND_LABELS[lead.kind ?? 'video'];
-  const statuses = [...new Set(group.items.map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : STATUS_LABELS[c.status])))];
+  const statuses = [...new Set(group.items.map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : statusOf(c))))];
+  // Why Meta turned an approved ad away: it stays here to be approved again.
+  const refusal = group.items.find((c) => c.status === 'rendered' && c.error)?.error;
   const live = group.items.some((c) => c.status === 'live');
   const sizes = group.items.length;
   return (
@@ -1463,14 +1481,19 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
         </p>
         <p className="text-xs text-gray-500">made {ago(lead.createdAt)}</p>
       </button>
+      {refusal && (
+        <p className="mt-1 text-xs text-amber-300" role="status">
+          {refusal}
+        </p>
+      )}
       {rejectable.length > 0 && (
         <div className="mt-2 flex gap-2">
           <button
             type="button"
             className={`${primary} flex-1 py-1.5 text-sm`}
-            disabled={reviewable.length === 0 || reviewable.length !== rejectable.length}
+            disabled={reviewable.length === 0}
             onClick={() =>
-              act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), sizes > 1 ? 'Both sizes are live.' : 'Approved: on in Meta.')
+              act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), sizes > 1 ? 'Approved: both sizes are going into Meta.' : 'Approved: going into Meta.')
             }
           >
             Approve
@@ -1497,7 +1520,7 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
 };
 
 const HookGroup: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) => {
-  const reviewable = group.items.filter((c) => (c.status === 'paused' || c.status === 'rendered') && c.meta?.adId);
+  const reviewable = group.items.filter(awaitsReview);
   const rejectable = group.items.filter((c) => c.status === 'paused' || c.status === 'rendered');
   const first = group.items[0];
   const image = first.kind === 'image';
@@ -1562,8 +1585,8 @@ const HookGroup: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act })
           <button
             type="button"
             className={`${primary} flex-1`}
-            disabled={reviewable.length !== rejectable.length}
-            onClick={() => act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), 'Both sizes are live.')}
+            disabled={reviewable.length === 0}
+            onClick={() => act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), 'Approved: both sizes are going into Meta.')}
           >
             Approve both
           </button>
@@ -1645,7 +1668,7 @@ const CreativeCard: React.FC<{ c: AdCreative; act: Act }> = ({ c, act }) => (
         <span
           className={`${chip} ${c.status === 'live' ? 'text-emerald-300 border-emerald-900' : c.status === 'failed' ? 'text-red-300 border-red-900' : ''}`}
         >
-          {c.status === 'recording' && c.presenter ? 'Timing the take' : c.status === 'recording' && c.awaitsTake ? 'Waiting for the take' : STATUS_LABELS[c.status]}
+          {statusOf(c)}
         </span>
         {c.presenter && <span className={chip}>On camera</span>}
       </p>
@@ -1661,7 +1684,7 @@ const CreativeCard: React.FC<{ c: AdCreative; act: Act }> = ({ c, act }) => (
           {c.actor.test ? ' · test order' : ''}
         </p>
       )}
-      {c.error && <p className="text-xs text-red-300">{c.error}</p>}
+      {c.error && <p className={`text-xs ${c.status === 'rendered' ? 'text-amber-300' : 'text-red-300'}`}>{c.error}</p>}
       <p className="text-[10px] text-gray-600 break-all">{c.name}</p>
     </div>
     {(c.status === 'paused' || c.status === 'rendered') && (
@@ -1669,8 +1692,8 @@ const CreativeCard: React.FC<{ c: AdCreative; act: Act }> = ({ c, act }) => (
         <button
           type="button"
           className={`${primary} flex-1`}
-          disabled={!c.meta?.adId}
-          onClick={() => act(() => adsAPI.activate(c.id), `${c.name} is live.`)}
+          disabled={!awaitsReview(c)}
+          onClick={() => act(() => adsAPI.activate(c.id), c.meta?.adId ? `${c.name} is live.` : `${c.name} is going into Meta.`)}
         >
           Approve
         </button>
@@ -4357,7 +4380,7 @@ const MetaConnect: React.FC<{
     <section className="space-y-3 rounded-lg border border-[#2A2A2A] p-4" aria-label="Meta">
       <div className="flex flex-wrap items-baseline gap-2">
         <h3 className="text-sm font-semibold text-white">Meta (Facebook and Instagram)</h3>
-        <span className="text-xs text-gray-500">Ads go to Meta paused; nothing runs until you approve it here.</span>
+        <span className="text-xs text-gray-500">Nothing goes to Meta until you approve it here.</span>
       </div>
       {saved && !saved.fromServer ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">

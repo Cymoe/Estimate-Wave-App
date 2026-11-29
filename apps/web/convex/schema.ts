@@ -2871,6 +2871,8 @@ export default defineSchema({
     presenter: v.optional(v.object({ storageId: v.id("_storage"), addedAt: v.string() })),
     createdAt: v.string(),
     activatedAt: v.optional(v.string()),
+    // Staff approved it and it is on its way into Meta; cleared once it lands or Meta refuses it.
+    approvedAt: v.optional(v.string()),
     retiredAt: v.optional(v.string()),
     // Its hook was scored (win or loss against the batch) from this week's numbers.
     scoredAt: v.optional(v.string()),
