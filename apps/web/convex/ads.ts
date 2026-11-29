@@ -5626,6 +5626,26 @@ async function base64Of(url: string): Promise<string> {
 }
 
 /**
+ * The Instagram identity an ad with two sizes must name (Meta asks for it on that kind of ad, where a plain video ad
+ * falls back to the Page by itself): the Page's linked Instagram account, else the stand-in Meta keeps for a Page
+ * without one, made if it isn't there yet (what Ads Manager does for "use the Facebook Page").
+ */
+async function instagramIdOf(pageId: string, token: string): Promise<string | undefined> {
+  try {
+    const page = await graphGet(`${pageId}?fields=access_token,instagram_business_account`, token);
+    if (page?.instagram_business_account?.id) return String(page.instagram_business_account.id);
+    const pageToken: string = page?.access_token ?? token;
+    const have = await graphGet(`${pageId}/page_backed_instagram_accounts?fields=id`, pageToken);
+    if (have?.data?.[0]?.id) return String(have.data[0].id);
+    const made = await graph(`${pageId}/page_backed_instagram_accounts`, {}, "Meta Instagram stand-in", pageToken);
+    return made?.id ? String(made.id) : undefined;
+  } catch (e) {
+    console.error("instagram identity", errText(e));
+    return undefined;
+  }
+}
+
+/**
  * Puts a rendered creative into Meta. One staff approved (approvedAt) goes in switched on; one sent by hand from the
  * deployment (sendToMeta) goes in as a PAUSED ad. A video: the video, then the creative, then the ad. A still: the
  * picture (as an ad image), then an image creative with the same words and the quote form, then the ad.
@@ -5706,11 +5726,12 @@ export const publishPaused = internalAction({
         // the 4x5 everywhere else.
         const tall = await videoOf(c);
         const feed = await videoOf(other);
+        const instagram = await instagramIdOf(cfg.pageId, token);
         creative = await graph(
           `${act}/adcreatives`,
           {
             name: c.name,
-            object_story_spec: { page_id: cfg.pageId },
+            object_story_spec: { page_id: cfg.pageId, ...(instagram ? { instagram_user_id: instagram } : {}) },
             asset_feed_spec: {
               videos: [
                 { video_id: tall, thumbnail_url: poster, adlabels: [{ name: "tall" }] },
