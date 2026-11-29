@@ -533,7 +533,7 @@ describe('Ops → Ads', () => {
     await flush();
     expect(activate).toHaveBeenCalledWith('c1');
     expect(activate).toHaveBeenCalledWith('c2');
-    expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Approved: both sizes are going into Meta.');
+    expect(document.body.querySelector('[role="status"]')?.textContent).toBe('Approved: going into Meta as one ad with both sizes.');
     activate.mockClear();
     await act(async () => (cards[0].querySelector('button') as HTMLButtonElement).click());
     await flush();

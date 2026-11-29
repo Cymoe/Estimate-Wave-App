@@ -122,6 +122,8 @@ export interface AdCreative {
   activatedAt?: string;
   /** Approved and on its way into Meta. */
   approvedAt?: string;
+  /** This size is shown by its other size's ad in Meta: the two are one ad there. */
+  partOf?: string;
   retiredAt?: string;
   /** Why the daily pull suggests retiring this one. */
   suggestRetire?: string;
@@ -280,7 +282,9 @@ const statusOf = (c: AdCreative) =>
       ? 'Timing the take'
       : c.status === 'recording' && c.awaitsTake
         ? 'Waiting for the take'
-        : STATUS_LABELS[c.status];
+        : c.partOf && (c.status === 'live' || c.status === 'paused')
+          ? `${STATUS_LABELS[c.status]} (same ad)`
+          : STATUS_LABELS[c.status];
 /** Drawn and waiting on a yes or no: Approve sends it to Meta (or switches it on, if it is already there). */
 const awaitsReview = (c: AdCreative) => (c.status === 'paused' || c.status === 'rendered') && !c.approvedAt;
 
@@ -1438,7 +1442,7 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   const title = lead.script.onScreen[0] || lead.script.headline || group.hook?.textEn || lead.name;
   const onCamera = group.items.some((c) => c.awaitsTake || c.presenter);
   const kind = lead.kind === 'image' ? 'Still' : onCamera ? 'On camera' : lead.style ? lead.style.label : KIND_LABELS[lead.kind ?? 'video'];
-  const statuses = [...new Set(group.items.map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : statusOf(c))))];
+  const statuses = [...new Set((group.items.some((c) => !c.partOf) ? group.items.filter((c) => !c.partOf) : group.items).map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : statusOf(c))))];
   // Why Meta turned an approved ad away: it stays here to be approved again.
   const refusal = group.items.find((c) => c.status === 'rendered' && c.error)?.error;
   const live = group.items.some((c) => c.status === 'live');
@@ -1493,7 +1497,7 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
             className={`${primary} flex-1 py-1.5 text-sm`}
             disabled={reviewable.length === 0}
             onClick={() =>
-              act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), sizes > 1 ? 'Approved: both sizes are going into Meta.' : 'Approved: going into Meta.')
+              act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), sizes > 1 ? 'Approved: going into Meta as one ad with both sizes.' : 'Approved: going into Meta.')
             }
           >
             Approve
@@ -1586,7 +1590,7 @@ const HookGroup: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act })
             type="button"
             className={`${primary} flex-1`}
             disabled={reviewable.length === 0}
-            onClick={() => act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), 'Approved: both sizes are going into Meta.')}
+            onClick={() => act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), 'Approved: going into Meta as one ad with both sizes.')}
           >
             Approve both
           </button>

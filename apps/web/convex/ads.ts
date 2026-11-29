@@ -3284,6 +3284,8 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
     activatedAt: c.activatedAt,
     // Approved and on its way into Meta.
     approvedAt: c.approvedAt,
+    // This size is shown by its other size's ad in Meta: it has no ad of its own there.
+    partOf: c.partOf,
     retiredAt: c.retiredAt,
     suggestRetire: c.suggestRetire,
   };
@@ -3343,7 +3345,8 @@ export const live = query({
     await requireStaff(ctx);
     const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
     const rows = (await ctx.db.query("adCreatives").order("desc").take(400)).filter(
-      (c) => c.status === "live" || c.status === "paused" || (c.status === "retired" && (c.retiredAt ?? "") >= monthAgo),
+      // One row for each ad in Meta: a video's other size rides with it.
+      (c) => !c.partOf && (c.status === "live" || c.status === "paused" || (c.status === "retired" && (c.retiredAt ?? "") >= monthAgo)),
     );
     const hooks = new Map((await ctx.db.query("adHooks").take(500)).map((h) => [h._id as string, h]));
     // What each ad brought in: intake rows name the ad as Meta sent it.
@@ -3491,16 +3494,57 @@ export const activate = mutation({
     await requireStaff(ctx);
     const c = await ctx.db.get(id);
     if (c === null) fail("NOT_FOUND", "That ad is gone");
-    if (c.meta?.adId) {
-      await ctx.db.patch(id, { status: "live", activatedAt: nowIso(), error: undefined });
-      await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "ACTIVE" });
+    // A video's two sizes are one ad in Meta: whichever size is approved, it is that ad that is switched on.
+    const { lead, parts } = await metaAdOf(ctx, c);
+    if (lead.meta?.adId) {
+      for (const x of [lead, ...parts]) await ctx.db.patch(x._id, { status: "live", activatedAt: nowIso(), error: undefined });
+      await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id: lead._id, status: "ACTIVE" });
       return;
     }
     if (c.status !== "rendered") fail("INVALID", "This one isn't drawn yet, so it can't be approved");
-    // Pressed twice: it is already on its way.
-    if (c.approvedAt) return;
-    await ctx.db.patch(id, { approvedAt: nowIso(), error: undefined });
+    const other = await otherSize(ctx, c);
+    // Pressed twice, or its other size was just approved: it is already on its way.
+    if (c.approvedAt || other?.approvedAt) return;
+    for (const x of other ? [c, other] : [c]) await ctx.db.patch(x._id, { approvedAt: nowIso(), error: undefined });
     await ctx.scheduler.runAfter(0, internal.ads.publishPaused, { id });
+  },
+});
+
+/** The start two sizes of one video share in their names ("WL_wrdyop"). */
+const adStem = (name: string) => name.split("_").slice(0, 2).join("_");
+
+/**
+ * A drawn video's other size, when that is drawn too and neither is in Meta: the two go into Meta as one ad (the tall
+ * one in Stories and Reels, the 4x5 everywhere else), not as two that look like copies.
+ */
+async function otherSize(ctx: QueryCtx | MutationCtx, c: Doc<"adCreatives">): Promise<Doc<"adCreatives"> | null> {
+  if (c.kind === "image" || c.status !== "rendered" || c.meta?.adId || c.partOf) return null;
+  const rows = await ctx.db
+    .query("adCreatives")
+    .withIndex("by_batch", (q) => q.eq("batchId", c.batchId))
+    .collect();
+  return (
+    rows.find(
+      (o) => o._id !== c._id && o.hookId === c.hookId && o.kind !== "image" && o.ratio !== c.ratio && o.status === "rendered" && !o.meta?.adId && !o.partOf && adStem(o.name) === adStem(c.name),
+    ) ?? null
+  );
+}
+
+/** The creative that holds an ad in Meta (the tall size of a pair), and the sizes that ride with it. */
+async function metaAdOf(ctx: QueryCtx | MutationCtx, c: Doc<"adCreatives">): Promise<{ lead: Doc<"adCreatives">; parts: Doc<"adCreatives">[] }> {
+  const lead = (c.partOf ? await ctx.db.get(c.partOf) : null) ?? c;
+  const rows = await ctx.db
+    .query("adCreatives")
+    .withIndex("by_batch", (q) => q.eq("batchId", lead.batchId))
+    .collect();
+  return { lead, parts: rows.filter((o) => o.partOf === lead._id) };
+}
+
+export const otherSizeOf = internalQuery({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }): Promise<Id<"adCreatives"> | null> => {
+    const c = await ctx.db.get(id);
+    return c ? ((await otherSize(ctx, c))?._id ?? null) : null;
   },
 });
 
@@ -3512,28 +3556,39 @@ export function metaRefusal(text: string): string {
   return `Meta didn't take it: ${text}`.slice(0, 400);
 }
 
-/** How an approved ad's trip into Meta ended. A refusal puts it back to be approved again, with the reason. */
-export const approvalLanded = internalMutation({
+/**
+ * How an ad's trip into Meta ended. `active`: staff approved it, so it went in switched on and is live; otherwise it
+ * was sent in paused. `partnerId`: its other size, shown by the same Meta ad. A refusal puts an approved ad back to be
+ * approved again, with the reason.
+ */
+export const landedInMeta = internalMutation({
   args: {
     id: v.id("adCreatives"),
+    partnerId: v.optional(v.id("adCreatives")),
+    active: v.boolean(),
     error: v.optional(v.string()),
     meta: v.optional(v.object({ creativeId: v.string(), adId: v.string(), adsetId: v.string() })),
   },
-  handler: async (ctx, { id, error, meta }) => {
+  handler: async (ctx, { id, partnerId, active, error, meta }) => {
     const c = await ctx.db.get(id);
     if (c === null) return;
+    const partner = partnerId ? await ctx.db.get(partnerId) : null;
     if (!meta) {
-      await ctx.db.patch(id, { approvedAt: undefined, error: error ?? "It didn't go into Meta" });
+      for (const x of partner ? [c, partner] : [c]) await ctx.db.patch(x._id, { approvedAt: undefined, error: error ?? "It didn't go into Meta" });
       return;
     }
     const merged = { ...c.meta, ...meta };
     // Rejected while it was going in: it stays set aside, and is paused in Meta.
     if (c.status !== "rendered") {
       await ctx.db.patch(id, { meta: merged, approvedAt: undefined });
-      await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "PAUSED" });
+      if (partner) await ctx.db.patch(partner._id, { partOf: id, approvedAt: undefined });
+      if (active) await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "PAUSED" });
       return;
     }
-    await ctx.db.patch(id, { status: "live", activatedAt: nowIso(), approvedAt: undefined, error: undefined, meta: merged });
+    const state = active ? { status: "live" as const, activatedAt: nowIso() } : { status: "paused" as const };
+    await ctx.db.patch(id, { ...state, approvedAt: undefined, error: undefined, meta: merged });
+    // The other size takes the same state and holds no ad of its own, so Meta's numbers are counted once.
+    if (partner) await ctx.db.patch(partner._id, { ...(partner.status === "rendered" ? state : {}), partOf: id, approvedAt: undefined, error: undefined });
   },
 });
 
@@ -3543,7 +3598,10 @@ export const retire = mutation({
   handler: async (ctx, { id }) => {
     await requireStaff(ctx);
     const c = await setStatus(ctx, id, "retired", { retiredAt: nowIso(), suggestRetire: undefined });
-    if (c.meta?.adId) await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id, status: "PAUSED" });
+    // Both sizes of a video are one ad in Meta: retiring either stops that ad and both sizes here.
+    const { lead, parts } = await metaAdOf(ctx, c);
+    for (const x of [lead, ...parts]) if (x._id !== id) await ctx.db.patch(x._id, { status: "retired", retiredAt: nowIso(), suggestRetire: undefined });
+    if (lead.meta?.adId) await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id: lead._id, status: "PAUSED" });
   },
 });
 
@@ -3617,7 +3675,7 @@ export const pullUnpublished = internalMutation({
       if (c.status === "live" || c.status === "retired" || c.status === "rejected" || c.status === "failed") continue;
       if (names && !names.includes(c.name)) continue;
       // One already created in Meta is retired there by a person, not orphaned from here.
-      if (c.meta?.adId) {
+      if (c.meta?.adId || c.partOf) {
         inMeta.push(c.name);
         continue;
       }
@@ -4200,7 +4258,7 @@ export const rerender = internalMutation({
         .first();
       // Only one still waiting for review, and only one the renderer can draw: an ad in Meta keeps the file Meta has.
       const drawable = c?.still || (c?.design && c?.audioStorageId);
-      if (!c || !drawable || c.meta?.adId || (c.status !== "rendered" && c.status !== "failed")) continue;
+      if (!c || !drawable || c.meta?.adId || c.partOf || (c.status !== "rendered" && c.status !== "failed")) continue;
       if (c.videoStorageId) await ctx.storage.delete(c.videoStorageId);
       if (c.imageStorageId) await ctx.storage.delete(c.imageStorageId);
       await ctx.db.patch(c._id, { status: "voiced", videoStorageId: undefined, imageStorageId: undefined, renderStartedAt: undefined, error: undefined });
@@ -5271,14 +5329,22 @@ export const sendToMeta = internalMutation({
   handler: async (ctx, { names }) => {
     const sent: string[] = [];
     const skipped: string[] = [];
+    const going = new Set<string>();
     for (const name of names) {
       const c = await ctx.db.query("adCreatives").withIndex("by_name", (q) => q.eq("name", name)).first();
-      if (!c || c.meta?.adId || c.status !== "rendered") {
-        skipped.push(`${name}: ${!c ? "not found" : c.meta?.adId ? "already in Meta" : c.status}`);
+      if (!c || c.meta?.adId || c.partOf || c.status !== "rendered") {
+        skipped.push(`${name}: ${!c ? "not found" : c.meta?.adId || c.partOf ? "already in Meta" : c.status}`);
         continue;
       }
+      // Its other size named too: the two go in as one ad, so it is sent once.
+      const other = await otherSize(ctx, c);
+      if (other && going.has(other._id)) {
+        sent.push(name);
+        continue;
+      }
+      going.add(c._id);
       await ctx.db.patch(c._id, { error: undefined });
-      await ctx.scheduler.runAfter(sent.length * 5000, internal.ads.publishPaused, { id: c._id });
+      await ctx.scheduler.runAfter(going.size * 5000 - 5000, internal.ads.publishPaused, { id: c._id });
       sent.push(name);
     }
     return { sent, skipped };
@@ -5377,7 +5443,7 @@ export const drop = internalMutation({
     const dropped: string[] = [];
     for (const name of names) {
       const c = await ctx.db.query("adCreatives").withIndex("by_name", (q) => q.eq("name", name)).first();
-      if (!c || c.meta?.adId || (c.status !== "rendered" && c.status !== "failed" && c.status !== "voiced")) continue;
+      if (!c || c.meta?.adId || c.partOf || (c.status !== "rendered" && c.status !== "failed" && c.status !== "voiced")) continue;
       await ctx.db.patch(c._id, { status: "rejected" });
       dropped.push(name);
     }
@@ -5395,7 +5461,7 @@ export const dropStale = internalMutation({
     const names: string[] = [];
     for (const status of ["rendered", "failed"] as const)
       for (const c of await ctx.db.query("adCreatives").withIndex("by_status", (q) => q.eq("status", status)).take(500)) {
-        if (c.meta?.adId || c.createdAt >= before) continue;
+        if (c.meta?.adId || c.partOf || c.createdAt >= before) continue;
         if (!dry) await ctx.db.patch(c._id, { status: "rejected" });
         names.push(c.name);
       }
@@ -5566,15 +5632,28 @@ async function base64Of(url: string): Promise<string> {
  */
 export const publishPaused = internalAction({
   args: { id: v.id("adCreatives") },
-  handler: async (ctx, { id }) => {
-    const c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id });
+  handler: async (ctx, { id: asked }) => {
+    let c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id: asked });
     if (!c || !(c.videoUrl || (c.kind === "image" && c.imageUrl))) return;
+    if (c.meta?.adId || c.partOf) return;
+    // A video drawn in two sizes goes in as one ad: the tall size holds it, the 4x5 rides with it.
+    const otherId: Id<"adCreatives"> | null = await ctx.runQuery(internal.ads.otherSizeOf, { id: asked });
+    let other: CreativeInput | null = otherId ? await ctx.runQuery(internal.ads.creativeInput, { id: otherId }) : null;
+    if (other && !other.videoUrl) other = null;
+    if (other && c.ratio !== "9x16") [c, other] = [other, c];
+    const id = c._id;
+    const partnerId = other?._id;
     const cfg = await ctx.runQuery(internal.ads.config, {});
     const adsetId = cfg.adsetId;
     const token = await metaToken(ctx);
-    const approved = !!c.approvedAt;
+    const approved = !!c.approvedAt || !!other?.approvedAt;
     if (approved && (!token || !cfg.adAccountId || !cfg.pageId || !adsetId)) {
-      await ctx.runMutation(internal.ads.approvalLanded, { id, error: "Meta isn't connected yet. Connect it in Settings (token, ad account, page and ad set), then approve again." });
+      await ctx.runMutation(internal.ads.landedInMeta, {
+        id,
+        partnerId,
+        active: true,
+        error: "Meta isn't connected yet. Connect it in Settings (token, ad account, page and ad set), then approve again.",
+      });
       return;
     }
     if (!token || !cfg.adAccountId || !cfg.pageId || !adsetId) {
@@ -5596,6 +5675,13 @@ export const publishPaused = internalAction({
         profile_card: { enroll_status: "OPT_OUT" },
       };
       const cta = { type: "GET_QUOTE", ...(cfg.leadFormId ? { value: { lead_gen_form_id: cfg.leadFormId } } : {}) };
+      const videoOf = async (x: CreativeInput) => {
+        const video = x.meta?.videoId ? { id: x.meta.videoId } : await graph(`${act}/advideos`, { file_url: x.videoUrl, name: x.name, title: x.name }, "Meta video upload", token);
+        await ctx.runMutation(internal.ads.patchCreative, { id: x._id, meta: { videoId: video.id } });
+        return video.id as string;
+      };
+      const first = c.assets[0];
+      const poster = first?.posterUrl ?? (first?.kind === "photo" ? first.url : undefined) ?? `${siteUrl()}/og-image.png`;
       let creative: { id: string };
       if (!c.videoUrl && c.imageUrl) {
         const up = await graph(`${act}/adimages`, { bytes: await base64Of(c.imageUrl), name: `${c.name}.png` }, "Meta image upload", token);
@@ -5615,32 +5701,58 @@ export const publishPaused = internalAction({
           "Meta creative",
           token,
         );
-      } else {
-      const video = c.meta?.videoId
-        ? { id: c.meta.videoId }
-        : await graph(`${act}/advideos`, { file_url: c.videoUrl, name: c.name, title: c.name }, "Meta video upload", token);
-      await ctx.runMutation(internal.ads.patchCreative, { id, meta: { videoId: video.id } });
-      const first = c.assets[0];
-      const poster = first?.posterUrl ?? (first?.kind === "photo" ? first.url : undefined) ?? `${siteUrl()}/og-image.png`;
-      creative = await graph(
-        `${act}/adcreatives`,
-        {
-          name: c.name,
-          object_story_spec: {
-            page_id: cfg.pageId,
-            video_data: {
-              video_id: video.id,
-              image_url: poster,
-              title: c.script.headline,
-              message: c.script.primaryText,
-              call_to_action: cta,
+      } else if (other) {
+        // Both sizes in one creative (Meta's placement asset customisation): the tall video where the screen is tall,
+        // the 4x5 everywhere else.
+        const tall = await videoOf(c);
+        const feed = await videoOf(other);
+        creative = await graph(
+          `${act}/adcreatives`,
+          {
+            name: c.name,
+            object_story_spec: { page_id: cfg.pageId },
+            asset_feed_spec: {
+              videos: [
+                { video_id: tall, thumbnail_url: poster, adlabels: [{ name: "tall" }] },
+                { video_id: feed, thumbnail_url: poster, adlabels: [{ name: "feed" }] },
+              ],
+              bodies: [{ text: c.script.primaryText }],
+              titles: [{ text: c.script.headline }],
+              link_urls: [{ website_url: "http://fb.me/" }],
+              call_to_actions: [cta],
+              ad_formats: ["SINGLE_VIDEO"],
+              asset_customization_rules: [
+                {
+                  customization_spec: {
+                    publisher_platforms: ["facebook", "instagram"],
+                    facebook_positions: ["story", "facebook_reels"],
+                    instagram_positions: ["story", "reels"],
+                  },
+                  video_label: { name: "tall" },
+                },
+                { customization_spec: {}, video_label: { name: "feed" } },
+              ],
             },
+            degrees_of_freedom_spec: { creative_features_spec: features },
           },
-          degrees_of_freedom_spec: { creative_features_spec: features },
-        },
-        "Meta creative",
-        token,
-      );
+          "Meta creative",
+          token,
+        );
+      } else {
+        const videoId = await videoOf(c);
+        creative = await graph(
+          `${act}/adcreatives`,
+          {
+            name: c.name,
+            object_story_spec: {
+              page_id: cfg.pageId,
+              video_data: { video_id: videoId, image_url: poster, title: c.script.headline, message: c.script.primaryText, call_to_action: cta },
+            },
+            degrees_of_freedom_spec: { creative_features_spec: features },
+          },
+          "Meta creative",
+          token,
+        );
       }
       const ad = await graph(
         `${act}/ads`,
@@ -5648,17 +5760,13 @@ export const publishPaused = internalAction({
         "Meta ad",
         token,
       );
-      if (approved) await ctx.runMutation(internal.ads.approvalLanded, { id, meta: { creativeId: creative.id, adId: ad.id, adsetId } });
-      else
-        await ctx.runMutation(internal.ads.patchCreative, {
-          id,
-          status: "paused",
-          error: undefined,
-          meta: { creativeId: creative.id, adId: ad.id, adsetId },
-        });
+      await ctx.runMutation(internal.ads.landedInMeta, { id, partnerId, active: approved, meta: { creativeId: creative.id, adId: ad.id, adsetId } });
     } catch (e) {
-      if (approved) await ctx.runMutation(internal.ads.approvalLanded, { id, error: metaRefusal(errText(e)) });
-      else await ctx.runMutation(internal.ads.patchCreative, { id, error: errText(e) });
+      if (approved) await ctx.runMutation(internal.ads.landedInMeta, { id, partnerId, active: true, error: metaRefusal(errText(e)) });
+      else {
+        await ctx.runMutation(internal.ads.patchCreative, { id, error: errText(e) });
+        if (partnerId) await ctx.runMutation(internal.ads.patchCreative, { id: partnerId, error: errText(e) });
+      }
     }
     await ctx.runMutation(internal.ads.finishIfDone, { batchId: c.batchId });
   },

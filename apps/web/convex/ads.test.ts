@@ -2611,27 +2611,54 @@ describe("the weekly run", () => {
     expect(recent[0]).toMatchObject({ style: "lightUp", ratio: expect.stringMatching(/^(9x16|4x5)$/), file: expect.stringContaining("/api/storage/") });
     expect(recent[0].shots).toBe(4);
 
-    // Approve one: it is uploaded to Meta and switched on there, and is live here.
+    // Approve one size: both sizes go into Meta as ONE ad, switched on. The tall video is for Stories and Reels,
+    // the 4x5 for everywhere else, so Meta never holds two ads that look like copies.
     const tall = batch.creatives.find((c) => c.id === cabinets.id)!;
+    const feed = batch.creatives.find((c) => c.hook!.id === tall.hook!.id && c.ratio === "4x5")!;
     await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
     let ads = calls.filter((c) => c.url.endsWith("/ads"));
     expect(ads.length).toBe(1);
     expect(new URLSearchParams(ads[0].body).get("status")).toBe("ACTIVE");
-    const story = JSON.parse(new URLSearchParams(calls.find((c) => c.url.endsWith("/adcreatives"))!.body).get("object_story_spec")!);
-    expect(story.video_data.call_to_action).toEqual({ type: "GET_QUOTE", value: { lead_gen_form_id: "f1" } });
-    expect((await latest()).creatives.find((c) => c.id === tall.id)).toMatchObject({ status: "live", meta: { adId: "ad1", adsetId: "900" } });
-    // The other three, sent in by hand from the deployment, go in paused; approving one of those just switches it on.
-    await settle(() => t.mutation(internal.ads.sendToMeta, { names: batch.creatives.filter((c) => c.id !== tall.id).map((c) => c.name) }));
+    expect(new URLSearchParams(ads[0].body).get("name")).toBe(tall.name);
+    expect(calls.filter((c) => c.url.endsWith("/advideos")).length).toBe(2);
+    const made = new URLSearchParams(calls.find((c) => c.url.endsWith("/adcreatives"))!.body);
+    const feedSpec = JSON.parse(made.get("asset_feed_spec")!);
+    expect(feedSpec.videos.map((x: { adlabels: Array<{ name: string }> }) => x.adlabels[0].name)).toEqual(["tall", "feed"]);
+    expect(feedSpec.call_to_actions).toEqual([{ type: "GET_QUOTE", value: { lead_gen_form_id: "f1" } }]);
+    expect(feedSpec.titles).toEqual([{ text: GOOD.headline }]);
+    expect(feedSpec.asset_customization_rules).toEqual([
+      { customization_spec: { publisher_platforms: ["facebook", "instagram"], facebook_positions: ["story", "facebook_reels"], instagram_positions: ["story", "reels"] }, video_label: { name: "tall" } },
+      { customization_spec: {}, video_label: { name: "feed" } },
+    ]);
+    const now = async (id: string) => (await latest()).creatives.find((c) => c.id === id)!;
+    expect(await now(tall.id)).toMatchObject({ status: "live", meta: { adId: "ad1", adsetId: "900" } });
+    // The 4x5 is live with it and holds no ad of its own.
+    expect(await now(feed.id)).toMatchObject({ status: "live", partOf: tall.id });
+    expect((await now(feed.id)).meta?.adId).toBeUndefined();
+    // Approving the other size afterwards makes no second ad.
+    await settle(() => owner.as.mutation(api.ads.activate, { id: feed.id }));
+    expect(calls.filter((c) => c.url.endsWith("/ads")).length).toBe(1);
+    // The other idea, sent in by hand from the deployment with both sizes named: one ad again, paused.
+    const rest = batch.creatives.filter((c) => c.hook!.id !== tall.hook!.id);
+    expect((await settle(() => t.mutation(internal.ads.sendToMeta, { names: rest.map((c) => c.name) }))).sent.length).toBe(2);
     ads = calls.filter((c) => c.url.endsWith("/ads"));
-    expect(ads.slice(1).map((c) => new URLSearchParams(c.body).get("status"))).toEqual(["PAUSED", "PAUSED", "PAUSED"]);
-    // Live lists everything in Meta: the one approved and the three still paused.
+    expect(ads.slice(1).map((c) => new URLSearchParams(c.body).get("status"))).toEqual(["PAUSED"]);
+    expect((await Promise.all(rest.map((c) => now(c.id)))).map((c) => c.status)).toEqual(["paused", "paused"]);
+    // Live lists one row for each ad in Meta: the one approved and the one still paused.
     const live = await owner.as.query(api.ads.live, {});
-    expect(live.length).toBe(4);
+    expect(live.length).toBe(2);
     expect(live.find((r) => r.id === tall.id)).toMatchObject({ status: "live", intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 } });
-    expect(live.filter((r) => r.status === "paused").length).toBe(3);
+    expect(live.filter((r) => r.status === "paused").length).toBe(1);
+    // Meta's numbers are asked for once per ad.
+    expect((await t.query(internal.ads.adsInMeta, {})).length).toBe(2);
     // A family that is live is skipped by the next pick.
     const plan = await t.query(internal.ads.plan, { hooksPerWeek: 4 });
     expect(plan.hooks.some((h) => h.family === tall.hook!.family)).toBe(false);
+      // Retiring from either size stops the one ad and both sizes.
+    await settle(() => owner.as.mutation(api.ads.retire, { id: feed.id }));
+    expect(new URLSearchParams(calls[calls.length - 1].body).get("status")).toBe("PAUSED");
+    expect(calls[calls.length - 1].url).toContain("/ad1");
+    expect([(await now(tall.id)).status, (await now(feed.id)).status]).toEqual(["retired", "retired"]);
   });
 
   test("a new ad is a reel: its photos say where to move in on, and the track that is switched on plays under it", async () => {

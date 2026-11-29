@@ -175,7 +175,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   covers the creator at the ask.
 - Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
   uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
-  50 ads) puts it back with the reason. `ads:sendToMeta {names}` still puts ads in paused, from a cloud session only.
+  50 ads) puts it back with the reason. A video's two sizes go in as ONE ad (the tall size holds `meta.adId`, the 4x5 is
+  `partOf` it; Meta shows the tall one in Stories and Reels): never one ad per size, they read as copies. `ads:sendToMeta {names}` still puts ads in paused, from a cloud session only.
 - An ad already in Meta can't take one: reject it, make it again, and add the take to the new one.
 - A creator on camera must speak as the company's spokesperson, never as a customer or as the person who did
   the work. Real people only: never an AI presenter.
