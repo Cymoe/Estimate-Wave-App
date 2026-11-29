@@ -17,6 +17,7 @@ import {
   FOOTAGE_MAX_SEC,
   cleanCuts,
   cutTotal,
+  fitPrimary,
   fitTitle,
   footageProblems,
   footagePrompt,
@@ -209,6 +210,8 @@ export const write = internalAction({
         const plan = parseJson<FootageCopy>(text);
         // The title only names the ad: one that runs over is cut to fit, not sent back.
         if (plan && typeof plan.title === "string") plan.title = fitTitle(plan.title);
+        // The text above it, a little over: cut at the end of a sentence that fits.
+        if (plan && typeof plan.primaryText === "string") plan.primaryText = fitPrimary(plan.primaryText);
         problems = footageProblems(plan);
         if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), speech: plan!.speech };
       }

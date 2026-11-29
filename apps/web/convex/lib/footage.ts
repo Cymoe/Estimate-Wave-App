@@ -134,6 +134,22 @@ export function fitTitle(title: string, max = TITLE_MAX): string {
   return (at > max / 2 ? cut.slice(0, at) : t.slice(0, max)).replace(/[\s,;:.\-–]+$/, "");
 }
 
+/**
+ * The text above the video cut to fit, at the end of a sentence: one a few characters over is shortened rather than
+ * the whole ad failing on it (it did, Nov 2026). With no sentence that fits, it is left for the check to send back.
+ */
+export function fitPrimary(text: string, max = FOOTAGE_PRIMARY_MAX): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const sentences = t.match(/[^.!?]+[.!?]+/g) ?? [];
+  let out = "";
+  for (const s of sentences) {
+    if ((out + s).trim().length > max) break;
+    out += s;
+  }
+  return out.trim() || t;
+}
+
 /** What is wrong with the words written for a job site video. */
 export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
   if (!copy) return ["the reply wasn't JSON"];

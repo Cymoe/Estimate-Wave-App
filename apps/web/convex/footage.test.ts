@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -21,6 +21,11 @@ describe("the pure parts", () => {
     expect(long.length).toBeLessThanOrEqual(30);
     expect(long).toBe("Spraying cabinet doors in the");
     expect(fitTitle("Supercalifragilisticexpialidociousness")).toHaveLength(30);
+    // The text above the video, a little over: cut at the end of a sentence that fits; never mid-sentence.
+    const wordy = "We spray every cabinet door for a smooth, even coat. " + "Our crew masks the room and sprays the boxes in place too. ".repeat(2) + "Get a free quote from GoodFit Painting.";
+    expect(wordy.length).toBeGreaterThan(150);
+    expect(fitPrimary(wordy)).toBe("We spray every cabinet door for a smooth, even coat. Our crew masks the room and sprays the boxes in place too.");
+    expect(fitPrimary("Short. Free quote.")).toBe("Short. Free quote.");
   });
 
   test("what is said becomes caption lines: a sentence's end, a pause or a dozen words closes one", () => {
