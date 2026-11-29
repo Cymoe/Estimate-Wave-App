@@ -4137,6 +4137,7 @@ async function outsideView(ctx: QueryCtx, c: Doc<"adCreatives">) {
     idea: hook?.textEn,
     builtAround: hook ? await sourceOf(ctx, hook) : undefined,
     headline: c.script.headline,
+    primaryText: c.script.primaryText,
     onScreen: c.script.onScreen,
     shots: (c.script.shots ?? []).length,
     file: c.videoStorageId ? await ctx.storage.getUrl(c.videoStorageId) : c.imageStorageId ? await ctx.storage.getUrl(c.imageStorageId) : undefined,
