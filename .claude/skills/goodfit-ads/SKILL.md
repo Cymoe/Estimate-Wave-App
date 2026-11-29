@@ -176,6 +176,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
 - A job site video's words never narrate the clip ("Our crew sprays a tall cabinet side..."): the video shows the
   work, the words speak to the homeowner (what they want or are tired of, one true reason, the free quote).
   `narrates()` in `lib/footage.ts` sends a narrated one back.
+  It does name the work ("a sprayed lacquer finish"), but only from the clip's "What this is" line the owner fills in
+  (`adAssets.whatItIs`, `footage:setWhatItIsOutside`); with none, no finish or product is named. The offer is a free quote.
 - Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
   uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
   50 ads) puts it back with the reason. A video's two sizes go in as ONE ad (the tall size holds `meta.adId`, the 4x5 is

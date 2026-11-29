@@ -93,7 +93,10 @@ export const SPEECH = ["crew", "song", "none"] as const;
 export type Speech = (typeof SPEECH)[number];
 
 /** The instructions for the words around a job site video. */
-export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string }): string {
+/** The longest "what this is" line a clip carries. */
+export const WHAT_IT_IS_MAX = 120;
+
+export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string; what?: string }): string {
   return [
     `${FOOTAGE_MARK}: a clip ${opts.brand}'s crew shot on a ${opts.trade.toLowerCase()} job, run as it was shot, with its own sound.`,
     "Write only the short words around it. Nothing is written over the clip but captions of what the crew says in it.",
@@ -110,8 +113,14 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
     "The viewer can already see the clip, so NEVER describe or narrate it (\"Our crew sprays a tall cabinet side and the wet finish catches the light\" is a caption, and is wrong).",
     "Use what the clip shows only to know which kind of job this is. Then write to the homeowner about THEIR home, from the clip alone and not modelled on anyone else's ad:",
     "- Open on what they want or are tired of: a question about their problem (\"Tired of dated oak cabinets?\"), the outcome they want (\"A new-looking kitchen without replacing a thing\"), or the smarter choice (\"Paint them. Don't replace them.\").",
-    "- Then one plain reason to pick this kind of work that is true of it in general and that the clip bears out (sprayed, not brushed, for a smooth finish; the cabinets you have are kept, not torn out).",
-    "- End on the free quote.",
+    ...(opts.what?.trim()
+      ? [
+          `- Then say what this is, by name, from the owner's own words for this work: "${opts.what.trim()}". Name it plainly (for a lacquer finish: "This is a sprayed lacquer finish on the cabinets you already have") and, if it fits, one thing that is true of that kind of work in general (smooth, no brush marks; nothing torn out). Naming the work is not narrating the clip. Never add a product, brand or claim the owner's words don't give.`,
+        ]
+      : [
+          "- Then one plain reason to pick this kind of work that is true of it in general and that the clip bears out (sprayed, not brushed, for a smooth finish; the cabinets you have are kept, not torn out). Never name a product or finish (lacquer, enamel, a brand): you can't tell that from a clip.",
+        ]),
+    "- End on the offer: a free quote. That is the whole offer.",
     "",
     "Rules:",
     `- Speak as ${opts.brand}, the company doing the work ("we", "our crew"), never as a homeowner or customer.`,

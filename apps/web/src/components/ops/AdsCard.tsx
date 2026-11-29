@@ -706,6 +706,35 @@ interface ClipCut {
   from: number;
   to: number;
 }
+/** What a clip's work is, in the owner's words. An ad made from the clip says this; left empty, no finish is named. */
+const WhatItIs: React.FC<{ assetId: string; saved: string; act: Act }> = ({ assetId, saved, act }) => {
+  const [text, setText] = useState(saved);
+  useEffect(() => setText(saved), [saved]);
+  return (
+    <label className="block text-xs text-gray-400">
+      What this is (the ad names the work from this)
+      <span className="mt-1 flex gap-2">
+        <input
+          type="text"
+          value={text}
+          maxLength={120}
+          placeholder="e.g. lacquer finish, kitchen cabinets"
+          onChange={(e) => setText(e.target.value)}
+          className="flex-1 min-w-0 rounded bg-[#1A1A1A] border border-[#2A2A2A] px-2 py-1.5 text-sm text-white"
+        />
+        <button
+          type="button"
+          className="rounded border border-[#2A2A2A] px-3 py-1.5 text-sm text-gray-200 disabled:opacity-40"
+          disabled={text.trim() === saved.trim()}
+          onClick={() => act(() => adsAPI.setWhatItIs(assetId, text), 'Saved. Ads made from this clip will say it.')}
+        >
+          Save
+        </button>
+      </span>
+    </label>
+  );
+};
+
 interface ClipEdit {
   id: string;
   fileName: string;
@@ -718,6 +747,8 @@ interface ClipEdit {
   cuts: ClipCut[];
   /** What the app saw in each frame ("S3F2O0…": spraying, finish, other work, leave out, each scored 0 to 3). */
   labels?: string;
+  /** What the work is, in the owner's words: ads made from the clip name it from this. */
+  whatItIs?: string;
   rating?: 'good' | 'thin' | 'none';
   spraySec?: number;
   finishSec?: number;
@@ -839,6 +870,7 @@ const ClipEditor: React.FC<{ assetId: string; act: Act; onReady: (ready: boolean
           />
         </div>
       )}
+      <WhatItIs assetId={assetId} saved={data.whatItIs ?? ''} act={act} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-gray-400">
           {data.turn ? `Turned ${data.turn === 180 ? 'the right way up' : 'a quarter'}${data.turnedBy === 'app' ? ' by the app' : ''}.` : 'Sideways or upside down?'}

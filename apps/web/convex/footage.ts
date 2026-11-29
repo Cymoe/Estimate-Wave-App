@@ -12,7 +12,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { ANY_SCOPE, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
-import {
+import { WHAT_IT_IS_MAX,
   CLIP_MAX_SEC,
   FOOTAGE_MAX_SEC,
   cleanCuts,
@@ -97,6 +97,7 @@ export const writeInput = internalQuery({
       durationSec: asset.durationSec,
       cuts: cleanCuts(asset.cuts, asset.durationSec ?? 0),
       turn: asset.turn,
+      whatItIs: asset.whatItIs,
       // What the kept parts show, in the app's own words when it chose them, and the clip's frames to look at.
       cutsNote: asset.cutsBy === "app" ? asset.cutsNote : undefined,
       sheets: await Promise.all((asset.scan?.sheets ?? []).map(async (id) => (await ctx.storage.getUrl(id)) ?? "")),
@@ -192,7 +193,7 @@ export const write = internalAction({
       const seen = cut
         ? `The ad shows ONLY these seconds of the clip, in this order: ${parts}.${input.cutsNote ? ` ${input.cutsNote}` : ""} Write about what those parts show and nothing else in the clip.${input.seen ? ` (The whole clip, most of which is cut: ${input.seen})` : ""}`
         : input.seen;
-      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen });
+      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen, what: input.whatItIs });
       // The sheets that hold the kept parts' frames (each frame is stamped with its second), two at most.
       const kept = cut && input.scanEvery && input.scanPer ? [...new Set(keptCuts.map((c) => Math.floor(Math.round(c.from / input.scanEvery!) / input.scanPer!)))].slice(0, 2).map((i) => input.sheets[i] as string).filter(Boolean) : [];
       const pictures = kept.length
@@ -459,6 +460,7 @@ export const clipForEdit = query({
       finishSec: a.finishSec,
       turn: a.turn ?? 0,
       turnedBy: a.turnBy,
+      whatItIs: a.whatItIs ?? "",
       total: cutTotal(cuts),
       cutsBy: a.cutsBy,
       note: a.cutsNote,
@@ -512,6 +514,32 @@ export const turnBy = mutation({
     const turn = (((a.turn ?? 0) + by) % 360) as 0 | 90 | 180 | 270;
     await turnClip(ctx, assetId, turn, "person");
     return { turn };
+  },
+});
+
+/** What a clip's work is, in the owner's words ("lacquer finish, kitchen cabinets"): ads made from it name the work from this. */
+async function saveWhatItIs(ctx: MutationCtx, assetId: Id<"adAssets">, text: string) {
+  const a = await ctx.db.get(assetId);
+  if (!a || a.kind !== "video") fail("NOT_FOUND", "That video isn't in the library");
+  const whatItIs = text.replace(/\s+/g, " ").trim().slice(0, WHAT_IT_IS_MAX);
+  await ctx.db.patch(assetId, { whatItIs: whatItIs || undefined });
+  return { whatItIs };
+}
+
+export const setWhatItIs = mutation({
+  args: { assetId: v.id("adAssets"), text: v.string() },
+  handler: async (ctx, { assetId, text }) => {
+    await requireStaff(ctx);
+    return await saveWhatItIs(ctx, assetId, text);
+  },
+});
+
+/** The same from the deployment, for several clips at once. */
+export const setWhatItIsOutside = internalMutation({
+  args: { assetIds: v.array(v.id("adAssets")), text: v.string() },
+  handler: async (ctx, { assetIds, text }) => {
+    for (const id of assetIds) await saveWhatItIs(ctx, id, text);
+    return { set: assetIds.length };
   },
 });
 

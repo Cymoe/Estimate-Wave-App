@@ -62,6 +62,12 @@ describe("the pure parts", () => {
     expect(prompt).toContain("from the clip alone");
     // The words sell the work to the homeowner; they never narrate what the video already shows.
     expect(prompt).toContain("NEVER describe or narrate it");
+    // With no word from the owner on what the work is, no finish or product is named; with one, the text names it.
+    expect(prompt).toContain("Never name a product or finish");
+    const named = footagePrompt({ brand: "GoodFit Painting", trade: "Painting", town: "Midland", heard: "", what: "lacquer finish, kitchen cabinets" });
+    expect(named).toContain('say what this is, by name, from the owner\'s own words for this work: "lacquer finish, kitchen cabinets"');
+    expect(named).not.toContain("Never name a product or finish");
+    expect(named).toContain("End on the offer: a free quote.");
     expect(narrates("Our crew sprays a tall cabinet side, and the wet finish catches the light. Midland homeowners, ask GoodFit Painting for a free quote.")).toBe(true);
     expect(narrates("Watch us spray these doors smooth. Get a free quote.")).toBe(true);
     expect(narrates("Tired of dated oak cabinets? We spray them for a smooth finish and keep the ones you have. Midland homeowners, get a free quote from GoodFit Painting.")).toBe(false);

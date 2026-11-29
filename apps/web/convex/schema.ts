@@ -2565,6 +2565,9 @@ export default defineSchema({
     // plays upright. Applied when it is looked through, shown and drawn.
     turn: v.optional(v.union(v.literal(90), v.literal(180), v.literal(270))),
     turnBy: v.optional(v.union(v.literal("app"), v.literal("person"))),
+    // A video's work in the owner's own words ("lacquer finish, kitchen cabinets"): an ad made from it names the work
+    // from this, never from a guess at what the clip shows.
+    whatItIs: v.optional(v.string()),
     // What the app saw when it checked which way up the clip is, and when (checked once).
     turnNote: v.optional(v.string()),
     turnCheckedAt: v.optional(v.string()),
