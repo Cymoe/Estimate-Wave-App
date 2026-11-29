@@ -84,7 +84,8 @@ export interface FootageSwipe {
  * How long the text Facebook shows above a job site video may run: one or two short sentences. The work in the
  * clip does the talking (the owner found the competitor-length text ridiculous, Nov 2026).
  */
-export const FOOTAGE_PRIMARY_MAX = 150;
+// Three short parts: what the homeowner wants, what the work is, the free quote (150 cut the quote off, Nov 2026).
+export const FOOTAGE_PRIMARY_MAX = 220;
 /** Emoji and checklist marks: none in a job site video's text. */
 const EMOJI = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{2705}]/u;
 
@@ -128,7 +129,7 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
     `- The only offer is a free quote from ${opts.brand}. ${opts.town ? `You may speak to ${opts.town} homeowners, but never place the job.` : ""}`,
     "- No prices, dollar amounts, discounts, guarantees or warranties. No promise of how fast anyone answers or finishes.",
     "- Never say vetted, screened, top-rated or the best.",
-    `- Keep it short: the text above the video is one or two plain sentences, at most ${FOOTAGE_PRIMARY_MAX} characters, ending on the free quote. No emoji, no checklists, no lists of what can be seen.`,
+    `- Keep it short: the text above the video is two or three short plain sentences, at most ${FOOTAGE_PRIMARY_MAX} characters, ending on the free quote. No emoji, no checklists, no lists of what can be seen.`,
     "- The headline is a hook to the homeowner too (\"Tired of your brown cabinets?\", \"Paint them. Don't replace them.\"), never a label of the work (\"Cabinet spraying by ...\" is a label, and is wrong).",
     "",
     "Answer with JSON only:",
@@ -156,13 +157,16 @@ export function fitTitle(title: string, max = TITLE_MAX): string {
 export function fitPrimary(text: string, max = FOOTAGE_PRIMARY_MAX): string {
   const t = text.replace(/\s+/g, " ").trim();
   if (t.length <= max) return t;
-  const sentences = t.match(/[^.!?]+[.!?]+/g) ?? [];
-  let out = "";
-  for (const s of sentences) {
-    if ((out + s).trim().length > max) break;
-    out += s;
+  const sentences = (t.match(/[^.!?]+[.!?]+/g) ?? []).map((x) => x.trim());
+  if (sentences.length < 2) return t;
+  // The last sentence is the offer (the free quote): it is kept, and a middle sentence goes instead.
+  const last = sentences[sentences.length - 1];
+  const kept: string[] = [];
+  for (const x of sentences.slice(0, -1)) {
+    if ([...kept, x, last].join(" ").length > max) break;
+    kept.push(x);
   }
-  return out.trim() || t;
+  return kept.length ? [...kept, last].join(" ") : t;
 }
 
 /**
@@ -187,6 +191,7 @@ export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
   else if (headline.length > HEADLINE_MAX) out.push(`headline over ${HEADLINE_MAX} characters`);
   if (!primary) out.push("no primary text");
   else if (primary.length > FOOTAGE_PRIMARY_MAX) out.push(`primary text over ${FOOTAGE_PRIMARY_MAX} characters`);
+  else if (!/free\s+(\w+\s+){0,3}quote/i.test(primary)) out.push("the primary text doesn't end on the offer: a free quote");
   if (EMOJI.test([title, headline, primary].join(" "))) out.push("emoji or check marks in the text");
   if (narrates(primary)) out.push("the primary text describes the video: speak to the homeowner about their home instead (what they want or are tired of, one reason, the free quote)");
   if (!SPEECH.includes(copy.speech as Speech)) out.push('no "speech" (crew, song or none)');

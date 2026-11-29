@@ -22,9 +22,10 @@ describe("the pure parts", () => {
     expect(long).toBe("Spraying cabinet doors in the");
     expect(fitTitle("Supercalifragilisticexpialidociousness")).toHaveLength(30);
     // The text above the video, a little over: cut at the end of a sentence that fits; never mid-sentence.
-    const wordy = "We spray every cabinet door for a smooth, even coat. " + "Our crew masks the room and sprays the boxes in place too. ".repeat(2) + "Get a free quote from GoodFit Painting.";
-    expect(wordy.length).toBeGreaterThan(150);
-    expect(fitPrimary(wordy)).toBe("We spray every cabinet door for a smooth, even coat. Our crew masks the room and sprays the boxes in place too.");
+    const wordy = "We spray every cabinet door for a smooth, even coat. " + "Our crew masks the room and sprays the boxes in place too. ".repeat(3) + "Get a free quote from GoodFit Painting.";
+    expect(wordy.length).toBeGreaterThan(220);
+    // The offer at the end is what is kept: a middle sentence goes instead.
+    expect(fitPrimary(wordy)).toBe("We spray every cabinet door for a smooth, even coat. Our crew masks the room and sprays the boxes in place too. Our crew masks the room and sprays the boxes in place too. Get a free quote from GoodFit Painting.");
     expect(fitPrimary("Short. Free quote.")).toBe("Short. Free quote.");
   });
 
@@ -84,11 +85,13 @@ describe("the pure parts", () => {
     expect(footageProblems(good)).toEqual([]);
     expect(footageProblems(null)).toEqual(["the reply wasn't JSON"]);
     expect(footageProblems({ ...good, title: "x".repeat(31) })).toEqual(["title over 30 characters"]);
-    expect(footageProblems({ ...good, primaryText: "Only $999, guaranteed." })).toEqual(["mentions a price or discount", "mentions a warranty or guarantee"]);
+    expect(footageProblems({ ...good, primaryText: "Only $999, guaranteed. Free quote." })).toEqual(["mentions a price or discount", "mentions a warranty or guarantee"]);
     expect(footageProblems({ ...good, headline: "" })).toEqual(["no headline"]);
     // Short, whatever the competitor's length: one or two plain sentences, no emoji or check-mark lists.
-    expect(FOOTAGE_PRIMARY_MAX).toBe(150);
-    expect(footageProblems({ ...good, primaryText: "x".repeat(151) })).toEqual(["primary text over 150 characters"]);
+    expect(FOOTAGE_PRIMARY_MAX).toBe(220);
+    expect(footageProblems({ ...good, primaryText: "x".repeat(221) })).toEqual(["primary text over 220 characters"]);
+    // The offer is always there.
+    expect(footageProblems({ ...good, primaryText: "This is a sprayed lacquer finish on the cabinets you already have." })).toEqual(["the primary text doesn't end on the offer: a free quote"]);
     expect(footageProblems({ ...good, primaryText: "Midland homeowners! 🏠 ✅ Floors covered. Free quote." })).toEqual(["emoji or check marks in the text"]);
     // What was heard has to be named: the crew, a song, or nothing.
     expect(footageProblems({ ...good, speech: undefined })).toEqual(['no "speech" (crew, song or none)']);
@@ -158,7 +161,7 @@ function stub(calls: Call[], opts: { badFirst?: boolean; alwaysBad?: boolean; si
         asked++;
         const bad = opts.alwaysBad || (opts.badFirst && asked === 1);
         const copy = bad
-          ? { speech: "crew", title: "Doors sprayed", headline: "Only $99 a door", primaryText: "Guaranteed finish." }
+          ? { speech: "crew", title: "Doors sprayed", headline: "Only $99 a door", primaryText: "Guaranteed finish. Free quote." }
           : { speech: opts.song ? "song" : opts.silent ? "none" : "crew", title: "Doors off, sprayed", headline: "Cabinets sprayed smooth", primaryText: "We take every door to the shop and spray it. Free quote." };
         return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(copy) }], stop_reason: "end_turn" }));
       }
