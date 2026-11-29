@@ -1958,6 +1958,8 @@ describe("the library, hooks and settings", () => {
 type StubOpts = {
   /** Meta's ad set at its limit while `on` is true: a new ad is refused. */
   full?: { on: boolean };
+  /** Ads deleted in Meta while `on` is true: asked about, Meta says the ad doesn't exist. */
+  deleted?: { on: boolean };
   /** The shortlist picks the photos whose description has this word (none: Claude names none, the usual picking runs). */
   fits?: string;
   /** The headline a static image ad's writer gives first (a second ask gets a plain one). */
@@ -2238,6 +2240,8 @@ function stubServices(calls: Array<{ url: string; body?: string; auth?: string |
       if (url.includes("/api/storage/")) return new Response(new Uint8Array([137, 80, 78, 71]));
       if (url.includes("graph.facebook.com")) {
         const path = new URL(url).pathname;
+        if (opts.deleted?.on && /\/ad1$/.test(path) && url.includes("effective_status"))
+          return new Response(JSON.stringify({ error: { message: "Unsupported get request. Object with ID 'ad1' does not exist", code: 100, error_subcode: 33 } }), { status: 400 });
         if (path.endsWith("/ads") && full.on)
           return new Response(
             JSON.stringify({ error: { message: "Invalid parameter", error_user_title: "Can’t run more ads", error_user_msg: "Ad set 900 has reached its limit of 50 ads, including all non-archived and non-deleted ads." } }),
@@ -2745,6 +2749,34 @@ describe("the weekly run", () => {
     await draft();
     const waiting = (await latest()).creatives[0];
     await expect(owner.as.mutation(api.ads.activate, { id: waiting.id })).rejects.toThrow("isn't drawn yet");
+  });
+
+  test("an ad deleted in Meta is set aside here with its other size; one Meta still has, and one only just created, are left alone", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    const deleted = { on: false };
+    stubServices(calls, { deleted });
+    await draft();
+    await draw();
+    const [tall, feed] = (await latest()).creatives;
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    const states = async () => (await latest()).creatives.map((c) => `${c.status}${c.error ? `: ${c.error}` : ""}`);
+    expect(await states()).toEqual(["live", "live"]);
+    // Meta still has it: nothing changes.
+    expect(await t.action(internal.ads.syncWithMeta, {})).toEqual({ checked: 1, gone: [] });
+    // Deleted in Meta, but the ad only just went in: Meta's list may lag, so it is left for the next look.
+    deleted.on = true;
+    expect((await t.action(internal.ads.syncWithMeta, {})).gone).toEqual([]);
+    await t.run(async (ctx) => {
+      for (const c of await ctx.db.query("adCreatives").collect()) if (c.landedAt) await ctx.db.patch(c._id, { landedAt: "2026-01-01T00:00:00.000Z" });
+    });
+    // Now it is believed: the running ad is retired, and its 4x5 with it. Nothing is asked of Meta but its state.
+    const before = calls.length;
+    expect((await t.action(internal.ads.syncWithMeta, {})).gone.sort()).toEqual([tall.name, feed.name].sort());
+    expect(await states()).toEqual(["retired: Removed in Meta", "retired: Removed in Meta"]);
+    expect(calls.slice(before).every((c) => c.body === undefined)).toBe(true);
+    // Gone from the Live list's running ads, and no numbers are asked for it any more.
+    expect(await t.query(internal.ads.adsInMeta, {})).toEqual([]);
+    expect(await t.action(internal.ads.syncWithMeta, {})).toEqual({ checked: 0, gone: [] });
   });
 
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {

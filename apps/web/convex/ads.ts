@@ -3586,7 +3586,9 @@ export const landedInMeta = internalMutation({
       return;
     }
     const state = active ? { status: "live" as const, activatedAt: nowIso() } : { status: "paused" as const };
-    await ctx.db.patch(id, { ...state, approvedAt: undefined, error: undefined, meta: merged });
+    await ctx.db.patch(id, { ...state, approvedAt: undefined, error: undefined, meta: merged, landedAt: nowIso() });
+    // While Meta is open anyway: set aside any ad the owner has deleted there since the last look.
+    await ctx.scheduler.runAfter(0, internal.ads.syncWithMeta, {});
     // The other size takes the same state and holds no ad of its own, so Meta's numbers are counted once.
     if (partner) await ctx.db.patch(partner._id, { ...(partner.status === "rendered" ? state : {}), partOf: id, approvedAt: undefined, error: undefined });
   },
@@ -6341,7 +6343,7 @@ export const adsInMeta = internalQuery({
   handler: async (ctx) =>
     (await ctx.db.query("adCreatives").take(1000))
       .filter((c) => c.meta?.adId && (c.status === "paused" || c.status === "live"))
-      .map((c) => ({ id: c._id, adId: c.meta!.adId!, baselineCtr: c.baselineCtr, createdAt: c.createdAt })),
+      .map((c) => ({ id: c._id, adId: c.meta!.adId!, baselineCtr: c.baselineCtr, createdAt: c.createdAt, landedAt: c.landedAt })),
 });
 
 export const recordInsights = internalMutation({
@@ -6388,12 +6390,86 @@ export const recordInsights = internalMutation({
 const leadsIn = (actions: Array<{ action_type: string; value: string }> | undefined) =>
   Number(actions?.find((a) => a.action_type === "lead" || a.action_type === "onsite_conversion.lead_grouped")?.value ?? 0) || 0;
 
+/** Meta's states for an ad that is no longer there to run. */
+const GONE_IN_META = new Set(["DELETED", "ARCHIVED"]);
+/** An ad this new may not be on Meta's list yet. */
+const NEW_AD_MINUTES = 10;
+
+/**
+ * Keeps the app in step with Meta: an ad the owner deleted (or archived) in Meta is set aside here, so the lists
+ * show what is really there. One read of the ad set; any ad of ours not on it is then asked about by itself, and
+ * only Meta saying it is deleted, archived or doesn't exist counts. A read that fails marks nothing.
+ */
+export const syncWithMeta = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ checked: number; gone: string[] }> => {
+    const token = await metaToken(ctx);
+    if (!token) return { checked: 0, gone: [] };
+    const ours = await ctx.runQuery(internal.ads.adsInMeta, {});
+    const since = new Date(Date.now() - NEW_AD_MINUTES * 60_000).toISOString();
+    const { adsetId } = await ctx.runQuery(internal.ads.campaignSwitchInput, {});
+    const state = new Map<string, string>();
+    if (adsetId) {
+      try {
+        let path: string | undefined = `${adsetId}/ads?fields=id,effective_status&limit=200`;
+        for (let page = 0; path && page < 10; page++) {
+          const out: any = await graphGet(path, token);
+          for (const a of Array.isArray(out?.data) ? out.data : []) if (a?.id) state.set(String(a.id), String(a.effective_status ?? ""));
+          const after: string | undefined = out?.paging?.next ? out?.paging?.cursors?.after : undefined;
+          path = after ? `${adsetId}/ads?fields=id,effective_status&limit=200&after=${encodeURIComponent(after)}` : undefined;
+        }
+      } catch (e) {
+        console.error("sync with Meta: the ad set couldn't be read", errText(e));
+      }
+    }
+    const goneIds: Id<"adCreatives">[] = [];
+    for (const ad of ours) {
+      if ((ad.landedAt ?? ad.createdAt) > since) continue;
+      let status = state.get(ad.adId);
+      if (status === undefined) {
+        // Not on the ad set's list: ask about this ad itself before believing it is gone.
+        try {
+          status = String((await graphGet(`${ad.adId}?fields=effective_status`, token))?.effective_status ?? "");
+        } catch (e) {
+          if (!/does not exist|subcode 33\b/i.test(errText(e))) continue;
+          status = "DELETED";
+        }
+      }
+      if (GONE_IN_META.has(status)) goneIds.push(ad.id);
+    }
+    const gone: string[] = goneIds.length ? await ctx.runMutation(internal.ads.markGone, { ids: goneIds }) : [];
+    return { checked: ours.length, gone };
+  },
+});
+
+/** Sets aside ads Meta no longer has: one that was running is retired, one that was paused is set aside, each with its other size. */
+export const markGone = internalMutation({
+  args: { ids: v.array(v.id("adCreatives")) },
+  handler: async (ctx, { ids }) => {
+    const names: string[] = [];
+    for (const id of ids) {
+      const c = await ctx.db.get(id);
+      if (!c || (c.status !== "live" && c.status !== "paused")) continue;
+      const { lead, parts } = await metaAdOf(ctx, c);
+      for (const x of [lead, ...parts]) {
+        if (x.status === "live") await ctx.db.patch(x._id, { status: "retired", retiredAt: nowIso(), suggestRetire: undefined, error: "Removed in Meta" });
+        else if (x.status === "paused") await ctx.db.patch(x._id, { status: "rejected", error: "Removed in Meta" });
+        else continue;
+        names.push(x.name);
+      }
+    }
+    return names;
+  },
+});
+
 /** Every ad we have in Meta: yesterday and the last seven days, by day and as a week. */
 export const pullInsights = internalAction({
   args: {},
   handler: async (ctx) => {
     const metaKey = await metaToken(ctx);
     if (!metaKey) return;
+    // First set aside what was deleted in Meta, so no numbers are asked for an ad that is gone.
+    await ctx.runAction(internal.ads.syncWithMeta, {}).catch((e) => console.error("sync with Meta", errText(e)));
     const ads = await ctx.runQuery(internal.ads.adsInMeta, {});
     const fields = "spend,impressions,reach,clicks,ctr,frequency,actions";
     for (const ad of ads) {

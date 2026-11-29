@@ -2873,6 +2873,8 @@ export default defineSchema({
     activatedAt: v.optional(v.string()),
     // Staff approved it and it is on its way into Meta; cleared once it lands or Meta refuses it.
     approvedAt: v.optional(v.string()),
+    // When its ad was created in Meta (an ad this new may not be on Meta's list yet).
+    landedAt: v.optional(v.string()),
     // A video's 4x5 size, shown by the Meta ad its tall size holds: it has no ad of its own in Meta.
     partOf: v.optional(v.id("adCreatives")),
     retiredAt: v.optional(v.string()),
