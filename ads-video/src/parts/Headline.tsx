@@ -8,7 +8,8 @@ export const Headline: React.FC<{ text: string; ratio: Ratio; accent: string }> 
   const { fps } = useVideoConfig();
   const zone = ZONES[ratio].head;
   const words = text.trim().split(/\s+/);
-  const base = text.length <= 16 ? 104 : text.length <= 24 ? 90 : text.length <= 34 ? 76 : 64;
+  // Condensed capitals: narrower than the old face, so the same words stand larger.
+  const base = text.length <= 16 ? 132 : text.length <= 24 ? 116 : text.length <= 34 ? 98 : 82;
   const size = Math.round(base * (ratio === "9x16" ? 1 : 0.78));
   const rule = spring({ frame: frame - 6 - words.length * 4, fps, config: { damping: 200 } });
   return (
@@ -37,7 +38,8 @@ export const Headline: React.FC<{ text: string; ratio: Ratio; accent: string }> 
                 fontSize: size,
                 lineHeight: 1.08,
                 color: "#fff",
-                letterSpacing: -1,
+                letterSpacing: 1,
+                textTransform: "uppercase",
                 opacity: rise,
                 transform: `translateY(${interpolate(rise, [0, 1], [46, 0])}px)`,
                 textShadow: "0 6px 30px rgba(0,0,0,0.45)",
@@ -48,7 +50,7 @@ export const Headline: React.FC<{ text: string; ratio: Ratio; accent: string }> 
           );
         })}
       </div>
-      <div style={{ marginTop: size * 0.22, height: 10, borderRadius: 5, width: 180 * rule, backgroundColor: accent }} />
+      <div style={{ marginTop: size * 0.22, height: 10, width: 180 * rule, backgroundColor: accent }} />
     </div>
   );
 };

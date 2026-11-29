@@ -167,7 +167,7 @@ export const Collage: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, br
               >
                 <div
                   style={{
-                    fontFamily: display,
+                    fontFamily: display, textTransform: "uppercase",
                     fontWeight: 800,
                     fontSize: tall ? 64 : 50,
                     color: INK,
@@ -197,7 +197,7 @@ export const Collage: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, br
                 }}
               >
                 <div style={{ fontFamily: body, fontWeight: 600, fontSize: tall ? 26 : 20, letterSpacing: 3, color: "#fff", opacity: 0.85 }}>NO PREP</div>
-                <div style={{ position: "relative", fontFamily: display, fontWeight: 800, fontSize: tall ? 50 : 38, color: "#fff", whiteSpace: "nowrap" }}>
+                <div style={{ position: "relative", fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 50 : 38, color: "#fff", whiteSpace: "nowrap" }}>
                   {line.skip}
                   <div style={{ position: "absolute", left: -6, top: "50%", height: 7, width: `calc(${strike * 100}% + 12px)`, backgroundColor: INK, borderRadius: 4 }} />
                 </div>
@@ -241,7 +241,7 @@ export const Collage: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, br
                     </svg>
                   ) : null}
                 </div>
-                <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 50 : 38, color: INK, whiteSpace: "nowrap" }}>{line.label}</div>
+                <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 50 : 38, color: INK, whiteSpace: "nowrap" }}>{line.label}</div>
               </div>
             ) : null}
           </div>
@@ -275,7 +275,7 @@ export const Collage: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, br
             <span
               key={i}
               style={{
-                fontFamily: display,
+                fontFamily: display, textTransform: "uppercase",
                 fontWeight: 800,
                 fontSize: tall ? 84 : 66,
                 lineHeight: 1.05,

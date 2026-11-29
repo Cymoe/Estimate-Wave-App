@@ -32,7 +32,7 @@ export const Chat: React.FC<{ messages: Message[]; brand: Brand; ratio: Ratio }>
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            fontFamily: display,
+            fontFamily: display, textTransform: "uppercase",
             fontWeight: 800,
             fontSize: tall ? 52 : 44,
             color: "#fff",
@@ -41,7 +41,7 @@ export const Chat: React.FC<{ messages: Message[]; brand: Brand; ratio: Ratio }>
           {brand.name.slice(0, 1)}
         </div>
         <div>
-          <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 50 : 44, color: "#fff" }}>{brand.name}</div>
+          <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 50 : 44, color: "#fff" }}>{brand.name}</div>
           <div style={{ fontFamily: body, fontWeight: 500, fontSize: tall ? 32 : 28, color: "rgba(255,255,255,0.7)" }}>Painting quotes{markets ? ` · ${markets}` : ""}</div>
         </div>
       </div>

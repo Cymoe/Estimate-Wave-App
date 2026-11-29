@@ -40,9 +40,10 @@ export const LabelPills: React.FC<{ lines: Line[]; brand: Brand; edge: number }>
                 display: "flex",
                 alignItems: "center",
                 gap: 20,
-                backgroundColor: "#fff",
-                borderRadius: 60,
-                padding: "20px 40px 20px 22px",
+                backgroundColor: brand.primaryColor,
+                borderRadius: 12,
+                borderLeft: `10px solid ${brand.accentColor}`,
+                padding: "18px 36px 18px 20px",
                 boxShadow: "0 22px 50px rgba(0,0,0,0.45)",
               }}
             >
@@ -51,7 +52,7 @@ export const LabelPills: React.FC<{ lines: Line[]; brand: Brand; edge: number }>
                   width: 62,
                   height: 62,
                   borderRadius: 31,
-                  backgroundColor: brand.primaryColor,
+                  backgroundColor: brand.accentColor,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -59,10 +60,10 @@ export const LabelPills: React.FC<{ lines: Line[]; brand: Brand; edge: number }>
                 }}
               >
                 <svg width="34" height="34" viewBox="0 0 34 34">
-                  <path d="M6 18 L14 26 L28 9" stroke="#fff" strokeWidth="5.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                  <path d="M6 18 L14 26 L28 9" stroke={brand.primaryColor} strokeWidth="5.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </div>
-              <div style={{ fontFamily: display, fontWeight: 800, fontSize: 50, color: "#0b121c", letterSpacing: -0.5 }}>{line.label}</div>
+              <div style={{ fontFamily: display, fontWeight: 800, fontSize: 56, color: "#fff", letterSpacing: 1.5, textTransform: "uppercase" }}>{line.label}</div>
             </div>
           </div>
         );

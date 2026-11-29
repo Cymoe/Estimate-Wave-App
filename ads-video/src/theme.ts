@@ -2,16 +2,19 @@ import { loadFont } from "@remotion/fonts";
 import { staticFile } from "remotion";
 
 /** The fonts are files in public/fonts (both under the Open Font License), so a render needs no font server. */
-export const display = "Montserrat";
+/**
+ * The lettering of every ad, after Goodyear's (the owner, Nov 2026: the videos now match the stills): heavy condensed
+ * capitals for anything said loud, an italic serif for the small line, a plain sans for reading text. `display` used
+ * to be Montserrat; the same name now gives the condensed face, so every title, label and caption follows.
+ */
+export const display = "Anton";
 export const body = "Inter";
-/** The still ads' lettering, after Goodyear's (the owner, Nov 2026): heavy condensed capitals, and an italic serif for the small line. */
 export const poster = "Anton";
 export const kicker = "Playfair Display";
-void loadFont({ family: poster, weight: "400", url: staticFile("fonts/anton-latin-400-normal.woff2") });
+// One weight on file, offered at the weights the ads ask for, so the browser never fakes a bold of its own.
+for (const weight of ["400", "700", "800"]) void loadFont({ family: display, weight, url: staticFile("fonts/anton-latin-400-normal.woff2") });
 void loadFont({ family: kicker, weight: "600", style: "italic", url: staticFile("fonts/playfair-display-latin-600-italic.woff2") });
 for (const [family, weight, file] of [
-  [display, "700", "montserrat-latin-700-normal.woff2"],
-  [display, "800", "montserrat-latin-800-normal.woff2"],
   [body, "500", "inter-latin-500-normal.woff2"],
   [body, "600", "inter-latin-600-normal.woff2"],
 ] as const)

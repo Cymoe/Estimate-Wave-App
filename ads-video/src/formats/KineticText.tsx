@@ -82,11 +82,11 @@ export const KineticText: React.FC<AdProps> = ({ lines, ratio, brand }) => {
                 key={i}
                 style={{
                   position: "relative",
-                  fontFamily: display,
+                  fontFamily: display, textTransform: "uppercase",
                   fontWeight: 800,
                   fontSize: size,
                   lineHeight: 1.06,
-                  letterSpacing: -2,
+                  letterSpacing: 1,
                   color: "#fff",
                   opacity: at < 0 ? 0 : interpolate(land, [0, 0.35], [0, 1], { extrapolateRight: "clamp" }),
                   transform: `translateY(${interpolate(land, [0, 1], [size * 0.5, 0])}px) scale(${interpolate(land, [0, 1], [0.86, 1])})`,
@@ -153,7 +153,7 @@ export const KineticText: React.FC<AdProps> = ({ lines, ratio, brand }) => {
                 <circle cx="17" cy="17" r="17" fill={brand.accentColor} />
                 <path d="M9 18 L15 24 L26 11" stroke="#0b121c" strokeWidth="4.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <span style={{ fontFamily: display, fontWeight: 700, fontSize: tall ? 40 : 34, color: "#fff" }}>{x.label}</span>
+              <span style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 700, fontSize: tall ? 40 : 34, color: "#fff" }}>{x.label}</span>
             </div>
           );
         })}

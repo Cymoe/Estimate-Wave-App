@@ -96,7 +96,7 @@ export const Markup: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
       {now === 0 ? (
         <div style={{ position: "absolute", left: 60, right: 60, top: tall ? 200 : 120 }}>
           <div style={{ fontFamily: body, fontWeight: 600, fontSize: tall ? 28 : 22, letterSpacing: 4, color: PEN, opacity: quick(frame, fps, 0, 6) }}>{(tag ?? "").toUpperCase()}</div>
-          <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 84 : 64, lineHeight: 1.04, color: "#fff", marginTop: 8, textShadow: "0 4px 24px rgba(0,0,0,0.5)" }}>
+          <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 84 : 64, lineHeight: 1.04, color: "#fff", marginTop: 8, textShadow: "0 4px 24px rgba(0,0,0,0.5)" }}>
             {headline.split(/\s+/).map((w, k) => (
               <span key={k} style={{ display: "inline-block", marginRight: "0.24em", transform: `translateY(${(1 - pop(frame, fps, k * 0.06 - 0.1)) * 40}px)`, opacity: Math.min(1, pop(frame, fps, k * 0.06 - 0.1) * 2) }}>
                 {w}
@@ -111,7 +111,7 @@ export const Markup: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
 
       {isPoint ? (
         <>
-          <div style={{ position: "absolute", left: 60, top: tall ? 170 : 96, fontFamily: display, fontWeight: 800, fontSize: tall ? 34 : 28, color: PEN, letterSpacing: 2 }}>
+          <div style={{ position: "absolute", left: 60, top: tall ? 170 : 96, fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 34 : 28, color: PEN, letterSpacing: 2 }}>
             STEP {step} OF {points.length}
           </div>
 
@@ -203,7 +203,7 @@ export const Markup: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
                 maxWidth: tall ? 760 : 640,
               }}
             >
-              <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 56 : 42, lineHeight: 1.05, color: "#fff" }}>
+              <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 56 : 42, lineHeight: 1.05, color: "#fff" }}>
                 {label.slice(0, typed)}
                 {typed < label.length ? <span style={{ color: PEN }}>|</span> : null}
               </div>
@@ -231,7 +231,7 @@ export const Markup: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
               }}
             >
               <div style={{ fontFamily: body, fontWeight: 600, fontSize: tall ? 26 : 20, letterSpacing: 4, color: NO_PREP }}>NO PREP</div>
-              <div style={{ position: "relative", fontFamily: display, fontWeight: 800, fontSize: tall ? 54 : 40, color: INK, whiteSpace: "nowrap" }}>
+              <div style={{ position: "relative", fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 54 : 40, color: INK, whiteSpace: "nowrap" }}>
                 {line.skip}
                 {/* Two quick marker strokes through it. */}
                 <div style={{ position: "absolute", left: -10, top: "40%", height: tall ? 9 : 7, borderRadius: 5, backgroundColor: NO_PREP, width: `calc(${Math.min(1, scribble * 1.6) * 100}% + 20px)`, transform: "rotate(-3deg)", transformOrigin: "left" }} />

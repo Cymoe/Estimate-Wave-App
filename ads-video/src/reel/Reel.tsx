@@ -179,7 +179,8 @@ const Hook: React.FC<{ text: string; ratio: Ratio; accent: string; until: number
   const { fps } = useVideoConfig();
   const zone = ZONES[ratio].head;
   const words = text.trim().split(/\s+/);
-  const base = text.length <= 14 ? 138 : text.length <= 22 ? 120 : text.length <= 32 ? 98 : 80;
+  // Condensed capitals are narrower than the old face: the same words stand larger.
+  const base = text.length <= 14 ? 168 : text.length <= 22 ? 146 : text.length <= 32 ? 120 : 98;
   const size = Math.round(base * (ratio === "9x16" ? 1 : 0.76));
   const leave = interpolate(frame / fps, [until - 0.22, until], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.in(Easing.cubic) });
   if (leave >= 1) return null;
@@ -211,7 +212,7 @@ const Hook: React.FC<{ text: string; ratio: Ratio; accent: string; until: number
               fontWeight: 800,
               fontSize: size,
               lineHeight: 1.04,
-              letterSpacing: -2,
+              letterSpacing: 1,
               textTransform: "uppercase",
               color: last ? INK : "#fff",
               backgroundColor: last ? accent : undefined,
@@ -239,7 +240,7 @@ const Scenes: React.FC<Pick<AdProps, "lines" | "brand" | "ratio"> & { until: num
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const zone = ZONES[ratio].head;
-  const size = ratio === "9x16" ? 60 : 50;
+  const size = ratio === "9x16" ? 76 : 62;
   return (
     <>
       {lines.map((line, i) => {
@@ -268,10 +269,11 @@ const Scenes: React.FC<Pick<AdProps, "lines" | "brand" | "ratio"> & { until: num
                 fontWeight: 800,
                 fontSize: size,
                 lineHeight: 1.12,
-                letterSpacing: -1,
+                letterSpacing: 1,
                 textAlign: "center",
+                textTransform: "uppercase",
                 color: "#fff",
-                backgroundColor: `${INK}d9`,
+                backgroundColor: `${brand.primaryColor}e6`,
                 borderLeft: `${size * 0.16}px solid ${brand.accentColor}`,
                 padding: `${size * 0.3}px ${size * 0.46}px`,
                 borderRadius: size * 0.14,

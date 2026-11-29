@@ -46,15 +46,15 @@ export const Plain: React.FC<AdProps & { look: PlainLook }> = ({ look, lines, ph
       </div>
       <div style={{ position: "absolute", left: 70, right: 70, top: zone.top, height: zone.height, display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center" }}>
         {look === "line" ? (
-          now ? <span style={{ fontFamily: display, fontWeight: 700, fontSize: ratio === "9x16" ? 58 : 50, lineHeight: 1.18, color: "#fff", textShadow: "0 2px 10px rgba(0,0,0,0.7)" }}>{now.line.label ?? now.line.voice}</span> : null
+          now ? <span style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 700, fontSize: ratio === "9x16" ? 58 : 50, lineHeight: 1.18, color: "#fff", textShadow: "0 2px 10px rgba(0,0,0,0.7)" }}>{now.line.label ?? now.line.voice}</span> : null
         ) : chunk && chunk[0].line < lines.length - 1 ? (
           <span style={{ fontFamily: body, fontWeight: 600, fontSize: ratio === "9x16" ? 48 : 42, lineHeight: 1.25, color: "#fff", textShadow: "0 2px 8px rgba(0,0,0,0.75)" }}>{chunk.map((w) => w.text).join(" ")}</span>
         ) : null}
       </div>
       {/* The ask: a plain fade to the brand's colour. Nothing bounces. */}
       <AbsoluteFill style={{ backgroundColor: brand.primaryColor, opacity: end, alignItems: "center", justifyContent: "center", flexDirection: "column" }}>
-        <div style={{ fontFamily: display, fontWeight: 800, fontSize: 84, color: "#fff" }}>{brand.name}</div>
-        <div style={{ marginTop: 56, padding: "26px 64px", borderRadius: 70, backgroundColor: "#fff", color: brand.primaryColor, fontFamily: display, fontWeight: 800, fontSize: 52 }}>Get a free quote</div>
+        <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: 84, color: "#fff" }}>{brand.name}</div>
+        <div style={{ marginTop: 56, padding: "26px 64px", borderRadius: 70, backgroundColor: "#fff", color: brand.primaryColor, fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: 52 }}>Get a free quote</div>
       </AbsoluteFill>
       {audio ? <Audio src={src(audio)} /> : null}
     </AbsoluteFill>

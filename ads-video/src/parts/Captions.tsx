@@ -22,7 +22,8 @@ export const Captions: React.FC<{ lines: Line[]; ratio: Ratio; accent: string; p
   if (index < 0) return null;
   const chunk = chunks[index];
   const pop = spring({ frame: frame - Math.round((chunk[0].start - 0.04) * fps), fps, config: { damping: 13, mass: 0.5 } });
-  const size = phrases ? (ratio === "9x16" ? 66 : 56) : ratio === "9x16" ? 78 : 66;
+  // Raised for the condensed face, which reads smaller at the same size.
+  const size = phrases ? (ratio === "9x16" ? 80 : 68) : ratio === "9x16" ? 94 : 80;
   return (
     <div
       style={{

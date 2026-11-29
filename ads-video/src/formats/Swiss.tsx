@@ -117,7 +117,7 @@ export const Swiss: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, head
                       fontFamily: display,
                       fontWeight: 800,
                       fontSize: g.title,
-                      letterSpacing: -3,
+                      letterSpacing: 1,
                       color: k === all.length - 1 || /\d/.test(w) ? SIGNAL : "#fff",
                       transform: `translateY(${up * 110}%)`,
                     }}
@@ -153,7 +153,7 @@ export const Swiss: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, head
                   fontWeight: 800,
                   fontSize: g.index,
                   lineHeight: 1,
-                  letterSpacing: -10,
+                  letterSpacing: 1,
                   color: SIGNAL,
                   transform: `translateY(${(1 - num) * 100}%)`,
                 }}
@@ -193,7 +193,7 @@ export const Swiss: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, head
                   </svg>
                 ) : null}
               </div>
-              <div style={{ fontFamily: display, fontWeight: 800, fontSize: g.label, lineHeight: 1.02, letterSpacing: -1.5, color: "#fff" }}>{line.label}</div>
+              <div style={{ fontFamily: display, fontWeight: 800, fontSize: g.label, lineHeight: 1.02, letterSpacing: 1, color: "#fff" }}>{line.label}</div>
             </div>
             {line.skip ? (
               <div

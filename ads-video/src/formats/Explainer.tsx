@@ -143,11 +143,11 @@ export const Explainer: React.FC<AdProps & { tag?: string; snappy?: boolean }> =
               <span
                 key={i}
                 style={{
-                  fontFamily: display,
+                  fontFamily: display, textTransform: "uppercase",
                   fontWeight: 800,
                   fontSize: big,
                   lineHeight: 1.04,
-                  letterSpacing: -2,
+                  letterSpacing: 1,
                   color: lit ? brand.accentColor : "#fff",
                   opacity: at < 0 ? 0 : interpolate(slam, [0, 0.3], [0, 1], { extrapolateRight: "clamp" }),
                   transform: `scale(${interpolate(slam, [0, 1], [1.7, 1])})`,
@@ -205,7 +205,7 @@ export const Explainer: React.FC<AdProps & { tag?: string; snappy?: boolean }> =
             </div>
             <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
               <div style={{ fontFamily: body, fontWeight: 600, fontSize: tall ? 26 : 20, letterSpacing: 3, textTransform: "uppercase", color: CROSS, lineHeight: 1.2 }}>No prep</div>
-              <div style={{ position: "relative", fontFamily: display, fontWeight: 800, fontSize: labelSize * 0.86, lineHeight: 1.12, color: "rgba(255,255,255,0.82)", whiteSpace: "nowrap" }}>
+              <div style={{ position: "relative", fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: labelSize * 0.86, lineHeight: 1.12, color: "rgba(255,255,255,0.82)", whiteSpace: "nowrap" }}>
                 {line.skip}
                 <div style={{ position: "absolute", left: 0, top: "52%", height: 6, width: `${strike * 100}%`, backgroundColor: CROSS, borderRadius: 3 }} />
               </div>
@@ -295,13 +295,13 @@ export const Explainer: React.FC<AdProps & { tag?: string; snappy?: boolean }> =
                     />
                   </svg>
                 ) : (
-                  <span style={{ fontFamily: display, fontWeight: 800, fontSize: box * 0.5, color: "#fff" }}>{k + 1}</span>
+                  <span style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: box * 0.5, color: "#fff" }}>{k + 1}</span>
                 )}
               </div>
             </div>
             <div
               style={{
-                fontFamily: display,
+                fontFamily: display, textTransform: "uppercase",
                 fontWeight: 800,
                 fontSize: labelSize,
                 lineHeight: 1.1,

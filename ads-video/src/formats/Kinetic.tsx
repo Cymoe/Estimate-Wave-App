@@ -127,7 +127,7 @@ export const Kinetic: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, he
                     fontFamily: display,
                     fontWeight: 800,
                     fontSize: size,
-                    letterSpacing: -2,
+                    letterSpacing: 1,
                     textTransform: "uppercase",
                     color: red ? NO_PREP : key ? INK : "#fff",
                     transform: `scale(${interpolate(land, [0, 1], [1.3, 1])}) translateY(${(1 - land) * 30}px)`,

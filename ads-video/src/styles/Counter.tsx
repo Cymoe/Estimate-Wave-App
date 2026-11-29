@@ -55,7 +55,7 @@ export const Counter: React.FC<AdProps & { stats: Stat[] }> = ({ ratio, lines, s
             >
               <div
                 style={{
-                  fontFamily: display,
+                  fontFamily: display, textTransform: "uppercase",
                   fontWeight: 800,
                   fontSize: Math.round(height * 0.72),
                   lineHeight: 1,
@@ -70,11 +70,11 @@ export const Counter: React.FC<AdProps & { stats: Stat[] }> = ({ ratio, lines, s
             </div>
             <div
               style={{
-                fontFamily: display,
+                fontFamily: display, textTransform: "uppercase",
                 fontWeight: 800,
                 fontSize: stat.label.length > 26 ? 50 : 58,
                 lineHeight: 1.1,
-                letterSpacing: -0.5,
+                letterSpacing: 1,
                 color: "#0b121c",
                 padding: "0 40px",
                 opacity: words,

@@ -75,7 +75,7 @@ export const Versus: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
           <div style={{ display: "inline-block", fontFamily: body, fontWeight: 600, fontSize: tall ? 26 : 20, letterSpacing: 5, color: INK, backgroundColor: accent, padding: "8px 16px", transform: `scaleX(${quick(frame, fps, 0, 7)})`, transformOrigin: "left" }}>
             {(tag ?? "").toUpperCase()}
           </div>
-          <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 92 : 70, lineHeight: 1.02, color: "#fff", marginTop: 14, textShadow: "0 6px 30px rgba(0,0,0,0.5)" }}>
+          <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 92 : 70, lineHeight: 1.02, color: "#fff", marginTop: 14, textShadow: "0 6px 30px rgba(0,0,0,0.5)" }}>
             {headline.split(/\s+/).map((w, k) => {
               const s = pop(frame, fps, k * 0.035 - 0.3);
               return (
@@ -95,7 +95,7 @@ export const Versus: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
             <div style={{ position: "absolute", left: 0, right: 0, top: 0, height: seam, backgroundColor: RED, overflow: "hidden" }}>
               <div style={{ position: "absolute", left: 60, right: 60, top: 0, height: Math.min(seam, H * 0.62), display: "flex", flexDirection: "column", justifyContent: "flex-end", paddingBottom: tall ? 100 : 78, boxSizing: "border-box" }}>
               <div style={{ fontFamily: body, fontWeight: 600, fontSize: tall ? 28 : 22, letterSpacing: 6, color: "rgba(255,255,255,0.75)" }}>NO PREP</div>
-              <div style={{ position: "relative", alignSelf: "flex-start", fontFamily: display, fontWeight: 800, fontSize: redSize, lineHeight: 1.04, color: "#fff", whiteSpace: push > 0.5 ? "nowrap" : undefined, transform: `scale(${interpolate(redText, [0, 1], [1.15, 1]) * (push > 0 ? 1 : creep)})`, transformOrigin: "left bottom", opacity: Math.min(1, redText * 3) }}>
+              <div style={{ position: "relative", alignSelf: "flex-start", fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: redSize, lineHeight: 1.04, color: "#fff", whiteSpace: push > 0.5 ? "nowrap" : undefined, transform: `scale(${interpolate(redText, [0, 1], [1.15, 1]) * (push > 0 ? 1 : creep)})`, transformOrigin: "left bottom", opacity: Math.min(1, redText * 3) }}>
                 {line.skip}
                 <div style={{ position: "absolute", left: -6, top: "50%", height: tall ? 10 : 8, width: `calc(${strike * 100}% + 12px)`, backgroundColor: INK }} />
               </div>
@@ -120,7 +120,7 @@ export const Versus: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                fontFamily: display,
+                fontFamily: display, textTransform: "uppercase",
                 fontWeight: 800,
                 fontSize: tall ? 60 : 48,
                 color: INK,
@@ -154,7 +154,7 @@ export const Versus: React.FC<AdProps & { tag?: string }> = ({ lines, ratio, hea
                     </svg>
                   ) : null}
                 </div>
-                <div style={{ fontFamily: display, fontWeight: 800, fontSize: tall ? 74 : 54, lineHeight: 1.02, color: "#fff", textShadow: "0 4px 24px rgba(0,0,0,0.6)" }}>{line.label}</div>
+                <div style={{ fontFamily: display, textTransform: "uppercase", fontWeight: 800, fontSize: tall ? 74 : 54, lineHeight: 1.02, color: "#fff", textShadow: "0 4px 24px rgba(0,0,0,0.6)" }}>{line.label}</div>
               </div>
             </div>
           ) : null}
