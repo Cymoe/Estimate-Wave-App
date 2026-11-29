@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { narrates, fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -60,6 +60,14 @@ describe("the pure parts", () => {
     // A job site clip speaks for itself: no competitor ad is followed (the owner, Nov 2026).
     expect(prompt).not.toMatch(/competitor|Rodgers Painting/);
     expect(prompt).toContain("from the clip alone");
+    // The words sell the work to the homeowner; they never narrate what the video already shows.
+    expect(prompt).toContain("NEVER describe or narrate it");
+    expect(narrates("Our crew sprays a tall cabinet side, and the wet finish catches the light. Midland homeowners, ask GoodFit Painting for a free quote.")).toBe(true);
+    expect(narrates("Watch us spray these doors smooth. Get a free quote.")).toBe(true);
+    expect(narrates("Tired of dated oak cabinets? We spray them for a smooth finish and keep the ones you have. Midland homeowners, get a free quote from GoodFit Painting.")).toBe(false);
+    expect(footageProblems({ speech: "none", title: "Cabinet spray", headline: "Tired of brown cabinets?", primaryText: "Our crew sprays a tall cabinet side, and the wet finish catches the light. Get a free quote." })).toEqual([
+      expect.stringContaining("describes the video"),
+    ]);
     expect(prompt).toContain('Lyrics of a song or a radio');
     expect(prompt).toContain("never as a homeowner or customer");
     expect(footagePrompt({ brand: "B", trade: "Painting", town: "", heard: "" })).toContain("(nothing: it is the work and the job site's sound)");

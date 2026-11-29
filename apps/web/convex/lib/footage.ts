@@ -105,16 +105,22 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
     "or a few stray words, is \"none\".",
     ...(opts.seen ? ["", `What the clip shows: ${opts.seen}`] : []),
     "",
-    // No competitor ad is followed (the owner, Nov 2026): a job site clip speaks for itself, and its words say plainly what it shows.
-    "Write it plainly, from the clip alone: say what the work in it is, in a homeowner's words, then the free quote. Don't model it on anyone else's ad.",
+    // No competitor ad is followed (the owner, Nov 2026). The words never narrate the clip (the owner, Nov 2026: "it's
+    // describing what is going on in the video"): the video already shows the work, so the words sell it.
+    "The viewer can already see the clip, so NEVER describe or narrate it (\"Our crew sprays a tall cabinet side and the wet finish catches the light\" is a caption, and is wrong).",
+    "Use what the clip shows only to know which kind of job this is. Then write to the homeowner about THEIR home, from the clip alone and not modelled on anyone else's ad:",
+    "- Open on what they want or are tired of: a question about their problem (\"Tired of dated oak cabinets?\"), the outcome they want (\"A new-looking kitchen without replacing a thing\"), or the smarter choice (\"Paint them. Don't replace them.\").",
+    "- Then one plain reason to pick this kind of work that is true of it in general and that the clip bears out (sprayed, not brushed, for a smooth finish; the cabinets you have are kept, not torn out).",
+    "- End on the free quote.",
     "",
     "Rules:",
     `- Speak as ${opts.brand}, the company doing the work ("we", "our crew"), never as a homeowner or customer.`,
-    "- Say only what can be seen or heard in the clip. Never name or hint where the job was, and never invent a detail about it.",
+    "- Never name or hint where the job was, and never invent a detail about this job, its homeowner or its result.",
     `- The only offer is a free quote from ${opts.brand}. ${opts.town ? `You may speak to ${opts.town} homeowners, but never place the job.` : ""}`,
     "- No prices, dollar amounts, discounts, guarantees or warranties. No promise of how fast anyone answers or finishes.",
     "- Never say vetted, screened, top-rated or the best.",
     `- Keep it short: the text above the video is one or two plain sentences, at most ${FOOTAGE_PRIMARY_MAX} characters, ending on the free quote. No emoji, no checklists, no lists of what can be seen.`,
+    "- The headline is a hook to the homeowner too (\"Tired of your brown cabinets?\", \"Paint them. Don't replace them.\"), never a label of the work (\"Cabinet spraying by ...\" is a label, and is wrong).",
     "",
     "Answer with JSON only:",
     `{"speech": "crew|song|none", "title": "3 to 6 words naming the ad, at most ${TITLE_MAX} characters", "headline": "at most ${HEADLINE_MAX} characters", "primaryText": "at most ${FOOTAGE_PRIMARY_MAX} characters"}`,
@@ -150,6 +156,15 @@ export function fitPrimary(text: string, max = FOOTAGE_PRIMARY_MAX): string {
   return out.trim() || t;
 }
 
+/**
+ * Words that narrate the clip rather than sell the work: they open on the crew doing something ("Our crew sprays a
+ * tall cabinet side..."), or point at the video itself.
+ */
+export function narrates(text: string): boolean {
+  const t = text.trim();
+  return /^(our (crew|team|painters?)|watch|here|see|this (clip|video))\b[^.?!]*\b(spray|sprays|spraying|paint|paints|painting|roll|rolls|sand|sands|coat|coats|lay|lays|apply|applies|is|are|us)\b/i.test(t) || /\b(in|from) this (clip|video)\b|\bcatch(es)? the light\b/i.test(t);
+}
+
 /** What is wrong with the words written for a job site video. */
 export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
   if (!copy) return ["the reply wasn't JSON"];
@@ -164,6 +179,7 @@ export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
   if (!primary) out.push("no primary text");
   else if (primary.length > FOOTAGE_PRIMARY_MAX) out.push(`primary text over ${FOOTAGE_PRIMARY_MAX} characters`);
   if (EMOJI.test([title, headline, primary].join(" "))) out.push("emoji or check marks in the text");
+  if (narrates(primary)) out.push("the primary text describes the video: speak to the homeowner about their home instead (what they want or are tired of, one reason, the free quote)");
   if (!SPEECH.includes(copy.speech as Speech)) out.push('no "speech" (crew, song or none)');
   out.push(...forbiddenIn([title, headline, primary].join(" ")));
   return out;
