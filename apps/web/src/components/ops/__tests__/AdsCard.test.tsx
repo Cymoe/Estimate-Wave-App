@@ -112,6 +112,7 @@ const rewritePlaybook = jest.fn(async () => undefined);
 const checkActors = jest.fn(async () => undefined);
 const checkMetaNow = jest.fn(async () => null);
 const runAgain = jest.fn(async () => null);
+const deleteAd = jest.fn(async () => ({ deleted: [] }));
 // What Meta's ad set holds: none until a test says otherwise (the count box is hidden).
 let inMeta: { checkedAt?: string; total: number; ours: number; outside: Array<{ adId: string; name: string; status: string }> } | null = null;
 const creatorBrief = jest.fn(async (..._args: unknown[]) => 'GoodFit Pros: on-camera read');
@@ -185,6 +186,7 @@ jest.mock('../../../lib/api', () => ({
     checkActors: () => checkActors(),
     checkMetaNow: () => checkMetaNow(),
     runAgain: (id: string) => runAgain(id),
+    deleteAd: (id: string) => deleteAd(id),
     creatorBrief: (...args: unknown[]) => creatorBrief(...args),
     addTake: (...args: unknown[]) => addTake(...args),
     makeFootage: (...args: unknown[]) => makeFootage(...args),
@@ -764,6 +766,22 @@ describe('Ops → Ads', () => {
     const tile = Array.from(document.body.querySelectorAll('[data-testid="ad-tile"]')).at(-1)!;
     expect(tile.textContent).toContain('Paused in Meta');
     expect(tile.textContent).not.toContain('Rejected');
+  });
+
+  it('a stopped ad can be deleted for good after a second tap; a running one has no Delete', async () => {
+    batches = [
+      { id: 'b1', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ status: 'retired' })] },
+      { id: 'b2', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ id: 'c9', name: 'WL_zzz999_916_20261102', status: 'live' })] },
+    ];
+    await render(true, { openAds: false });
+    const buttons = () => Array.from(document.body.querySelectorAll('[data-testid="ad-tile"] button')) as HTMLButtonElement[];
+    expect(buttons().filter((b) => b.textContent === 'Delete')).toHaveLength(1);
+    await act(async () => buttons().find((b) => b.textContent === 'Delete')!.click());
+    expect(deleteAd).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Delete for good?');
+    await act(async () => buttons().find((b) => b.textContent === 'Yes, delete')!.click());
+    await flush();
+    expect(deleteAd).toHaveBeenCalledWith('c1');
   });
 
   it('a running ad has Stop this ad on its tile, which switches it off in Meta', async () => {

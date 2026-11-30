@@ -1628,6 +1628,9 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   }, [sent, refusal, group.items]);
   // A stopped ad that was drawn can go back into Meta.
   const stopped = group.items.every((c) => c.status === 'retired' || c.status === 'rejected') && group.items.some((c) => c.videoUrl || c.imageUrl);
+  // A stopped (or failed) ad can be deleted for good, after a second tap to confirm.
+  const deletable = group.items.every((c) => c.status === 'retired' || c.status === 'rejected' || c.status === 'failed');
+  const [confirming, setConfirming] = useState(false);
   const going = onItsWay || (sent && reviewable.length > 0 && !refusal);
   return (
     <li className="flex flex-col min-w-0" data-testid="ad-tile">
@@ -1723,6 +1726,26 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
           </button>
         </div>
       )}
+      {deletable &&
+        (confirming ? (
+          <div className="mt-2 flex items-center gap-2">
+            <span className="text-xs text-amber-200 flex-1">Delete for good?</span>
+            <button
+              type="button"
+              className="min-h-[36px] px-3 rounded bg-red-700 text-white text-sm"
+              onClick={() => act(() => adsAPI.deleteAd(lead.id), 'Deleted.').finally(() => setConfirming(false))}
+            >
+              Yes, delete
+            </button>
+            <button type="button" className="min-h-[36px] px-2 text-sm text-gray-300" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="mt-2 w-full py-1.5 text-sm text-gray-400 underline-offset-2 hover:underline" aria-label={`Delete: ${title}`} onClick={() => setConfirming(true)}>
+            Delete
+          </button>
+        ))}
       {open && (
         <Dialog title={title} onClose={() => setOpen(false)} wide="xl">
           <ul>

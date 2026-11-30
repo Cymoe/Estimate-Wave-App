@@ -3646,6 +3646,50 @@ export const runAgain = mutation({
   },
 });
 
+/**
+ * Delete: a stopped ad is removed for good, every size of it, with its drawn files. Any ad of it still sitting in
+ * Meta is archived there first, so nothing is left behind switched off. A running or waiting ad can't be deleted.
+ */
+export const deleteAd = mutation({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }) => {
+    await requireSuperAdmin(ctx);
+    const c = await ctx.db.get(id);
+    if (c === null) fail("NOT_FOUND", "That ad is gone");
+    const { lead } = await metaAdOf(ctx, c);
+    const sizes = (await ctx.db.query("adCreatives").withIndex("by_batch", (q) => q.eq("batchId", lead.batchId)).collect()).filter(
+      (o) => o.hookId === lead.hookId && (o.kind === "image") === (lead.kind === "image") && adStem(o.name) === adStem(lead.name),
+    );
+    const stopped = new Set(["retired", "rejected", "failed"]);
+    if (sizes.length === 0 || sizes.some((o) => !stopped.has(o.status))) fail("INVALID", "Only a stopped ad can be deleted. Stop it first.");
+    const adIds = [...new Set(sizes.map((o) => o.meta?.adId).filter((x): x is string => Boolean(x)))];
+    for (const o of sizes) {
+      // The drawn file goes; a job site clip's own sound is the Library's clip and stays.
+      if (o.videoStorageId) await ctx.storage.delete(o.videoStorageId).catch(() => undefined);
+      if (o.imageStorageId) await ctx.storage.delete(o.imageStorageId).catch(() => undefined);
+      await ctx.db.delete(o._id);
+    }
+    if (adIds.length) await ctx.scheduler.runAfter(0, internal.ads.archiveMetaAds, { adIds });
+    return { deleted: sizes.map((o) => o.name) };
+  },
+});
+
+/** Archives ads in Meta by their ids, for ones just deleted here. One already gone there is passed over. */
+export const archiveMetaAds = internalAction({
+  args: { adIds: v.array(v.string()) },
+  handler: async (ctx, { adIds }) => {
+    const token = await metaToken(ctx);
+    if (!token) return;
+    for (const adId of adIds) {
+      try {
+        await graph(adId, { status: "ARCHIVED" }, "Archive ad", token);
+      } catch (e) {
+        console.error("archive a deleted ad", adId, errText(e));
+      }
+    }
+  },
+});
+
 /** A stopped ad's old Meta ad is gone: forget it, so the drawing can go in again as a new ad. */
 export const forgetMetaAd = internalMutation({
   args: { id: v.id("adCreatives") },

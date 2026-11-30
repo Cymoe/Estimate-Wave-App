@@ -2907,6 +2907,27 @@ describe("the weekly run", () => {
     expect((await latest()).creatives.find((c) => c.id === feed.id)).toMatchObject({ status: "retired", error: "Only its other size went back into Meta" });
   });
 
+  test("Delete: a stopped ad goes for good with its drawn files and is archived in Meta; a running one can't be deleted; only the owner", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    stubServices(calls);
+    await draft();
+    await draw();
+    const [tall, feed] = (await latest()).creatives;
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    await expect(owner.as.mutation(api.ads.deleteAd, { id: tall.id })).rejects.toThrow("Only a stopped ad can be deleted");
+    await settle(() => owner.as.mutation(api.ads.retire, { id: tall.id }));
+    const staff = await signUp(t, "painter@tolliver.example", { role: "admin" });
+    await expect(staff.as.mutation(api.ads.deleteAd, { id: tall.id })).rejects.toThrow();
+    const files = await t.run(async (ctx) => (await ctx.db.query("adCreatives").collect()).map((c) => c.videoStorageId!));
+    const out = await settle(() => owner.as.mutation(api.ads.deleteAd, { id: feed.id }));
+    expect(out.deleted.sort()).toEqual([tall.name, feed.name].sort());
+    // Both sizes are gone, their drawn files with them, and the one Meta ad is archived.
+    expect(await t.run(async (ctx) => (await ctx.db.query("adCreatives").collect()).length)).toBe(0);
+    for (const f of files) expect(await t.run((ctx) => ctx.storage.getUrl(f))).toBeNull();
+    const last = calls.filter((c) => /\/ad1$/.test(new URL(c.url).pathname) && c.body).at(-1)!;
+    expect(new URLSearchParams(last.body).get("status")).toBe("ARCHIVED");
+  });
+
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
     const { t, calls, draft } = await ready({ token: true });
     stubServices(calls, { github: 403 });

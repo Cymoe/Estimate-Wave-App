@@ -1172,6 +1172,7 @@ export const adsAPI = {
   /** Has a clip looked through and its good parts proposed (again: a fresh proposal). */
   prepareClip: (assetId: string, again?: boolean): Promise<{ looking: boolean }> => run('mutation', api.footage.prepareClip, defined({ assetId, again })),
   /** Turns a clip a quarter (90) or half (180) turn clockwise, when it plays sideways or upside down. */
+  deleteAd: (id: string): Promise<{ deleted: string[] }> => run('mutation', api.ads.deleteAd, { id }),
   runAgain: (id: string): Promise<null> => run('mutation', api.ads.runAgain, { id }),
   checkMetaNow: (): Promise<null> => run('mutation', api.ads.checkMetaNow, {}),
   setWhatItIs: (assetId: string, text: string): Promise<{ whatItIs: string }> => run('mutation', api.footage.setWhatItIs, { assetId, text }),
