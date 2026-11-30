@@ -6412,13 +6412,24 @@ export const syncWithMeta = internalAction({
     const state = new Map<string, string>();
     if (adsetId) {
       try {
-        let path: string | undefined = `${adsetId}/ads?fields=id,effective_status&limit=200`;
+        const fields = "id,name,effective_status,created_time";
+        const listed: Array<{ adId: string; name: string; status: string; createdAt?: string }> = [];
+        let read = false;
+        let path: string | undefined = `${adsetId}/ads?fields=${fields}&limit=200`;
         for (let page = 0; path && page < 10; page++) {
           const out: any = await graphGet(path, token);
-          for (const a of Array.isArray(out?.data) ? out.data : []) if (a?.id) state.set(String(a.id), String(a.effective_status ?? ""));
+          if (Array.isArray(out?.data)) read = true;
+          for (const a of Array.isArray(out?.data) ? out.data : []) {
+            if (!a?.id) continue;
+            state.set(String(a.id), String(a.effective_status ?? ""));
+            listed.push({ adId: String(a.id), name: String(a.name ?? "Unnamed ad"), status: String(a.effective_status ?? ""), ...(a.created_time ? { createdAt: String(a.created_time) } : {}) });
+          }
           const after: string | undefined = out?.paging?.next ? out?.paging?.cursors?.after : undefined;
-          path = after ? `${adsetId}/ads?fields=id,effective_status&limit=200&after=${encodeURIComponent(after)}` : undefined;
+          path = after ? `${adsetId}/ads?fields=${fields}&limit=200&after=${encodeURIComponent(after)}` : undefined;
         }
+        // Ads in the ad set that aren't ours (made by hand in Ads Manager) are kept to show, so the count matches Meta.
+        // Only a list Meta really gave is saved: a failed read keeps the last one.
+        if (read) await ctx.runMutation(internal.ads.saveOutsideAds, { listed: listed.filter((a) => !GONE_IN_META.has(a.status)) });
       } catch (e) {
         console.error("sync with Meta: the ad set couldn't be read", errText(e));
       }
@@ -6440,6 +6451,39 @@ export const syncWithMeta = internalAction({
     }
     const gone: string[] = goneIds.length ? await ctx.runMutation(internal.ads.markGone, { ids: goneIds }) : [];
     return { checked: ours.length, gone };
+  },
+});
+
+/** What Meta listed in the ad set, less the ads that are ours: the ones made by hand in Ads Manager. */
+export const saveOutsideAds = internalMutation({
+  args: { listed: v.array(v.object({ adId: v.string(), name: v.string(), status: v.string(), createdAt: v.optional(v.string()) })) },
+  handler: async (ctx, { listed }) => {
+    const row = await settingsRow(ctx);
+    if (!row) return;
+    const ours = new Set((await ctx.db.query("adCreatives").take(2000)).map((c) => c.meta?.adId).filter(Boolean));
+    await ctx.db.patch(row._id, { outsideAds: listed.filter((a) => !ours.has(a.adId)).slice(0, 100), metaCheckedAt: nowIso() });
+  },
+});
+
+/** What is in Meta's ad set now, for the count at the top of Ops → Ads: our ads there, and the ones made in Ads Manager. */
+export const adSetInMeta = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    const row = await settingsRow(ctx);
+    // One for each Meta ad: a video's other size rides with it and holds no ad of its own.
+    const ours = (await ctx.db.query("adCreatives").take(2000)).filter((c) => c.meta?.adId && (c.status === "paused" || c.status === "live")).length;
+    const outside = row?.outsideAds ?? [];
+    return { checkedAt: row?.metaCheckedAt, total: ours + outside.length, ours, outside };
+  },
+});
+
+/** Looks at Meta now, from the button: ads deleted there are set aside, and ones made in Ads Manager are listed. */
+export const checkMetaNow = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    await ctx.scheduler.runAfter(0, internal.ads.syncWithMeta, {});
   },
 });
 

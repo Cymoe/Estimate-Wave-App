@@ -84,6 +84,9 @@ crons.hourly("remind clients about estimates", { minuteUTC: 23 }, internal.follo
 
 // Ads (ads.ts): every morning pulls what Meta reports on the live ones. (The Monday batch that drafted a week of
 // video ads is gone: the owner makes ads one set at a time, Nov 2026.)
+// Every hour, one look at Meta's ad set: ads the owner deleted there are set aside here, and ones made by hand in
+// Ads Manager are listed, so the app's count matches Meta's.
+crons.interval("keep ads in step with Meta", { hours: 1 }, internal.ads.syncWithMeta, {});
 crons.daily("pull ad insights", { hourUTC: 9, minuteUTC: 35 }, internal.ads.pullInsights, {});
 // Mondays: search every trade's niche in Meta's Ad Library (only when the switch in Ops → Ads → Settings is on).
 crons.weekly("niche research", { dayOfWeek: "monday", hourUTC: 10, minuteUTC: 0 }, internal.ads.researchRun, { everyTrade: true });

@@ -3006,6 +3006,10 @@ export default defineSchema({
     pageId: v.optional(v.string()),
     leadFormId: v.optional(v.string()),
     adsetId: v.optional(v.string()),
+    // Ads in the ad set that the app didn't make (built by hand in Ads Manager), as Meta last listed them, so the
+    // app's count matches Meta's. Shown, never changed.
+    outsideAds: v.optional(v.array(v.object({ adId: v.string(), name: v.string(), status: v.string(), createdAt: v.optional(v.string()) }))),
+    metaCheckedAt: v.optional(v.string()),
     // The Meta token pasted in Settings, sealed (lib/secretBox.ts); META_ACCESS_TOKEN on the deployment wins when set.
     // Never sent back: only its last four characters and when it was saved.
     // The competitor search key (ScrapeCreators), pasted in Settings: sealed, only its last four shown.

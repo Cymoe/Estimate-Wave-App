@@ -1960,6 +1960,8 @@ type StubOpts = {
   full?: { on: boolean };
   /** Ads deleted in Meta while `on` is true: asked about, Meta says the ad doesn't exist. */
   deleted?: { on: boolean };
+  /** What Meta lists in the ad set when asked (the read fails while `fail` is true). */
+  adSet?: { ads: Array<{ id: string; name: string; effective_status: string }>; fail?: boolean };
   /** The shortlist picks the photos whose description has this word (none: Claude names none, the usual picking runs). */
   fits?: string;
   /** The headline a static image ad's writer gives first (a second ask gets a plain one). */
@@ -2242,6 +2244,8 @@ function stubServices(calls: Array<{ url: string; body?: string; auth?: string |
         const path = new URL(url).pathname;
         if (opts.deleted?.on && /\/ad1$/.test(path) && url.includes("effective_status"))
           return new Response(JSON.stringify({ error: { message: "Unsupported get request. Object with ID 'ad1' does not exist", code: 100, error_subcode: 33 } }), { status: 400 });
+        if (opts.adSet && path.endsWith("/900/ads") && url.includes("effective_status"))
+          return opts.adSet.fail ? new Response(JSON.stringify({ error: { message: "Please retry later" } }), { status: 500 }) : new Response(JSON.stringify({ data: opts.adSet.ads }));
         if (path.endsWith("/ads") && full.on)
           return new Response(
             JSON.stringify({ error: { message: "Invalid parameter", error_user_title: "Can’t run more ads", error_user_msg: "Ad set 900 has reached its limit of 50 ads, including all non-archived and non-deleted ads." } }),
@@ -2777,6 +2781,31 @@ describe("the weekly run", () => {
     // Gone from the Live list's running ads, and no numbers are asked for it any more.
     expect(await t.query(internal.ads.adsInMeta, {})).toEqual([]);
     expect(await t.action(internal.ads.syncWithMeta, {})).toEqual({ checked: 0, gone: [] });
+  });
+
+  test("ads made by hand in Ads Manager are listed so the count matches Meta; ours aren't listed twice; a failed read keeps the last list", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    const adSet = { ads: [] as Array<{ id: string; name: string; effective_status: string }>, fail: false };
+    stubServices(calls, { adSet });
+    await draft();
+    await draw();
+    const [tall] = (await latest()).creatives;
+    // One video in two sizes, approved: one ad of ours in Meta.
+    adSet.ads = [{ id: "ad1", name: tall.name, effective_status: "ACTIVE" }];
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    expect(await owner.as.query(api.ads.adSetInMeta, {})).toMatchObject({ total: 1, ours: 1, outside: [] });
+    // The owner builds one by hand in Ads Manager, and one of theirs is deleted there.
+    adSet.ads.push({ id: "m1", name: "Exterior_cabinet_mix", effective_status: "PAUSED" }, { id: "m2", name: "Old one", effective_status: "DELETED" });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    await settle(() => owner.as.mutation(api.ads.checkMetaNow, {}));
+    const seen = await owner.as.query(api.ads.adSetInMeta, {});
+    expect(seen).toMatchObject({ total: 2, ours: 1, outside: [{ adId: "m1", name: "Exterior_cabinet_mix", status: "PAUSED" }] });
+    expect(seen.checkedAt).toBeDefined();
+    // Meta can't be read: the last list stays.
+    adSet.fail = true;
+    await t.action(internal.ads.syncWithMeta, {});
+    expect((await owner.as.query(api.ads.adSetInMeta, {})).outside.map((a) => a.name)).toEqual(["Exterior_cabinet_mix"]);
+    quiet.mockRestore();
   });
 
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {

@@ -88,6 +88,7 @@ export const useAdsBatches = <T>(trade?: string, on = true) => useLive<T>(q('ads
 export const useAdsClipEdit = <T>(assetId: string, on = true) => useLive<T>(q('footage:clipForEdit'), on && assetId ? { assetId } : 'skip');
 export const useAdsServiceClips = <T>(service: string, trade?: string, on = true) => useLive<T>(q('ads:serviceClips'), on && service ? (trade ? { service, trade } : { service }) : 'skip');
 export const useAdsIdeas = <T>(trade?: string, on = true) => useLive<T>(q('ads:listIdeas'), on ? (trade ? { trade } : {}) : 'skip');
+export const useAdSetInMeta = <T>(on = true) => useLive<T>(q('ads:adSetInMeta'), on ? {} : 'skip');
 export const useAdsLive = <T>(on = true) => useLive<T>(q('ads:live'), on ? {} : 'skip');
 export const useAdsLibrary = <T>(trade?: string, on = true) => useLive<T>(q('ads:listAssets'), on ? (trade ? { trade } : {}) : 'skip');
 export const useAdJobs = <T>(trade?: string, on = true) => useLive<T>(q('ads:listJobs'), on ? (trade ? { trade } : {}) : 'skip');

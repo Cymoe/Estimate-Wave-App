@@ -12,6 +12,7 @@ import {
   useAdsServiceClips,
   useAdsLibrary,
   useAdsLive,
+  useAdSetInMeta,
   useAdsPlaybooks,
   useAdsResearchRuns,
   useAdsSettings,
@@ -568,6 +569,7 @@ const ThisWeek: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
   return (
     <div className="space-y-6">
       {owner && <CampaignSwitch />}
+      <InMetaNow act={act} />
       {owner && <CreateAd act={act} />}
       <Ideas owner={owner} act={act} />
       <p className="text-sm text-gray-400">
@@ -593,6 +595,69 @@ function adStageOf(items: AdCreative[]): AdStage {
   if (items.some((c) => c.status !== 'retired' && c.status !== 'rejected')) return 'making';
   return 'done';
 }
+
+interface AdSetInMeta {
+  checkedAt?: string;
+  total: number;
+  ours: number;
+  outside: Array<{ adId: string; name: string; status: string; createdAt?: string }>;
+}
+
+/**
+ * What Meta's ad set holds right now, so the app's count matches Ads Manager's: the ads made here, and any made by
+ * hand in Ads Manager. Those are listed but never changed from here.
+ */
+const InMetaNow: React.FC<{ act: Act }> = ({ act }) => {
+  const data = useAdSetInMeta<AdSetInMeta | null>();
+  if (!data) return null;
+  const n = (count: number) => `${count} ${count === 1 ? 'ad' : 'ads'}`;
+  return (
+    <section className="border border-[#2A2A2A] rounded p-4 space-y-2" aria-label="In Meta now">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="text-sm text-white flex-1 min-w-0">
+          In Meta now: {n(data.total)}
+          <span className="text-gray-400">
+            {' '}
+            · {data.ours} made here{data.outside.length > 0 ? ` · ${data.outside.length} made in Ads Manager` : ''}
+            {data.checkedAt ? ` · checked ${ago(data.checkedAt)}` : ' · not checked yet'}
+          </span>
+        </p>
+        <button
+          type="button"
+          className="rounded border border-[#2A2A2A] px-3 py-1.5 text-sm text-gray-200"
+          onClick={() => act(() => adsAPI.checkMetaNow(), 'Checking Meta. The count updates in a moment.')}
+        >
+          Check Meta now
+        </button>
+      </div>
+      {data.outside.length > 0 && (
+        <div>
+          <p className="text-xs text-gray-500">Made in Ads Manager, not here: edit or remove these in Ads Manager. Unpublished drafts there don't show.</p>
+          <ul className="mt-1 space-y-1" aria-label="Made in Ads Manager">
+            {data.outside.map((a) => (
+              <li key={a.adId} className="text-sm text-gray-200 flex flex-wrap gap-2">
+                <span className="break-all">{a.name}</span>
+                <span className={a.status === 'ACTIVE' ? 'text-emerald-300' : 'text-gray-400'}>{META_STATES[a.status] ?? a.status.toLowerCase().replace(/_/g, ' ')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+};
+
+/** Meta's states for an ad, in plain words. */
+const META_STATES: Record<string, string> = {
+  ACTIVE: 'On',
+  PAUSED: 'Off',
+  CAMPAIGN_PAUSED: 'Off (campaign is off)',
+  ADSET_PAUSED: 'Off (ad set is off)',
+  PENDING_REVIEW: 'In review at Meta',
+  IN_PROCESS: 'Being set up by Meta',
+  DISAPPROVED: 'Turned down by Meta',
+  WITH_ISSUES: 'Has a problem in Meta',
+};
 
 const AD_STAGES: Array<[AdStage, string, string]> = [
   ['review', 'To review', 'Ads to review'],

@@ -110,6 +110,9 @@ const researchNow = jest.fn(async (..._args: unknown[]) => undefined);
 const savePlaybook = jest.fn(async () => undefined);
 const rewritePlaybook = jest.fn(async () => undefined);
 const checkActors = jest.fn(async () => undefined);
+const checkMetaNow = jest.fn(async () => null);
+// What Meta's ad set holds: none until a test says otherwise (the count box is hidden).
+let inMeta: { checkedAt?: string; total: number; ours: number; outside: Array<{ adId: string; name: string; status: string }> } | null = null;
 const creatorBrief = jest.fn(async (..._args: unknown[]) => 'GoodFit Pros: on-camera read');
 const addTake = jest.fn(async (..._args: unknown[]) => 2);
 const makeFootage = jest.fn(async (..._args: unknown[]) => ({ batchId: 'b9', builtOn: 'Rodgers Painting' }));
@@ -179,6 +182,7 @@ jest.mock('../../../lib/api', () => ({
     savePlaybook: (...args: unknown[]) => savePlaybook(...args),
     rewritePlaybook: (...args: unknown[]) => rewritePlaybook(...args),
     checkActors: () => checkActors(),
+    checkMetaNow: () => checkMetaNow(),
     creatorBrief: (...args: unknown[]) => creatorBrief(...args),
     addTake: (...args: unknown[]) => addTake(...args),
     makeFootage: (...args: unknown[]) => makeFootage(...args),
@@ -207,6 +211,7 @@ jest.mock('../../../lib/live', () => ({
   useAdsBatches: (trade?: string) => (asked.push(`batches:${trade}`), batches),
   useAdsIdeas: (trade?: string) => (asked.push(`ideas:${trade}`), ideas),
   useAdsLive: () => live,
+  useAdSetInMeta: () => inMeta,
   useAdsLibrary: (trade?: string) => (asked.push(`library:${trade}`), assets),
   useAdsHooks: (trade?: string) => (asked.push(`hooks:${trade}`), hooks),
   useAdsSettings: () => settings,
@@ -730,6 +735,24 @@ describe('Ops → Ads', () => {
     await render(true, { openAds: false });
     expect(tile().textContent).toContain('Going into Meta…');
     expect(approve().disabled).toBe(true);
+  });
+
+  it('In Meta now: the count matches Ads Manager, ads made by hand there are listed without any buttons, and Meta can be checked on the spot', async () => {
+    inMeta = { checkedAt: new Date(Date.now() - 12 * 60_000).toISOString(), total: 6, ours: 5, outside: [{ adId: 'x1', name: 'Exterior_cabinet_mix', status: 'PAUSED' }] };
+    await render(true, { openAds: false });
+    const box = document.body.querySelector('[aria-label="In Meta now"]')!;
+    expect(box.textContent).toContain('In Meta now: 6 ads');
+    expect(box.textContent).toContain('5 made here · 1 made in Ads Manager');
+    const rows = box.querySelectorAll('[aria-label="Made in Ads Manager"] li');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toBe('Exterior_cabinet_mixOff');
+    // Nothing made elsewhere is changed from here: the only button checks Meta.
+    const buttons = Array.from(box.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent)).toEqual(['Check Meta now']);
+    await act(async () => buttons[0].click());
+    await flush();
+    expect(checkMetaNow).toHaveBeenCalled();
+    inMeta = null;
   });
 
   it('Live lists each ad with spend, clicks, what intake brought and a fatigue flag, and retires one', async () => {
