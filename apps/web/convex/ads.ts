@@ -3299,6 +3299,15 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
   };
 }
 
+/** An ad's spend and Meta's lead count over every day on record (the daily pull keeps a row for each day). */
+async function spentInAll(ctx: QueryCtx, id: Id<"adCreatives">): Promise<{ spendCents: number; leadsMeta: number; days: number }> {
+  const days = await ctx.db
+    .query("adStats")
+    .withIndex("by_creative_day", (q) => q.eq("creativeId", id))
+    .take(1000);
+  return { spendCents: days.reduce((n, d) => n + d.spendCents, 0), leadsMeta: days.reduce((n, d) => n + d.leadsMeta, 0), days: days.length };
+}
+
 /** The last few weeks' batches with their creatives, newest first. */
 /** How many batches Ops → Ads lists: the newest, then the older ones still holding an ad that wasn't rejected. */
 const BATCHES_SHOWN = 40;
@@ -3378,6 +3387,9 @@ export const live = query({
       rows.map(async (c) => ({
         ...(await creativeView(ctx, c, hooks)),
         intake: byAd.get(c.name) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 },
+        // Everything spent on the ad since it started, and Meta's own count of leads, for the cost of a lead: the
+        // week's numbers alone can't say that.
+        total: await spentInAll(ctx, c._id),
       })),
     );
   },

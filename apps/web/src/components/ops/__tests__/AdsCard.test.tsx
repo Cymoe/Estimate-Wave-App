@@ -836,8 +836,9 @@ describe('Ops → Ads', () => {
         suggestRetire: '7 live, the target is 6; this one has the lowest click-through this week',
         week: { at: '', spendCents: 2500, impressions: 1200, clicks: 18, frequency: 3.1, ctr: 0.67, leadsMeta: 2 },
         intake: { leads: 3, confirmed: 2, sold: 1, revenueCents: 6500 },
+        total: { spendCents: 9000, leadsMeta: 4, days: 12 },
       },
-      { ...creative({ id: 'c2', name: 'WL_x_45', ratio: '4x5' }), intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 } },
+      { ...creative({ id: 'c2', name: 'WL_x_45', ratio: '4x5' }), intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 }, total: { spendCents: 1200, leadsMeta: 0, days: 3 } },
     ];
     await render();
     await tab('Live');
@@ -850,6 +851,12 @@ describe('Ops → Ads', () => {
     expect(rows[1].textContent).not.toContain('retire?');
     expect(rows[0].textContent).toContain('$65.00');
     expect(rows[1].textContent).toContain('—');
+    // What a lead has cost: all that was spent on the ad, over the leads that reached Intake ($90 over 3).
+    const cost = (row: Element) => row.querySelector('[data-testid="cost-per-lead"]')!.textContent;
+    expect(rows[0].textContent).toContain('$90.00');
+    expect(cost(rows[0])).toBe('$30.00');
+    // Money spent and nothing to show for it yet is said outright.
+    expect(cost(rows[1])).toBe('no leads yet');
     await act(async () =>
       Array.from(rows[0].querySelectorAll('button'))
         .find((b) => b.textContent === 'Retire')!

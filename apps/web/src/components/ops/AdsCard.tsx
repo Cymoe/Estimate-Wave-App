@@ -152,6 +152,8 @@ export interface AdBatch {
 }
 export interface LiveAd extends AdCreative {
   intake: { leads: number; confirmed: number; sold: number; revenueCents: number };
+  /** Spend and Meta's lead count since the ad started. */
+  total?: { spendCents: number; leadsMeta: number; days: number };
 }
 export interface AdAsset {
   id: string;
@@ -711,6 +713,17 @@ interface AdSetInMeta {
   total: number;
   ours: number;
   outside: Array<{ adId: string; name: string; status: string; createdAt?: string }>;
+}
+
+/**
+ * What a lead from this ad has cost: everything spent on it, over the leads that reached Intake. Until one has, Meta's
+ * own count is used. With money spent and no lead yet, it says so rather than showing nothing.
+ */
+function costPerLead(r: { intake: { leads: number }; total?: { spendCents: number; leadsMeta: number; days: number } }): string {
+  if (!r.total || r.total.days === 0) return '—';
+  const leads = r.intake.leads || r.total.leadsMeta;
+  if (leads > 0) return money(Math.round(r.total.spendCents / leads));
+  return r.total.spendCents > 0 ? 'no leads yet' : '—';
 }
 
 /** Meta's states for an ad, in plain words. */
@@ -2005,6 +2018,8 @@ const Live: React.FC<{ act: Act }> = ({ act }) => {
             <th className="px-3 py-2 text-right">Freq.</th>
             <th className="px-3 py-2 text-right">Meta leads</th>
             <th className="px-3 py-2 text-right">Ours</th>
+            <th className="px-3 py-2 text-right" title="Everything spent on this ad since it started">Spent in all</th>
+            <th className="px-3 py-2 text-right" title="Spent in all, divided by the leads that reached Intake (Meta's count when none has yet)">Cost per lead</th>
             <th className="px-3 py-2 text-right">Confirmed</th>
             <th className="px-3 py-2 text-right">Sold</th>
             <th className="px-3 py-2 text-right">Revenue</th>
@@ -2034,6 +2049,10 @@ const Live: React.FC<{ act: Act }> = ({ act }) => {
               <td className="px-3 py-2 text-right text-gray-300">{r.week ? r.week.frequency.toFixed(1) : '—'}</td>
               <td className="px-3 py-2 text-right text-gray-300">{r.week ? r.week.leadsMeta : '—'}</td>
               <td className="px-3 py-2 text-right text-white">{r.intake.leads}</td>
+              <td className="px-3 py-2 text-right text-gray-300">{r.total && r.total.days > 0 ? money(r.total.spendCents) : '—'}</td>
+              <td className="px-3 py-2 text-right text-white font-medium" data-testid="cost-per-lead">
+                {costPerLead(r)}
+              </td>
               <td className="px-3 py-2 text-right text-white">{r.intake.confirmed}</td>
               <td className="px-3 py-2 text-right text-white">{r.intake.sold}</td>
               <td className="px-3 py-2 text-right text-emerald-300">{money(r.intake.revenueCents)}</td>
