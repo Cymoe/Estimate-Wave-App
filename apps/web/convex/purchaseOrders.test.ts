@@ -106,7 +106,9 @@ describe("purchase orders", () => {
         unitCost: 160,
       },
     ]);
-    expect(JSON.stringify(page)).not.toContain("385"); // the client's price per foot
+    // The client's price per foot is nowhere on it. The order's own number and time are left out of the check:
+    // they hold random digits that now and then spell 385.
+    expect(JSON.stringify({ ...page, number: undefined, orderedAt: undefined })).not.toContain("385");
     expect(
       await t.query(api.purchaseOrders.get, { token: "0".repeat(32) }),
     ).toBeNull();

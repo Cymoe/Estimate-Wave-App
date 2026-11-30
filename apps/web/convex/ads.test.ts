@@ -2883,6 +2883,30 @@ describe("the weekly run", () => {
     expect(now[1]).toMatchObject({ partOf: tall.id });
   });
 
+  test("Run again on a video whose two sizes each had their own ad, both deleted in Meta: they go back in as one ad and neither is left waiting; a stuck one is put right", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    stubServices(calls, { deleted: { on: true } });
+    await draft();
+    await draw();
+    const [tall, feed] = (await latest()).creatives;
+    // As the older flow left them: an ad each, both since removed in Meta.
+    await t.run(async (ctx) => {
+      for (const c of await ctx.db.query("adCreatives").collect()) await ctx.db.patch(c._id, { status: "retired", error: "Removed in Meta", meta: { adId: "ad1", creativeId: "cr1", adsetId: "900" } });
+    });
+    await settle(() => owner.as.mutation(api.ads.runAgain, { id: feed.id }));
+    const now = (await latest()).creatives;
+    expect(now.map((c) => c.status)).toEqual(["live", "live"]);
+    expect(now.every((c) => !c.approvedAt)).toBe(true);
+    expect(now.find((c) => c.id === feed.id)).toMatchObject({ partOf: tall.id });
+    expect(calls.filter((c) => c.url.endsWith("/ads") && c.body).length).toBe(1);
+    // One left on its way long after it should have landed, its other size running: set aside, saying why.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(feed.id as any, { status: "rendered", approvedAt: "2026-01-01T00:00:00.000Z", partOf: undefined });
+    });
+    expect(await t.mutation(internal.ads.unstick, {})).toEqual([feed.name]);
+    expect((await latest()).creatives.find((c) => c.id === feed.id)).toMatchObject({ status: "retired", error: "Only its other size went back into Meta" });
+  });
+
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
     const { t, calls, draft } = await ready({ token: true });
     stubServices(calls, { github: 403 });

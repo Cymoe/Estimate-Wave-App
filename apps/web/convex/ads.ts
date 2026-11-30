@@ -3658,33 +3658,83 @@ export const forgetMetaAd = internalMutation({
   },
 });
 
-/** The Meta side of Run again. */
+/** The sizes of one ad that Run again has just sent on their way (drawn, approved, not yet landed). */
+export const revivingSizes = internalQuery({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }): Promise<Array<{ id: Id<"adCreatives">; adId?: string; ratio: string; partOf?: Id<"adCreatives"> }>> => {
+    const c = await ctx.db.get(id);
+    if (c === null) return [];
+    const rows = await ctx.db.query("adCreatives").withIndex("by_batch", (q) => q.eq("batchId", c.batchId)).collect();
+    return rows
+      .filter((o) => o.hookId === c.hookId && (o.kind === "image") === (c.kind === "image") && adStem(o.name) === adStem(c.name) && o.status === "rendered" && o.approvedAt)
+      .map((o) => ({ id: o._id, adId: o.meta?.adId, ratio: o.ratio, partOf: o.partOf }));
+  },
+});
+
+/**
+ * The Meta side of Run again. Each size that holds a Meta ad of its own is looked at: one still there is switched
+ * back on; one that is gone is forgotten. The forgotten sizes then go in together as one new ad. (Two sizes that
+ * had been deleted in Meta separately used to leave one behind, "going into Meta" for ever.)
+ */
 export const reviveInMeta = internalAction({
   args: { id: v.id("adCreatives") },
   handler: async (ctx, { id }) => {
-    const c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id });
-    if (!c) return;
+    const sizes = await ctx.runQuery(internal.ads.revivingSizes, { id });
+    if (sizes.length === 0) return;
     const token = await metaToken(ctx);
-    if (c.meta?.adId && token) {
-      let alive = false;
-      try {
-        const state = String((await graphGet(`${c.meta.adId}?fields=effective_status`, token))?.effective_status ?? "");
-        alive = !GONE_IN_META.has(state);
-      } catch {
-        alive = false;
-      }
-      if (alive) {
+    const fresh: Id<"adCreatives">[] = [];
+    for (const x of sizes) {
+      // A size that rides with another size's ad follows that one.
+      if (x.partOf && sizes.some((o) => o.id === x.partOf)) continue;
+      if (x.adId && token) {
+        let alive = false;
         try {
-          await graph(c.meta.adId, { status: "ACTIVE" }, "Meta ad status", token);
-          await ctx.runMutation(internal.ads.landedInMeta, { id, active: true, meta: { creativeId: c.meta.creativeId ?? "", adId: c.meta.adId, adsetId: c.meta.adsetId ?? "" }, revived: true });
-        } catch (e) {
-          await ctx.runMutation(internal.ads.landedInMeta, { id, active: true, error: metaRefusal(errText(e)), revived: true });
+          alive = !GONE_IN_META.has(String((await graphGet(`${x.adId}?fields=effective_status`, token))?.effective_status ?? ""));
+        } catch {
+          alive = false;
         }
-        return;
+        if (alive) {
+          const c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id: x.id });
+          try {
+            await graph(x.adId, { status: "ACTIVE" }, "Meta ad status", token);
+            await ctx.runMutation(internal.ads.landedInMeta, { id: x.id, active: true, meta: { creativeId: c?.meta?.creativeId ?? "", adId: x.adId, adsetId: c?.meta?.adsetId ?? "" }, revived: true });
+          } catch (e) {
+            await ctx.runMutation(internal.ads.landedInMeta, { id: x.id, active: true, error: metaRefusal(errText(e)), revived: true });
+          }
+          continue;
+        }
       }
+      await ctx.runMutation(internal.ads.forgetMetaAd, { id: x.id });
+      fresh.push(x.id);
     }
-    await ctx.runMutation(internal.ads.forgetMetaAd, { id });
-    await ctx.runAction(internal.ads.publishPaused, { id });
+    // The forgotten sizes pair up by themselves (publishPaused takes a size's other size with it).
+    const first = sizes.find((x) => fresh.includes(x.id) && x.ratio === "9x16")?.id ?? fresh[0];
+    if (first) await ctx.runAction(internal.ads.publishPaused, { id: first });
+  },
+});
+
+/** How long an approved ad may be on its way into Meta before it counts as stuck. */
+const STUCK_MINUTES = 20;
+
+/**
+ * An ad left "going into Meta" long after it should have landed is put right, so nothing waits for ever: a size whose
+ * other size is running is set aside with the reason; any other goes back to be approved again.
+ */
+export const unstick = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const before = new Date(Date.now() - STUCK_MINUTES * 60_000).toISOString();
+    const out: string[] = [];
+    for (const c of await ctx.db.query("adCreatives").withIndex("by_status", (q) => q.eq("status", "rendered")).take(500)) {
+      if (!c.approvedAt || c.approvedAt > before) continue;
+      const rows = await ctx.db.query("adCreatives").withIndex("by_batch", (q) => q.eq("batchId", c.batchId)).collect();
+      const running = rows.find((o) => o._id !== c._id && o.hookId === c.hookId && adStem(o.name) === adStem(c.name) && o.status === "live");
+      const meta = { videoId: c.meta?.videoId, imageHash: c.meta?.imageHash };
+      if (running) await ctx.db.patch(c._id, { status: "retired", retiredAt: nowIso(), approvedAt: undefined, meta, partOf: undefined, error: "Only its other size went back into Meta" });
+      else await ctx.db.patch(c._id, { approvedAt: undefined, meta, partOf: undefined, error: "It didn't reach Meta. Approve it again." });
+      out.push(c.name);
+    }
+    return out;
   },
 });
 
@@ -6651,6 +6701,7 @@ export const syncWithMeta = internalAction({
         console.error("sync with Meta: the ad set couldn't be read", errText(e));
       }
     }
+    await ctx.runMutation(internal.ads.unstick, {});
     const goneIds: Id<"adCreatives">[] = [];
     for (const ad of ours) {
       if ((ad.landedAt ?? ad.createdAt) > since) continue;
