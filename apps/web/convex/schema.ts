@@ -1913,6 +1913,11 @@ export default defineSchema({
       v.object({ at: v.string(), by: v.optional(v.id("users")), outcome: v.string(), note: v.optional(v.string()) }),
     ),
     confirmedLeadId: v.optional(v.id("marketplaceLeads")),
+    // When the estimate visit is booked for, and what the job sold for once won: counted per ad on Ops → Ads → Live
+    // (cost per estimate, job revenue). Set by staff, or by the lead assistant when it books a visit.
+    estimateAt: v.optional(v.string()),
+    jobCents: v.optional(v.number()),
+    jobAt: v.optional(v.string()),
     // Demo rows from "Add demo leads"; "Remove demo data" clears them.
     isSample: v.optional(v.boolean()),
     createdBy: v.optional(v.id("users")),

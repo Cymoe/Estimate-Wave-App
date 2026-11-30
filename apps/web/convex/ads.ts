@@ -3368,10 +3368,16 @@ export const live = query({
     const hooks = new Map((await ctx.db.query("adHooks").take(500)).map((h) => [h._id as string, h]));
     // What each ad brought in: intake rows name the ad as Meta sent it.
     const leads = (await ctx.db.query("intakeLeads").order("desc").take(3000)).filter((l) => l.adName);
-    const byAd = new Map<string, { leads: number; confirmed: number; sold: number; revenueCents: number }>();
+    const byAd = new Map<string, { leads: number; confirmed: number; sold: number; revenueCents: number; estimates: number; jobs: number; jobCents: number }>();
     for (const l of leads) {
-      const row = byAd.get(l.adName!) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 };
+      const row = byAd.get(l.adName!) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0, estimates: 0, jobs: 0, jobCents: 0 };
       row.leads += 1;
+      // An estimate visit booked, and a job won with what it sold for: the numbers the ad is really judged by.
+      if (l.estimateAt) row.estimates += 1;
+      if (l.jobCents) {
+        row.jobs += 1;
+        row.jobCents += l.jobCents;
+      }
       if (l.status === "confirmed") row.confirmed += 1;
       if (l.confirmedLeadId) {
         const m = await ctx.db.get(l.confirmedLeadId);
@@ -3386,7 +3392,7 @@ export const live = query({
     return await Promise.all(
       rows.map(async (c) => ({
         ...(await creativeView(ctx, c, hooks)),
-        intake: byAd.get(c.name) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 },
+        intake: byAd.get(c.name) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0, estimates: 0, jobs: 0, jobCents: 0 },
         // Everything spent on the ad since it started, and Meta's own count of leads, for the cost of a lead: the
         // week's numbers alone can't say that.
         total: await spentInAll(ctx, c._id),

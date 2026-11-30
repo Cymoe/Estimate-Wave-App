@@ -2928,6 +2928,40 @@ describe("the weekly run", () => {
     expect(new URLSearchParams(last.body).get("status")).toBe("ARCHIVED");
   });
 
+  test("an ad is counted by what it brought: estimates booked and jobs sold on its leads, set and cleared by staff only", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    stubServices(calls);
+    await draft();
+    await draw();
+    const [tall] = (await latest()).creatives;
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    const lead = async (name: string, phone: string, ad?: string) =>
+      (await t.mutation(internal.intake.receive, { payload: { name, phone, county: "Midland", ...(ad ? { ad_name: ad } : {}) } })).id;
+    const a = await lead("Dana Reyes", "4325550142", tall.name);
+    const b = await lead("Lee Park", "4325550143", tall.name);
+    const c = await lead("Sam Ortiz", "4325550144", tall.name);
+    const byHand = await lead("Walk In", "4325550145");
+    const mine = async () => (await owner.as.query(api.ads.live, {})).find((r) => r.id === tall.id)!.intake;
+    expect(await mine()).toMatchObject({ leads: 3, estimates: 0, jobs: 0, jobCents: 0 });
+    // Two visits booked, one job won. A lead that names no ad counts for none.
+    await owner.as.mutation(api.intake.setEstimate, { id: a, at: "2026-12-02T23:00:00.000Z" });
+    await owner.as.mutation(api.intake.setEstimate, { id: b, at: "2026-12-03T23:00:00.000Z" });
+    await owner.as.mutation(api.intake.setJob, { id: a, cents: 650000 });
+    await owner.as.mutation(api.intake.setEstimate, { id: byHand, at: "2026-12-04T23:00:00.000Z" });
+    await owner.as.mutation(api.intake.setJob, { id: byHand, cents: 100000 });
+    expect(await mine()).toMatchObject({ leads: 3, estimates: 2, jobs: 1, jobCents: 650000 });
+    expect((await t.run((ctx) => ctx.db.get(a)))!).toMatchObject({ estimateAt: "2026-12-02T23:00:00.000Z", jobCents: 650000, status: "new" });
+    // Cleared again: a visit that fell through, a sale that didn't happen.
+    await owner.as.mutation(api.intake.setEstimate, { id: b, at: null });
+    await owner.as.mutation(api.intake.setJob, { id: a, cents: null });
+    expect(await mine()).toMatchObject({ estimates: 1, jobs: 0, jobCents: 0 });
+    // Nonsense is refused, and only staff may set either.
+    await expect(owner.as.mutation(api.intake.setEstimate, { id: c, at: "next week" })).rejects.toThrow("isn't a date");
+    await expect(owner.as.mutation(api.intake.setJob, { id: c, cents: -5 })).rejects.toThrow("what the job sold for");
+    const company = await signUp(t, "painter@elsewhere.example");
+    await expect(company.as.mutation(api.intake.setJob, { id: c, cents: 5000 })).rejects.toThrow();
+  });
+
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
     const { t, calls, draft } = await ready({ token: true });
     stubServices(calls, { github: 403 });

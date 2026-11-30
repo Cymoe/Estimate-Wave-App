@@ -11,6 +11,81 @@ import { ConfirmChecklist, type ConfirmResult } from './ConfirmChecklist';
 import { DISPOSITIONS, reasonLabel } from './intakeReasons';
 import { LeadConversation } from './LeadConversation';
 
+/** A time as a date-and-time box takes it, in the reader's own zone. */
+const forBox = (iso?: string) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+/**
+ * When the estimate visit is booked for, and what the job sold for once won. These are what an ad is really judged
+ * by (Ops → Ads → Live: cost per estimate, job revenue). Either can be cleared; neither changes the lead otherwise.
+ */
+const EstimateAndJob: React.FC<{ id: string; estimateAt?: string; jobCents?: number; onSaved: () => void }> = ({ id, estimateAt, jobCents, onSaved }) => {
+  const [when, setWhen] = useState(forBox(estimateAt));
+  const [sold, setSold] = useState(jobCents ? String(jobCents / 100) : '');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => setWhen(forBox(estimateAt)), [estimateAt]);
+  useEffect(() => setSold(jobCents ? String(jobCents / 100) : ''), [jobCents]);
+  const save = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await fn();
+      onSaved();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : "That didn't save. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dollars = Number(sold.replace(/[$,\s]/g, ''));
+  const box = 'bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white';
+  const button = 'px-3 py-1.5 rounded border border-[#333] text-sm text-gray-200 disabled:opacity-40';
+  return (
+    <section aria-label="Estimate and job">
+      <h3 className="text-sm font-medium text-white mb-2">Estimate and job</h3>
+      <div className="flex flex-wrap items-end gap-2 mb-2">
+        <label className="text-xs text-gray-500">
+          Estimate booked for
+          <input type="datetime-local" aria-label="Estimate booked for" value={when} onChange={(e) => setWhen(e.target.value)} className={`${box} block mt-1`} />
+        </label>
+        <button type="button" className={button} disabled={busy || !when || when === forBox(estimateAt)} onClick={() => void save(() => intakeAPI.setEstimate(id, new Date(when).toISOString()))}>
+          Save
+        </button>
+        {estimateAt && (
+          <button type="button" className={button} disabled={busy} onClick={() => void save(() => intakeAPI.setEstimate(id, null))}>
+            No estimate
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-xs text-gray-500">
+          Job sold for ($)
+          <input type="text" inputMode="decimal" aria-label="Job sold for" placeholder="e.g. 6500" value={sold} onChange={(e) => setSold(e.target.value)} className={`${box} block mt-1 w-32`} />
+        </label>
+        <button
+          type="button"
+          className={button}
+          disabled={busy || !sold.trim() || !Number.isFinite(dollars) || dollars <= 0 || Math.round(dollars * 100) === jobCents}
+          onClick={() => void save(() => intakeAPI.setJob(id, Math.round(dollars * 100)))}
+        >
+          Save
+        </button>
+        {jobCents ? (
+          <button type="button" className={button} disabled={busy} onClick={() => void save(() => intakeAPI.setJob(id, null))}>
+            Not sold
+          </button>
+        ) : null}
+      </div>
+      {problem && <p className="mt-1 text-xs text-red-300">{problem}</p>}
+    </section>
+  );
+};
+
 export interface IntakeRow {
   id: string;
   source: 'meta' | 'call' | 'manual' | 'api' | 'outbound';
@@ -41,6 +116,9 @@ export interface IntakeRow {
   consent?: { text?: string; value?: string; at?: string };
   duplicateOf?: string;
   attempts: Array<{ at: string; by?: string; outcome: string; note?: string }>;
+  /** When the estimate visit is booked for, and what the job sold for (cents) once won. */
+  estimateAt?: string;
+  jobCents?: number;
   lastAttempt: { at: string; outcome: string; note?: string } | null;
   confirmedLeadId?: string;
   isSample?: boolean;
@@ -328,6 +406,8 @@ export const IntakePanel: React.FC<{
             )}
             {errorLine('save')}
           </section>
+
+          <EstimateAndJob id={id} estimateAt={row.estimateAt} jobCents={row.jobCents} onSaved={() => void load(false)} />
 
           {/* The lead assistant's conversation with them, when it has one. */}
           <LeadConversation intakeLeadId={id} name={row.name} />

@@ -425,6 +425,8 @@ export async function bookIn(ctx: MutationCtx, threadId: Id<"leadThreads">, star
   await cancelJobs(ctx, t);
   if (existing) await ctx.db.patch(existing._id, { status: "cancelled" });
   const appointmentId = await ctx.db.insert("leadAppointments", { intakeLeadId: t.intakeLeadId, threadId, start: slot.start, end: slot.end, address: where, status: "booked", createdBy, createdAt: nowIso() });
+  // The lead carries when its estimate is booked for, so it counts for the ad it came from (Ops → Ads → Live).
+  await ctx.db.patch(t.intakeLeadId, { estimateAt: slot.start });
   // One reminder, the morning of the day before; none when that morning has already gone.
   const remindAt = dayBeforeMorning(new Date(at), settings.timezone).getTime();
   const jobIds = remindAt > Date.now() ? [await ctx.scheduler.runAt(remindAt, internal.leadAgent.agent.remind, { appointmentId })] : [];
@@ -450,6 +452,9 @@ export async function cancelVisitIn(ctx: MutationCtx, appointmentId: Id<"leadApp
   const a = await ctx.db.get(appointmentId);
   if (!a || a.status !== "booked") return false;
   await ctx.db.patch(appointmentId, { status: "cancelled" });
+  // The lead no longer has an estimate booked, unless staff have since set another time by hand.
+  const of = await ctx.db.get(a.intakeLeadId);
+  if (of && of.estimateAt === a.start) await ctx.db.patch(of._id, { estimateAt: undefined });
   const t = await ctx.db.get(a.threadId);
   const settings = await readSettings(ctx);
   if (t) {

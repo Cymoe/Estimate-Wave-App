@@ -835,7 +835,7 @@ describe('Ops → Ads', () => {
         fatigued: true,
         suggestRetire: '7 live, the target is 6; this one has the lowest click-through this week',
         week: { at: '', spendCents: 2500, impressions: 1200, clicks: 18, frequency: 3.1, ctr: 0.67, leadsMeta: 2 },
-        intake: { leads: 3, confirmed: 2, sold: 1, revenueCents: 6500 },
+        intake: { leads: 3, confirmed: 2, sold: 1, revenueCents: 6500, estimates: 2, jobs: 1, jobCents: 650000 },
         total: { spendCents: 9000, leadsMeta: 4, days: 12 },
       },
       { ...creative({ id: 'c2', name: 'WL_x_45', ratio: '4x5' }), intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 }, total: { spendCents: 1200, leadsMeta: 0, days: 3 } },
@@ -857,6 +857,13 @@ describe('Ops → Ads', () => {
     expect(cost(rows[0])).toBe('$30.00');
     // Money spent and nothing to show for it yet is said outright.
     expect(cost(rows[1])).toBe('no leads yet');
+    // And what a booked estimate has cost ($90 over 2), with the jobs won and what they sold for.
+    expect(rows[0].querySelector('[data-testid="cost-per-estimate"]')!.textContent).toBe('$45.00');
+    expect(rows[0].querySelector('[data-testid="jobs"]')!.textContent).toBe('1 · $6,500.00');
+    expect(rows[1].querySelector('[data-testid="cost-per-estimate"]')!.textContent).toBe('none yet');
+    expect(rows[1].querySelector('[data-testid="jobs"]')!.textContent).toBe('—');
+    // What leads sold for to other companies is named apart from job money.
+    expect(document.body.textContent).toContain('Lead sales');
     await act(async () =>
       Array.from(rows[0].querySelectorAll('button'))
         .find((b) => b.textContent === 'Retire')!

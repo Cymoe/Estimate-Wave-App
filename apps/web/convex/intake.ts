@@ -142,6 +142,9 @@ function summary(row: Doc<"intakeLeads">) {
     consent: row.consent,
     duplicateOf: row.duplicateOf,
     attempts: row.attempts,
+    estimateAt: row.estimateAt,
+    jobCents: row.jobCents,
+    jobAt: row.jobAt,
     lastAttempt: last ?? null,
     confirmedLeadId: row.confirmedLeadId,
     isSample: row.isSample,
@@ -321,6 +324,33 @@ async function openRow(ctx: MutationCtx, id: Id<"intakeLeads">): Promise<Doc<"in
   if (row.status === "confirmed") fail("INVALID", "This lead is already confirmed");
   return row;
 }
+
+/**
+ * Staff record when the estimate visit is booked for, or clear it. It changes nothing else about the lead; it is
+ * counted per ad (what an estimate cost). A confirmed lead can carry one too.
+ */
+export const setEstimate = mutation({
+  args: { id: v.id("intakeLeads"), at: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, at }) => {
+    await requireStaff(ctx);
+    if ((await ctx.db.get(id)) === null) fail("NOT_FOUND", "Lead not found");
+    if (at !== null && !Number.isFinite(Date.parse(at))) fail("INVALID", "That isn't a date and time");
+    await ctx.db.patch(id, { estimateAt: at === null ? undefined : new Date(at).toISOString(), updatedAt: nowIso() });
+    return null;
+  },
+});
+
+/** Staff record what the job sold for once it is won, in cents, or clear it. Counted per ad as job revenue. */
+export const setJob = mutation({
+  args: { id: v.id("intakeLeads"), cents: v.union(v.number(), v.null()) },
+  handler: async (ctx, { id, cents }) => {
+    await requireStaff(ctx);
+    if ((await ctx.db.get(id)) === null) fail("NOT_FOUND", "Lead not found");
+    if (cents !== null && (!Number.isInteger(cents) || cents <= 0 || cents > 100_000_000)) fail("INVALID", "Enter what the job sold for, in dollars");
+    await ctx.db.patch(id, cents === null ? { jobCents: undefined, jobAt: undefined, updatedAt: nowIso() } : { jobCents: cents, jobAt: nowIso(), updatedAt: nowIso() });
+    return null;
+  },
+});
 
 /** Staff correct or fill in what the form gave. */
 export const update = mutation({
