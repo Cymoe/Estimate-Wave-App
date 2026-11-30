@@ -2605,6 +2605,24 @@ describe("a company's lists", () => {
     expect((await t.mutation(internal.outreach.lookUpPhones, { onlyFailed: true, dryRun: true })).names).toEqual([madeUp.name]);
     expect((await t.mutation(internal.outreach.lookUpPhones, { limit: 1 })).names).toEqual([madeUp.name]);
     expect((await read()).rows.find((r) => r.id === real.id)!.phones).toEqual([realPhone]);
+
+    // Staff's "Retry failed lookups" button: every owner whose phone lookup failed, company or person, with or without
+    // a decision maker. Counting first changes nothing; the company itself can't press it.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    const failed = { status: "failed", at: earlier, error: "tracerfy: Tracerfy: HTTP 402 (Insufficient credits.)" };
+    await set(madeUp.id, { phone: failed, email: failed, person: { status: "none", at: earlier } });
+    await expect(co.as.mutation(api.outreach.retryFailed, { organizationId: org, dryRun: true })).rejects.toThrow();
+    const ops = await signUp(t, "ops-retry@webb.example", { role: "staff" });
+    expect(await ops.as.mutation(api.outreach.retryFailed, { organizationId: org, dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+    expect(await ops.as.mutation(api.outreach.retryFailed, { organizationId: org })).toMatchObject({ asked: 1, dryRun: false });
+    // The phone and the failed email are both asked for again, free to the company's balance; a real number is left alone.
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free]))).toEqual([[["phone", "email"], true]]);
+    expect((await read()).rows.find((r) => r.id === real.id)!.phones).toEqual([realPhone]);
+    // Pressed again while those are on their way: nothing more to ask.
+    expect((await ops.as.mutation(api.outreach.retryFailed, { organizationId: org, dryRun: true })).asked).toBe(0);
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {

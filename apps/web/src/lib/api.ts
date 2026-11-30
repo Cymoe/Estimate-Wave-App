@@ -1644,6 +1644,8 @@ export const outreachAPI = {
   enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string): Promise<{ queued: number; costCents: number; at?: string }> =>
     run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question })),
   /** Staff: the stack in order, with this company's hit rates and spend. */
+  retryFailed: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
+    run('mutation', api.outreach.retryFailed, { organizationId, dryRun }),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),

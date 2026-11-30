@@ -174,6 +174,60 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
         </ol>
       )}
       {open && sources === null && <span className="basis-full">The sources couldn't be read.</span>}
+      {open && <RetryFailed organizationId={organizationId} />}
+    </div>
+  );
+};
+
+/**
+ * Staff only: asks again for the lookups that failed (a source ran out of credit, or answered with an error). Running a
+ * list again skips those, so they'd stay empty. It counts first and says what it will cost; nothing is spent until Yes.
+ */
+const RetryFailed: React.FC<{ organizationId: string }> = ({ organizationId }) => {
+  const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const go = async (dryRun: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const out = await outreachAPI.retryFailed(organizationId, dryRun);
+      if (dryRun) setCount(out.asked ? out : null);
+      else setCount(null);
+      setNote(
+        dryRun
+          ? out.asked
+            ? null
+            : 'No failed lookups to retry.'
+          : `${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'lookup is' : 'lookups are'} being tried again. Numbers fill in over the next few minutes.${out.more ? ' There are more: press it again when these finish.' : ''}`,
+      );
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="basis-full mt-2 flex flex-wrap items-center gap-2" data-testid="retry-failed">
+      {count ? (
+        <>
+          <span className="text-amber-200">
+            {count.asked.toLocaleString('en-US')}
+            {count.more ? '+' : ''} {count.asked === 1 ? 'lookup' : 'lookups'} failed. Trying them again uses about {(count.asked * 5).toLocaleString('en-US')} Tracerfy credits (5 each).
+          </span>
+          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
+            {busy ? 'Starting…' : 'Yes, retry them'}
+          </button>
+          <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
+          {busy ? 'Counting…' : 'Retry failed lookups'}
+        </button>
+      )}
+      {note && <span role="status">{note}</span>}
     </div>
   );
 };

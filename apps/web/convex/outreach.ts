@@ -2951,6 +2951,50 @@ export const lookUpPhones = internalMutation({
   },
 });
 
+/** The most failed lookups one press of the button asks for again. */
+const RETRY_FAILED_MAX = 500;
+
+/**
+ * Staff's "Retry failed lookups" button on a company's Outreach page: every owner there whose phone lookup failed (a
+ * source's credit ran out, or it answered with an error) is asked for again, with the email where that failed too.
+ * Re-running a list skips owners already marked failed, so without this they stay empty for good (they did, Nov 2026,
+ * after Tracerfy ran dry). `dryRun` only counts, so the page can say how many and what it will cost before anything is
+ * spent. Charged to nobody's Outreach balance: the source bills its own account. Goes through the queue like any lookup.
+ */
+export const retryFailed = mutation({
+  args: { organizationId: v.id("organizations"), dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, dryRun = false }) => {
+    await requireStaff(ctx);
+    const now = nowIso();
+    let asked = 0;
+    const rows = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_updated", (q) => q.eq("organizationId", organizationId))
+      .order("desc")
+      .take(2000);
+    for (const c of rows) {
+      if (asked >= RETRY_FAILED_MAX) break;
+      if (isSampleRun(c)) continue;
+      const cells = cellsOf(c);
+      const phone = cellFor(cells, "phone");
+      if (phone.status !== "failed") continue;
+      const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.includes("phone"));
+      if (covered) continue;
+      asked++;
+      if (dryRun) continue;
+      const redoEmail = cellFor(cells, "email").status === "failed";
+      await ctx.db.patch(c._id, {
+        enrichment: { ...cells, phone: { status: "running", at: now }, ...(redoEmail ? { email: { status: "running", at: now } } : {}) },
+        updatedAt: now,
+      });
+      await clearProgress(ctx, c._id, redoEmail ? ["phone", "email"] : ["phone"]);
+      await ctx.db.insert("outreachQueue", { organizationId, contactId: c._id, fields: redoEmail ? ["phone", "email"] : ["phone"], at: now, notBefore: Date.now(), state: "queued", free: true });
+    }
+    if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { asked, dryRun, more: asked >= RETRY_FAILED_MAX };
+  },
+});
+
 /**
  * Looks up a saved list's owners for real: the decision maker (for a company), then the phone and email, for each whose
  * results aren't real finds yet, through the queue like any lookup. Lists are found by what they're of (`who`, e.g.
