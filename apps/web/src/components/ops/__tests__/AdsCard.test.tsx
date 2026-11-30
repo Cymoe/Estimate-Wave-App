@@ -734,7 +734,12 @@ describe('Ops → Ads', () => {
     batches = [{ ...batches[0], creatives: [creative({ status: 'rendered', meta: undefined, approvedAt: new Date().toISOString() })] }];
     await render(true, { openAds: false });
     expect(tile().textContent).toContain('Going into Meta…');
-    expect(approve().disabled).toBe(true);
+    // The button itself says so, at full strength, rather than a greyed-out Approve.
+    const busy = Array.from(tile().querySelectorAll('button')).find((b) => b.textContent === 'Going into Meta…') as HTMLButtonElement;
+    expect(busy.disabled).toBe(true);
+    expect(busy.getAttribute('aria-busy')).toBe('true');
+    expect(busy.className).toContain('disabled:opacity-100');
+    expect(Array.from(tile().querySelectorAll('button')).some((b) => b.textContent === 'Approve')).toBe(false);
   });
 
   it('a tile shows one state: with one size still paused in Meta and the other removed, it reads Paused in Meta only', async () => {

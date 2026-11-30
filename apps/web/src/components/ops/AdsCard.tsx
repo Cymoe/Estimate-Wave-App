@@ -275,6 +275,9 @@ export interface ResearchRun {
   error?: string;
 }
 
+/** A button for an ad on its way into Meta: full strength and gently pulsing, not the faded look of a dead button. */
+const GOING = 'disabled:opacity-100 animate-pulse cursor-progress';
+
 /** An ad's state in words: one approved but not yet in Meta is on its way there. */
 const statusOf = (c: AdCreative) =>
   c.status === 'rendered' && c.approvedAt
@@ -1547,6 +1550,14 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   const refusal = group.items.find((c) => c.status === 'rendered' && c.error)?.error;
   const live = group.items.some((c) => c.status === 'live');
   const sizes = group.items.length;
+  // Approved and on its way: the button says so rather than going grey (the owner, Nov 2026). It says it from the
+  // moment it is pressed; a refusal from Meta brings Approve back with the reason.
+  const [sent, setSent] = useState(false);
+  const onItsWay = group.items.some((c) => c.status === 'rendered' && c.approvedAt);
+  useEffect(() => {
+    if (sent && (refusal || !group.items.some((c) => c.status === 'rendered' || c.status === 'paused'))) setSent(false);
+  }, [sent, refusal, group.items]);
+  const going = onItsWay || (sent && reviewable.length > 0 && !refusal);
   return (
     <li className="flex flex-col min-w-0" data-testid="ad-tile">
       <button type="button" onClick={() => setOpen(true)} aria-label={`Open ${title}`} className="block w-full text-left">
@@ -1594,13 +1605,18 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
         <div className="mt-2 flex gap-2">
           <button
             type="button"
-            className={`${primary} flex-1 py-1.5 text-sm`}
-            disabled={reviewable.length === 0}
-            onClick={() =>
-              act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), sizes > 1 ? 'Approved: going into Meta as one ad with both sizes.' : 'Approved: going into Meta.')
-            }
+            className={`${primary} flex-1 py-1.5 text-sm ${going ? GOING : ''}`}
+            disabled={going || reviewable.length === 0}
+            aria-busy={going}
+            onClick={() => {
+              setSent(true);
+              void act(
+                () => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))).catch((e) => (setSent(false), Promise.reject(e))),
+                sizes > 1 ? 'Approved: going into Meta as one ad with both sizes.' : 'Approved: going into Meta.',
+              );
+            }}
           >
-            Approve
+            {going ? 'Going into Meta…' : 'Approve'}
           </button>
           <button
             type="button"
@@ -1626,6 +1642,7 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
 const HookGroup: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) => {
   const reviewable = group.items.filter(awaitsReview);
   const rejectable = group.items.filter((c) => c.status === 'paused' || c.status === 'rendered');
+  const pairGoing = group.items.some((c) => c.status === 'rendered' && c.approvedAt);
   const first = group.items[0];
   const image = first.kind === 'image';
   return (
@@ -1688,11 +1705,12 @@ const HookGroup: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act })
         <div className="flex gap-2">
           <button
             type="button"
-            className={`${primary} flex-1`}
-            disabled={reviewable.length === 0}
+            className={`${primary} flex-1 ${pairGoing ? GOING : ''}`}
+            disabled={pairGoing || reviewable.length === 0}
+            aria-busy={pairGoing}
             onClick={() => act(() => Promise.all(reviewable.map((c) => adsAPI.activate(c.id))), 'Approved: going into Meta as one ad with both sizes.')}
           >
-            Approve both
+            {pairGoing ? 'Going into Meta…' : 'Approve both'}
           </button>
           <button type="button" className={secondary} onClick={() => act(() => Promise.all(rejectable.map((c) => adsAPI.reject(c.id))))}>
             Reject both
@@ -1795,11 +1813,12 @@ const CreativeCard: React.FC<{ c: AdCreative; act: Act }> = ({ c, act }) => (
       <div className="flex gap-2 p-3 pt-0">
         <button
           type="button"
-          className={`${primary} flex-1`}
+          className={`${primary} flex-1 ${c.approvedAt ? GOING : ''}`}
           disabled={!awaitsReview(c)}
+          aria-busy={Boolean(c.approvedAt)}
           onClick={() => act(() => adsAPI.activate(c.id), c.meta?.adId ? `${c.name} is live.` : `${c.name} is going into Meta.`)}
         >
-          Approve
+          {c.approvedAt ? 'Going into Meta…' : 'Approve'}
         </button>
         <button type="button" className={secondary} onClick={() => act(() => adsAPI.reject(c.id))}>
           Reject
