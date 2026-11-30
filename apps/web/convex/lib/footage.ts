@@ -133,7 +133,7 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
     "- The headline is a hook to the homeowner too (\"Tired of your brown cabinets?\", \"Paint them. Don't replace them.\"), never a label of the work (\"Cabinet spraying by ...\" is a label, and is wrong).",
     "",
     "Answer with JSON only:",
-    `{"speech": "crew|song|none", "title": "3 to 6 words naming the ad, at most ${TITLE_MAX} characters", "headline": "at most ${HEADLINE_MAX} characters", "primaryText": "at most ${FOOTAGE_PRIMARY_MAX} characters"}`,
+    `{"speech": "crew|song|none", "title": "3 to 6 words naming the ad, a complete phrase of at most ${TITLE_MAX} characters", "headline": "at most ${HEADLINE_MAX} characters", "primaryText": "at most ${FOOTAGE_PRIMARY_MAX} characters"}`,
   ].join("\n");
 }
 
@@ -142,12 +142,17 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
  * few characters over is shortened rather than the whole ad failing on it (it did, on the owner's first try from
  * Create ads, Nov 2026).
  */
+const DANGLING = /[\s,;:]+(not|and|or|but|the|a|an|to|of|for|with|in|on|your|by|at|is|are|don'?t)$/i;
+
 export function fitTitle(title: string, max = TITLE_MAX): string {
   const t = title.replace(/\s+/g, " ").trim();
   if (t.length <= max) return t;
   const cut = t.slice(0, max + 1);
   const at = cut.lastIndexOf(" ");
-  return (at > max / 2 ? cut.slice(0, at) : t.slice(0, max)).replace(/[\s,;:.\-–]+$/, "");
+  let out = (at > max / 2 ? cut.slice(0, at) : t.slice(0, max)).replace(/[\s,;:.\-–]+$/, "");
+  // A cut never ends mid-thought ("Spray Finish Cabinets, Not" became "Spray Finish Cabinets", Nov 2026).
+  for (let i = 0; i < 3 && DANGLING.test(out) && out.includes(" "); i++) out = out.replace(DANGLING, "").replace(/[\s,;:.\-–]+$/, "");
+  return out;
 }
 
 /**

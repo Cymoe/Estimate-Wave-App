@@ -1539,7 +1539,10 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   const title = lead.script.onScreen[0] || lead.script.headline || group.hook?.textEn || lead.name;
   const onCamera = group.items.some((c) => c.awaitsTake || c.presenter);
   const kind = lead.kind === 'image' ? 'Still' : onCamera ? 'On camera' : lead.style ? lead.style.label : KIND_LABELS[lead.kind ?? 'video'];
-  const statuses = [...new Set((group.items.some((c) => !c.partOf) ? group.items.filter((c) => !c.partOf) : group.items).map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : statusOf(c))))];
+  // One state for the tile: while a size is still waiting or running, a size that was rejected or removed isn't named
+  // here (it is inside the opened window).
+  const current = group.items.filter((c) => !c.partOf && c.status !== 'rejected' && c.status !== 'retired' && c.status !== 'failed');
+  const statuses = [...new Set((current.length ? current : group.items.some((c) => !c.partOf) ? group.items.filter((c) => !c.partOf) : group.items).map((c) => (c.status === 'recording' && c.awaitsTake && !c.presenter ? 'Waiting for the take' : statusOf(c))))];
   // Why Meta turned an approved ad away: it stays here to be approved again.
   const refusal = group.items.find((c) => c.status === 'rendered' && c.error)?.error;
   const live = group.items.some((c) => c.status === 'live');

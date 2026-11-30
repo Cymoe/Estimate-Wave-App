@@ -19,8 +19,11 @@ describe("the pure parts", () => {
     expect(fitTitle("Cabinet doors sprayed")).toBe("Cabinet doors sprayed");
     const long = fitTitle("Spraying cabinet doors in the shop this week");
     expect(long.length).toBeLessThanOrEqual(30);
-    expect(long).toBe("Spraying cabinet doors in the");
+    expect(long).toBe("Spraying cabinet doors");
     expect(fitTitle("Supercalifragilisticexpialidociousness")).toHaveLength(30);
+    // A cut never ends mid-thought: a dangling last word goes too. A title that fits is left alone.
+    expect(fitTitle("Spray Finish Cabinets, Not Replaced")).toBe("Spray Finish Cabinets");
+    expect(fitTitle("Paint them, do not")).toBe("Paint them, do not");
     // The text above the video, a little over: cut at the end of a sentence that fits; never mid-sentence.
     const wordy = "We spray every cabinet door for a smooth, even coat. " + "Our crew masks the room and sprays the boxes in place too. ".repeat(3) + "Get a free quote from GoodFit Painting.";
     expect(wordy.length).toBeGreaterThan(220);

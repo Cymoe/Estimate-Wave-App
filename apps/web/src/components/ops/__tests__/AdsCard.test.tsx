@@ -737,6 +737,22 @@ describe('Ops → Ads', () => {
     expect(approve().disabled).toBe(true);
   });
 
+  it('a tile shows one state: with one size still paused in Meta and the other removed, it reads Paused in Meta only', async () => {
+    batches = [
+      {
+        id: 'b1',
+        weekOf: '2026-11-02',
+        status: 'ready',
+        createdAt: new Date().toISOString(),
+        creatives: [creative({ status: 'rejected', error: 'Removed in Meta' }), creative({ id: 'c2', ratio: '4x5', name: 'WL_abc123_45_20261102', status: 'paused' })],
+      },
+    ];
+    await render(true, { openAds: false });
+    const tile = Array.from(document.body.querySelectorAll('[data-testid="ad-tile"]')).at(-1)!;
+    expect(tile.textContent).toContain('Paused in Meta');
+    expect(tile.textContent).not.toContain('Rejected');
+  });
+
   it('In Meta now: the count matches Ads Manager, ads made by hand there are listed without any buttons, and Meta can be checked on the spot', async () => {
     inMeta = { checkedAt: new Date(Date.now() - 12 * 60_000).toISOString(), total: 6, ours: 5, outside: [{ adId: 'x1', name: 'Exterior_cabinet_mix', status: 'PAUSED' }] };
     await render(true, { openAds: false });
