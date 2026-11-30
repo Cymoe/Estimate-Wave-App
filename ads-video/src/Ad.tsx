@@ -96,7 +96,9 @@ export const Ad: React.FC<AdProps> = (props) => {
         <LightUp {...props} runs={runs} />
       )}
       {props.presenter ? <Presenter src={props.presenter.src} ratio={props.ratio} /> : null}
-      {style.kind === "chat" ? null : <BrandChip brand={props.brand} ratio={props.ratio} />}
+      {/* On the tall size Meta lays the Page's own picture and name over the top left (Stories, Reels): ours slid in
+          under it and the two collided (the owner, Nov 2026). The tall size carries no chip; the feed size keeps it. */}
+      {style.kind === "chat" || props.ratio === "9x16" ? null : <BrandChip brand={props.brand} ratio={props.ratio} />}
       <EndCard brand={props.brand} ratio={props.ratio} from={closeAt} punch={props.punch} />
       {(wordsOnly && !explainer) || (style.kind === "explainer" && style.look === "kinetic") ? null : <Captions lines={props.lines} ratio={props.ratio} accent={props.brand.accentColor} phrases={reel || explainer || footage} />}
       <ProgressBar color={props.brand.accentColor} />
