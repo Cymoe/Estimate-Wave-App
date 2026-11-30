@@ -147,7 +147,7 @@ const Layout: React.FC<StillProps & { photos: Photo[]; isPair: boolean }> = ({ r
             <Img src={source(c.ph.src)} style={{ width: "100%", height: "100%", objectFit: "cover", objectPosition: `${c.ph.focus?.[0]?.x ?? 50}% ${c.ph.focus?.[0]?.y ?? 50}%` }} />
           </div>
         ))}
-        {photos.length > 1 ? <Mark size={150} left={laid.joinX} top={laid.joinY} /> : <Mark size={130} left={W - 48 - 65} top={H - safeBottom - 48 - 65} />}
+        {photos.length > 1 ? <Mark size={photos.length === 3 ? 190 : 150} left={laid.joinX} top={laid.joinY} /> : <Mark size={130} left={W - 48 - 65} top={H - safeBottom - 48 - 65} />}
       </AbsoluteFill>
     );
   }

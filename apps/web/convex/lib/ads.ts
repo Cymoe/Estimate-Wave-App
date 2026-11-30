@@ -1708,6 +1708,8 @@ export interface ImageAdType {
   brief: string;
   /** Nothing is printed on the picture but the small mark: the text above it in the feed does the selling. */
   clean?: boolean;
+  /** A grid of exactly this many photos (a showcase takes three or four). */
+  exactly?: number;
 }
 
 /**
@@ -1736,6 +1738,18 @@ export const IMAGE_AD_TYPES: ImageAdType[] = [
     family: "before_after",
     clean: true,
     brief: "A before and its own after fill the picture and NOTHING is printed on them: no labels, no words. The change is the whole ad. So the primaryText does all the selling: open it on the homeowner living with the 'before', then the free quote. The headline and sub are still needed but are not shown on the picture.",
+  },
+  {
+    // The owner's own draft in Ads Manager (Nov 2026) was one photo across the top and two beneath; he asked for it
+    // made here with the logo where the three meet.
+    key: "plain_trio",
+    label: "Three photos",
+    blurb: "Three finished jobs from different projects: one across the top, two beneath, with the logo in the centre where they meet. Nothing else on it.",
+    layout: "grid",
+    family: "proof",
+    clean: true,
+    exactly: 3,
+    brief: "Three finished jobs, each from a different home, fill the picture: the first photo you list runs across the top (make it the strongest and widest), the other two sit side by side beneath it. NOTHING is printed on them but the logo where they meet. So the primaryText does all the selling: open it on the hook, then the free quote; never speak as if the three were one home. The headline and sub are still needed (they name the ad) but are not shown on the picture.",
   },
   {
     key: "photo",
@@ -1887,7 +1901,7 @@ export function imageAdPrompt(
   idea?: { line: string; opening: string },
 ): string {
   const month = now.toLocaleString("en-US", { month: "long", timeZone: "UTC" });
-  const want = type.layout === "pair" ? "one pair" : type.layout === "grid" ? "three or four photos, each from a different project" : "one photo";
+  const want = type.layout === "pair" ? "one pair" : type.layout === "grid" ? (type.exactly ? `exactly ${type.exactly} photos, each from a different project` : "three or four photos, each from a different project") : "one photo";
   return [
     `${IMAGE_MARK} for Facebook and Instagram, for ${brand}, a ${trade.contractor} in ${town}, Texas. It is a single picture: nothing moves and nothing is said aloud.`,
     `Type: ${type.label}. ${type.brief}`,
@@ -2029,7 +2043,7 @@ export function imageAdIssues(plan: ImageAdPlan | null, type: ImageAdType, candi
   const known = plan.picks.filter((n) => n <= candidates.length);
   if (known.length !== plan.picks.length) out.push({ text: "a photo number that wasn't offered" });
   if (type.layout === "grid") {
-    if (known.length < 3 || known.length > 4) out.push({ text: "a showcase needs three or four photos" });
+    if (type.exactly ? known.length !== type.exactly : known.length < 3 || known.length > 4) out.push({ text: type.exactly ? `this ad takes exactly ${type.exactly} photos` : "a showcase needs three or four photos" });
     const projects = known.map((n) => candidates[n - 1].project).filter(Boolean);
     if (new Set(projects).size !== projects.length) out.push({ rule: "no-repeat", text: "two photos from the same project: a showcase takes one from each" });
   } else if (known.length !== 1) out.push({ text: type.layout === "pair" ? "choose exactly one pair" : "choose exactly one photo" });

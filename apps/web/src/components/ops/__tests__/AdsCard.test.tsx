@@ -415,10 +415,10 @@ describe('Ops → Ads', () => {
     await act(async () => (about[0] as HTMLButtonElement).click());
     expect(dialog().querySelector('[aria-label="Static image or video"]')).not.toBeNull();
     const types = Array.from(dialog().querySelectorAll('[aria-label="Type of ad"] [role="radio"]'));
-    expect(types.map((b) => b.querySelector('span')!.textContent)).toEqual(['Mix (recommended)', 'Plain photo', 'Plain before and after', 'Finished photo', 'Before and after', 'Showcase', 'Offer', 'Seasonal offer']);
+    expect(types.map((b) => b.querySelector('span')!.textContent)).toEqual(['Mix (recommended)', 'Plain photo', 'Plain before and after', 'Three photos', 'Finished photo', 'Before and after', 'Showcase', 'Offer', 'Seasonal offer']);
     // A mix of kinds is the usual; one kind can be picked.
     expect(types[0].getAttribute('aria-checked')).toBe('true');
-    await act(async () => (types[5] as HTMLButtonElement).click());
+    await act(async () => (types[6] as HTMLButtonElement).click());
     const models = () => Array.from(dialog().querySelectorAll('[aria-label="Competitor ad to model"] [role="radio"]'));
     // The app's own pick of the best long-running image ads is the usual; none, or one by hand, can be chosen.
     expect(models()[0].textContent).toContain('Best match (recommended)');
