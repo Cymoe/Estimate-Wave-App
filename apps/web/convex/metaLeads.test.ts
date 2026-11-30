@@ -44,6 +44,8 @@ describe("Meta form leads into intake", () => {
     const rows = await t.run(async (ctx) => await ctx.db.query("intakeLeads").collect());
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ source: "meta", name: "Dana Ruiz", email: "dana@example.com", zip: "79705", scope: "Cabinets", externalId: "lead-1", formId: "f9" });
+    // Submitting the form is the homeowner's agreement to be called or texted (its notice says so): recorded on the lead.
+    expect(rows[0].consent?.value).toContain("Submitted the form under its notice");
     // The forms are read with the Page's token.
     expect(seen.find((u) => u.includes("/f9/leads"))).toContain("access_token=page");
     // A second look: the same lead is a repeat, not a second lead, and it asks only from about the last one on.

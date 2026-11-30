@@ -40,6 +40,9 @@ type MetaLead = {
   field_data?: Array<{ name: string; values?: string[] }>;
 };
 
+/** What a homeowner agreed to by submitting the Meta form, as recorded on the lead. */
+export const FORM_CONSENT = "Submitted the form under its notice: a local painting company may call or text about this job";
+
 export const pull = internalAction({
   args: {},
   handler: async (ctx): Promise<{ taken: number; repeats: number; error?: string }> => {
@@ -62,7 +65,10 @@ export const pull = internalAction({
         for (let page = 0; next && page < 10; page++) {
           const got = await graphGet(next, pageToken);
           for (const lead of (got?.data ?? []) as MetaLead[]) {
-            const payload = { ...lead, leadgen_id: lead.id, form_id: lead.form_id ?? form.id, form_name: form.name };
+            // The form's notice says that by submitting, the homeowner agrees a local painting company may call or text
+            // them about the job (ads.ts createLeadForm). It has no box to tick, so Meta sends no consent field. The
+            // owner decided (Nov 2026) that submitting the form is the agreement, and it is recorded as such.
+            const payload = { ...lead, leadgen_id: lead.id, form_id: lead.form_id ?? form.id, form_name: form.name, consent: FORM_CONSENT };
             const r = await ctx.runMutation(internal.intake.receive, { payload, source: "meta" });
             // A repeat here is this look's own minute of overlap seeing the last lead again: counted, not logged, so the
             // webhook hits don't fill with the same lead every few minutes.
