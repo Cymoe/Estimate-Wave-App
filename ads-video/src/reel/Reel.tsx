@@ -190,7 +190,7 @@ const Hook: React.FC<{ text: string; ratio: Ratio; accent: string; until: number
         position: "absolute",
         left: (1080 - WIDE) / 2,
         width: WIDE,
-        top: zone.top - 10,
+        top: zone.top + (ratio === "9x16" ? 30 : -10),
         display: "flex",
         flexWrap: "wrap",
         alignItems: "center",
