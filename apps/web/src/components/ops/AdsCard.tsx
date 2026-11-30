@@ -418,7 +418,7 @@ export interface AdIdea {
   opening: string;
   familyLabel: string;
   scope: string;
-  status: 'new' | 'kept';
+  status: 'new' | 'kept' | 'killed';
   /** Why a kept idea's ad couldn't be made, when one couldn't. */
   note?: string;
   basedOn?: BasedOn;
@@ -439,17 +439,42 @@ const Ideas: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
   const trade = useTrade();
   // What the kept ideas are made as: static images unless the owner picks a kind of video.
   const [makeAs, setMakeAs] = useState('image');
+  // One list at a time (the owner's layout, Nov 2026): the ideas to decide, the kept ones, or the killed ones.
+  const [tab, setTab] = useState<'new' | 'kept' | 'killed' | null>(null);
   const data = useAdsIdeas<AdIdeas>(trade);
   if (data === undefined) return null;
   const fresh = data.ideas.filter((i) => i.status === 'new');
   const kept = data.ideas.filter((i) => i.status === 'kept');
+  const killed = data.ideas.filter((i) => i.status === 'killed');
   const writing = data.round?.status === 'writing';
+  // Until a tab is tapped: the ideas waiting, or the kept ones when none are waiting.
+  const showing = tab ?? (fresh.length === 0 && kept.length > 0 ? 'kept' : 'new');
+  const list = showing === 'new' ? fresh : showing === 'kept' ? kept : killed;
+  const tabs: Array<['new' | 'kept' | 'killed', string, number]> = [
+    ['new', 'To review', fresh.length],
+    ['kept', 'Kept', kept.length],
+    ['killed', 'Killed', killed.length],
+  ];
   return (
-    <section className="border border-[#2A2A2A] rounded" aria-label="Ad ideas">
-      <header className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-[#2A2A2A]">
+    <section id="ad-ideas" className="space-y-3 scroll-mt-4" aria-label="Ad ideas">
+      <header className="flex flex-wrap items-end gap-3">
         <div className="flex-1 min-w-[16rem]">
-          <h3 className="text-sm font-medium text-white">Ad ideas</h3>
-          <p className="text-xs text-gray-400">Start here. Ask for ideas, keep the ones you like and kill the rest. Only the ones you keep get made.</p>
+          <h3 className="text-lg font-semibold text-white">Ad ideas</h3>
+          <p className="text-sm text-gray-400">Keep the ones you like, kill the rest. Only kept ideas get made.</p>
+        </div>
+        <div role="tablist" aria-label="Which ideas" className="inline-flex rounded border border-[#2A2A2A] p-1">
+          {tabs.map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={showing === key}
+              onClick={() => setTab(key)}
+              className={`min-h-[36px] px-3 rounded text-sm ${showing === key ? 'bg-[#2A2A2A] text-white font-medium' : 'text-gray-400'}`}
+            >
+              {label} {count}
+            </button>
+          ))}
         </div>
         {owner && (
           <button
@@ -463,65 +488,60 @@ const Ideas: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
         )}
       </header>
       {writing && (
-        <p role="status" className="px-4 pt-3 text-sm text-gray-300">
+        <p role="status" className="text-sm text-gray-300">
           Writing ideas… about a minute.
         </p>
       )}
-      {data.round?.status === 'failed' && <p className="px-4 pt-3 text-sm text-red-300">The last ask didn&apos;t work: {data.round.error}</p>}
-      {fresh.length === 0 && kept.length === 0 && !writing ? (
-        <p className="px-4 py-4 text-sm text-gray-500">No ideas waiting.</p>
+      {data.round?.status === 'failed' && <p className="text-sm text-red-300">The last ask didn&apos;t work: {data.round.error}</p>}
+      {showing === 'kept' && kept.length > 0 && (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-sm text-gray-300 flex-1">Make the kept ideas into ads.</p>
+          {owner && (
+            <label className="text-xs text-gray-400 inline-flex items-center gap-2">
+              Make as
+              <select value={makeAs} onChange={(e) => setMakeAs(e.target.value)} aria-label="Make kept ideas as" className="bg-[#161616] border border-[#2A2A2A] rounded px-2 min-h-[36px] text-sm text-white">
+                {IDEA_MAKES.map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {owner && (
+            <button
+              type="button"
+              className={primary}
+              // Static images or a kind of video, as chosen beside it. One that can't be made stays kept, with the reason on its card.
+              onClick={() =>
+                makeAs === 'image'
+                  ? act(() => adsAPI.makeKeptImages(trade), `Made as ${kept.length === 1 ? 'an image ad' : 'image ads'}. Each shows in To review once drawn; any that couldn't be made stay kept, with the reason.`)
+                  : act(
+                      () => adsAPI.makeKeptVideos(makeAs, trade),
+                      makeAs === 'oncamera'
+                        ? 'Writing the scripts. Each shows below as "Waiting for the take": copy its brief, send it to your creator, and add their take.'
+                        : 'Making them. Each video shows below as it is written, voiced and drawn.',
+                    )
+              }
+            >
+              {kept.length === 1 ? 'Make this ad' : `Make these ${kept.length} ads`}
+            </button>
+          )}
+        </div>
+      )}
+      {list.length === 0 ? (
+        !writing && (
+          <p className="text-sm text-gray-500">{showing === 'new' ? 'No ideas waiting.' : showing === 'kept' ? 'Nothing kept yet. Keep an idea under To review.' : 'Nothing killed.'}</p>
+        )
       ) : (
-        <ul className="grid gap-3 p-4 lg:grid-cols-2" aria-label="Ideas to decide">
-          {fresh.map((i) => (
+        <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label={showing === 'new' ? 'Ideas to decide' : showing === 'kept' ? 'Kept ideas' : 'Killed ideas'}>
+          {list.map((i) => (
             <IdeaCard key={i.id} idea={i} owner={owner} act={act} />
           ))}
         </ul>
       )}
-      {kept.length > 0 && (
-        <div className="border-t border-[#2A2A2A] p-4 space-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <h4 className="text-sm text-white flex-1">Kept ({kept.length})</h4>
-            {owner && (
-              <label className="text-xs text-gray-400 inline-flex items-center gap-2">
-                Make as
-                <select value={makeAs} onChange={(e) => setMakeAs(e.target.value)} aria-label="Make kept ideas as" className="bg-[#161616] border border-[#2A2A2A] rounded px-2 min-h-[36px] text-sm text-white">
-                  {IDEA_MAKES.map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {owner && (
-              <button
-                type="button"
-                className={primary}
-                // Static images or a kind of video, as chosen beside it. One that can't be made stays kept, with the reason on its card.
-                onClick={() =>
-                  makeAs === 'image'
-                    ? act(() => adsAPI.makeKeptImages(trade), `Made as ${kept.length === 1 ? 'an image ad' : 'image ads'}. Each shows in To review once drawn; any that couldn't be made stay kept, with the reason.`)
-                    : act(
-                        () => adsAPI.makeKeptVideos(makeAs, trade),
-                        makeAs === 'oncamera'
-                          ? 'Writing the scripts. Each shows below as "Waiting for the take": copy its brief, send it to your creator, and add their take.'
-                          : 'Making them. Each video shows below as it is written, voiced and drawn.',
-                      )
-                }
-              >
-                {kept.length === 1 ? 'Make this ad' : `Make these ${kept.length} ads`}
-              </button>
-            )}
-          </div>
-          <ul className="grid gap-3 lg:grid-cols-2" aria-label="Kept ideas">
-            {kept.map((i) => (
-              <IdeaCard key={i.id} idea={i} owner={owner} act={act} />
-            ))}
-          </ul>
-        </div>
-      )}
       {data.taste && (
-        <p className="border-t border-[#2A2A2A] px-4 py-3 text-xs text-gray-500">
+        <p className="text-xs text-gray-500">
           <span className="text-gray-400">What it has learned about your taste:</span> {data.taste}
         </p>
       )}
@@ -530,7 +550,7 @@ const Ideas: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
 };
 
 const IdeaCard: React.FC<{ idea: AdIdea; owner: boolean; act: Act }> = ({ idea, owner, act }) => (
-  <li className={`border rounded p-3 space-y-2 ${idea.status === 'kept' ? 'border-emerald-700/60' : 'border-[#2A2A2A]'}`}>
+  <li className={`border rounded p-4 space-y-2 flex flex-col ${idea.status === 'kept' ? 'border-emerald-700/60' : 'border-[#2A2A2A]'} ${idea.status === 'killed' ? 'opacity-70' : ''}`}>
     <p className="text-base text-white font-medium">&ldquo;{idea.opening}&rdquo;</p>
     <p className="text-sm text-gray-300">{idea.line}</p>
     <p className="flex flex-wrap gap-1.5 items-center">
@@ -555,9 +575,11 @@ const IdeaCard: React.FC<{ idea: AdIdea; owner: boolean; act: Act }> = ({ idea, 
             <button type="button" className={`${secondary} ${tap}`} aria-label={`Put back: ${idea.opening}`} onClick={() => act(() => adsAPI.decideIdea(idea.id, 'new'))}>
               Put back
             </button>
-            <button type="button" className={`${secondary} ${tap}`} aria-label={`Kill: ${idea.opening}`} onClick={() => act(() => adsAPI.decideIdea(idea.id, 'killed'))}>
-              Kill
-            </button>
+            {idea.status !== 'killed' && (
+              <button type="button" className={`${secondary} ${tap}`} aria-label={`Kill: ${idea.opening}`} onClick={() => act(() => adsAPI.decideIdea(idea.id, 'killed'))}>
+                Kill
+              </button>
+            )}
           </>
         )}
       </div>
@@ -565,15 +587,100 @@ const IdeaCard: React.FC<{ idea: AdIdea; owner: boolean; act: Act }> = ({ idea, 
   </li>
 );
 
+/** One step of the way from an idea to an ad in Meta: its number and name, a count, a line, and what to do next. */
+const StepTile: React.FC<{ n: number; name: string; count: React.ReactNode; note: React.ReactNode; warn?: boolean; children?: React.ReactNode }> = ({ n, name, count, note, warn, children }) => (
+  <div className="p-4 space-y-1 min-w-0" data-testid="step">
+    <p className="text-[11px] tracking-wider text-gray-500 uppercase">
+      {n} · {name}
+    </p>
+    <p className="text-3xl font-semibold text-white leading-tight">{count}</p>
+    <p className={`text-xs ${warn ? 'text-[#e2b350]' : 'text-gray-400'}`}>{note}</p>
+    {children && <div className="pt-2">{children}</div>}
+  </div>
+);
+
+/**
+ * The top of This week (the owner's layout, Nov 2026): the campaign's switch, then the four steps side by side with
+ * where each stands: ideas to pick, ads to make, ads approved, ads in Meta.
+ */
+const Steps: React.FC<{ owner: boolean; act: Act; batches: AdBatch[] }> = ({ owner, act, batches }) => {
+  const trade = useTrade();
+  const ideas = useAdsIdeas<AdIdeas>(trade);
+  const meta = useAdSetInMeta<AdSetInMeta | null>();
+  const [on, setOn] = useState<boolean | null>(null);
+  const fresh = ideas?.ideas.filter((i) => i.status === 'new').length ?? 0;
+  const kept = ideas?.ideas.filter((i) => i.status === 'kept').length ?? 0;
+  const groups = batches.flatMap((b) => groupByHook(b.creatives));
+  const approved = groups.filter((g) => g.items.some((c) => c.status === 'live')).length;
+  const waiting = groups.filter((g) => adStageOf(g.items) === 'review').length;
+  return (
+    <section className="border border-[#2A2A2A] rounded overflow-hidden" aria-label="Where things stand">
+      {owner && <CampaignSwitch bare onState={setOn} />}
+      <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#2A2A2A]">
+        <StepTile n={1} name="Pick ideas" count={fresh} note="to review · keep the good ones">
+          <a href="#ad-ideas" className="text-sm text-[#7aa2ff]">
+            Review ideas ↓
+          </a>
+        </StepTile>
+        <StepTile n={2} name="Make ads" count={kept} note={`kept ${kept === 1 ? 'idea' : 'ideas'} ready · images or videos`}>
+          {owner && <CreateAd act={act} tile />}
+        </StepTile>
+        <StepTile
+          n={3}
+          name="Approved"
+          count={approved}
+          warn={on === false && approved > 0}
+          note={on === false && approved > 0 ? 'waiting · go live when ads are on' : on ? 'running now' : 'approved by you'}
+        >
+          {waiting > 0 && (
+            <a href="#ads-to-review" className="text-sm text-[#7aa2ff]">
+              {waiting} to review ↓
+            </a>
+          )}
+        </StepTile>
+        <StepTile
+          n={4}
+          name="In Meta"
+          count={meta ? meta.total : '–'}
+          note={
+            meta
+              ? `${meta.ours} made here${meta.outside.length > 0 ? ` · ${meta.outside.length} made in Ads Manager` : ''} · ${meta.checkedAt ? `checked ${ago(meta.checkedAt)}` : 'not checked yet'}`
+              : 'not checked yet'
+          }
+        >
+          <button
+            type="button"
+            className="rounded border border-[#2A2A2A] px-3 py-1.5 text-sm text-gray-200"
+            onClick={() => act(() => adsAPI.checkMetaNow(), 'Checking Meta. The count updates in a moment.')}
+          >
+            Check Meta now
+          </button>
+        </StepTile>
+      </div>
+      {meta && meta.outside.length > 0 && (
+        <div className="border-t border-[#2A2A2A] px-4 py-3" aria-label="In Meta now">
+          <p className="text-xs text-gray-500">Made in Ads Manager, not here: edit or remove these in Ads Manager. Unpublished drafts there don't show.</p>
+          <ul className="mt-1 space-y-1" aria-label="Made in Ads Manager">
+            {meta.outside.map((a) => (
+              <li key={a.adId} className="text-sm text-gray-200 flex flex-wrap gap-2">
+                <span className="break-all">{a.name}</span>
+                <span className={a.status === 'ACTIVE' ? 'text-emerald-300' : 'text-gray-400'}>{META_STATES[a.status] ?? a.status.toLowerCase().replace(/_/g, ' ')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+};
+
 /** The idea cards, then the batch cards: watch, approve or reject each creative. */
 const ThisWeek: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
   const batches = useAdsBatches<AdBatch[]>(useTrade());
   if (batches === undefined) return <p className="text-sm text-gray-500">Loading…</p>;
   return (
     <div className="space-y-6">
-      {owner && <CampaignSwitch />}
-      <InMetaNow act={act} />
-      {owner && <CreateAd act={act} />}
+      <Steps owner={owner} act={act} batches={batches} />
       <Ideas owner={owner} act={act} />
       <p className="text-sm text-gray-400">
         Ads you create, and ideas you keep and make, show below as static image ads. Nothing goes to Meta until you approve it: Approve sends an ad to Meta and turns it on.
@@ -605,50 +712,6 @@ interface AdSetInMeta {
   ours: number;
   outside: Array<{ adId: string; name: string; status: string; createdAt?: string }>;
 }
-
-/**
- * What Meta's ad set holds right now, so the app's count matches Ads Manager's: the ads made here, and any made by
- * hand in Ads Manager. Those are listed but never changed from here.
- */
-const InMetaNow: React.FC<{ act: Act }> = ({ act }) => {
-  const data = useAdSetInMeta<AdSetInMeta | null>();
-  if (!data) return null;
-  const n = (count: number) => `${count} ${count === 1 ? 'ad' : 'ads'}`;
-  return (
-    <section className="border border-[#2A2A2A] rounded p-4 space-y-2" aria-label="In Meta now">
-      <div className="flex flex-wrap items-center gap-3">
-        <p className="text-sm text-white flex-1 min-w-0">
-          In Meta now: {n(data.total)}
-          <span className="text-gray-400">
-            {' '}
-            · {data.ours} made here{data.outside.length > 0 ? ` · ${data.outside.length} made in Ads Manager` : ''}
-            {data.checkedAt ? ` · checked ${ago(data.checkedAt)}` : ' · not checked yet'}
-          </span>
-        </p>
-        <button
-          type="button"
-          className="rounded border border-[#2A2A2A] px-3 py-1.5 text-sm text-gray-200"
-          onClick={() => act(() => adsAPI.checkMetaNow(), 'Checking Meta. The count updates in a moment.')}
-        >
-          Check Meta now
-        </button>
-      </div>
-      {data.outside.length > 0 && (
-        <div>
-          <p className="text-xs text-gray-500">Made in Ads Manager, not here: edit or remove these in Ads Manager. Unpublished drafts there don't show.</p>
-          <ul className="mt-1 space-y-1" aria-label="Made in Ads Manager">
-            {data.outside.map((a) => (
-              <li key={a.adId} className="text-sm text-gray-200 flex flex-wrap gap-2">
-                <span className="break-all">{a.name}</span>
-                <span className={a.status === 'ACTIVE' ? 'text-emerald-300' : 'text-gray-400'}>{META_STATES[a.status] ?? a.status.toLowerCase().replace(/_/g, ' ')}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </section>
-  );
-};
 
 /** Meta's states for an ad, in plain words. */
 const META_STATES: Record<string, string> = {
@@ -690,7 +753,7 @@ const AdGroups: React.FC<{ batches: AdBatch[]; act: Act }> = ({ batches, act }) 
         const inMeta = count(list, 'paused');
         const drawn = list.length - inMeta;
         return (
-          <section key={stage} className="border border-[#2A2A2A] rounded" aria-label={title}>
+          <section key={stage} id={stage === 'review' ? 'ads-to-review' : undefined} className="border border-[#2A2A2A] rounded scroll-mt-4" aria-label={title}>
             <header className="flex flex-wrap items-baseline gap-3 px-4 py-3 border-b border-[#2A2A2A]">
               <h3 className="text-sm font-medium text-white">
                 {title} · {list.length}
@@ -1092,7 +1155,7 @@ const IMAGE_TYPES: Array<[string, string, string]> = [
  * Create an ad: one static image at a time. The owner picks the type and, if they like, the competitor ad to model;
  * the app chooses the photos and writes the words. It shows below as a tile once written, then drawn.
  */
-const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
+const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const trade = useTrade();
   const [open, setOpen] = useState(false);
   // What the ads are about: the owner picks it every time, so a set never wanders to other work.
@@ -1162,11 +1225,13 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
   };
   return (
     <>
-      <div className="flex flex-wrap items-center gap-3 rounded border border-[#2A2A2A] px-4 py-3">
-        <div className="flex-1 min-w-[16rem]">
-          <h3 className="text-sm font-medium text-white">Create ads</h3>
-          <p className="text-xs text-gray-400">Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
-        </div>
+      <div className={tile ? 'space-y-2' : 'flex flex-wrap items-center gap-3 rounded border border-[#2A2A2A] px-4 py-3'}>
+        {!tile && (
+          <div className="flex-1 min-w-[16rem]">
+            <h3 className="text-sm font-medium text-white">Create ads</h3>
+            <p className="text-xs text-gray-400">Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
+          </div>
+        )}
         <button type="button" className="min-h-[40px] px-4 rounded bg-[#e2b350] text-black text-sm font-medium inline-flex items-center gap-1.5" onClick={() => setOpen(true)}>
           <Plus className="w-4 h-4" /> Create ads
         </button>
@@ -1440,8 +1505,12 @@ const CreateAd: React.FC<{ act: Act }> = ({ act }) => {
  * The campaign's master switch in Meta. Approve turns single ads on; nothing spends until the campaign is on too.
  * Read from Meta when the page opens, so it shows what Meta has, even if someone changed it in Ads Manager.
  */
-const CampaignSwitch: React.FC = () => {
+const CampaignSwitch: React.FC<{ bare?: boolean; onState?: (on: boolean) => void }> = ({ bare, onState }) => {
   const [state, setState] = useState<CampaignState | null>(null);
+  const isOn = state ? Boolean(state.campaign.on) : null;
+  useEffect(() => {
+    if (isOn !== null) onState?.(isOn);
+  }, [isOn, onState]);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -1467,13 +1536,13 @@ const CampaignSwitch: React.FC = () => {
       setBusy(false);
     }
   };
-  if (!state && !problem) return <p className="text-sm text-gray-500">Checking the campaign in Meta…</p>;
+  if (!state && !problem) return <p className={`text-sm text-gray-500 ${bare ? 'px-4 py-3 border-b border-[#2A2A2A]' : ''}`}>Checking the campaign in Meta…</p>;
   const on = Boolean(state?.campaign.on);
   const budget = state?.dailyBudget !== undefined ? `$${state.dailyBudget.toFixed(0)} a day` : null;
   return (
     <section
       aria-label="Campaign"
-      className={`rounded border px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 ${on ? 'border-emerald-700/70 bg-emerald-950/30' : 'border-[#2A2A2A]'}`}
+      className={`px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-2 ${bare ? `border-b border-[#2A2A2A] ${on ? 'bg-emerald-950/30' : ''}` : `rounded border ${on ? 'border-emerald-700/70 bg-emerald-950/30' : 'border-[#2A2A2A]'}`}`}
     >
       <div className="flex-1 min-w-[16rem]">
         <h3 className="text-sm font-medium text-white flex items-center gap-2">

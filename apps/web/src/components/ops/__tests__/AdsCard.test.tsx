@@ -629,12 +629,18 @@ describe('Ops → Ads', () => {
     expect(decideIdea).toHaveBeenCalledWith('i1', 'kept');
     await act(async () => (document.body.querySelector('[aria-label="Kill: Left side, right side."]') as HTMLButtonElement).click());
     expect(decideIdea).toHaveBeenCalledWith('i2', 'killed');
+    // The lists are tabs with their counts; the top of the page says where each step stands.
+    const tabs = Array.from(document.body.querySelectorAll('[aria-label="Which ideas"] [role="tab"]')) as HTMLButtonElement[];
+    expect(tabs.map((b) => [b.textContent, b.getAttribute('aria-selected')])).toEqual([['To review 2', 'true'], ['Kept 1', 'false'], ['Killed 0', 'false']]);
+    const steps = Array.from(document.body.querySelectorAll('[aria-label="Where things stand"] [data-testid="step"]')).map((x) => x.textContent);
+    expect(steps[0]).toContain('1 · Pick ideas2to review');
+    expect(steps[1]).toContain('2 · Make ads1kept idea ready');
+    await act(async () => tabs[1].click());
     // A kept idea can be put back, says why it couldn't be made last time, and is what Make turns into an ad.
     const kept = document.body.querySelector('[aria-label="Kept ideas"]')!;
     expect(kept.textContent).toContain("Couldn't be made last time: no photo tagged exterior");
     await act(async () => (document.body.querySelector('[aria-label="Put back: Who checked this painter?"]') as HTMLButtonElement).click());
     expect(decideIdea).toHaveBeenCalledWith('i3', 'new');
-    expect(panel().textContent).toContain('Kept (1)');
     await act(async () => byText('Make this ad')!.click());
     await flush();
     // Kept ideas are made as static image ads unless a kind of video is chosen beside the button.
@@ -761,15 +767,17 @@ describe('Ops → Ads', () => {
   it('In Meta now: the count matches Ads Manager, ads made by hand there are listed without any buttons, and Meta can be checked on the spot', async () => {
     inMeta = { checkedAt: new Date(Date.now() - 12 * 60_000).toISOString(), total: 6, ours: 5, outside: [{ adId: 'x1', name: 'Exterior_cabinet_mix', status: 'PAUSED' }] };
     await render(true, { openAds: false });
-    const box = document.body.querySelector('[aria-label="In Meta now"]')!;
-    expect(box.textContent).toContain('In Meta now: 6 ads');
-    expect(box.textContent).toContain('5 made here · 1 made in Ads Manager');
+    const box = document.body.querySelector('[aria-label="Where things stand"]')!;
+    const step = Array.from(box.querySelectorAll('[data-testid="step"]')).at(-1)!;
+    expect(step.textContent).toContain('4 · In Meta6');
+    expect(step.textContent).toContain('5 made here · 1 made in Ads Manager · checked');
     const rows = box.querySelectorAll('[aria-label="Made in Ads Manager"] li');
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toBe('Exterior_cabinet_mixOff');
     // Nothing made elsewhere is changed from here: the only button checks Meta.
-    const buttons = Array.from(box.querySelectorAll('button'));
+    const buttons = Array.from(step.querySelectorAll('button'));
     expect(buttons.map((b) => b.textContent)).toEqual(['Check Meta now']);
+    expect(box.querySelectorAll('[aria-label="Made in Ads Manager"] button')).toHaveLength(0);
     await act(async () => buttons[0].click());
     await flush();
     expect(checkMetaNow).toHaveBeenCalled();

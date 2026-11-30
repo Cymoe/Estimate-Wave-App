@@ -4277,10 +4277,12 @@ describe("the weekly run", () => {
       const hooks = await owner.as.query(api.ads.listHooks, {});
       expect(hooks.find((h) => h.textEn === cabinets.line)).toMatchObject({ active: false, uses: 1 });
 
-      // The fence idea is back among the kept ones saying why; the made one and the killed one are off the page.
+      // The fence idea is back among the kept ones saying why; the made one is off the page.
       const after = await cards(owner);
       expect(after.ideas.filter((i) => i.status === "kept")).toMatchObject([{ id: fence.id, note: "Claude passed: no exterior in these photos" }]);
-      expect(after.ideas.some((i) => i.id === cabinets.id || i.id === third.id)).toBe(false);
+      // The made one is off the page; the killed one is kept on its own list, to be put back if it was a mistake.
+      expect(after.ideas.some((i) => i.id === cabinets.id)).toBe(false);
+      expect(after.ideas.find((i) => i.id === third.id)).toMatchObject({ status: "killed" });
       await expect(owner.as.mutation(api.ads.decideIdea, { id: cabinets.id, status: "killed" })).rejects.toThrow("already been made");
 
       // Three decisions are enough to say something about taste; the next writers are told.

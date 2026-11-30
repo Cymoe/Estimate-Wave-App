@@ -2686,6 +2686,12 @@ export const listIdeas = query({
         .query("adIdeas")
         .withIndex("by_status", (q) => q.eq("status", "kept"))
         .take(200)),
+      // The last ones killed, so one killed by mistake can be put back.
+      ...(await ctx.db
+        .query("adIdeas")
+        .withIndex("by_status", (q) => q.eq("status", "killed"))
+        .order("desc")
+        .take(30)),
     ].filter((i) => inTrade(i, trade));
     const ideas = [];
     for (const i of rows) {
@@ -2696,7 +2702,7 @@ export const listIdeas = query({
         opening: i.opening,
         familyLabel: FAMILY_LABELS[i.family],
         scope: i.scope,
-        status: i.status as "new" | "kept",
+        status: i.status as "new" | "kept" | "killed",
         note: i.note,
         basedOn: x ? { company: x.company, daysRunning: runDays(x), offer: x.offer } : undefined,
       });
