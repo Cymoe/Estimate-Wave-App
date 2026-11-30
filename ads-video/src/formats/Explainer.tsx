@@ -11,7 +11,7 @@ const CROSS = "#e5484d";
 const sec = (frame: number, fps: number) => frame / fps;
 
 /** Where the points sit when a photo fills the frame: low, so the photo shows above them. */
-const LOW = { "9x16": { top: 980, height: 430 }, "4x5": { top: 640, height: 312 } } as const;
+const LOW = { "9x16": { top: 600, height: 420 }, "4x5": { top: 640, height: 312 } } as const;
 
 /**
  * A short lesson drawn as graphics over the job's own photos. Each line's

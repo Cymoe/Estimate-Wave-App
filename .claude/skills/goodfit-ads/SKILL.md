@@ -184,6 +184,9 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   (a house, a kitchen, a fence, a room) and its words are about painting in general.
 - A stopped ad (retired, rejected, removed in Meta) has Run again (`ads:runAgain`): its Meta ad is switched back on if
   it is still there, else a new one is made from the same drawing. Nothing is redrawn or rewritten.
+- Tall (9x16) videos keep everything worth reading between about 250 and 1250 of the 1920 (`ads-video/src/theme.ts`
+  ZONES): Meta lays the Page's name over the top and its Get quote button and caption over the bottom third in Reels
+  and Stories. No brand chip on the tall size for the same reason.
 - Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
   uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
   50 ads) puts it back with the reason. A video's two sizes go in as ONE ad (the tall size holds `meta.adId`, the 4x5 is

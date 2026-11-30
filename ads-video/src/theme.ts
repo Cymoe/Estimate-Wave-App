@@ -25,7 +25,10 @@ export const PAPER = "#ffffff";
 
 /** Where each part of the frame sits, top and height in pixels. The tall size keeps clear of the app's own buttons. */
 export const ZONES = {
-  "9x16": { chip: 84, head: { top: 180, height: 290 }, card: { top: 510, height: 900 }, captions: { top: 1440, height: 220 } },
+  // The tall size is shown in Reels and Stories, where Meta lays its own Get quote button, caption and buttons over
+  // roughly the bottom third and the Page's name over the top (the owner, Nov 2026: our captions sat under the
+  // button). Everything worth reading stays between about 250 and 1250 of the 1920.
+  "9x16": { chip: 84, head: { top: 250, height: 250 }, card: { top: 520, height: 500 }, captions: { top: 1040, height: 200 } },
   "4x5": { chip: 40, head: { top: 104, height: 190 }, card: { top: 312, height: 640 }, captions: { top: 972, height: 230 } },
 } as const;
 
