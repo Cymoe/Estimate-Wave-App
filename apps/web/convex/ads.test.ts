@@ -2826,6 +2826,26 @@ describe("the weekly run", () => {
     expect(calls.filter((c) => c.url.endsWith("/ads") && c.body).length).toBe(1);
   });
 
+  test("the owner's own finished picture becomes an ad as it is: nothing is drawn, it waits for Approve, and its words keep the rules", async () => {
+    const { t, owner, calls, latest, claim, settle } = await ready({ meta: true });
+    stubServices(calls);
+    const storageId = await store(t, "image/png", "a picture");
+    const words = { title: "Everything we paint", headline: "Free painting quote", primaryText: "Tired paint outside, worn cabinets inside? Get a free quote from GoodFit Painting." };
+    await expect(t.mutation(internal.ads.storeOwnImage, { storageId, ...words, primaryText: "Only $999, guaranteed. Free quote." })).rejects.toThrow("break the rules");
+    await expect(t.mutation(internal.ads.storeOwnImage, { storageId, ...words, primaryText: "We paint houses." })).rejects.toThrow("free quote");
+    const { name } = await t.mutation(internal.ads.storeOwnImage, { storageId, ...words });
+    expect(name).toMatch(/_own_picture$/);
+    const ad = (await latest()).creatives[0];
+    expect(ad).toMatchObject({ name, kind: "image", status: "rendered", imageUrl: expect.stringContaining("/api/storage/") });
+    // The renderer is never asked to draw it.
+    expect(await claim()).toEqual([]);
+    // Approved, it goes into Meta as an image ad, switched on.
+    await settle(() => owner.as.mutation(api.ads.activate, { id: ad.id }));
+    expect((await latest()).creatives[0]).toMatchObject({ status: "live", meta: { adId: "ad1" } });
+    const story = JSON.parse(new URLSearchParams(calls.filter((c) => c.url.endsWith("/adcreatives")).at(-1)!.body).get("object_story_spec")!);
+    expect(story.link_data).toMatchObject({ image_hash: "hash1", name: "Everything we paint", message: words.primaryText });
+  });
+
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
     const { t, calls, draft } = await ready({ token: true });
     stubServices(calls, { github: 403 });

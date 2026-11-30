@@ -24,6 +24,7 @@ import {
   pairingPrompt,
   cleanItems,
   workOf,
+  forbiddenIn,
   itemsIn,
   IMAGE_AD_TYPES,
   imageAdType,
@@ -6311,6 +6312,39 @@ export const storeImageAd = internalMutation({
       if (p) await ctx.db.patch(id, { uses: (p.uses ?? 0) + 1, lastUsedAt: nowIso() });
     }
     return { name, batchId };
+  },
+});
+
+/**
+ * An image ad from the owner's own finished picture (a collage he made himself, Nov 2026: "I really just want to run
+ * this one exactly as it is"). Nothing is drawn: the picture is the ad, and it waits to be approved like any other.
+ * Its words are still held to the rules every ad keeps.
+ */
+export const storeOwnImage = internalMutation({
+  args: { storageId: v.id("_storage"), title: v.string(), headline: v.string(), primaryText: v.string(), trade: v.optional(v.string()) },
+  handler: async (ctx, a) => {
+    const trade = tradeOf(a.trade);
+    if ((await ctx.storage.getUrl(a.storageId)) === null) fail("NOT_FOUND", "That picture isn't in storage");
+    const broken = forbiddenIn([a.title, a.headline, a.primaryText].join(" "));
+    if (broken.length) fail("INVALID", `The words break the rules: ${broken.join("; ")}`);
+    if (!/free\s+(\w+\s+){0,3}quote/i.test(a.primaryText)) fail("INVALID", "The text has to offer the free quote");
+    const hookId = await ctx.db.insert("adHooks", { family: "proof", scope: ANY_SCOPE, trade: trade.slug, textEn: a.headline, active: false, uses: 1, wins: 0, losses: 0, createdAt: nowIso(), lastUsedAt: nowIso() });
+    const batchId = await ctx.db.insert("adBatches", { trade: trade.slug, weekOf: weekOf(new Date()), status: "ready", summary: "1 ready to approve", createdAt: nowIso() });
+    const name = `${creativeName(hookId, "4x5", new Date())}_own_picture`;
+    await ctx.db.insert("adCreatives", {
+      batchId,
+      hookId,
+      ratio: "4x5",
+      kind: "image",
+      name,
+      still: { type: "own_picture", layout: "single", sub: "", clean: true },
+      script: { voice: "", onScreen: [a.headline], headline: a.title, primaryText: a.primaryText },
+      assetIds: [],
+      imageStorageId: a.storageId,
+      status: "rendered",
+      createdAt: nowIso(),
+    });
+    return { name };
   },
 });
 
