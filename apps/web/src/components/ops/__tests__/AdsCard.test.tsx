@@ -111,6 +111,7 @@ const savePlaybook = jest.fn(async () => undefined);
 const rewritePlaybook = jest.fn(async () => undefined);
 const checkActors = jest.fn(async () => undefined);
 const checkMetaNow = jest.fn(async () => null);
+const runAgain = jest.fn(async () => null);
 // What Meta's ad set holds: none until a test says otherwise (the count box is hidden).
 let inMeta: { checkedAt?: string; total: number; ours: number; outside: Array<{ adId: string; name: string; status: string }> } | null = null;
 const creatorBrief = jest.fn(async (..._args: unknown[]) => 'GoodFit Pros: on-camera read');
@@ -183,6 +184,7 @@ jest.mock('../../../lib/api', () => ({
     rewritePlaybook: (...args: unknown[]) => rewritePlaybook(...args),
     checkActors: () => checkActors(),
     checkMetaNow: () => checkMetaNow(),
+    runAgain: (id: string) => runAgain(id),
     creatorBrief: (...args: unknown[]) => creatorBrief(...args),
     addTake: (...args: unknown[]) => addTake(...args),
     makeFootage: (...args: unknown[]) => makeFootage(...args),
@@ -762,6 +764,20 @@ describe('Ops → Ads', () => {
     const tile = Array.from(document.body.querySelectorAll('[data-testid="ad-tile"]')).at(-1)!;
     expect(tile.textContent).toContain('Paused in Meta');
     expect(tile.textContent).not.toContain('Rejected');
+  });
+
+  it('a stopped ad that was drawn has Run again, which sends it back into Meta; one never drawn has none', async () => {
+    batches = [
+      { id: 'b1', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ status: 'retired', error: 'Removed in Meta' })] },
+      { id: 'b2', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ id: 'c9', name: 'WL_zzz999_916_20261102', status: 'rejected', videoUrl: undefined, imageUrl: undefined })] },
+    ];
+    await render(true, { openAds: false });
+    const again = Array.from(document.body.querySelectorAll('[aria-label="Ads stopped or set aside"] button')).filter((b) => b.textContent === 'Run again') as HTMLButtonElement[];
+    expect(again).toHaveLength(1);
+    await act(async () => again[0].click());
+    await flush();
+    expect(runAgain).toHaveBeenCalledWith('c1');
+    expect(document.body.textContent).toContain('Going back into Meta, switched on.');
   });
 
   it('In Meta now: the count matches Ads Manager, ads made by hand there are listed without any buttons, and Meta can be checked on the spot', async () => {

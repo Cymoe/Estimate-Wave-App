@@ -3576,10 +3576,18 @@ export const landedInMeta = internalMutation({
     active: v.boolean(),
     error: v.optional(v.string()),
     meta: v.optional(v.object({ creativeId: v.string(), adId: v.string(), adsetId: v.string() })),
+    // Run again on an ad still in Meta: its other sizes are the ones already riding with it.
+    revived: v.optional(v.boolean()),
   },
-  handler: async (ctx, { id, partnerId, active, error, meta }) => {
+  handler: async (ctx, { id, partnerId, active, error, meta, revived }) => {
     const c = await ctx.db.get(id);
     if (c === null) return;
+    if (revived) {
+      const { lead, parts } = await metaAdOf(ctx, c);
+      for (const x of [lead, ...parts])
+        await ctx.db.patch(x._id, meta ? { status: "live", activatedAt: nowIso(), approvedAt: undefined, error: undefined } : { status: "retired", retiredAt: nowIso(), approvedAt: undefined, error: error ?? "It couldn't be switched back on" });
+      return;
+    }
     const partner = partnerId ? await ctx.db.get(partnerId) : null;
     if (!meta) {
       for (const x of partner ? [c, partner] : [c]) await ctx.db.patch(x._id, { approvedAt: undefined, error: error ?? "It didn't go into Meta" });
@@ -3612,6 +3620,71 @@ export const retire = mutation({
     const { lead, parts } = await metaAdOf(ctx, c);
     for (const x of [lead, ...parts]) if (x._id !== id) await ctx.db.patch(x._id, { status: "retired", retiredAt: nowIso(), suggestRetire: undefined });
     if (lead.meta?.adId) await ctx.scheduler.runAfter(0, internal.ads.setAdStatus, { id: lead._id, status: "PAUSED" });
+  },
+});
+
+/**
+ * Run again: a stopped ad (retired, rejected, or removed in Meta) goes back into Meta, switched on. If its ad is
+ * still there it is switched back on; if it was deleted or archived there, a new one is made from the same drawing.
+ */
+export const runAgain = mutation({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }) => {
+    await requireStaff(ctx);
+    const c = await ctx.db.get(id);
+    if (c === null) fail("NOT_FOUND", "That ad is gone");
+    const { lead, parts } = await metaAdOf(ctx, c);
+    // Every size of the ad that was drawn, whether or not it rode with another size's Meta ad.
+    const all = (await ctx.db.query("adCreatives").withIndex("by_batch", (q) => q.eq("batchId", lead.batchId)).collect()).filter(
+      (o) => o.hookId === lead.hookId && (o.kind === "image") === (lead.kind === "image") && adStem(o.name) === adStem(lead.name) && (o.status === "retired" || o.status === "rejected"),
+    );
+    const sizes = [...new Map([lead, ...parts, ...all].map((x) => [x._id, x])).values()].filter((x) => (x.status === "retired" || x.status === "rejected") && (x.videoStorageId || x.imageStorageId));
+    if (sizes.length === 0) fail("INVALID", "This one can't be run again: it isn't stopped, or it was never drawn");
+    for (const x of sizes) await ctx.db.patch(x._id, { status: "rendered", approvedAt: nowIso(), error: undefined, retiredAt: undefined, suggestRetire: undefined });
+    const first = sizes.find((x) => x.meta?.adId) ?? sizes.find((x) => x.ratio === "9x16") ?? sizes[0];
+    await ctx.scheduler.runAfter(0, internal.ads.reviveInMeta, { id: first._id });
+  },
+});
+
+/** A stopped ad's old Meta ad is gone: forget it, so the drawing can go in again as a new ad. */
+export const forgetMetaAd = internalMutation({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }) => {
+    const c = await ctx.db.get(id);
+    if (c === null) return;
+    const { lead, parts } = await metaAdOf(ctx, c);
+    await ctx.db.patch(lead._id, { meta: { videoId: lead.meta?.videoId, imageHash: lead.meta?.imageHash }, landedAt: undefined });
+    for (const p of parts) await ctx.db.patch(p._id, { partOf: undefined });
+  },
+});
+
+/** The Meta side of Run again. */
+export const reviveInMeta = internalAction({
+  args: { id: v.id("adCreatives") },
+  handler: async (ctx, { id }) => {
+    const c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id });
+    if (!c) return;
+    const token = await metaToken(ctx);
+    if (c.meta?.adId && token) {
+      let alive = false;
+      try {
+        const state = String((await graphGet(`${c.meta.adId}?fields=effective_status`, token))?.effective_status ?? "");
+        alive = !GONE_IN_META.has(state);
+      } catch {
+        alive = false;
+      }
+      if (alive) {
+        try {
+          await graph(c.meta.adId, { status: "ACTIVE" }, "Meta ad status", token);
+          await ctx.runMutation(internal.ads.landedInMeta, { id, active: true, meta: { creativeId: c.meta.creativeId ?? "", adId: c.meta.adId, adsetId: c.meta.adsetId ?? "" }, revived: true });
+        } catch (e) {
+          await ctx.runMutation(internal.ads.landedInMeta, { id, active: true, error: metaRefusal(errText(e)), revived: true });
+        }
+        return;
+      }
+    }
+    await ctx.runMutation(internal.ads.forgetMetaAd, { id });
+    await ctx.runAction(internal.ads.publishPaused, { id });
   },
 });
 

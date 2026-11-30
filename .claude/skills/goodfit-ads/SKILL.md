@@ -182,6 +182,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   beneath, nothing on them but the mark where the three meet (the owner's own layout, Nov 2026).
 - Service `everything` ("Everything we paint"): a mix. An ad of several photos takes one of each kind of work
   (a house, a kitchen, a fence, a room) and its words are about painting in general.
+- A stopped ad (retired, rejected, removed in Meta) has Run again (`ads:runAgain`): its Meta ad is switched back on if
+  it is still there, else a new one is made from the same drawing. Nothing is redrawn or rewritten.
 - Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
   uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
   50 ads) puts it back with the reason. A video's two sizes go in as ONE ad (the tall size holds `meta.adId`, the 4x5 is

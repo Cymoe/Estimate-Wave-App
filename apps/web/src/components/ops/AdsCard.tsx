@@ -1626,6 +1626,8 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
   useEffect(() => {
     if (sent && (refusal || !group.items.some((c) => c.status === 'rendered' || c.status === 'paused'))) setSent(false);
   }, [sent, refusal, group.items]);
+  // A stopped ad that was drawn can go back into Meta.
+  const stopped = group.items.every((c) => c.status === 'retired' || c.status === 'rejected') && group.items.some((c) => c.videoUrl || c.imageUrl);
   const going = onItsWay || (sent && reviewable.length > 0 && !refusal);
   return (
     <li className="flex flex-col min-w-0" data-testid="ad-tile">
@@ -1694,6 +1696,18 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
             onClick={() => act(() => Promise.all(rejectable.map((c) => adsAPI.reject(c.id))))}
           >
             ✕
+          </button>
+        </div>
+      )}
+      {stopped && (
+        <div className="mt-2">
+          <button
+            type="button"
+            className={`${secondary} w-full py-1.5 text-sm`}
+            aria-label={`Run again: ${title}`}
+            onClick={() => act(() => adsAPI.runAgain(lead.id), 'Going back into Meta, switched on.')}
+          >
+            Run again
           </button>
         </div>
       )}

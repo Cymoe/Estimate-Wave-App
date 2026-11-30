@@ -2846,6 +2846,43 @@ describe("the weekly run", () => {
     expect(story.link_data).toMatchObject({ image_hash: "hash1", name: "Everything we paint", message: words.primaryText });
   });
 
+  test("Run again: a retired ad still in Meta is switched back on; one deleted in Meta goes in again as a new ad, both sizes as one", async () => {
+    const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    const deleted = { on: false };
+    stubServices(calls, { deleted });
+    await draft();
+    await draw();
+    const [tall, feed] = (await latest()).creatives;
+    const states = async () => (await latest()).creatives.map((c) => `${c.status}${c.error ? `: ${c.error}` : ""}`);
+    const made = () => calls.filter((c) => c.url.endsWith("/ads") && c.body).length;
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    // One being made, or running, can't be run again.
+    await expect(owner.as.mutation(api.ads.runAgain, { id: tall.id })).rejects.toThrow("can't be run again");
+    await settle(() => owner.as.mutation(api.ads.retire, { id: feed.id }));
+    expect(await states()).toEqual(["retired", "retired"]);
+    // Still in Meta, paused: the same ad is switched back on. No second ad.
+    await settle(() => owner.as.mutation(api.ads.runAgain, { id: feed.id }));
+    expect(await states()).toEqual(["live", "live"]);
+    expect(made()).toBe(1);
+    expect(new URLSearchParams(calls.filter((c) => /\/ad1$/.test(new URL(c.url).pathname) && c.body).at(-1)!.body).get("status")).toBe("ACTIVE");
+    // Deleted in Meta, and noticed: retired here with the note.
+    deleted.on = true;
+    await t.run(async (ctx) => {
+      for (const c of await ctx.db.query("adCreatives").collect()) if (c.landedAt) await ctx.db.patch(c._id, { landedAt: "2026-01-01T00:00:00.000Z" });
+    });
+    await t.action(internal.ads.syncWithMeta, {});
+    expect(await states()).toEqual(["retired: Removed in Meta", "retired: Removed in Meta"]);
+    // Run again: a new ad is made from the same drawings, both sizes in it, switched on. The videos aren't uploaded again.
+    const uploads = calls.filter((c) => c.url.endsWith("/advideos")).length;
+    await settle(() => owner.as.mutation(api.ads.runAgain, { id: tall.id }));
+    expect(await states()).toEqual(["live", "live"]);
+    expect(made()).toBe(2);
+    expect(calls.filter((c) => c.url.endsWith("/advideos")).length).toBe(uploads);
+    const now = (await latest()).creatives;
+    expect(now[0].meta?.adId).toBe("ad1");
+    expect(now[1]).toMatchObject({ partOf: tall.id });
+  });
+
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
     const { t, calls, draft } = await ready({ token: true });
     stubServices(calls, { github: 403 });
