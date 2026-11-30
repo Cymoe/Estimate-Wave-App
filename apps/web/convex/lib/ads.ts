@@ -2030,7 +2030,7 @@ export function imageShortlistPrompt(type: ImageAdType, service: AdService | und
 /** What the second pass is told about the pictures attached to it. */
 export const IMAGE_BY_EYE = [
   "The photos are attached below, each labelled with its number. Look at them: choose by what you see, not only by the descriptions.",
-  "- Pass over a photo where the work barely shows (a close-up of a sink or a counter with a sliver of cabinet), one with black bars, a border or phone-screen clutter, a blurry or dark one, a collage, or one where mess or a person is what you notice first.",
+  "- Pass over a photo where the work barely shows (a close-up of a sink or a counter with a sliver of cabinet), one with black bars above, below or beside the picture (look at the edges: a letterboxed photo is never chosen, even when it is the only one of its kind), a border or phone-screen clutter, the photographer's shadow lying across it, a blurry or dark one, a collage, or one where mess or a person is what you notice first.",
   "- Choose photos where the work is the main subject, well lit, and looks like something a homeowner would want.",
   "- Every photo chosen, in every spot, must show the whole of the work. A detail, a single cupboard, a run of empty shelves or a close-up is never chosen, even for a small spot: choose fewer photos (three, not four) before choosing a weak one.",
   "- List the strongest photo first: it is shown largest. It must show the whole of the work (a full kitchen, the whole front of a house), never a detail, a single cupboard, one door or empty shelves.",
