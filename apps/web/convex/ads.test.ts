@@ -58,7 +58,7 @@ import {
   requestPrompt,
 } from "./lib/ads";
 import { setup, signUp } from "./test.setup";
-import { AD_TRADES, readImageAd, isDetailShot, AD_SERVICES, photoOfService, BRAND_GUIDE, imageAdIssues, isCollage, IMAGE_AD_TYPES, pickImageModels, imageAdProblems, imageAdPrompt, jobPlaceClaim, forbiddenIn, cutText, cleanItems, describePrompt, itemsIn, oneStage, pairingPrompt, readPairing, withoutJobNames } from "./lib/ads";
+import { workOf, serviceWords, AD_TRADES, readImageAd, isDetailShot, AD_SERVICES, photoOfService, BRAND_GUIDE, imageAdIssues, isCollage, IMAGE_AD_TYPES, pickImageModels, imageAdProblems, imageAdPrompt, jobPlaceClaim, forbiddenIn, cutText, cleanItems, describePrompt, itemsIn, oneStage, pairingPrompt, readPairing, withoutJobNames } from "./lib/ads";
 import { SWIPE_SEEDS } from "./catalog/swipes";
 
 type T = ReturnType<typeof setup>;
@@ -3466,6 +3466,31 @@ describe("the weekly run", () => {
     const prompt = imageAdPrompt(IMAGE_AD_TYPES[0], "GoodFit Painting", "Midland", AD_TRADES.painting, [], { company: "Rodgers", angle: "Process", offer: "Free estimate", daysRunning: 167 }, new Date(), [], undefined, [{ company: "Rock Creek", angle: "Same kitchen", offer: "Free quote", daysRunning: 157, image: true }], "Winners open on the owner.");
     expect(prompt).toContain("Rock Creek, 157 days, image ad. Hook: Same kitchen");
     expect(prompt).toContain("Winners open on the owner.");
+  });
+
+  test("everything we paint: three photos take one of each kind of work, and the words are about painting in general", () => {
+    const mix = AD_SERVICES.painting.find((x) => x.key === "everything")!;
+    const trio = IMAGE_AD_TYPES.find((x) => x.key === "plain_trio")!;
+    // A house, a kitchen and a fence all count; work in progress never does.
+    expect(photoOfService(mix, { tags: ["exterior-repaint"], description: "A painted house." })).toBe(true);
+    expect(photoOfService(mix, { tags: ["fence-stain"], description: "A stained fence." })).toBe(true);
+    expect(photoOfService(mix, { tags: ["cabinets-painted"], description: "Cabinets masked, in progress." })).toBe(false);
+    expect(workOf(mix, ["interior", "cabinets-painted"])).toBe("cabinets-painted");
+    expect(serviceWords(mix)).toBe("painting");
+    const cands = [
+      { n: 1, tags: ["exterior-repaint"], work: "exterior-repaint", project: "P1", description: "A painted house from the street.", uses: 0 },
+      { n: 2, tags: ["cabinets-painted"], work: "cabinets-painted", project: "P2", description: "A finished kitchen.", uses: 0 },
+      { n: 3, tags: ["fence-stain"], work: "fence-stain", project: "P3", description: "A stained fence.", uses: 0 },
+      { n: 4, tags: ["cabinets-painted"], work: "cabinets-painted", project: "P4", description: "Another finished kitchen.", uses: 0 },
+    ];
+    const plan = (picks: number[]) => ({ picks, headline: "Ready for a fresh coat?", sub: "Inside or out. Get a free quote.", primaryText: "Tired of worn paint? Get a free quote from GoodFit Painting.", title: "Everything we paint" });
+    expect(imageAdProblems(plan([1, 2, 3]), trio, cands)).toEqual([]);
+    expect(imageAdProblems(plan([1, 2, 4]), trio, cands)).toEqual(["two photos of the same kind of work: this ad shows the range, so take each photo from a different kind"]);
+    expect(imageAdProblems(plan([1, 2, 3, 4]), trio, cands)).toContain("this ad takes exactly 3 photos");
+    const prompt = imageAdPrompt(trio, "GoodFit Painting", "Midland", AD_TRADES.painting, cands, undefined, new Date(), [], mix);
+    expect(prompt).toContain("each must be a different kind of work");
+    expect(prompt).toContain("1. kind exterior-repaint · ");
+    expect(prompt).toContain("Free painting quote.");
   });
 
   test("an image ad is direct response: a caption for a headline is sent back, and the sub line must state the free quote", () => {

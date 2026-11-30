@@ -408,7 +408,7 @@ describe('Ops → Ads', () => {
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
     // What it's about comes first, and nothing can be made until it's chosen.
     const about = Array.from(dialog().querySelectorAll('[aria-label="What it is about"] [role="radio"]'));
-    expect(about.map((b) => b.textContent)).toEqual(['Cabinet painting', 'Exterior painting']);
+    expect(about.map((b) => b.textContent)).toEqual(['Cabinet painting', 'Exterior painting', 'Everything we paint']);
     expect((byText('Choose what it is about first') as HTMLButtonElement).disabled).toBe(true);
     // Nothing else is on offer until it is: no image or video choice, no type, no competitor ad, no count.
     for (const label of ['Static image or video', 'Type of ad', 'Competitor ad to model', 'How many']) expect(dialog().querySelector(`[aria-label="${label}"]`)).toBeNull();

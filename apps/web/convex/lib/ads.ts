@@ -1641,7 +1641,15 @@ export interface AdService {
   notTag?: string;
   /** What the writer is told to look for when it chooses this service's photos by eye. */
   eye?: string;
+  /** Not one service but the range of them: an ad of several photos takes each from a different kind of work. */
+  mix?: boolean;
 }
+
+/** What a service is called inside a sentence ("a free cabinet painting quote"); the mix is just "painting". */
+export const serviceWords = (service: { label: string; mix?: boolean }): string => (service.mix ? "painting" : service.label.toLowerCase());
+
+/** Which of a mixed service's kinds of work a photo shows (its first matching tag). */
+export const workOf = (service: AdService, tags: readonly string[]): string | undefined => service.works.find((w) => tags.includes(w));
 
 /** Whether a photo counts as a service: tagged as its work, and nothing in its tags or description rules it out. */
 export function photoOfService(service: AdService, photo: { tags: readonly string[]; description?: string }): boolean {
@@ -1664,6 +1672,16 @@ export const AD_SERVICES: Record<string, AdService[]> = {
       notTag: "interior",
       not: /\b(commercial|storage|warehouse|shop|office|store ?front|business|industrial|roll[- ]up|indoors?|inside|interior|fireplace|living room|stain(?:ed|ing)?|scaffold\w*|ladders?|in progress|unfinished|mask(?:ed|ing)|tarps?|drop cloths?)\b/i,
       eye: "Only the finished outside of a home, painted: the house itself fills the picture. Pass over a commercial or storage building, anything indoors, a stained (not painted) door, and any photo with a ladder, scaffolding, masking or an open garage full of things.",
+    },
+    {
+      // The owner's own draft (Nov 2026) put a house, a fence and a kitchen in one picture: the range of the work.
+      key: "everything",
+      label: "Everything we paint",
+      scope: "general",
+      works: ["exterior-repaint", "cabinets-painted", "fence-stain", "brick", "interior-walls"],
+      mix: true,
+      not: /\b(commercial|storage|warehouse|office|store ?front|industrial|scaffold\w*|ladders?|in progress|unfinished|mask(?:ed|ing)|tarps?|drop cloths?)\b/i,
+      eye: "Finished work only, each photo a different kind of job: the painted outside of a house, a kitchen's painted cabinets, a freshly stained fence, a painted room. Pass over anything in progress, with ladders, masking or tools in it.",
     },
   ],
 };
@@ -1807,6 +1825,8 @@ export interface ImageCandidate {
   uses: number;
   best?: boolean;
   project?: string;
+  /** For a mixed service: which kind of work it shows, so an ad of several takes one of each. */
+  work?: string;
   /** For a pair: what its before shows. */
   before?: string;
   /** A pair that is one image holding a before and its after, to be cut in two where they meet. */
@@ -1906,7 +1926,9 @@ export function imageAdPrompt(
     `${IMAGE_MARK} for Facebook and Instagram, for ${brand}, a ${trade.contractor} in ${town}, Texas. It is a single picture: nothing moves and nothing is said aloud.`,
     `Type: ${type.label}. ${type.brief}`,
     service
-      ? `This ad is about ${service.label.toLowerCase()} and nothing else: every photo and every word. Don't drift to other work that happens to show in a photo (floors, stairs, a fireplace, counters).`
+      ? service.mix
+        ? `This ad shows the range of what ${brand} paints. Where it takes several photos, each must be a different kind of work (each photo's "kind" is given: one house from outside, one kitchen's cabinets, one fence, one room), never two of one kind. The words are about painting in general: never about one kind only, and never as if the photos were one home.`
+        : `This ad is about ${service.label.toLowerCase()} and nothing else: every photo and every word. Don't drift to other work that happens to show in a photo (floors, stairs, a fireplace, counters).`
       : "",
     `It is ${month} now.${type.key === "seasonal" ? "" : " Don't name a season or a time of year at all unless it is this one."}`,
     "",
@@ -1934,7 +1956,7 @@ export function imageAdPrompt(
     ...candidates.map((c) =>
       type.layout === "pair"
         ? pairLine(c, 160)
-        : `${c.n}. ${c.best ? "BEST · " : ""}${c.tags.join(", ")}${c.project ? ` · project ${c.project}` : ""} · uses ${c.uses}: ${c.description.replace(/\s+/g, " ").slice(0, 200)}`,
+        : `${c.n}. ${c.best ? "BEST · " : ""}${c.work ? `kind ${c.work} · ` : ""}${c.tags.join(", ")}${c.project ? ` · project ${c.project}` : ""} · uses ${c.uses}: ${c.description.replace(/\s+/g, " ").slice(0, 200)}`,
     ),
     "",
     ...(byEye ? IMAGE_BY_EYE : []),
@@ -1957,7 +1979,7 @@ export function imageAdPrompt(
     "- Facts come only from the photo descriptions above. Never invent anything you can't see in them.",
     "This is a direct-response ad: its one job is to get a homeowner to tap for a free quote. It is not a portfolio caption.",
     `- headline: the hook, printed large in capitals, at most ${IMAGE_HEADLINE_MAX} characters; write it in sentence case. It speaks to the homeowner about their home and what they want or are tired of. NEVER a caption of the photos ("Kitchen cabinets we've painted", "Finished house exteriors", "Exterior repaints" are captions and are wrong). Ways in that work: a question about their problem ("Tired of your brown cabinets?"), the outcome they want ("A new kitchen without replacing a thing"), the smarter choice ("Paint them. Don't replace them."), or calling them out ("${town} homeowners: love your kitchen again").`,
-    `- sub: the offer, said outright, at most ${IMAGE_SUB_MAX} characters. It names the service and the free quote, and why to tap now where that's honest ("Free ${service ? service.label.toLowerCase() : "painting"} quote. No pressure, no cost."). It must contain the words "free quote". Write it as two short sentences: the first (at most ${IMAGE_KICKER_MAX} characters) is printed on its own line in gold italics, so it must stand alone ("Same cabinets, new colour."); the second carries the free quote.`,
+    `- sub: the offer, said outright, at most ${IMAGE_SUB_MAX} characters. It names the service and the free quote, and why to tap now where that's honest ("Free ${service ? serviceWords(service) : "painting"} quote. No pressure, no cost."). It must contain the words "free quote". Write it as two short sentences: the first (at most ${IMAGE_KICKER_MAX} characters) is printed on its own line in gold italics, so it must stand alone ("Same cabinets, new colour."); the second carries the free quote.`,
     "- The offer is only ever a free quote: no price, discount, deadline, warranty or time promise. Urgency comes from the homeowner's own reason (guests coming, selling, sick of looking at it), never a made-up deadline.",
     `- primaryText: the text above the image in the feed, at most ${IMAGE_PRIMARY_MAX} characters: open on the homeowner's problem or wish, say what we do about it in one plain sentence, and end by telling them to tap for a free quote from ${brand}. No emoji, no lists.`,
     "- title: the short link headline under the image, at most 40 characters.",
@@ -1987,7 +2009,7 @@ export const IMAGE_SHORTLIST_MARK = "Shortlist photos for one static image ad";
  */
 export function imageShortlistPrompt(type: ImageAdType, service: AdService | undefined, candidates: ImageCandidate[], max: number, avoid: string[] = []): string {
   return [
-    `${IMAGE_SHORTLIST_MARK}${service ? ` about ${service.label.toLowerCase()}` : ""} (${type.label.toLowerCase()}). From what each shows, pick the ${max} ${type.layout === "pair" ? "pairs" : "photos"} most likely to make a strong ad: the work is the main subject and fills the picture, the room is finished and tidy, and it would stop a homeowner scrolling.`,
+    `${IMAGE_SHORTLIST_MARK}${service ? ` about ${serviceWords(service)}` : ""} (${type.label.toLowerCase()}). From what each shows, pick the ${max} ${type.layout === "pair" ? "pairs" : "photos"} most likely to make a strong ad: the work is the main subject and fills the picture, the room is finished and tidy, and it would stop a homeowner scrolling.`,
     service?.eye ?? "",
     "BEST marks the owner's favourite shots: put every BEST one that fits on the list first, even if it is already in ads. For the rest, prefer ones with uses 0.",
     type.layout === "grid" ? "Take them from as many different projects as you can." : "",
@@ -1996,7 +2018,7 @@ export function imageShortlistPrompt(type: ImageAdType, service: AdService | und
     ...candidates.map((c) =>
       type.layout === "pair"
         ? pairLine(c, 140)
-        : `${c.n}. ${c.best ? "BEST · " : ""}${c.project ? `project ${c.project} · ` : ""}uses ${c.uses}: ${c.description.replace(/\s+/g, " ").slice(0, 180)}`,
+        : `${c.n}. ${c.best ? "BEST · " : ""}${c.work ? `kind ${c.work} · ` : ""}${c.project ? `project ${c.project} · ` : ""}uses ${c.uses}: ${c.description.replace(/\s+/g, " ").slice(0, 180)}`,
     ),
     "",
     'Return only JSON: {"photos":[3,7,12]}',
@@ -2046,6 +2068,8 @@ export function imageAdIssues(plan: ImageAdPlan | null, type: ImageAdType, candi
     if (type.exactly ? known.length !== type.exactly : known.length < 3 || known.length > 4) out.push({ text: type.exactly ? `this ad takes exactly ${type.exactly} photos` : "a showcase needs three or four photos" });
     const projects = known.map((n) => candidates[n - 1].project).filter(Boolean);
     if (new Set(projects).size !== projects.length) out.push({ rule: "no-repeat", text: "two photos from the same project: a showcase takes one from each" });
+    const kinds = known.map((n) => candidates[n - 1].work).filter(Boolean);
+    if (new Set(kinds).size !== kinds.length) out.push({ rule: "no-repeat", text: "two photos of the same kind of work: this ad shows the range, so take each photo from a different kind" });
   } else if (known.length !== 1) out.push({ text: type.layout === "pair" ? "choose exactly one pair" : "choose exactly one photo" });
   if (known.some((n) => candidates[n - 1].joined)) {
     if (!plan.cut) out.push({ text: 'the pair chosen is a JOINED image: say how to cut it with "split" ("side" or "stacked"), "at" and "beforeFirst"' });

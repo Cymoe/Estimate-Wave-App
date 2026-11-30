@@ -180,6 +180,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   (`adAssets.whatItIs`, `footage:setWhatItIsOutside`); with none, no finish or product is named. The offer is a free quote.
 - Image kind `plain_trio` ("Three photos"): three finished jobs from different projects, one across the top and two
   beneath, nothing on them but the mark where the three meet (the owner's own layout, Nov 2026).
+- Service `everything` ("Everything we paint"): a mix. An ad of several photos takes one of each kind of work
+  (a house, a kitchen, a fence, a room) and its words are about painting in general.
 - Nothing goes to Meta until the owner presses Approve: a drawn ad waits in the app as "Ready to approve"; Approve
   uploads it and turns it on (`activate` → `publishPaused`, which reads `approvedAt`). A refusal (Meta's ad set takes
   50 ads) puts it back with the reason. A video's two sizes go in as ONE ad (the tall size holds `meta.adId`, the 4x5 is

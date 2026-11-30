@@ -23,6 +23,7 @@ import {
   shortId,
   pairingPrompt,
   cleanItems,
+  workOf,
   itemsIn,
   IMAGE_AD_TYPES,
   imageAdType,
@@ -5939,8 +5940,21 @@ export const imageAdInput = internalQuery({
         if (!names.has(key)) names.set(key, `P${names.size + 1}`);
         return names.get(key)!;
       };
-      for (const a of finished.slice(0, 120))
-        picks.push({ n: picks.length + 1, tags: a.tags, description: a.description!, uses: a.uses ?? 0, best: a.best && !resting(a), project: projectOf(a), ids: [a._id], urls: [urlOf.get(a._id)!], job: a.jobId });
+      // A mix shows the range: the kinds of work take turns down the list, so one kind (the many kitchens) doesn't
+      // fill it and leave no fence or house to choose.
+      let listed = finished.slice(0, 120);
+      if (service!.mix) {
+        const byWork = new Map<string, typeof finished>();
+        for (const a of finished) {
+          const w = workOf(service!, a.tags) ?? "";
+          byWork.set(w, [...(byWork.get(w) ?? []), a]);
+        }
+        const rows = [...byWork.values()];
+        listed = [];
+        for (let i = 0; listed.length < 120 && rows.some((r) => i < r.length); i++) for (const r of rows) if (i < r.length) listed.push(r[i]);
+      }
+      for (const a of listed)
+        picks.push({ n: picks.length + 1, tags: a.tags, description: a.description!, uses: a.uses ?? 0, best: a.best && !resting(a), project: projectOf(a), ids: [a._id], urls: [urlOf.get(a._id)!], job: a.jobId, ...(service!.mix ? { work: workOf(service!, a.tags) } : {}) });
     }
     // The competitor ads for this service: the one to build on (the owner's pick, else the best long-running image
     // ad taking its turn), the rest of the best as what's working, and the category's playbook.
@@ -5978,7 +5992,7 @@ export const imageAdInput = internalQuery({
       imageAds: auto.imageAds,
       scope: service!.scope,
       // Without its filter (a pattern can't be passed between functions): the writer needs only its name and what to look for.
-      service: { key: service!.key, label: service!.label, scope: service!.scope, works: service!.works, eye: service!.eye },
+      service: { key: service!.key, label: service!.label, scope: service!.scope, works: service!.works, eye: service!.eye, mix: service!.mix },
     };
   },
 });
@@ -6152,7 +6166,7 @@ async function makeImageAd(ctx: ActionCtx, args: { service: string; type: string
     // The owner's pick is used for every ad in the set; the app's own choice takes a different one each time.
     const input = await ctx.runQuery(internal.ads.imageAdInput, { ...args, skipSwipes: args.swipeId ? [] : skipSwipes, skipAssets });
     const need = type!.layout === "grid" ? 3 : 1;
-    const about = input.service.label.toLowerCase();
+    const about = input.service.mix ? "painting" : input.service.label.toLowerCase();
     if (input.picks.length < need)
       fail(
         "INVALID",
