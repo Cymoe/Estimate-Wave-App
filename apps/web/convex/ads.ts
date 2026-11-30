@@ -6167,6 +6167,21 @@ async function makeImageAd(ctx: ActionCtx, args: { service: string; type: string
     const input = await ctx.runQuery(internal.ads.imageAdInput, { ...args, skipSwipes: args.swipeId ? [] : skipSwipes, skipAssets });
     const need = type!.layout === "grid" ? 3 : 1;
     const about = input.service.mix ? "painting" : input.service.label.toLowerCase();
+    // A mix takes one photo of each kind of work: with too few kinds on file there is no such ad to make, and the
+    // owner is told which kinds the Library has and which it lacks.
+    if (input.service.mix && type!.layout === "grid") {
+      const have = new Map<string, number>();
+      for (const p of input.picks as Array<{ work?: string }>) if (p.work) have.set(p.work, (have.get(p.work) ?? 0) + 1);
+      const wanted = type!.exactly ?? 3;
+      if (have.size < wanted) {
+        const label = (w: string) => (tradeOf(input.trade).works?.[w]?.label ?? w).toLowerCase();
+        const lacking = (input.service.works as string[]).filter((w) => !have.has(w)).map(label);
+        fail(
+          "INVALID",
+          `A mixed ad needs ${wanted} different kinds of finished work, and the Library has usable photos of ${have.size}: ${[...have].map(([w, n]) => `${label(w)} (${n})`).join(", ") || "none"}. Add finished photos, with no ladders or masking in them, of: ${lacking.join(", ")}.`,
+        );
+      }
+    }
     if (input.picks.length < need)
       fail(
         "INVALID",
