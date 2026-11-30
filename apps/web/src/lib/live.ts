@@ -108,6 +108,12 @@ export const useAdRequests = <T>(on = true) => useLive<T>(q('ads:recentRequests'
 export const useIntakeQueue = <T>(status: 'open' | 'closed' | 'confirmed') => useLive<T>(q('intake:queue'), { status });
 /** The last 50 hits on the intake webhook: accepted, repeat or rejected, and why. */
 export const useIntakeLog = <T>() => useLive<T>(q('intake:recentLog'), {});
+/** The lead assistant's switches, open hours and what isn't set up yet. */
+export const useLeadAssistantSettings = <T>() => useLive<T>(q('leadAgent/settings:get'), {});
+/** The estimate visits coming up, soonest first. */
+export const useLeadVisits = <T>() => useLive<T>(q('leadAgent/staff:upcoming'), {});
+/** One lead's conversation with the assistant; null when it never wrote to them. */
+export const useLeadConversation = <T>(intakeLeadId?: string) => useLive<T>(q('leadAgent/staff:conversation'), intakeLeadId ? { intakeLeadId } : 'skip');
 /** Every awarded lead with what was sent and whether the company has it. */
 export const useDelivered = <T>() => useLive<T>(q('delivery:recent'), {});
 /** Leads for sale, the Vault and the last ones sold: the Listed tab. */

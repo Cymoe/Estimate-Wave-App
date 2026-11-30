@@ -9,6 +9,7 @@ import { COUNTY_CHOICES } from '../../services/counties';
 import { Field, ago, input, primary, secondary, tap, usePanel } from './ui';
 import { ConfirmChecklist, type ConfirmResult } from './ConfirmChecklist';
 import { DISPOSITIONS, reasonLabel } from './intakeReasons';
+import { LeadConversation } from './LeadConversation';
 
 export interface IntakeRow {
   id: string;
@@ -39,7 +40,7 @@ export interface IntakeRow {
   adName?: string;
   consent?: { text?: string; value?: string; at?: string };
   duplicateOf?: string;
-  attempts: Array<{ at: string; by: string; outcome: string; note?: string }>;
+  attempts: Array<{ at: string; by?: string; outcome: string; note?: string }>;
   lastAttempt: { at: string; outcome: string; note?: string } | null;
   confirmedLeadId?: string;
   isSample?: boolean;
@@ -63,6 +64,7 @@ const ATTEMPTS: Array<[string, string]> = [
   ['voicemail', 'Voicemail'],
   ['no_answer', 'No answer'],
   ['texted', 'Texted'],
+  ['emailed', 'Emailed'],
   ['callback', 'Call back later'],
   ['wrong_number', 'Wrong number'],
 ];
@@ -326,6 +328,9 @@ export const IntakePanel: React.FC<{
             )}
             {errorLine('save')}
           </section>
+
+          {/* The lead assistant's conversation with them, when it has one. */}
+          <LeadConversation intakeLeadId={id} name={row.name} />
 
           <section>
             <h3 className="text-sm font-medium text-white mb-2">Calls and texts</h3>

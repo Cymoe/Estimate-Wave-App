@@ -7,6 +7,7 @@ import { Dialog, Field, ago, input, primary, secondary } from './ui';
 import { IntakePanel, type IntakeRow } from './IntakePanel';
 import { destinationLabel, reasonLabel } from './intakeReasons';
 import { IncomingLog } from './IncomingLog';
+import { LeadAssistantPanel } from './LeadAssistantPanel';
 
 export interface Trade {
   id: string;
@@ -28,6 +29,7 @@ export const ATTEMPT_LABELS: Record<string, string> = {
   wrong_number: 'Wrong number',
   callback: 'Call back',
   texted: 'Texted',
+  emailed: 'Emailed',
   closed: 'Marked not a lead',
 };
 
@@ -55,6 +57,7 @@ export const IntakeQueue: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="intake-queue">
+      <LeadAssistantPanel />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex rounded border border-[#333] overflow-hidden" role="tablist" aria-label="Intake filter">
           {(

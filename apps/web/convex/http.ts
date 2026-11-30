@@ -165,7 +165,8 @@ http.route({
 
 /**
  * Texts to the Webb Leads number (Twilio's "A message comes in" webhook):
- * the office line (agent.ts). Signed by Twilio with TWILIO_AUTH_TOKEN; the
+ * a homeowner the lead assistant is talking to goes to it (leadAgent/);
+ * everyone else reaches the office line (agent.ts) as before. Signed by Twilio with TWILIO_AUTH_TOKEN; the
  * answer goes out as its own text, so this replies with empty TwiML at once.
  * TWILIO_WEBHOOK_URL overrides the URL that was signed, when Twilio posts
  * to a different address than the one this function sees.
@@ -182,7 +183,15 @@ http.route({
     if (!(await twilioSignatureOk(token, url, params, request.headers.get("x-twilio-signature")))) {
       return new Response("Bad signature", { status: 403 });
     }
-    if (params.From && params.Body !== undefined) await ctx.runMutation(internal.agent.inboundSms, { from: params.From, body: params.Body });
+    if (params.From && params.Body !== undefined) {
+      // A number with an open conversation with the lead assistant: its text goes there. STOP and HELP are answered at once.
+      if (await ctx.runQuery(internal.leadAgent.threads.hasOpenThread, { from: params.From })) {
+        const { reply } = await ctx.runMutation(internal.leadAgent.threads.inboundSms, { from: params.From, body: params.Body, sid: params.MessageSid });
+        const xml = reply ? `<Message>${reply.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</Message>` : "";
+        return new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`, { headers: { "content-type": "text/xml" } });
+      }
+      await ctx.runMutation(internal.agent.inboundSms, { from: params.From, body: params.Body });
+    }
     return new Response("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>", { headers: { "content-type": "text/xml" } });
   }),
 });

@@ -11,6 +11,7 @@ import { DUPLICATE_WINDOW_DAYS, fieldsFromPayload, intakeLabel, normalizePhone, 
 import { langFromText, type Lang } from "./lib/i18n";
 import { intakeDisposition, intakeSource } from "./schema";
 import { tellStaff } from "./notify";
+import { startFor } from "./leadAgent/threads";
 
 /**
  * The intake queue: every lead on its way in, from a Facebook form through
@@ -205,6 +206,8 @@ export const receive = internalMutation({
       createdAt: now,
       updatedAt: now,
     });
+    // The lead assistant (leadAgent/) writes to a new lead a minute or two later: only when the owner has switched it on.
+    await startFor(ctx, id);
     return { id, duplicate: duplicateOf !== undefined, repeat: false, externalId: fields.externalId, summary: intakeSummary(fields, county, jobType) };
   },
 });
@@ -357,6 +360,7 @@ export const logAttempt = mutation({
       v.literal("wrong_number"),
       v.literal("callback"),
       v.literal("texted"),
+      v.literal("emailed"),
     ),
     note: v.optional(v.string()),
   },

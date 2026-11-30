@@ -383,3 +383,11 @@ From a cloud session:
 - Files sent as attachments don't show on their iPad. Put samples on a private web page (an Artifact) with the
   video and still embedded, and for each ad show the competitor ad it was built on beside ours.
 - Say where the ad is waiting (Ops → Ads → This week) and that nothing runs until they approve it.
+
+## The lead assistant (apps/web/convex/leadAgent/)
+
+Answers new intake leads by email (and text once switched on) and books estimate visits for Midland and Odessa
+leads; others are qualified and handed to staff. Off until the owner switches it on in Ops → Intake. It never
+states a price, guarantee or time promise (`promisesIn`), stops for good on STOP, sends only 8am to 8pm Central,
+and hands off on a price question, a request for a person, or any error. It only starts for a lead with recorded
+consent.

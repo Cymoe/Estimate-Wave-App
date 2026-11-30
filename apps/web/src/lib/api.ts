@@ -1063,6 +1063,23 @@ export const intakeAPI = {
     run('mutation', api.intake.confirm, defined({ id, checks, note, allowDuplicate, ...fields })),
 };
 
+/** The lead assistant: its switches and open hours (the owner), and what staff do on a lead's conversation. */
+export interface LeadAssistantChanges {
+  enabled?: boolean;
+  smsEnabled?: boolean;
+  emailEnabled?: boolean;
+  hours?: Array<{ day: number; from: string; to: string }>;
+  visitMinutes?: number;
+}
+export const leadAssistantAPI = {
+  saveSettings: (changes: LeadAssistantChanges) => run('mutation', api.leadAgent.settings.save, defined({ ...changes })),
+  setPaused: (intakeLeadId: string, paused: boolean) => run('mutation', api.leadAgent.staff.setPaused, { intakeLeadId, paused }),
+  /** A person writes to the homeowner. Resolves with `scheduledFor` when it was written outside 8am to 8pm and waits for the morning. */
+  send: (intakeLeadId: string, body: string, channel?: 'sms' | 'email'): Promise<{ sent: boolean; scheduledFor?: string }> =>
+    run('action', api.leadAgent.staff.send, defined({ intakeLeadId, body, channel })),
+  cancelVisit: (appointmentId: string) => run('mutation', api.leadAgent.staff.cancelVisit, { appointmentId }),
+};
+
 /** The demand board: where funded bids are, by county and trade (staff). */
 export const demandAPI = {
   board: () => run('query', api.demand.board, {}),

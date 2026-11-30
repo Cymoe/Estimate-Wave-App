@@ -101,4 +101,7 @@ crons.hourly("recruiting: follow up on silence", { minuteUTC: 41 }, internal.rec
 crons.weekly("recruiting: client report", { dayOfWeek: "monday", hourUTC: 13, minuteUTC: 13 }, internal.recruiting.reports.sendWeekly, {});
 crons.weekly("recruiting: ad batch", { dayOfWeek: "monday", hourUTC: 14, minuteUTC: 7 }, internal.recruiting.adAgent.weekly, {});
 
+// The lead assistant (leadAgent/): follow-ups to homeowners who went quiet, then closed as no reply. Does nothing while it is off.
+crons.hourly("lead assistant: follow up on silence", { minuteUTC: 47 }, internal.leadAgent.followups.sweep, {});
+
 export default crons;

@@ -2,6 +2,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { recruitTables } from "./recruiting/tables";
+import { leadAgentTables } from "./leadAgent/tables";
 
 /**
  * Webb Leads data model.
@@ -722,6 +723,8 @@ export default defineSchema({
   ...authTables,
   // National Sales Registry's recruiting (recruiting/tables.ts): Jordan's clients, applicants and texts, and the recruiting ads.
   ...recruitTables,
+  // The lead assistant (leadAgent/): its conversations with homeowners, visits, opt-outs and settings.
+  ...leadAgentTables,
 
   // Convex Auth's users table, plus an app-wide role.
   users: defineTable({
@@ -1905,8 +1908,9 @@ export default defineSchema({
     ),
     raw: v.optional(v.any()),
     duplicateOf: v.optional(v.id("intakeLeads")),
+    // `by` is the person who called or wrote; a line the lead assistant added has none.
     attempts: v.array(
-      v.object({ at: v.string(), by: v.id("users"), outcome: v.string(), note: v.optional(v.string()) }),
+      v.object({ at: v.string(), by: v.optional(v.id("users")), outcome: v.string(), note: v.optional(v.string()) }),
     ),
     confirmedLeadId: v.optional(v.id("marketplaceLeads")),
     // Demo rows from "Add demo leads"; "Remove demo data" clears them.

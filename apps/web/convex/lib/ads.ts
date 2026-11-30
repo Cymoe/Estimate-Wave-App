@@ -1351,6 +1351,19 @@ export function forbiddenIn(text: string): string[] {
   return FORBIDDEN.filter(([re]) => re.test(text)).map(([, what]) => `mentions ${what}`);
 }
 
+/** The rows of the banned list that are promises: the ones a message to a homeowner must never make, whatever its style. */
+const PROMISES = ["a price or discount", "a warranty or guarantee", "a completion time", "a promise about how fast a contractor answers"];
+
+/**
+ * The promises a piece of text makes that nobody may make to a homeowner: a price or discount, a warranty or
+ * guarantee, how fast the work finishes, how fast someone answers. Drawn from the same list as forbiddenIn, without
+ * its rules about ad style (hype, trade words), which a conversation doesn't need. The lead assistant checks every
+ * reply with it (leadAgent/agent.ts).
+ */
+export function promisesIn(text: string): string[] {
+  return FORBIDDEN.filter(([re, what]) => PROMISES.includes(what) && re.test(text)).map(([, what]) => `mentions ${what}`);
+}
+
 /**
  * An animated ad as it is stored: the script (each line a shot, with its photo and its label) and the design the renderer follows.
  * `offered` is what each photo is tagged, in the order offered, so a reel can keep the ones no line used for its opening and closing.

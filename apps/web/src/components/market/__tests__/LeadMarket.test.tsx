@@ -60,6 +60,10 @@ jest.mock('../../../lib/live', () => ({
           leads: [],
         },
   useIntakeQueue: () => intakeRows,
+  // The lead assistant's panel and conversation have their own tests; here they stay out of the way.
+  useLeadAssistantSettings: () => undefined,
+  useLeadVisits: () => undefined,
+  useLeadConversation: () => undefined,
   useIntakeLog: () => intakeLog,
   usePaymentsMode: () => payments,
   useDelivered: () => delivered,

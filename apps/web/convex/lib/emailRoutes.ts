@@ -105,6 +105,15 @@ export function addEmailRoutes(http: HttpRouter) {
       const email = (await res.json()) as { from?: string; subject?: string; text?: string | null; html?: string | null; headers?: Record<string, string> };
       const text = email.text ?? (email.html ? htmlText(email.html) : "");
       const from = (email.from ?? event.data.from ?? "").trim();
+      // A homeowner answering the lead assistant (leadAgent/): its conversations have reply addresses of the same form.
+      const lead = await ctx.runMutation(internal.leadAgent.threads.inboundEmail, {
+        token,
+        from,
+        subject: email.subject ?? event.data.subject,
+        text,
+        headers: Object.fromEntries(Object.entries(email.headers ?? {}).filter(([, val]) => typeof val === "string")),
+      });
+      if (lead.known) return new Response("ok");
       await ctx.runMutation(internal.emailOutreach.recordReply, {
         token,
         from,
