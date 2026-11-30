@@ -4067,6 +4067,51 @@ export const addLook = internalMutation({
 });
 
 /**
+ * From the deployment, after a fix to how videos are drawn: a video ad already in Meta (which can't take a new file)
+ * is copied, words and all, into a new ad that waits to be drawn and approved. Named by the ad's shared start
+ * ("WL_6vdd16"). Nothing is rewritten; the old ad is left as it is.
+ */
+export const redrawAsNew = internalMutation({
+  args: { stems: v.array(v.string()) },
+  handler: async (ctx, { stems }) => {
+    const recent = await ctx.db.query("adCreatives").order("desc").take(500);
+    const made: Array<{ from: string; names: string[] }> = [];
+    for (const stem of stems) {
+      const named = recent.filter((c) => adStem(c.name) === stem && c.kind !== "image" && c.design);
+      if (named.length === 0) fail("NOT_FOUND", `No video ad named ${stem} among the recent ones`);
+      const from = named.filter((c) => c.batchId === named[0].batchId);
+      const hook = await ctx.db.get(from[0].hookId);
+      const batch = await ctx.db.get(from[0].batchId);
+      if (!hook || !batch) fail("NOT_FOUND", `${stem} has lost its idea`);
+      const { _id: _h, _creationTime: _hc, ...idea } = hook;
+      const hookId = await ctx.db.insert("adHooks", { ...idea, active: false, createdAt: nowIso(), lastUsedAt: nowIso() });
+      const batchId = await ctx.db.insert("adBatches", { trade: batch.trade, weekOf: weekOf(new Date()), status: "drafting", createdAt: nowIso() });
+      const names: string[] = [];
+      for (const c of from) {
+        const name = creativeName(hookId, c.ratio, new Date());
+        await ctx.db.insert("adCreatives", {
+          batchId,
+          hookId,
+          ratio: c.ratio,
+          name,
+          script: c.script,
+          design: c.design,
+          assetIds: c.assetIds,
+          audioStorageId: c.audioStorageId,
+          audioDurationSec: c.audioDurationSec,
+          status: "voiced",
+          createdAt: nowIso(),
+        });
+        names.push(name);
+      }
+      made.push({ from: stem, names });
+    }
+    if (made.length) await ctx.scheduler.runAfter(0, internal.ads.startRenders, {});
+    return { made };
+  },
+});
+
+/**
  * From the deployment: a story copied with only its opening title and the captions, no headline over each later
  * line, to set beside the one it was made from. Same words, voice and photos; nothing is rewritten. For jobs with
  * only finished photos, where a headline per step has nothing new to say and repeats the voice.
