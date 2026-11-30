@@ -5653,9 +5653,22 @@ async function instagramIdOf(pageId: string, token: string): Promise<string | un
  * deployment (sendToMeta) goes in as a PAUSED ad. A video: the video, then the creative, then the ad. A still: the
  * picture (as an ad image), then an image creative with the same words and the quote form, then the ad.
  */
+/** How often, and how many times, Meta is asked again whether an uploaded video is ready to be used in an ad. */
+const VIDEO_WAIT_SECONDS = 20;
+const VIDEO_WAIT_TRIES = 30;
+const VIDEO_NOT_READY = "the video is still being processed by Meta";
+
+/** Whether Meta has finished processing an uploaded video (it refuses an ad built on one it is still working on). */
+async function videoReady(videoId: string, token: string): Promise<boolean> {
+  const state: string | undefined = (await graphGet(`${videoId}?fields=status`, token))?.status?.video_status;
+  if (state === "error") throw new Error("Meta couldn't process the video");
+  return state === undefined || state === "ready";
+}
+
 export const publishPaused = internalAction({
-  args: { id: v.id("adCreatives") },
-  handler: async (ctx, { id: asked }) => {
+  // tries: how many times this ad has already waited on Meta to finish processing its video.
+  args: { id: v.id("adCreatives"), tries: v.optional(v.number()) },
+  handler: async (ctx, { id: asked, tries = 0 }) => {
     let c: CreativeInput | null = await ctx.runQuery(internal.ads.creativeInput, { id: asked });
     if (!c || !(c.videoUrl || (c.kind === "image" && c.imageUrl))) return;
     if (c.meta?.adId || c.partOf) return;
@@ -5729,6 +5742,7 @@ export const publishPaused = internalAction({
         // the 4x5 everywhere else.
         const tall = await videoOf(c);
         const feed = await videoOf(other);
+        if (!((await videoReady(tall, token)) && (await videoReady(feed, token)))) throw new Error(VIDEO_NOT_READY);
         const instagram = await instagramIdOf(cfg.pageId, token);
         creative = await graph(
           `${act}/adcreatives`,
@@ -5764,6 +5778,7 @@ export const publishPaused = internalAction({
         );
       } else {
         const videoId = await videoOf(c);
+        if (!(await videoReady(videoId, token))) throw new Error(VIDEO_NOT_READY);
         creative = await graph(
           `${act}/adcreatives`,
           {
@@ -5786,6 +5801,18 @@ export const publishPaused = internalAction({
       );
       await ctx.runMutation(internal.ads.landedInMeta, { id, partnerId, active: approved, meta: { creativeId: creative.id, adId: ad.id, adsetId } });
     } catch (e) {
+      // Meta is still processing the video: the ad isn't refused, it waits and is tried again by itself (the first
+      // two-size ad the owner approved came back with Meta's "video not ready" instead, Nov 2026).
+      if (new RegExp(`${VIDEO_NOT_READY}|still being processed|not ready for use|1885252`, "i").test(errText(e))) {
+        if (tries < VIDEO_WAIT_TRIES) {
+          await ctx.scheduler.runAfter(VIDEO_WAIT_SECONDS * 1000, internal.ads.publishPaused, { id: asked, tries: tries + 1 });
+          return;
+        }
+        const late = "Meta is still processing the video. Give it a few minutes, then approve again.";
+        if (approved) await ctx.runMutation(internal.ads.landedInMeta, { id, partnerId, active: true, error: late });
+        else await ctx.runMutation(internal.ads.patchCreative, { id, error: late });
+        return;
+      }
       if (approved) await ctx.runMutation(internal.ads.landedInMeta, { id, partnerId, active: true, error: metaRefusal(errText(e)) });
       else {
         await ctx.runMutation(internal.ads.patchCreative, { id, error: errText(e) });

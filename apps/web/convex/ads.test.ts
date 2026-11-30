@@ -1961,6 +1961,8 @@ type StubOpts = {
   /** Ads deleted in Meta while `on` is true: asked about, Meta says the ad doesn't exist. */
   deleted?: { on: boolean };
   /** What Meta lists in the ad set when asked (the read fails while `fail` is true). */
+  /** Meta is still processing uploaded videos for this many asks, then they are ready. */
+  processing?: { asks: number };
   adSet?: { ads: Array<{ id: string; name: string; effective_status: string }>; fail?: boolean };
   /** The shortlist picks the photos whose description has this word (none: Claude names none, the usual picking runs). */
   fits?: string;
@@ -2242,6 +2244,8 @@ function stubServices(calls: Array<{ url: string; body?: string; auth?: string |
       if (url.includes("/api/storage/")) return new Response(new Uint8Array([137, 80, 78, 71]));
       if (url.includes("graph.facebook.com")) {
         const path = new URL(url).pathname;
+        if (opts.processing && /\/vid1$/.test(path))
+          return new Response(JSON.stringify({ id: "vid1", status: { video_status: opts.processing.asks-- > 0 ? "processing" : "ready" } }));
         if (opts.deleted?.on && /\/ad1$/.test(path) && url.includes("effective_status"))
           return new Response(JSON.stringify({ error: { message: "Unsupported get request. Object with ID 'ad1' does not exist", code: 100, error_subcode: 33 } }), { status: 400 });
         if (opts.adSet && path.endsWith("/900/ads") && url.includes("effective_status"))
@@ -2806,6 +2810,20 @@ describe("the weekly run", () => {
     await t.action(internal.ads.syncWithMeta, {});
     expect((await owner.as.query(api.ads.adSetInMeta, {})).outside.map((a) => a.name)).toEqual(["Exterior_cabinet_mix"]);
     quiet.mockRestore();
+  });
+
+  test("an approved video whose upload Meta is still processing waits and goes in by itself: no error, one ad, one upload each", async () => {
+    const { owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
+    stubServices(calls, { processing: { asks: 3 } });
+    await draft();
+    await draw();
+    const [tall] = (await latest()).creatives;
+    await settle(() => owner.as.mutation(api.ads.activate, { id: tall.id }));
+    const now = (await latest()).creatives;
+    expect(now.map((c) => `${c.status}${c.error ? `: ${c.error}` : ""}`)).toEqual(["live", "live"]);
+    // It waited rather than uploading again or making a second ad.
+    expect(calls.filter((c) => c.url.endsWith("/advideos")).length).toBe(2);
+    expect(calls.filter((c) => c.url.endsWith("/ads") && c.body).length).toBe(1);
   });
 
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {
