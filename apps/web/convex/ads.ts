@@ -6192,7 +6192,10 @@ async function makeImageAd(ctx: ActionCtx, args: { service: string; type: string
     // First, from descriptions: the few worth looking at. Then those are shown as pictures and chosen by eye.
     const lookMax = type!.layout === "pair" ? IMAGE_LOOK_PAIRS : IMAGE_LOOK_MAX;
     let shown: ImagePick[] = input.picks;
-    if (shown.length > lookMax) {
+    // A mix is offered as listed, its kinds of work already taking turns: a shortlist by looks alone came back nearly
+    // all kitchens, with no three kinds left to choose from.
+    if (input.service.mix && shown.length > lookMax) shown = input.picks.slice(0, lookMax);
+    else if (shown.length > lookMax) {
       const listed = readShortlist(await claude([{ type: "text", text: imageShortlistPrompt(type!, input.service, input.picks, lookMax, avoid) }], 2000), input.picks.length);
       const few = listed.slice(0, lookMax).map((n) => input.picks[n - 1]);
       // An unusable answer: the first few as offered (best, then least used).
