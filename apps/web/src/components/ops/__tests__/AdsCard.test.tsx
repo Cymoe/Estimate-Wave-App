@@ -766,6 +766,16 @@ describe('Ops → Ads', () => {
     expect(tile.textContent).not.toContain('Rejected');
   });
 
+  it('a running ad has Stop this ad on its tile, which switches it off in Meta', async () => {
+    batches = [{ id: 'b1', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ status: 'live' })] }];
+    await render(true, { openAds: false });
+    const stop = Array.from(document.body.querySelectorAll('[aria-label="Ads running"] button')).find((b) => b.textContent === 'Stop this ad') as HTMLButtonElement;
+    await act(async () => stop.click());
+    await flush();
+    expect(retire).toHaveBeenCalledWith('c1');
+    expect(document.body.textContent).toContain('Stopped: switched off in Meta.');
+  });
+
   it('a stopped ad that was drawn has Run again, which sends it back into Meta; one never drawn has none', async () => {
     batches = [
       { id: 'b1', weekOf: '2026-11-02', status: 'ready', createdAt: new Date().toISOString(), creatives: [creative({ status: 'retired', error: 'Removed in Meta' })] },

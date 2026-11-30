@@ -1699,6 +1699,18 @@ const AdTile: React.FC<{ group: HookGroupData; act: Act }> = ({ group, act }) =>
           </button>
         </div>
       )}
+      {live && (
+        <div className="mt-2">
+          <button
+            type="button"
+            className={`${secondary} w-full py-1.5 text-sm`}
+            aria-label={`Stop: ${title}`}
+            onClick={() => act(() => adsAPI.retire((group.items.find((c) => c.status === 'live') ?? lead).id), 'Stopped: switched off in Meta. Run again brings it back.')}
+          >
+            Stop this ad
+          </button>
+        </div>
+      )}
       {stopped && (
         <div className="mt-2">
           <button
