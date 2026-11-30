@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { bundle } from "@remotion/bundler";
 import { renderMedia, renderStill, selectComposition } from "@remotion/renderer";
+import { checkTall } from "./safe-zones.mjs";
 import { imageSize } from "image-size";
 import { drawWithTesseract } from "./tesseract.mjs";
 
@@ -273,6 +274,10 @@ async function draw(job, serveUrl, base) {
     }
     const composition = await selectComposition({ serveUrl, id: "Ad", inputProps: props, browserExecutable, logLevel: "error" });
     await renderMedia({ composition, serveUrl, codec: "h264", outputLocation: file, inputProps: props, concurrency, browserExecutable, logLevel: "error" });
+    // A tall video is shown under Meta's own Page name and Get quote button: one whose words fall there is refused
+    // here, before anyone sees it (scripts/safe-zones.mjs).
+    const covered = await checkTall({ props, serveUrl, dir, folder: path.relative(path.join(serveUrl, "public"), dir), browserExecutable });
+    if (covered) throw new Error(covered);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

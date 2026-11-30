@@ -32,5 +32,8 @@ export const ZONES = {
   "4x5": { chip: 40, head: { top: 104, height: 190 }, card: { top: 312, height: 640 }, captions: { top: 972, height: 230 } },
 } as const;
 
+/** The band of the tall frame Meta leaves clear in Reels and Stories; scripts/safe-zones.mjs refuses a video with words outside it. */
+export const SAFE_TALL = { top: 250, bottom: 1250 } as const;
+
 /** The widest a photo card or a block of words may be. */
 export const WIDE = 960;
