@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { narrates, fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { narrates, workWords, firstSentence, fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -93,6 +93,17 @@ describe("the pure parts", () => {
     // Short, whatever the competitor's length: one or two plain sentences, no emoji or check-mark lists.
     expect(FOOTAGE_PRIMARY_MAX).toBe(220);
     expect(footageProblems({ ...good, primaryText: "x".repeat(221) })).toEqual(["primary text over 220 characters"]);
+    // One job site ad never reads like a copy of another, and it names the work in the owner's word for it.
+    const lacquer = "Skip the tear-out. This is a sprayed lacquer finish on the cabinets you have. Ask for a free quote.";
+    expect(workWords("sprayed lacquer finish on cabinets")).toEqual(["lacquer"]);
+    expect(firstSentence(lacquer)).toBe("Skip the tear-out.");
+    expect(footageProblems({ ...good, primaryText: lacquer }, { what: "sprayed lacquer finish on cabinets", usedHeadlines: ["Something else"], usedOpenings: ["Tired of them?"] })).toEqual([]);
+    expect(footageProblems({ ...good, primaryText: lacquer.replace("lacquer ", "") }, { what: "sprayed lacquer finish on cabinets" })).toEqual(['the primary text doesn\'t name the work as the owner does: say "lacquer"']);
+    expect(footageProblems({ ...good, primaryText: lacquer }, { usedHeadlines: ["cabinets sprayed smooth!"] })).toEqual([expect.stringContaining("already another job site ad's")]);
+    expect(footageProblems({ ...good, primaryText: lacquer }, { usedOpenings: ["Skip the tear-out"] })).toEqual([expect.stringContaining("already opens another job site ad")]);
+    const told = footagePrompt({ brand: "B", trade: "Painting", town: "", heard: "", usedHeadlines: ["Tired of dated wood cabinets?"], usedOpenings: ["Skip the tear-out."] });
+    expect(told).toContain("- Headline already used: Tired of dated wood cabinets?");
+    expect(told).toContain("- Opening already used: Skip the tear-out.");
     // The offer is always there.
     expect(footageProblems({ ...good, primaryText: "This is a sprayed lacquer finish on the cabinets you already have." })).toEqual(["the primary text doesn't end on the offer: a free quote"]);
     expect(footageProblems({ ...good, primaryText: "Midland homeowners! 🏠 ✅ Floors covered. Free quote." })).toEqual(["emoji or check marks in the text"]);
@@ -165,7 +176,7 @@ function stub(calls: Call[], opts: { badFirst?: boolean; alwaysBad?: boolean; si
         const bad = opts.alwaysBad || (opts.badFirst && asked === 1);
         const copy = bad
           ? { speech: "crew", title: "Doors sprayed", headline: "Only $99 a door", primaryText: "Guaranteed finish. Free quote." }
-          : { speech: opts.song ? "song" : opts.silent ? "none" : "crew", title: "Doors off, sprayed", headline: "Cabinets sprayed smooth", primaryText: "We take every door to the shop and spray it. Free quote." };
+          : { speech: opts.song ? "song" : opts.silent ? "none" : "crew", title: "Doors off, sprayed", headline: String(init?.body).includes("Headline already used: Cabinets sprayed smooth") ? "Paint them, keep them" : "Cabinets sprayed smooth", primaryText: String(init?.body).includes("Opening already used") ? "Keep the cabinets you have. We spray them. Free quote." : "We take every door to the shop and spray it. Free quote." };
         return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(copy) }], stop_reason: "end_turn" }));
       }
       if (url.includes("api.github.com")) return new Response(null, { status: 204 });

@@ -97,7 +97,22 @@ export type Speech = (typeof SPEECH)[number];
 /** The longest "what this is" line a clip carries. */
 export const WHAT_IT_IS_MAX = 120;
 
-export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string; what?: string }): string {
+/** A text's first sentence: how the words above a video open. */
+export function firstSentence(text: string): string {
+  return (text.trim().match(/^[^.!?]+[.!?]+/)?.[0] ?? text).trim();
+}
+
+/** Words in a clip's "what this is" line that say nothing by themselves; the rest (lacquer, stain, epoxy) must be in the ad. */
+const PLAIN_WORK_WORDS = new Set(["spray", "sprayed", "spraying", "finish", "finished", "cabinet", "cabinets", "kitchen", "door", "doors", "paint", "painted", "painting", "interior", "exterior", "house", "home", "with", "from", "that", "this"]);
+
+/** The words of the owner's "what this is" line that an ad made from the clip has to say. */
+export function workWords(what: string | undefined): string[] {
+  return [...new Set((what ?? "").toLowerCase().match(/[a-z]{4,}/g) ?? [])].filter((w) => !PLAIN_WORK_WORDS.has(w));
+}
+
+const plainWords = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string {
   return [
     `${FOOTAGE_MARK}: a clip ${opts.brand}'s crew shot on a ${opts.trade.toLowerCase()} job, run as it was shot, with its own sound.`,
     "Write only the short words around it. Nothing is written over the clip but captions of what the crew says in it.",
@@ -122,6 +137,14 @@ export function footagePrompt(opts: { brand: string; trade: string; town: string
           "- Then one plain reason to pick this kind of work that is true of it in general and that the clip bears out (sprayed, not brushed, for a smooth finish; the cabinets you have are kept, not torn out). Never name a product or finish (lacquer, enamel, a brand): you can't tell that from a clip.",
         ]),
     "- End on the offer: a free quote. That is the whole offer.",
+    ...((opts.usedHeadlines?.length ?? 0) + (opts.usedOpenings?.length ?? 0) > 0
+      ? [
+          "",
+          "Other job site ads of ours already run with the words below. This one must not read like a copy of them: a different headline, a different first sentence, and a different way in (if they ask a question, state the outcome or the smarter choice instead; speak to another reason a homeowner has, such as the cost of replacing, the mess of a tear-out, a kitchen that looks worn, brush marks from an old paint job).",
+          ...(opts.usedHeadlines ?? []).map((h) => `- Headline already used: ${h}`),
+          ...(opts.usedOpenings ?? []).map((o) => `- Opening already used: ${o}`),
+        ]
+      : []),
     "",
     "Rules:",
     `- Speak as ${opts.brand}, the company doing the work ("we", "our crew"), never as a homeowner or customer.`,
@@ -184,7 +207,7 @@ export function narrates(text: string): boolean {
 }
 
 /** What is wrong with the words written for a job site video. */
-export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
+export function footageProblems(copy: Partial<FootageCopy> | null, opts: { what?: string; usedHeadlines?: string[]; usedOpenings?: string[] } = {}): string[] {
   if (!copy) return ["the reply wasn't JSON"];
   const out: string[] = [];
   const title = copy.title?.trim() ?? "";
@@ -198,6 +221,10 @@ export function footageProblems(copy: Partial<FootageCopy> | null): string[] {
   else if (primary.length > FOOTAGE_PRIMARY_MAX) out.push(`primary text over ${FOOTAGE_PRIMARY_MAX} characters`);
   else if (!/free\s+(\w+\s+){0,3}quote/i.test(primary)) out.push("the primary text doesn't end on the offer: a free quote");
   if (EMOJI.test([title, headline, primary].join(" "))) out.push("emoji or check marks in the text");
+  if (headline && (opts.usedHeadlines ?? []).some((h) => plainWords(h) === plainWords(headline))) out.push(`the headline "${headline}" is already another job site ad's: write a different one`);
+  if (primary && (opts.usedOpenings ?? []).some((o) => plainWords(o) === plainWords(firstSentence(primary)))) out.push(`the first sentence "${firstSentence(primary)}" already opens another job site ad: open another way`);
+  const missing = workWords(opts.what).filter((w) => !new RegExp(`\\b${w}`, "i").test(primary));
+  if (primary && missing.length) out.push(`the primary text doesn't name the work as the owner does: say "${missing.join('", "')}"`);
   if (narrates(primary)) out.push("the primary text describes the video: speak to the homeowner about their home instead (what they want or are tired of, one reason, the free quote)");
   if (!SPEECH.includes(copy.speech as Speech)) out.push('no "speech" (crew, song or none)');
   out.push(...forbiddenIn([title, headline, primary].join(" ")));

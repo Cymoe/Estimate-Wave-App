@@ -12,7 +12,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { ANY_SCOPE, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
-import { WHAT_IT_IS_MAX,
+import { WHAT_IT_IS_MAX, firstSentence,
   CLIP_MAX_SEC,
   FOOTAGE_MAX_SEC,
   cleanCuts,
@@ -92,7 +92,14 @@ export const writeInput = internalQuery({
     const hook = await ctx.db.get(hookId);
     if (!asset || !hook) return null;
     const settings = (await ctx.db.query("adSettings").take(1))[0];
+    // What the job site ads made before this one say, so this one opens another way (three remakes came back with one
+    // headline between them, Nov 2026).
+    const earlier = (await ctx.db.query("adCreatives").order("desc").take(300)).filter((c) => c.design?.style === "footage" && c.status !== "failed");
+    const usedHeadlines = [...new Set(earlier.map((c) => c.script.headline.trim()).filter(Boolean))].slice(0, 12);
+    const usedOpenings = [...new Set(earlier.map((c) => firstSentence(c.script.primaryText)).filter(Boolean))].slice(0, 12);
     return {
+      usedHeadlines,
+      usedOpenings,
       storageId: asset.storageId,
       durationSec: asset.durationSec,
       cuts: cleanCuts(asset.cuts, asset.durationSec ?? 0),
@@ -193,7 +200,7 @@ export const write = internalAction({
       const seen = cut
         ? `The ad shows ONLY these seconds of the clip, in this order: ${parts}.${input.cutsNote ? ` ${input.cutsNote}` : ""} Write about what those parts show and nothing else in the clip.${input.seen ? ` (The whole clip, most of which is cut: ${input.seen})` : ""}`
         : input.seen;
-      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen, what: input.whatItIs });
+      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen, what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
       // The sheets that hold the kept parts' frames (each frame is stamped with its second), two at most.
       const kept = cut && input.scanEvery && input.scanPer ? [...new Set(keptCuts.map((c) => Math.floor(Math.round(c.from / input.scanEvery!) / input.scanPer!)))].slice(0, 2).map((i) => input.sheets[i] as string).filter(Boolean) : [];
       const pictures = kept.length
@@ -213,7 +220,7 @@ export const write = internalAction({
         if (plan && typeof plan.title === "string") plan.title = fitTitle(plan.title);
         // The text above it, a little over: cut at the end of a sentence that fits.
         if (plan && typeof plan.primaryText === "string") plan.primaryText = fitPrimary(plan.primaryText);
-        problems = footageProblems(plan);
+        problems = footageProblems(plan, { what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
         if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), speech: plan!.speech };
       }
       if (!copy) throw new Error(`The words for the video still broke the rules: ${problems.join("; ")}`);
