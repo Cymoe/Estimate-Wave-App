@@ -80,7 +80,7 @@ describe('the monthly plan', () => {
     const container = await render(<PlanGate><p>Estimates list</p></PlanGate>);
     expect(container.textContent).not.toContain('Estimates list');
     expect(container.querySelector('[data-testid="plan-lock"]')).not.toBeNull();
-    expect(container.querySelector('h1')?.textContent).toBe("Trial's over.Back to work.");
+    expect(container.querySelector('h1')?.textContent).toBe("Trial's over. Back to work.");
     expect(container.textContent).toContain('$11,477.00');
     expect(container.querySelector('[data-testid="plan-lock-after"]')?.textContent).toBe('$11,378.00');
     expect(container.textContent).toContain('10 claims a month, then $15.00 each');
@@ -105,7 +105,7 @@ describe('the monthly plan', () => {
     plan = { ...active, status: 'past_due', active: false };
     balance = 20000;
     const container = await render(<PlanGate><p>Estimates list</p></PlanGate>);
-    expect(container.querySelector('h1')?.textContent).toBe('Plan paused.Back to work.');
+    expect(container.querySelector('h1')?.textContent).toBe('Plan paused. Back to work.');
     const resume = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Pay and resume — $99.00')!;
     await act(async () => resume.click());
     await flush();
@@ -149,7 +149,7 @@ describe('the monthly plan', () => {
     balance = 1147700;
     const container = await render(<PlanLockPreview />);
     expect(container.querySelector('[data-testid="plan-lock-preview"]')).not.toBeNull();
-    expect(container.querySelector('h1')?.textContent).toBe("Trial's over.Back to work.");
+    expect(container.querySelector('h1')?.textContent).toBe("Trial's over. Back to work.");
     const start = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Start Pro — $99.00')!;
     expect(start.disabled).toBe(true);
     await act(async () => start.click());
@@ -161,6 +161,6 @@ describe('the monthly plan', () => {
     plan = { ...active, status: 'cancelled', active: false };
     const container = await render(<PlanGate><p>Estimates list</p></PlanGate>);
     expect(container.textContent).not.toContain('Estimates list');
-    expect(container.querySelector('h1')?.textContent).toBe("Plan's ended.Back to work.");
+    expect(container.querySelector('h1')?.textContent).toBe("Plan's ended. Back to work.");
   });
 });

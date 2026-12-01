@@ -198,10 +198,9 @@ const PRO_TOOLS = (included: number, extra: number) => [
 ];
 
 /**
- * What a Pro page shows in its place once the trial or plan is off: the
- * headline, a receipt of the fee coming off the lead balance, and what Pro
- * opens. Its own black and yellow, in both themes (colours in index.css,
- * `.plan-lock`), so the screen reads as a stop. A balance short of the fee
+ * What a Pro page shows in its place once the trial or plan is off: a short
+ * headline by why it's off, a receipt of the fee coming off the lead balance,
+ * and what Pro opens. In the app's own colours. A balance short of the fee
  * gets Add funds instead of a start the backend would refuse.
  */
 export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSummary | null; preview?: boolean }> = ({ organizationId, plan, preview = false }) => {
@@ -224,89 +223,83 @@ export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSumma
   const short = balance !== undefined && balance < fee;
   const [top, bottom] = lockHeadline(plan);
   const paused = plan?.status === 'past_due';
+  const row = 'flex justify-between gap-4 py-2';
 
   return (
-    <div className="plan-lock p-4 md:p-10 max-w-6xl" data-testid="plan-lock">
+    <div className="p-4 md:p-6 max-w-3xl text-sm" data-testid="plan-lock">
       {preview && (
-        <p className="mb-6 border-l-4 pl-3 py-1 text-sm plan-lock-dim" style={{ borderColor: 'var(--pl-yellow)' }} data-testid="plan-lock-preview">
+        <p className="mb-4 rounded border border-[#2A2A2A] bg-[#161616] px-3 py-2 text-xs text-gray-400" data-testid="plan-lock-preview">
           Preview: this is what a contractor sees when their trial has ended. The buttons are off here.{' '}
-          <Link to="/plan" className="underline underline-offset-2 plan-lock-ink">Back to Billing &amp; Plan</Link>
+          <Link to="/plan" className="text-[#9cc3ea] underline underline-offset-2">Back to Billing &amp; Plan</Link>
         </p>
       )}
-      <h1 className="font-condensed font-black uppercase leading-[0.9] tracking-tight text-[3.25rem] sm:text-7xl lg:text-8xl">
-        <span className="block plan-lock-ink">{top}</span>
-        <span className="block plan-lock-yellow">{bottom}</span>
+      <h1 className="text-xl font-semibold text-white">
+        <span>{top}</span> <span className="text-[#9cc3ea]">{bottom}</span>
       </h1>
-      <p className="mt-5 max-w-2xl text-base md:text-lg plan-lock-dim">
+      <p className="mt-1 text-gray-400">
         {paused
           ? `Your lead balance couldn't cover ${money(fee)} this month. Leads, Bids, Marketplace and the Webb Report stay open; Pro picks back up when it's paid.`
           : 'Leads, Bids, Marketplace and the Webb Report stay open. Pro unlocks the tools that price and run the job.'}
       </p>
 
-      <div className="mt-8 grid gap-8 lg:grid-cols-2 lg:gap-12 items-start">
-        <section className="plan-lock-card border-2">
-          <div className="plan-lock-stripes h-5" aria-hidden="true" />
-          <div className="p-5 sm:p-7">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-condensed font-black uppercase text-2xl tracking-wide plan-lock-ink">Pro plan</h2>
-              <span className="font-mono text-xs uppercase tracking-[0.2em] plan-lock-dim">No card · No contract</span>
-            </div>
-            <p className="mt-4 plan-lock-ink">
-              <span className="font-condensed font-black text-7xl sm:text-8xl leading-none">{money(fee).replace(/\.00$/, '')}</span>
-              <span className="ml-2 font-mono text-lg plan-lock-dim">/MO</span>
-            </p>
-            <dl className="mt-5 font-mono text-sm uppercase tracking-wider">
-              <div className="flex justify-between gap-4 border-t-2 border-dashed plan-lock-line py-3">
-                <dt className="plan-lock-dim">Lead balance</dt>
-                <dd className="plan-lock-ink">{balance === undefined ? '—' : money(balance)}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-t plan-lock-line py-3">
-                <dt className="plan-lock-dim">{paused ? 'Pro · this month' : 'Pro · month 1'}</dt>
-                <dd className="plan-lock-ink">-{money(fee)}</dd>
-              </div>
-              <div className="flex justify-between gap-4 border-t-2 plan-lock-rule py-3">
-                <dt className="plan-lock-ink">{short ? 'Short by' : 'Balance after'}</dt>
-                <dd className={short ? 'plan-lock-red' : 'plan-lock-ink'} data-testid="plan-lock-after">
-                  {balance === undefined ? '—' : money(Math.abs(balance - fee))}
-                </dd>
-              </div>
-            </dl>
-            {message && (
-              <InlineNotice tone="bad" onDismiss={() => setMessage(null)} className="mt-3 normal-case">
-                {message.text}
-              </InlineNotice>
-            )}
-            {short || message?.short ? (
-              <>
-                <button type="button" onClick={addFunds} disabled={preview || busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
-                  Add funds
-                </button>
-                <p className="mt-2 text-sm plan-lock-dim">Add at least {money(fee - (balance ?? 0))}, then start Pro here.</p>
-              </>
-            ) : (
-              <button type="button" onClick={start} disabled={preview || busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
-                {paused ? `Pay and resume — ${money(fee)}` : `Start Pro — ${money(fee)}`}
-              </button>
-            )}
-            <Link to="/vault" className="mt-5 inline-block font-condensed font-bold uppercase tracking-wide plan-lock-ink">
-              See the Vault →
-            </Link>
+      <div className="mt-4 grid gap-4 md:grid-cols-2 items-start">
+        <section className="rounded border border-[#2A2A2A] bg-[#161616] p-4">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="font-semibold text-white">Pro plan</h2>
+            <span className="text-xs text-gray-500">No card · no contract</span>
           </div>
+          <p className="mt-1 text-white">
+            <span className="text-2xl font-semibold">{money(fee)}</span>
+            <span className="ml-1 text-gray-400">a month</span>
+          </p>
+          <dl className="mt-3 tabular-nums">
+            <div className={`${row} border-t border-dashed border-[#333]`}>
+              <dt className="text-gray-400">Lead balance</dt>
+              <dd className="text-gray-200">{balance === undefined ? '—' : money(balance)}</dd>
+            </div>
+            <div className={`${row} border-t border-[#2A2A2A]`}>
+              <dt className="text-gray-400">{paused ? 'Pro · this month' : 'Pro · month 1'}</dt>
+              <dd className="text-gray-200">-{money(fee)}</dd>
+            </div>
+            <div className={`${row} border-t border-[#444]`}>
+              <dt className="text-white font-medium">{short ? 'Short by' : 'Balance after'}</dt>
+              <dd className={short ? 'text-red-400 font-medium' : 'text-white font-medium'} data-testid="plan-lock-after">
+                {balance === undefined ? '—' : money(Math.abs(balance - fee))}
+              </dd>
+            </div>
+          </dl>
+          {message && (
+            <InlineNotice tone="bad" onDismiss={() => setMessage(null)} className="mt-3">
+              {message.text}
+            </InlineNotice>
+          )}
+          {short || message?.short ? (
+            <>
+              <button type="button" onClick={addFunds} disabled={preview || busy || !organizationId} className={`${primary} mt-3 w-full`}>
+                Add funds
+              </button>
+              <p className="mt-2 text-xs text-gray-400">Add at least {money(fee - (balance ?? 0))}, then start Pro here.</p>
+            </>
+          ) : (
+            <button type="button" onClick={start} disabled={preview || busy || !organizationId} className={`${primary} mt-3 w-full`}>
+              {paused ? `Pay and resume — ${money(fee)}` : `Start Pro — ${money(fee)}`}
+            </button>
+          )}
+          <Link to="/vault" className="mt-3 inline-block text-[#9cc3ea] underline underline-offset-2">
+            See the Vault
+          </Link>
         </section>
 
         <section>
-          <h2 className="font-mono text-xs uppercase tracking-[0.25em] plan-lock-dim pb-3 border-b-2 plan-lock-rule">What Pro unlocks</h2>
-          <ol>
-            {PRO_TOOLS(plan?.claimsIncluded ?? 10, plan?.extraClaimCents ?? 1500).map(([name, what], i) => (
-              <li key={name} className="flex gap-6 py-4 border-b plan-lock-line">
-                <span className="font-mono text-sm plan-lock-yellow pt-1">{String(i + 1).padStart(2, '0')}</span>
-                <span>
-                  <span className="block font-condensed font-black uppercase text-xl tracking-wide plan-lock-ink">{name}</span>
-                  <span className="block plan-lock-dim">{what}</span>
-                </span>
+          <h2 className="text-xs font-medium uppercase tracking-wide text-gray-500">What Pro unlocks</h2>
+          <ul className="mt-2 divide-y divide-[#2A2A2A] border-y border-[#2A2A2A]">
+            {PRO_TOOLS(plan?.claimsIncluded ?? 10, plan?.extraClaimCents ?? 1500).map(([name, what]) => (
+              <li key={name} className="py-2">
+                <span className="block font-medium text-white">{name}</span>
+                <span className="block text-xs text-gray-400">{what}</span>
               </li>
             ))}
-          </ol>
+          </ul>
         </section>
       </div>
       <Toast text={toast} />

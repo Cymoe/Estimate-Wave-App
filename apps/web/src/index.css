@@ -415,38 +415,3 @@ html.light .table-fade {
 @media (prefers-reduced-motion: reduce) {
   .live-dot, .cell-filled { animation: none; }
 }
-
-/* The Pro lock screen (PlanLockScreen): its own black and yellow, kept in light mode too. */
-.plan-lock {
-  --pl-ink: #f2f2f2;
-  --pl-dim: #a3a3a3;
-  --pl-line: #2a2a2a;
-  --pl-rule: #f2f2f2;
-  --pl-yellow: #f6ce46;
-  --pl-yellow-text: #f6ce46;
-  --pl-red: #f87171;
-}
-html.light .plan-lock {
-  --pl-ink: #0b0b0b;
-  --pl-dim: #4b5563;
-  --pl-line: #d1d5db;
-  --pl-rule: #0b0b0b;
-  --pl-yellow-text: #a16207;
-  --pl-red: #b91c1c;
-}
-.plan-lock-ink { color: var(--pl-ink); }
-.plan-lock-dim { color: var(--pl-dim); }
-.plan-lock-yellow { color: var(--pl-yellow-text); }
-.plan-lock-red { color: var(--pl-red); }
-.plan-lock-line { border-color: var(--pl-line); }
-.plan-lock-rule { border-color: var(--pl-rule); }
-.plan-lock-card { border-color: var(--pl-rule); }
-html.light .plan-lock-card { background: #ffffff; }
-.plan-lock-stripes {
-  background: repeating-linear-gradient(-45deg, var(--pl-yellow) 0 16px, #0b0b0b 16px 32px);
-}
-.plan-lock-button {
-  background: var(--pl-yellow);
-  color: #0b0b0b;
-}
-.plan-lock-button:hover:not(:disabled) { filter: brightness(1.06); }
