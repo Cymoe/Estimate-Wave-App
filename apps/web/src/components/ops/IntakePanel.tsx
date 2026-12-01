@@ -11,80 +11,36 @@ import { ConfirmChecklist, type ConfirmResult } from './ConfirmChecklist';
 import { DISPOSITIONS, reasonLabel } from './intakeReasons';
 import { LeadConversation } from './LeadConversation';
 
-/** A time as a date-and-time box takes it, in the reader's own zone. */
-const forBox = (iso?: string) => {
-  if (!iso) return '';
-  const d = new Date(iso);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-};
+/** What an Intake lead became in a company's Leads: the visit, the estimate and the sale, read from that lead. */
+export interface IntakeOutcome {
+  leadId: string;
+  /** Kept for our own company (not sold to another). */
+  kept: boolean;
+  companyName: string;
+  status: string;
+  appointmentAt?: string;
+  estimateStatus?: string;
+  estimateCents?: number;
+  won: boolean;
+  wonCents: number;
+}
 
-/**
- * When the estimate visit is booked for, and what the job sold for once won. These are what an ad is really judged
- * by (Ops → Ads → Live: cost per estimate, job revenue). Either can be cleared; neither changes the lead otherwise.
- */
-const EstimateAndJob: React.FC<{ id: string; estimateAt?: string; jobCents?: number; onSaved: () => void }> = ({ id, estimateAt, jobCents, onSaved }) => {
-  const [when, setWhen] = useState(forBox(estimateAt));
-  const [sold, setSold] = useState(jobCents ? String(jobCents / 100) : '');
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => setWhen(forBox(estimateAt)), [estimateAt]);
-  useEffect(() => setSold(jobCents ? String(jobCents / 100) : ''), [jobCents]);
-  const save = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
-    setProblem(null);
-    try {
-      await fn();
-      onSaved();
-    } catch (e) {
-      setProblem(e instanceof Error ? e.message : "That didn't save. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  const dollars = Number(sold.replace(/[$,\s]/g, ''));
-  const box = 'bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white';
-  const button = 'px-3 py-1.5 rounded border border-[#333] text-sm text-gray-200 disabled:opacity-40';
-  return (
-    <section aria-label="Estimate and job">
-      <h3 className="text-sm font-medium text-white mb-2">Estimate and job</h3>
-      <div className="flex flex-wrap items-end gap-2 mb-2">
-        <label className="text-xs text-gray-500">
-          Estimate booked for
-          <input type="datetime-local" aria-label="Estimate booked for" value={when} onChange={(e) => setWhen(e.target.value)} className={`${box} block mt-1`} />
-        </label>
-        <button type="button" className={button} disabled={busy || !when || when === forBox(estimateAt)} onClick={() => void save(() => intakeAPI.setEstimate(id, new Date(when).toISOString()))}>
-          Save
-        </button>
-        {estimateAt && (
-          <button type="button" className={button} disabled={busy} onClick={() => void save(() => intakeAPI.setEstimate(id, null))}>
-            No estimate
-          </button>
-        )}
-      </div>
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="text-xs text-gray-500">
-          Job sold for ($)
-          <input type="text" inputMode="decimal" aria-label="Job sold for" placeholder="e.g. 6500" value={sold} onChange={(e) => setSold(e.target.value)} className={`${box} block mt-1 w-32`} />
-        </label>
-        <button
-          type="button"
-          className={button}
-          disabled={busy || !sold.trim() || !Number.isFinite(dollars) || dollars <= 0 || Math.round(dollars * 100) === jobCents}
-          onClick={() => void save(() => intakeAPI.setJob(id, Math.round(dollars * 100)))}
-        >
-          Save
-        </button>
-        {jobCents ? (
-          <button type="button" className={button} disabled={busy} onClick={() => void save(() => intakeAPI.setJob(id, null))}>
-            Not sold
-          </button>
-        ) : null}
-      </div>
-      {problem && <p className="mt-1 text-xs text-red-300">{problem}</p>}
-    </section>
-  );
-};
+/** The one line a lead's panel shows for it: "In GoodFit Painting's Leads · visit Tue, Dec 2, 5:00 PM · estimate $6,500.00 accepted". */
+export function outcomeWords(o: IntakeOutcome): string {
+  const cash = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const visit = o.appointmentAt
+    ? `visit ${new Date(o.appointmentAt).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+    : 'no visit booked yet';
+  const estimate =
+    o.estimateCents !== undefined
+      ? `estimate ${cash(o.estimateCents)}${o.estimateStatus === 'accepted' ? ' accepted' : o.estimateStatus ? `, ${o.estimateStatus}` : ''}`
+      : o.won
+        ? `won${o.wonCents ? ` · ${cash(o.wonCents)}` : ''}`
+        : o.status === 'lost'
+          ? 'lost'
+          : 'no estimate yet';
+  return `In ${o.companyName}’s Leads · ${visit} · ${estimate}`;
+}
 
 export interface IntakeRow {
   id: string;
@@ -116,9 +72,6 @@ export interface IntakeRow {
   consent?: { text?: string; value?: string; at?: string };
   duplicateOf?: string;
   attempts: Array<{ at: string; by?: string; outcome: string; note?: string }>;
-  /** When the estimate visit is booked for, and what the job sold for (cents) once won. */
-  estimateAt?: string;
-  jobCents?: number;
   lastAttempt: { at: string; outcome: string; note?: string } | null;
   confirmedLeadId?: string;
   isSample?: boolean;
@@ -130,6 +83,10 @@ export interface IntakeDetail extends IntakeRow {
   duplicate: { id: string; label: string; status: string; createdAt: string; confirmedLeadId?: string } | null;
   /** After confirming: the Marketplace lead it became, and who bought it. */
   listed?: { id: string; status: string; companyName?: string; organizationId?: string; priceCents?: number } | null;
+  /** What it became in a company's Leads (ours when kept, the buyer's when sold). */
+  outcome?: IntakeOutcome | null;
+  /** Our own company, where "Keep" puts a lead; null until the owner has chosen one. */
+  ownCompany?: string | null;
 }
 
 interface Trade {
@@ -407,8 +364,6 @@ export const IntakePanel: React.FC<{
             {errorLine('save')}
           </section>
 
-          <EstimateAndJob id={id} estimateAt={row.estimateAt} jobCents={row.jobCents} onSaved={() => void load(false)} />
-
           {/* The lead assistant's conversation with them, when it has one. */}
           <LeadConversation intakeLeadId={id} name={row.name} />
 
@@ -463,6 +418,32 @@ export const IntakePanel: React.FC<{
                 </Link>
               )}
             </p>
+          )}
+
+          {/* What became of it in the company's Leads: the app's own visit and estimate, never typed in here. */}
+          {row.outcome && (
+            <p className="text-sm text-emerald-300" data-testid="lead-outcome">
+              {outcomeWords(row.outcome)}
+            </p>
+          )}
+
+          {/* One of ours: straight into our own company's Leads, with no sale. */}
+          {open && (
+            <section className="border-t border-[#2A2A2A] pt-5" aria-label="Keep this lead">
+              <h3 className="text-sm font-medium text-white mb-1">One of ours?</h3>
+              {row.ownCompany ? (
+                <>
+                  <p className="text-xs text-gray-500 mb-2">
+                    Puts it in {row.ownCompany}’s Leads, not up for sale. Book the visit and write the estimate there; the ad it came from is counted by them.
+                  </p>
+                  <button type="button" disabled={busy} onClick={() => act(() => intakeAPI.keep(id), { keepDraft: true, where: 'close' })} className={secondary}>
+                    Keep for {row.ownCompany}
+                  </button>
+                </>
+              ) : (
+                <p className="text-xs text-amber-200/80">Choose your own company in the Lead assistant panel first. Then a lead can be kept for it.</p>
+              )}
+            </section>
           )}
 
           {open ? (

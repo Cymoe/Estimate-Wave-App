@@ -2,6 +2,7 @@
 // that might send. With no row saved, the assistant is off and texting is off.
 
 import { v } from "convex/values";
+import type { Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { mutation, query } from "../_generated/server";
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "../lib/access";
@@ -16,6 +17,8 @@ export type Settings = {
   hours: OpenHours[];
   visitMinutes: number;
   timezone: string;
+  /** Our own company: the leads we keep go into its Leads. */
+  ownOrganizationId?: Id<"organizations">;
 };
 
 /** What applies until the owner saves anything: off, texting off, email on, the starting hours. */
@@ -31,7 +34,7 @@ export const DEFAULTS: Settings = {
 export async function readSettings(ctx: QueryCtx | MutationCtx): Promise<Settings> {
   const row = (await ctx.db.query("leadAgentSettings").take(1))[0];
   if (!row) return DEFAULTS;
-  return { enabled: row.enabled, enabledAt: row.enabledAt, smsEnabled: row.smsEnabled, emailEnabled: row.emailEnabled, hours: row.hours, visitMinutes: row.visitMinutes, timezone: row.timezone };
+  return { enabled: row.enabled, enabledAt: row.enabledAt, smsEnabled: row.smsEnabled, emailEnabled: row.emailEnabled, ownOrganizationId: row.ownOrganizationId, hours: row.hours, visitMinutes: row.visitMinutes, timezone: row.timezone };
 }
 
 /** Whether texts are logged instead of sent (a dev deployment, the tests): LEAD_SMS_MODE=simulate. */
@@ -59,7 +62,15 @@ export const get = query({
   handler: async (ctx) => {
     const user = await requireStaff(ctx);
     const s = await readSettings(ctx);
-    return { ...s, notes: setupNotes(s), canEdit: user.role === "super_admin" };
+    const canEdit = user.role === "super_admin";
+    const own = s.ownOrganizationId ? await ctx.db.get(s.ownOrganizationId) : null;
+    const notes = setupNotes(s);
+    if (!own || !own.isActive) notes.push("No company of your own is chosen yet, so a lead you keep, and a visit the assistant books, has no Leads list to go into.");
+    // The real companies to choose our own from (demo ones aside), for the owner only.
+    const companies = canEdit
+      ? (await ctx.db.query("organizations").take(500)).filter((o) => o.isActive && !o.isSample).map((o) => ({ id: o._id, name: o.name })).sort((a, b) => a.name.localeCompare(b.name))
+      : [];
+    return { ...s, ownCompany: own && own.isActive ? { id: own._id, name: own.name } : null, companies, notes, canEdit };
   },
 });
 
@@ -71,9 +82,15 @@ export const save = mutation({
     emailEnabled: v.optional(v.boolean()),
     hours: v.optional(openHours),
     visitMinutes: v.optional(v.number()),
+    // Our own company; null to choose none.
+    ownOrganizationId: v.optional(v.union(v.id("organizations"), v.null())),
   },
   handler: async (ctx, args) => {
     await requireSuperAdmin(ctx);
+    if (args.ownOrganizationId) {
+      const org = await ctx.db.get(args.ownOrganizationId);
+      if (!org || !org.isActive || org.isSample) fail("INVALID", "Choose one of your real companies");
+    }
     const row = (await ctx.db.query("leadAgentSettings").take(1))[0];
     const before = await readSettings(ctx);
     const next: Settings = {
@@ -83,6 +100,7 @@ export const save = mutation({
       ...(args.emailEnabled !== undefined ? { emailEnabled: args.emailEnabled } : {}),
       ...(args.hours !== undefined ? { hours: args.hours.map((h) => ({ day: h.day, from: h.from.trim(), to: h.to.trim() })) } : {}),
       ...(args.visitMinutes !== undefined ? { visitMinutes: args.visitMinutes } : {}),
+      ...(args.ownOrganizationId !== undefined ? { ownOrganizationId: args.ownOrganizationId ?? undefined } : {}),
     };
     const problems = hoursProblems(next.hours, next.visitMinutes);
     if (problems.length) fail("INVALID", problems[0]);

@@ -2928,7 +2928,7 @@ describe("the weekly run", () => {
     expect(new URLSearchParams(last.body).get("status")).toBe("ARCHIVED");
   });
 
-  test("an ad is counted by what it brought: estimates booked and jobs sold on its leads, set and cleared by staff only", async () => {
+  test("an ad is counted by what it brought, from the app's own Leads and Estimates: a lead kept for our company, its visit, its accepted estimate", async () => {
     const { t, owner, calls, draft, draw, latest, settle } = await ready({ meta: true });
     stubServices(calls);
     await draft();
@@ -2943,23 +2943,57 @@ describe("the weekly run", () => {
     const byHand = await lead("Walk In", "4325550145");
     const mine = async () => (await owner.as.query(api.ads.live, {})).find((r) => r.id === tall.id)!.intake;
     expect(await mine()).toMatchObject({ leads: 3, estimates: 0, jobs: 0, jobCents: 0 });
-    // Two visits booked, one job won. A lead that names no ad counts for none.
-    await owner.as.mutation(api.intake.setEstimate, { id: a, at: "2026-12-02T23:00:00.000Z" });
-    await owner.as.mutation(api.intake.setEstimate, { id: b, at: "2026-12-03T23:00:00.000Z" });
-    await owner.as.mutation(api.intake.setJob, { id: a, cents: 650000 });
-    await owner.as.mutation(api.intake.setEstimate, { id: byHand, at: "2026-12-04T23:00:00.000Z" });
-    await owner.as.mutation(api.intake.setJob, { id: byHand, cents: 100000 });
-    expect(await mine()).toMatchObject({ leads: 3, estimates: 2, jobs: 1, jobCents: 650000 });
-    expect((await t.run((ctx) => ctx.db.get(a)))!).toMatchObject({ estimateAt: "2026-12-02T23:00:00.000Z", jobCents: 650000, status: "new" });
-    // Cleared again: a visit that fell through, a sale that didn't happen.
-    await owner.as.mutation(api.intake.setEstimate, { id: b, at: null });
-    await owner.as.mutation(api.intake.setJob, { id: a, cents: null });
-    expect(await mine()).toMatchObject({ estimates: 1, jobs: 0, jobCents: 0 });
-    // Nonsense is refused, and only staff may set either.
-    await expect(owner.as.mutation(api.intake.setEstimate, { id: c, at: "next week" })).rejects.toThrow("isn't a date");
-    await expect(owner.as.mutation(api.intake.setJob, { id: c, cents: -5 })).rejects.toThrow("what the job sold for");
+
+    // Keeping needs a company of our own: until the owner chooses one, it says so and changes nothing.
+    await expect(owner.as.mutation(api.intake.keep, { id: a })).rejects.toThrow("Choose your own company");
+    const ours = await signUp(t, "office@goodfitpainting.example");
     const company = await signUp(t, "painter@elsewhere.example");
-    await expect(company.as.mutation(api.intake.setJob, { id: c, cents: 5000 })).rejects.toThrow();
+    // Only the owner chooses it; a company can't keep a lead, nor can a stranger.
+    await expect(company.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: ours.organizationId })).rejects.toThrow();
+    await owner.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: ours.organizationId });
+    await expect(company.as.mutation(api.intake.keep, { id: a })).rejects.toThrow();
+
+    // Kept: it is in our company's Leads, free, with no market listing, and closed here as kept. Twice is still one lead.
+    const kept = await owner.as.mutation(api.intake.keep, { id: a });
+    expect(kept.companyName).toBe("office@goodfitpainting.example Co");
+    expect((await owner.as.mutation(api.intake.keep, { id: a })).leadId).toBe(kept.leadId);
+    const ourLeads = async () => await t.run((ctx) => ctx.db.query("leads").withIndex("by_organization", (q) => q.eq("organizationId", ours.organizationId)).collect());
+    expect(await ourLeads()).toMatchObject([{ name: "Dana Reyes", phone: "4325550142", county: "Midland", status: "new", source: "Intake", intakeLeadId: a }]);
+    expect((await ourLeads())[0].pricePaidCents).toBeUndefined();
+    expect(await t.run(async (ctx) => (await ctx.db.query("marketplaceLeads").collect()).length)).toBe(0);
+    expect((await t.run((ctx) => ctx.db.get(a)))!).toMatchObject({ status: "closed", disposition: "kept", keptLeadId: kept.leadId });
+    expect((await ours.as.query(api.intake.get, { id: a }).catch(() => null))).toBeNull();
+    // Nothing counted yet: a lead in the list is not an estimate.
+    expect(await mine()).toMatchObject({ leads: 3, estimates: 0, jobs: 0 });
+
+    // The visit goes on the company's lead, as for any lead: that is the estimate the ad is counted by.
+    await t.run((ctx) => ctx.db.patch(kept.leadId, { appointmentAt: "2026-12-02T23:00:00.000Z", status: "scheduled" }));
+    expect(await mine()).toMatchObject({ estimates: 1, jobs: 0, jobCents: 0 });
+    expect((await owner.as.query(api.intake.get, { id: a })).outcome).toMatchObject({ kept: true, companyName: "office@goodfitpainting.example Co", appointmentAt: "2026-12-02T23:00:00.000Z", won: false });
+
+    // An estimate written on it and accepted by the client: a job, at the estimate's own total.
+    const now = new Date().toISOString();
+    const estimateId = await t.run((ctx) =>
+      ctx.db.insert("estimates", {
+        organizationId: ours.organizationId, userId: ours.userId, estimateNumber: "EST-1", status: "sent", issueDate: "2026-12-02",
+        subtotal: 6500, taxRate: 0, taxAmount: 0, totalAmount: 6500, items: [], createdAt: now, updatedAt: now,
+      }),
+    );
+    await t.run((ctx) => ctx.db.patch(kept.leadId, { estimateId, status: "quoted" }));
+    expect(await mine()).toMatchObject({ estimates: 1, jobs: 0 });
+    await t.run((ctx) => ctx.db.patch(estimateId, { status: "accepted" }));
+    expect(await mine()).toMatchObject({ estimates: 1, jobs: 1, jobCents: 650000 });
+    expect((await owner.as.query(api.intake.get, { id: a })).outcome).toMatchObject({ estimateStatus: "accepted", estimateCents: 650000, won: true, wonCents: 650000 });
+
+    // A second lead kept and marked won without an estimate counts at what it was expected to be worth.
+    const second = await owner.as.mutation(api.intake.keep, { id: b });
+    await t.run((ctx) => ctx.db.patch(second.leadId, { status: "won", estimatedValue: 1200 }));
+    expect(await mine()).toMatchObject({ estimates: 2, jobs: 2, jobCents: 770000 });
+    // A lead that names no ad counts for none, kept or not; one not kept counts as a lead only.
+    const walkIn = await owner.as.mutation(api.intake.keep, { id: byHand });
+    await t.run((ctx) => ctx.db.patch(walkIn.leadId, { status: "won", estimatedValue: 900 }));
+    expect(await mine()).toMatchObject({ leads: 3, estimates: 2, jobs: 2, jobCents: 770000 });
+    expect((await t.run((ctx) => ctx.db.get(c)))!.status).toBe("new");
   });
 
   test("GitHub refusing to start the renderer leaves the ads waiting and says why", async () => {

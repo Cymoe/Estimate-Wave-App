@@ -430,9 +430,13 @@ describe("a conversation that ends in a visit", () => {
 
   test("a booked visit gets one reminder the morning before; a homeowner can move it or cancel it", async () => {
     const { t, net, owner, lead, sms, thread } = await world({ enabled: true, smsEnabled: true });
+    // Our own company is chosen, so a lead the assistant books a visit for goes into its Leads.
+    await owner.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: owner.organizationId });
+    const ourLead = async () => (await t.run((ctx) => ctx.db.query("leads").withIndex("by_organization", (q) => q.eq("organizationId", owner.organizationId)).collect()))[0];
     script(say("Hi Dana, what would you like painted?"));
     const id = await lead();
     await tick(t, FIRST);
+    expect(await ourLead()).toBeUndefined();
     // Saturday Nov 14 at 10am.
     script(use("book_visit", { start: "2026-11-14T16:00:00.000Z", address: "12 Oak St" }), say("unused"));
     await sms("Exterior. 12 Oak St. Saturday at 10 please");
@@ -440,8 +444,10 @@ describe("a conversation that ends in a visit", () => {
     expect(net.texts.at(-1)!.body).toContain("You're booked! GoodFit Painting estimate visit: Sat, Nov 14 at 10:00 AM at 12 Oak St.");
     expect(await owner.as.query(api.leadAgent.staff.upcoming, {})).toMatchObject([{ name: "Dana Reyes", phone: "432-555-0101", address: "12 Oak St", start: "2026-11-14T16:00:00.000Z" }]);
 
-    // The lead carries when its estimate is booked for (counted for its ad on Ops → Ads → Live).
-    expect((await t.run((ctx) => ctx.db.get(id)))!.estimateAt).toBe("2026-11-14T16:00:00.000Z");
+    // The lead is ours now: kept in our company's Leads, with the visit on it and its status moved on. That lead,
+    // not anything typed on the Intake lead, is what the ad is counted by (Ops → Ads → Live).
+    expect(await ourLead()).toMatchObject({ name: "Dana Reyes", intakeLeadId: id, appointmentAt: "2026-11-14T16:00:00.000Z", status: "scheduled" });
+    expect((await t.run((ctx) => ctx.db.get(id)))!).toMatchObject({ status: "closed", disposition: "kept" });
     // They ask to move it to 11: the old time opens up, the reminder moves with it.
     script(use("reschedule_visit", { start: "2026-11-14T17:00:00.000Z" }), say("unused"));
     await sms("Can we make it 11 instead?");
@@ -452,7 +458,7 @@ describe("a conversation that ends in a visit", () => {
       ["2026-11-14T17:00:00.000Z", "booked"],
     ]);
 
-    expect((await t.run((ctx) => ctx.db.get(id)))!.estimateAt).toBe("2026-11-14T17:00:00.000Z");
+    expect(await ourLead()).toMatchObject({ appointmentAt: "2026-11-14T17:00:00.000Z", status: "scheduled" });
     // Friday 9am: one reminder, for the new time only.
     const before = net.texts.length;
     goTo("2026-11-13T14:59:00.000Z");
@@ -470,8 +476,10 @@ describe("a conversation that ends in a visit", () => {
     expect((await thread(id)).status).toBe("active");
     expect(await owner.as.query(api.leadAgent.staff.upcoming, {})).toEqual([]);
     expect(net.toStaff().map((e) => e.subject)).toContain("Webb Leads Ops: Visit cancelled: Dana Reyes");
-    // The lead no longer carries an estimate, so the ad it came from stops counting one.
-    expect((await t.run((ctx) => ctx.db.get(id)))!.estimateAt).toBeUndefined();
+    // The visit is off our company's lead, which goes back to contacted: one lead still, not a second.
+    expect(await ourLead()).toMatchObject({ status: "contacted" });
+    expect((await ourLead()).appointmentAt).toBeUndefined();
+    expect(await t.run(async (ctx) => (await ctx.db.query("leads").collect()).length)).toBe(1);
   });
 
   test("staff can cancel a visit from the list, which frees the time and pauses the assistant", async () => {

@@ -1056,8 +1056,8 @@ export const intakeAPI = {
   get: (id: string) => run('query', api.intake.get, { id }),
   create: (source: 'call' | 'manual', fields: IntakeFields) => run('mutation', api.intake.create, defined({ source, ...fields })),
   update: (id: string, fields: IntakeFields) => run('mutation', api.intake.update, defined({ id, ...fields })),
-  setEstimate: (id: string, at: string | null) => run('mutation', api.intake.setEstimate, { id, at }),
-  setJob: (id: string, cents: number | null) => run('mutation', api.intake.setJob, { id, cents }),
+  /** Puts the lead in our own company's Leads, with no sale, and closes it here as kept. */
+  keep: (id: string): Promise<{ leadId: string; companyName: string }> => run('mutation', api.intake.keep, { id }),
   logAttempt: (id: string, outcome: string, note?: string) => run('mutation', api.intake.logAttempt, defined({ id, outcome, note })),
   close: (id: string, disposition: string, note?: string) => run('mutation', api.intake.close, defined({ id, disposition, note })),
   reopen: (id: string) => run('mutation', api.intake.reopen, { id }),
@@ -1072,6 +1072,8 @@ export interface LeadAssistantChanges {
   emailEnabled?: boolean;
   hours?: Array<{ day: number; from: string; to: string }>;
   visitMinutes?: number;
+  /** Our own company; null to choose none. */
+  ownOrganizationId?: string | null;
 }
 export const leadAssistantAPI = {
   saveSettings: (changes: LeadAssistantChanges) => run('mutation', api.leadAgent.settings.save, defined({ ...changes })),

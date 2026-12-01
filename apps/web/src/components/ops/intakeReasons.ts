@@ -24,4 +24,7 @@ export function destinationLabel(listed: { status: string; companyName?: string;
 
 /** The reason a lead was marked "not a lead", as staff picked it. */
 export const reasonLabel = (disposition?: string) =>
-  DISPOSITIONS.find(([value]) => value === disposition)?.[1] ?? disposition?.replace(/_/g, ' ') ?? '';
+  // Not one staff pick from the list: it is set by "Keep".
+  disposition === 'kept'
+    ? 'Kept for our own company'
+    : DISPOSITIONS.find(([value]) => value === disposition)?.[1] ?? disposition?.replace(/_/g, ' ') ?? '';

@@ -16,6 +16,10 @@ export interface LeadAssistantSettings {
   notes: string[];
   /** Only the owner changes the switches and hours. */
   canEdit: boolean;
+  /** Our own company: leads we keep, and visits the assistant books, go into its Leads. */
+  ownCompany?: { id: string; name: string } | null;
+  /** The companies to choose it from (the owner only). */
+  companies?: Array<{ id: string; name: string }>;
 }
 
 export interface LeadVisit {
@@ -174,6 +178,30 @@ export const LeadAssistantPanel: React.FC = () => {
         </p>
       ))}
       <ErrorLine error={error} onDismiss={() => setError(null)} />
+
+      {/* Our own company: where a lead we keep, and a visit the assistant books, lands. */}
+      <label className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+        Our own company
+        {settings.canEdit ? (
+          <select
+            aria-label="Our own company"
+            value={settings.ownCompany?.id ?? ''}
+            disabled={locked}
+            onChange={(e) => void save({ ownOrganizationId: e.target.value || null })}
+            className="bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
+          >
+            <option value="">Not chosen</option>
+            {(settings.companies ?? []).map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-sm text-gray-200">{settings.ownCompany?.name ?? 'Not chosen'}</span>
+        )}
+        <span className="text-gray-500">Leads you keep go into its Leads, not up for sale.</span>
+      </label>
 
       {visits && visits.length > 0 && (
         <div>

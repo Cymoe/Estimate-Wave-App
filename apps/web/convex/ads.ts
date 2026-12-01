@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { open as openSealed, seal } from "./lib/secretBox";
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
+import { companyLeadOf, outcomeOf } from "./lib/keep";
 import { adScript } from "./schema";
 import {
   ASSET_TAGS,
@@ -3372,11 +3373,13 @@ export const live = query({
     for (const l of leads) {
       const row = byAd.get(l.adName!) ?? { leads: 0, confirmed: 0, sold: 0, revenueCents: 0, estimates: 0, jobs: 0, jobCents: 0 };
       row.leads += 1;
-      // An estimate visit booked, and a job won with what it sold for: the numbers the ad is really judged by.
-      if (l.estimateAt) row.estimates += 1;
-      if (l.jobCents) {
+      // What the lead became in a company's Leads (ours when kept, the buyer's when sold), from the real records: a
+      // visit booked, and a job won with the accepted estimate's total. The numbers an ad is really judged by.
+      const became = await outcomeOf(ctx, await companyLeadOf(ctx, l));
+      if (became.estimate) row.estimates += 1;
+      if (became.won) {
         row.jobs += 1;
-        row.jobCents += l.jobCents;
+        row.jobCents += became.cents;
       }
       if (l.status === "confirmed") row.confirmed += 1;
       if (l.confirmedLeadId) {

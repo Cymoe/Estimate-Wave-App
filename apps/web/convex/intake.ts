@@ -12,6 +12,7 @@ import { langFromText, type Lang } from "./lib/i18n";
 import { intakeDisposition, intakeSource } from "./schema";
 import { tellStaff } from "./notify";
 import { startFor } from "./leadAgent/threads";
+import { companyLeadOf, keepLead, outcomeOf, ownCompany } from "./lib/keep";
 
 /**
  * The intake queue: every lead on its way in, from a Facebook form through
@@ -142,9 +143,7 @@ function summary(row: Doc<"intakeLeads">) {
     consent: row.consent,
     duplicateOf: row.duplicateOf,
     attempts: row.attempts,
-    estimateAt: row.estimateAt,
-    jobCents: row.jobCents,
-    jobAt: row.jobAt,
+    keptLeadId: row.keptLeadId,
     lastAttempt: last ?? null,
     confirmedLeadId: row.confirmedLeadId,
     isSample: row.isSample,
@@ -326,29 +325,17 @@ async function openRow(ctx: MutationCtx, id: Id<"intakeLeads">): Promise<Doc<"in
 }
 
 /**
- * Staff record when the estimate visit is booked for, or clear it. It changes nothing else about the lead; it is
- * counted per ad (what an estimate cost). A confirmed lead can carry one too.
+ * Keep it: a lead that is ours goes straight into our own company's Leads, with no listing, no auction and no
+ * charge, and closes here as kept. From there the visit, the estimate and the sale are recorded on that lead as for
+ * any other, and counted for the ad it came from.
  */
-export const setEstimate = mutation({
-  args: { id: v.id("intakeLeads"), at: v.union(v.string(), v.null()) },
-  handler: async (ctx, { id, at }) => {
-    await requireStaff(ctx);
-    if ((await ctx.db.get(id)) === null) fail("NOT_FOUND", "Lead not found");
-    if (at !== null && !Number.isFinite(Date.parse(at))) fail("INVALID", "That isn't a date and time");
-    await ctx.db.patch(id, { estimateAt: at === null ? undefined : new Date(at).toISOString(), updatedAt: nowIso() });
-    return null;
-  },
-});
-
-/** Staff record what the job sold for once it is won, in cents, or clear it. Counted per ad as job revenue. */
-export const setJob = mutation({
-  args: { id: v.id("intakeLeads"), cents: v.union(v.number(), v.null()) },
-  handler: async (ctx, { id, cents }) => {
-    await requireStaff(ctx);
-    if ((await ctx.db.get(id)) === null) fail("NOT_FOUND", "Lead not found");
-    if (cents !== null && (!Number.isInteger(cents) || cents <= 0 || cents > 100_000_000)) fail("INVALID", "Enter what the job sold for, in dollars");
-    await ctx.db.patch(id, cents === null ? { jobCents: undefined, jobAt: undefined, updatedAt: nowIso() } : { jobCents: cents, jobAt: nowIso(), updatedAt: nowIso() });
-    return null;
+export const keep = mutation({
+  args: { id: v.id("intakeLeads") },
+  handler: async (ctx, { id }) => {
+    const user = await requireStaff(ctx);
+    const leadId = await keepLead(ctx, id, user._id);
+    const org = await ownCompany(ctx);
+    return { leadId, companyName: org?.name ?? "your company" };
   },
 });
 
@@ -708,6 +695,25 @@ async function listedOf(ctx: QueryCtx, row: Doc<"intakeLeads">) {
   };
 }
 
+/** What an Intake lead became in a company's Leads, for the one line the lead's panel shows. */
+async function outcomeLine(ctx: QueryCtx, row: Doc<"intakeLeads">) {
+  const lead = await companyLeadOf(ctx, row);
+  if (!lead) return null;
+  const company = await ctx.db.get(lead.organizationId);
+  const o = await outcomeOf(ctx, lead);
+  return {
+    leadId: lead._id,
+    kept: Boolean(row.keptLeadId),
+    companyName: company?.name ?? "a company",
+    status: lead.status,
+    appointmentAt: lead.appointmentAt,
+    estimateStatus: o.estimateStatus,
+    estimateCents: o.estimateCents,
+    won: o.won,
+    wonCents: o.cents,
+  };
+}
+
 /** The queue, newest first. Open leads by default; closed or confirmed on request. */
 export const queue = query({
   args: { status: v.optional(v.union(v.literal("open"), v.literal("closed"), v.literal("confirmed"))) },
@@ -750,6 +756,10 @@ export const get = query({
       takenBy: await takenBy(ctx, row),
       // Once confirmed: who it went to and for how much, or that it's for sale.
       listed: await listedOf(ctx, row),
+      // What became of it in the company's Leads (ours when kept, the buyer's when sold): the visit, the estimate, the sale.
+      outcome: await outcomeLine(ctx, row),
+      // Where "Keep" would put it: our own company, once the owner has chosen one.
+      ownCompany: (await ownCompany(ctx))?.name ?? null,
       duplicate: duplicate
         ? { id: duplicate._id, label: intakeLabel(duplicate), status: duplicate.status, createdAt: duplicate.createdAt, confirmedLeadId: duplicate.confirmedLeadId }
         : null,

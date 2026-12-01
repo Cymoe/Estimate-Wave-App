@@ -118,6 +118,31 @@ describe('LeadAssistantPanel', () => {
     expect(document.body.querySelector('[role="alert"]')!.textContent).toContain('Only Webb Leads admins can do this');
   });
 
+  it('the owner chooses our own company, where kept leads and booked visits land; staff only see which it is', async () => {
+    settings = { ...base, ownCompany: null, companies: [{ id: 'o1', name: 'GoodFit Painting' }, { id: 'o2', name: 'Myles Webb General Construction' }] };
+    await render();
+    const pick = document.body.querySelector('select[aria-label="Our own company"]') as HTMLSelectElement;
+    expect(Array.from(pick.options).map((o) => o.textContent)).toEqual(['Not chosen', 'GoodFit Painting', 'Myles Webb General Construction']);
+    expect(pick.value).toBe('');
+    await act(async () => {
+      pick.value = 'o1';
+      pick.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ ownOrganizationId: 'o1' });
+    // Choosing none again clears it.
+    await act(async () => {
+      pick.value = '';
+      pick.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(saveSettings).toHaveBeenLastCalledWith({ ownOrganizationId: null });
+    await act(async () => root.unmount());
+    document.body.innerHTML = '';
+    settings = { ...base, canEdit: false, ownCompany: { id: 'o1', name: 'GoodFit Painting' }, companies: [] };
+    await render();
+    expect(document.body.querySelector('select[aria-label="Our own company"]')).toBeNull();
+    expect(container.textContent).toContain('GoodFit Painting');
+  });
+
   it('staff who are not the owner can look but not change', async () => {
     settings = { ...base, canEdit: false };
     await render();

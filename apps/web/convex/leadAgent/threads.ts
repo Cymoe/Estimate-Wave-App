@@ -3,6 +3,7 @@
 // the assistant, the follow-ups and the Intake screen read.
 
 import { v } from "convex/values";
+import { keepLead, ownCompany } from "../lib/keep";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from "../_generated/server";
@@ -425,8 +426,13 @@ export async function bookIn(ctx: MutationCtx, threadId: Id<"leadThreads">, star
   await cancelJobs(ctx, t);
   if (existing) await ctx.db.patch(existing._id, { status: "cancelled" });
   const appointmentId = await ctx.db.insert("leadAppointments", { intakeLeadId: t.intakeLeadId, threadId, start: slot.start, end: slot.end, address: where, status: "booked", createdBy, createdAt: nowIso() });
-  // The lead carries when its estimate is booked for, so it counts for the ad it came from (Ops → Ads → Live).
-  await ctx.db.patch(t.intakeLeadId, { estimateAt: slot.start });
+  // A lead we book a visit for is ours: it goes into our own company's Leads, with the visit on it, so the app's own
+  // Leads and Estimates carry it from here and the ad it came from is counted by them (Ops → Ads → Live). With no
+  // company chosen yet the visit is still booked here; the lead can be kept by hand afterwards.
+  if (await ownCompany(ctx)) {
+    const mine = await ctx.db.get(await keepLead(ctx, t.intakeLeadId));
+    if (mine) await ctx.db.patch(mine._id, { appointmentAt: slot.start, ...(["new", "no_answer", "contacted"].includes(mine.status) ? { status: "scheduled" as const } : {}), updatedAt: nowIso() });
+  }
   // One reminder, the morning of the day before; none when that morning has already gone.
   const remindAt = dayBeforeMorning(new Date(at), settings.timezone).getTime();
   const jobIds = remindAt > Date.now() ? [await ctx.scheduler.runAt(remindAt, internal.leadAgent.agent.remind, { appointmentId })] : [];
@@ -452,9 +458,10 @@ export async function cancelVisitIn(ctx: MutationCtx, appointmentId: Id<"leadApp
   const a = await ctx.db.get(appointmentId);
   if (!a || a.status !== "booked") return false;
   await ctx.db.patch(appointmentId, { status: "cancelled" });
-  // The lead no longer has an estimate booked, unless staff have since set another time by hand.
+  // The company's lead no longer has a visit booked, unless staff have since set another time on it by hand.
   const of = await ctx.db.get(a.intakeLeadId);
-  if (of && of.estimateAt === a.start) await ctx.db.patch(of._id, { estimateAt: undefined });
+  const mine = of?.keptLeadId ? await ctx.db.get(of.keptLeadId) : null;
+  if (mine && mine.appointmentAt === a.start) await ctx.db.patch(mine._id, { appointmentAt: undefined, ...(mine.status === "scheduled" ? { status: "contacted" as const } : {}), updatedAt: nowIso() });
   const t = await ctx.db.get(a.threadId);
   const settings = await readSettings(ctx);
   if (t) {

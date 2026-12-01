@@ -37,6 +37,8 @@ export const intakeDisposition = v.union(
   v.literal("not_interested"),
   v.literal("bad_number"),
   v.literal("other"),
+  // Not sold on: put into our own company's Leads (lib/keep.ts).
+  v.literal("kept"),
 );
 
 export const memberRole = v.union(
@@ -1913,11 +1915,9 @@ export default defineSchema({
       v.object({ at: v.string(), by: v.optional(v.id("users")), outcome: v.string(), note: v.optional(v.string()) }),
     ),
     confirmedLeadId: v.optional(v.id("marketplaceLeads")),
-    // When the estimate visit is booked for, and what the job sold for once won: counted per ad on Ops → Ads → Live
-    // (cost per estimate, job revenue). Set by staff, or by the lead assistant when it books a visit.
-    estimateAt: v.optional(v.string()),
-    jobCents: v.optional(v.number()),
-    jobAt: v.optional(v.string()),
+    // Kept for our own company rather than sold: the lead it became in that company's Leads (lib/keep.ts). Its
+    // visit, estimate and sale are read from there, for the ad it came from (Ops → Ads → Live).
+    keptLeadId: v.optional(v.id("leads")),
     // Demo rows from "Add demo leads"; "Remove demo data" clears them.
     isSample: v.optional(v.boolean()),
     createdBy: v.optional(v.id("users")),
@@ -2340,6 +2340,8 @@ export default defineSchema({
     ),
     // Bought from the Lead Market (server-set, not in leadFields).
     marketplaceLeadId: v.optional(v.id("marketplaceLeads")),
+    // Kept from Intake for our own company, with no sale (lib/keep.ts): the Intake lead it came from.
+    intakeLeadId: v.optional(v.id("intakeLeads")),
     pricePaidCents: v.optional(v.number()),
     assignedAt: v.optional(v.string()),
     // When someone at the company tapped "Got it" on the alert.

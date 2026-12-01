@@ -110,6 +110,8 @@ export const leadAgentTables = {
     hours: openHours,
     visitMinutes: v.number(),
     timezone: v.string(),
+    // Our own company: leads we keep (Midland and Odessa) go into its Leads, not onto the Lead Market.
+    ownOrganizationId: v.optional(v.id("organizations")),
     updatedAt: v.string(),
   }),
 };

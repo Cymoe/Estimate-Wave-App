@@ -391,3 +391,11 @@ leads; others are qualified and handed to staff. Off until the owner switches it
 states a price, guarantee or time promise (`promisesIn`), stops for good on STOP, sends only 8am to 8pm Central,
 and hands off on a price question, a request for a person, or any error. It only starts for a lead with recorded
 consent.
+
+## What an ad is counted by (Ops → Ads → Live)
+
+Estimates, cost per estimate and jobs come from the app's own Leads and Estimates, never from anything typed on the
+Intake lead: intake lead → the company's lead (`keptLeadId`, or `confirmedLeadId → orgLeadId` when sold) → its visit,
+status and accepted estimate (`convex/lib/keep.ts` `companyLeadOf`, `outcomeOf`). A lead that is ours is kept
+(`intake:keep`, or the lead assistant on booking) into the company chosen as our own in the Lead assistant panel:
+no listing, no auction, no charge.

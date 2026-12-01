@@ -1549,6 +1549,49 @@ describe('standing bids in Admin', () => {
     }
   });
 
+  it('one of ours: Keep puts a lead in our own company’s Leads; until a company is chosen it says so; a kept lead shows its visit and estimate, never typed here', async () => {
+    const { intakeAPI } = jest.requireMock('../../../lib/api') as { intakeAPI: { get: (id: string) => Promise<unknown>; keep?: (id: string) => Promise<unknown> } };
+    const get = intakeAPI.get;
+    const keep = jest.fn(async () => ({ leadId: 'L1', companyName: 'GoodFit Painting' }));
+    intakeAPI.keep = keep;
+    const row = { id: 'i7', source: 'meta', status: 'working', label: 'Dana Reyes', name: 'Dana Reyes', phone: '432-555-0133', attempts: [], lastAttempt: null, createdAt: '2026-10-22T02:00:00Z', updatedAt: '2026-10-22T03:00:00Z', duplicate: null };
+    try {
+      const { IntakePanel, outcomeWords } = await import('../../ops/IntakePanel');
+      // No company chosen yet: nothing to press, and it says what to do.
+      intakeAPI.get = async () => ({ ...row, ownCompany: null });
+      await render(<IntakePanel id="i7" trades={[]} onClose={() => {}} onChanged={() => {}} onListed={() => {}} />);
+      let keepBox = document.body.querySelector('[aria-label="Keep this lead"]')!;
+      expect(keepBox.textContent).toContain('Choose your own company in the Lead assistant panel first');
+      expect(keepBox.querySelector('button')).toBeNull();
+      // The hand-typed estimate and job boxes are gone.
+      expect(document.body.querySelector('[aria-label="Estimate and job"]')).toBeNull();
+      document.body.innerHTML = '';
+      // With one chosen, the button names it and keeps the lead.
+      intakeAPI.get = async () => ({ ...row, ownCompany: 'GoodFit Painting' });
+      await render(<IntakePanel id="i7" trades={[]} onClose={() => {}} onChanged={() => {}} onListed={() => {}} />);
+      keepBox = document.body.querySelector('[aria-label="Keep this lead"]')!;
+      const button = Array.from(keepBox.querySelectorAll('button')).find((b) => b.textContent === 'Keep for GoodFit Painting') as HTMLButtonElement;
+      await act(async () => button.click());
+      expect(keep).toHaveBeenCalledWith('i7');
+      document.body.innerHTML = '';
+      // Kept: closed here, with one line read from the company's own lead and estimate.
+      const outcome = { leadId: 'L1', kept: true, companyName: 'GoodFit Painting', status: 'quoted', appointmentAt: '2026-12-02T23:00:00.000Z', estimateStatus: 'accepted', estimateCents: 650000, won: true, wonCents: 650000 };
+      intakeAPI.get = async () => ({ ...row, status: 'closed', disposition: 'kept', ownCompany: 'GoodFit Painting', outcome });
+      await render(<IntakePanel id="i7" trades={[]} onClose={() => {}} onChanged={() => {}} onListed={() => {}} />);
+      const line = document.body.querySelector('[data-testid="lead-outcome"]')!.textContent!;
+      expect(line).toContain('In GoodFit Painting’s Leads · visit ');
+      expect(line).toContain('estimate $6,500.00 accepted');
+      expect(document.body.querySelector('[aria-label="Keep this lead"]')).toBeNull();
+      // The words, whatever stage the lead is at.
+      expect(outcomeWords({ ...outcome, appointmentAt: undefined, estimateStatus: undefined, estimateCents: undefined, won: false, wonCents: 0, status: 'new' })).toBe('In GoodFit Painting’s Leads · no visit booked yet · no estimate yet');
+      expect(outcomeWords({ ...outcome, estimateStatus: 'sent', won: false, wonCents: 0 })).toContain('estimate $6,500.00, sent');
+      expect(outcomeWords({ ...outcome, estimateStatus: undefined, estimateCents: undefined, wonCents: 120000 })).toContain('won · $1,200.00');
+    } finally {
+      intakeAPI.get = get;
+      delete intakeAPI.keep;
+    }
+  });
+
   it('opens a lead whose details fail to load with the reason and a Close button', async () => {
     const { intakeAPI } = jest.requireMock('../../../lib/api') as { intakeAPI: { get: (id: string) => Promise<unknown> } };
     const get = intakeAPI.get;

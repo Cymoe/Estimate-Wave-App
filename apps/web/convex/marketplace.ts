@@ -11,6 +11,7 @@ import { auctionFor, leadPriceCents, pricingFor, postTransaction, dollars, typic
 import { MIN_START_CENTS, fillTimeMs, priceAt, pricingFor as pricingFrom } from "./lib/auction";
 import { tellCompany } from "./notify";
 import { requireSameWorld, sameWorld, sellLead } from "./lib/sales";
+import { returnOn } from "./lib/keep";
 import { listLead } from "./lib/awards";
 import { deleteDemoIntake } from "./intake";
 import { dropBidsOutsideTrades, outbidUnseen } from "./lib/standing";
@@ -537,21 +538,6 @@ async function ownerEmails(ctx: QueryCtx, organizationId: Id<"organizations">) {
     .collect();
   const owners = await Promise.all(memberships.filter((m) => m.role === "owner").map((m) => ctx.db.get(m.userId)));
   return owners.flatMap((u) => (u?.email ? [u.email] : []));
-}
-
-/** What a company's bought leads turned into: won leads and accepted estimates, in cents. */
-async function returnOn(ctx: QueryCtx | MutationCtx, leads: Array<Doc<"leads"> | null>) {
-  let wonCents = 0;
-  let wonCount = 0;
-  for (const lead of leads) {
-    if (!lead) continue;
-    const estimate = lead.estimateId ? await ctx.db.get(lead.estimateId) : null;
-    const accepted = estimate?.status === "accepted";
-    if (lead.status !== "won" && !accepted) continue;
-    wonCount++;
-    wonCents += Math.round(((accepted ? estimate!.totalAmount : undefined) ?? lead.estimatedValue ?? estimate?.totalAmount ?? 0) * 100);
-  }
-  return { wonCents, wonCount };
 }
 
 /**

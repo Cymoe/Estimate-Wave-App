@@ -2028,9 +2028,9 @@ const Live: React.FC<{ act: Act }> = ({ act }) => {
             <th className="px-3 py-2 text-right">Ours</th>
             <th className="px-3 py-2 text-right" title="Everything spent on this ad since it started">Spent in all</th>
             <th className="px-3 py-2 text-right" title="Spent in all, divided by the leads that reached Intake (Meta's count when none has yet)">Cost per lead</th>
-            <th className="px-3 py-2 text-right" title="Leads from this ad with an estimate visit booked">Estimates</th>
+            <th className="px-3 py-2 text-right" title="Leads from this ad with an estimate visit booked or an estimate written, read from the company's own Leads">Estimates</th>
             <th className="px-3 py-2 text-right" title="Spent in all, divided by the estimates booked">Cost per estimate</th>
-            <th className="px-3 py-2 text-right" title="Jobs won from this ad, and what they sold for">Jobs</th>
+            <th className="px-3 py-2 text-right" title="Jobs won from this ad and what they sold for: the accepted estimate's total">Jobs</th>
             <th className="px-3 py-2 text-right">Confirmed</th>
             <th className="px-3 py-2 text-right">Sold</th>
             <th className="px-3 py-2 text-right" title="What leads from this ad sold for to other companies">Lead sales</th>
