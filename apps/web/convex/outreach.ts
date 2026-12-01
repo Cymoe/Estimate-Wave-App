@@ -4164,3 +4164,66 @@ export const recentLookups = internalQuery({
     return out.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "")).slice(0, limit);
   },
 });
+
+/**
+ * What a list is still missing after its lookups, and why: counts only (no names, numbers or emails), read off the
+ * turns each source took on each owner. For judging which source to connect next. Writes nothing, asks no source.
+ * Run by hand: `npx convex run outreach:listGaps '{"title":"Company investors with 5+"}'` (the title, or its start).
+ */
+export const listGaps = internalQuery({
+  args: { title: v.string() },
+  handler: async (ctx, { title }) => {
+    const want = title.trim().toLowerCase();
+    const lists = (await ctx.db.query("outreachLists").take(2000)).filter((l) => l.title.toLowerCase().startsWith(want));
+    if (lists.length !== 1) return { error: lists.length ? "More than one list starts with that" : "No list starts with that", lists: lists.map((l) => `${l.title} (${l.rowCount})`) };
+    const list = lists[0];
+    const members = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", list._id)).take(3000);
+    const rows = (await Promise.all(members.map((m) => ctx.db.get(m.contactId)))).filter((c): c is Doc<"outreachContacts"> => c !== null);
+    const tally = (into: Record<string, number>, key: string) => {
+      into[key] = (into[key] ?? 0) + 1;
+    };
+    const top = (counts: Record<string, number>, n = 8) => Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n));
+    const reach: Record<string, number> = {};
+    const fields = { person: {}, phone: {}, email: {} } as Record<"person" | "phone" | "email", { status: Record<string, number>; tries: Record<string, number>; notes: Record<string, number>; errors: Record<string, number> }>;
+    for (const f of ["person", "phone", "email"] as const) fields[f] = { status: {}, tries: {}, notes: {}, errors: {} };
+    const unreached = { byState: {} as Record<string, number>, bySize: {} as Record<string, number>, withPerson: 0, personHasAddress: 0, families: {} as Record<string, number>, properties: 0 };
+    let properties = 0;
+    for (const c of rows) {
+      const hasPerson = Boolean(c.person);
+      const hasPhone = (c.phones?.length ?? 0) > 0;
+      const hasEmail = (c.emails?.length ?? 0) > 0;
+      properties += c.properties;
+      tally(reach, `${hasPerson ? "person" : "no person"} / ${hasPhone ? "phone" : "no phone"} / ${hasEmail ? "email" : "no email"}`);
+      const cells = cellsOf(c);
+      for (const f of ["person", "phone", "email"] as const) {
+        const cell = cells[f];
+        tally(fields[f].status, cell.status);
+        if (cell.error) tally(fields[f].errors, cell.error.slice(0, 90));
+        for (const t of cell.tries ?? []) {
+          tally(fields[f].tries, `${t.source}: ${t.outcome}`);
+          // Only what didn't work, and never a number or an address: digits are blanked.
+          if (t.outcome !== "hit" && t.note) tally(fields[f].notes, `${t.source}: ${t.note.replace(/\d/g, "#").slice(0, 90)}`);
+        }
+      }
+      if (!hasPhone && !hasEmail) {
+        unreached.properties += c.properties;
+        tally(unreached.byState, (c.mailing.state ?? "?").toUpperCase() === "TX" ? "billed in Texas" : c.mailing.state ? "billed out of state" : "no billing state");
+        tally(unreached.bySize, c.properties >= 50 ? "50+ properties" : c.properties >= 20 ? "20 to 49" : c.properties >= 10 ? "10 to 19" : "5 to 9");
+        if (hasPerson) unreached.withPerson++;
+        if (c.person?.address) unreached.personHasAddress++;
+        if (c.family) tally(unreached.families, c.family);
+      }
+    }
+    // Families are company names off the public roll, but only their sizes are given back.
+    const familySizes = Object.values(unreached.families).sort((a, b) => b - a);
+    return {
+      list: `${list.title} (${rows.length} owners, ${properties} properties)`,
+      reach: top(reach, 10),
+      person: { status: fields.person.status, tries: top(fields.person.tries, 20), notes: top(fields.person.notes), errors: top(fields.person.errors, 5) },
+      phone: { status: fields.phone.status, tries: top(fields.phone.tries, 20), notes: top(fields.phone.notes), errors: top(fields.phone.errors, 5) },
+      email: { status: fields.email.status, tries: top(fields.email.tries, 20), notes: top(fields.email.notes), errors: top(fields.email.errors, 5) },
+      unreached: { owners: Object.values(unreached.byState).reduce((a, b) => a + b, 0), properties: unreached.properties, byState: unreached.byState, bySize: unreached.bySize, withPersonNamed: unreached.withPerson, personHasOwnAddress: unreached.personHasAddress, inAFamily: familySizes.reduce((a, b) => a + b, 0), familySizes: familySizes.slice(0, 12) },
+      connected: Object.fromEntries(vendors(process.env).map((x) => [x.name, x.connected])),
+    };
+  },
+});

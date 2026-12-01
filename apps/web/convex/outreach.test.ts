@@ -2233,6 +2233,55 @@ describe("a company's lists", () => {
     expect(await t.mutation(internal.outreach.giveUp, { contactId: oak.id, fields: ["phone"], at: again })).toEqual({ failed: 0 });
   });
 
+  test("listGaps counts what a list is still missing and why, and gives back counts only: no name, number or email", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
+    const rows = (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    expect(rows.length).toBeGreaterThan(1);
+    const at = "2026-11-01T00:00:00.000Z";
+    // One owner fully found; one with a person named but a phone lookup that errored.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(rows[0].id, {
+        person: { name: "Real Person", source: "tx-comptroller" },
+        phones: [{ number: "4325550142", type: "mobile", source: "tracerfy" }],
+        emails: [{ email: "real@example.com", source: "tracerfy" }],
+        enrichment: {
+          person: { status: "found", at, source: "tx-comptroller", tries: [{ source: "tx-comptroller", outcome: "hit" }] },
+          phone: { status: "found", at, source: "tracerfy", tries: [{ source: "tracerfy", outcome: "hit" }] },
+          email: { status: "found", at, source: "tracerfy" },
+        },
+      });
+      await ctx.db.patch(rows[1].id, {
+        person: { name: "Other Person", source: "tx-comptroller", address: "1 Main St" },
+        enrichment: {
+          person: { status: "found", at, source: "tx-comptroller", tries: [{ source: "tx-comptroller", outcome: "hit" }] },
+          phone: { status: "failed", at, error: "tracerfy: out of credits", tries: [{ source: "tracerfy", outcome: "error", note: "No credits left at 4325550199" }] },
+          email: { status: "none", at },
+        },
+      });
+    });
+    expect(await t.query(internal.outreach.listGaps, { title: "nothing called this" })).toMatchObject({ error: "No list starts with that" });
+    const got = await t.query(internal.outreach.listGaps, { title: "real estate investors" });
+    if ("error" in got) throw new Error(got.error);
+    expect(got.list).toContain(`${rows.length} owners`);
+    expect(got.reach["person / phone / email"]).toBe(1);
+    expect(got.reach["person / no phone / no email"]).toBe(1);
+    expect(got.phone.status).toMatchObject({ found: 1, failed: 1 });
+    expect(got.phone.tries).toMatchObject({ "tracerfy: hit": 1, "tracerfy: error": 1 });
+    // A note's digits are blanked, so no number rides out in it.
+    expect(got.phone.notes).toEqual({ "tracerfy: No credits left at ##########": 1 });
+    expect(got.phone.errors).toEqual({ "tracerfy: out of credits": 1 });
+    expect(got.unreached).toMatchObject({ owners: rows.length - 1, withPersonNamed: 1, personHasOwnAddress: 1 });
+    expect(got.connected).toHaveProperty("tracerfy");
+    const out = JSON.stringify(got);
+    for (const secret of ["Real Person", "Other Person", "4325550142", "real@example.com", rows[0].name]) expect(out).not.toContain(secret);
+  });
+
   test("seedSampleList fills a list's first owners with a run's worth of sample results, skips real ones, charges nothing, and clears them all", async () => {
     // The mix, one owner at a time: found, found the hard way, found with a mismatch, a person but no phone, DNC only, found, not looked up, nothing, a litigator, failed.
     const s = (i: number) => sampleFor(i, { name: "Oak Plaza LLC", company: true, properties: 3 }, "2026-11-07T12:00:00.000Z");
