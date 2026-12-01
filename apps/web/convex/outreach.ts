@@ -4189,6 +4189,8 @@ export const listGaps = internalQuery({
     for (const f of ["person", "phone", "email"] as const) fields[f] = { status: {}, tries: {}, notes: {}, errors: {} };
     const unreached = { byState: {} as Record<string, number>, bySize: {} as Record<string, number>, withPerson: 0, personHasAddress: 0, families: {} as Record<string, number>, properties: 0 };
     let properties = 0;
+    const namelessAfterError: Record<string, number> = {};
+    let namelessErrored = 0;
     for (const c of rows) {
       const hasPerson = Boolean(c.person);
       const hasPhone = (c.phones?.length ?? 0) > 0;
@@ -4202,10 +4204,13 @@ export const listGaps = internalQuery({
         if (cell.error) tally(fields[f].errors, cell.error.slice(0, 90));
         for (const t of cell.tries ?? []) {
           tally(fields[f].tries, `${t.source}: ${t.outcome}`);
-          // Only what didn't work, and never a number or an address: digits are blanked.
-          if (t.outcome !== "hit" && t.note) tally(fields[f].notes, `${t.source}: ${t.note.replace(/\d/g, "#").slice(0, 90)}`);
+          // Only what didn't work, and never a phone number: runs of four digits or more are blanked (an HTTP status stays).
+          if (t.outcome !== "hit" && t.note) tally(fields[f].notes, `${t.source}: ${t.note.replace(/\d{4,}/g, (run) => "#".repeat(run.length)).slice(0, 90)}`);
         }
       }
+      // Nobody named, though a source's turn ended in an error: maybe a miss, maybe just the error.
+      if (!hasPerson) for (const t of cells.person.tries ?? []) if (t.outcome === "error") tally(namelessAfterError, t.source);
+      if (!hasPerson && (cells.person.tries ?? []).some((t) => t.outcome === "error")) namelessErrored++;
       if (!hasPhone && !hasEmail) {
         unreached.properties += c.properties;
         tally(unreached.byState, (c.mailing.state ?? "?").toUpperCase() === "TX" ? "billed in Texas" : c.mailing.state ? "billed out of state" : "no billing state");
@@ -4224,6 +4229,7 @@ export const listGaps = internalQuery({
       phone: { status: fields.phone.status, tries: top(fields.phone.tries, 20), notes: top(fields.phone.notes), errors: top(fields.phone.errors, 5) },
       email: { status: fields.email.status, tries: top(fields.email.tries, 20), notes: top(fields.email.notes), errors: top(fields.email.errors, 5) },
       unreached: { owners: Object.values(unreached.byState).reduce((a, b) => a + b, 0), properties: unreached.properties, byState: unreached.byState, bySize: unreached.bySize, withPersonNamed: unreached.withPerson, personHasOwnAddress: unreached.personHasAddress, inAFamily: familySizes.reduce((a, b) => a + b, 0), familySizes: familySizes.slice(0, 12) },
+      namelessAfterAnError: { owners: namelessErrored, bySource: namelessAfterError },
       connected: Object.fromEntries(vendors(process.env).map((x) => [x.name, x.connected])),
     };
   },

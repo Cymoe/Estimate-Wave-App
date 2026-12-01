@@ -2260,7 +2260,7 @@ describe("a company's lists", () => {
         person: { name: "Other Person", source: "tx-comptroller", address: "1 Main St" },
         enrichment: {
           person: { status: "found", at, source: "tx-comptroller", tries: [{ source: "tx-comptroller", outcome: "hit" }] },
-          phone: { status: "failed", at, error: "tracerfy: out of credits", tries: [{ source: "tracerfy", outcome: "error", note: "No credits left at 4325550199" }] },
+          phone: { status: "failed", at, error: "tracerfy: out of credits", tries: [{ source: "tracerfy", outcome: "error", note: "HTTP 503 at 4325550199" }] },
           email: { status: "none", at },
         },
       });
@@ -2274,10 +2274,17 @@ describe("a company's lists", () => {
     expect(got.phone.status).toMatchObject({ found: 1, failed: 1 });
     expect([...got.phone.tries].sort()).toEqual(["1 x tracerfy: error", "1 x tracerfy: hit"]);
     // A note's digits are blanked, so no number rides out in it.
-    expect(got.phone.notes).toEqual(["1 x tracerfy: No credits left at ##########"]);
+    expect(got.phone.notes).toEqual(["1 x tracerfy: HTTP 503 at ##########"]);
     expect(got.phone.errors).toEqual(["1 x tracerfy: out of credits"]);
     expect(got.unreached).toMatchObject({ owners: rows.length - 1, withPersonNamed: 1, personHasOwnAddress: 1 });
     expect(got.connected).toHaveProperty("tracerfy");
+    // A company nobody was named for, where a source errored, is counted apart from a true miss.
+    expect(got.namelessAfterAnError).toEqual({ owners: 0, bySource: {} });
+    await t.run(async (ctx) => ctx.db.patch(rows[1].id, { person: undefined, enrichment: { person: { status: "none", at, tries: [{ source: "tx-comptroller", outcome: "error", note: "Texas Comptroller: HTTP 503" }, { source: "opensosdata", outcome: "miss" }] }, phone: { status: "locked" }, email: { status: "locked" } } }));
+    const after = await t.query(internal.outreach.listGaps, { title: "real estate investors" });
+    if ("error" in after) throw new Error(after.error);
+    expect(after.namelessAfterAnError).toEqual({ owners: 1, bySource: { "tx-comptroller": 1 } });
+    expect(after.person.notes).toContain("1 x tx-comptroller: Texas Comptroller: HTTP 503");
     const out = JSON.stringify(got);
     for (const secret of ["Real Person", "Other Person", "4325550142", "real@example.com", rows[0].name]) expect(out).not.toContain(secret);
   });
