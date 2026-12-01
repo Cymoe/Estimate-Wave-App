@@ -10,8 +10,9 @@ import { consumerBrand } from "./lib/support";
 import { DUPLICATE_WINDOW_DAYS, fieldsFromPayload, intakeLabel, normalizePhone, parseCampaign, type IntakeFields } from "./lib/intake";
 import { langFromText, type Lang } from "./lib/i18n";
 import { intakeDisposition, intakeSource } from "./schema";
-import { tellStaff } from "./notify";
+import { tellOwner, tellStaff } from "./notify";
 import { startFor } from "./leadAgent/threads";
+import { isOurs } from "./lib/leadAgent";
 import { companyLeadOf, keepLead, outcomeOf, ownCompany } from "./lib/keep";
 
 /**
@@ -239,7 +240,24 @@ export const log = internalMutation({
     const before = await ctx.db.query("intakeLog").withIndex("by_received").order("desc").take(INTAKE_LOG_KEEP + 50);
     await ctx.db.insert("intakeLog", { receivedAt: now, ...args });
     for (const old of before.slice(INTAKE_LOG_KEEP - 1)) await ctx.db.delete(old._id);
-    if (args.outcome === "accepted") {
+    // A lead in Midland or Odessa is the owner's own to visit: he is told who it is and how to reach them, by email
+    // and by text, instead of the general "to confirm" notice. One notice per new lead, never both.
+    const lead = args.outcome === "accepted" && args.intakeLeadId ? await ctx.db.get(args.intakeLeadId) : null;
+    if (lead && !lead.duplicateOf && !lead.isSample && isOurs(lead)) {
+      const what = [lead.scope, lead.jobType].find((x) => x?.trim());
+      const writing = (await ctx.db.query("leadThreads").withIndex("by_intake", (q) => q.eq("intakeLeadId", lead._id)).first()) !== null;
+      await tellOwner(
+        ctx,
+        `New lead of yours: ${intakeLabel(lead)}${what ? `, ${what}` : ""}`,
+        [
+          `Phone: ${lead.phone ?? "none given"}${lead.email ? ` · ${lead.email}` : ""}`,
+          `Where: ${[lead.address, lead.city, lead.zip].filter(Boolean).join(", ") || "not given"}`,
+          `What they want: ${[lead.scope, lead.jobType, lead.timeline, lead.notes].filter((x) => x?.trim()).join(" · ") || "not said yet"}`,
+          writing ? "The assistant is writing to them now to set up an estimate visit." : "Nobody has written to them yet: it is in Intake waiting for a call.",
+        ],
+        "/ops?tab=intake",
+      );
+    } else if (args.outcome === "accepted") {
       await tellStaff(
         ctx,
         `New lead to confirm: ${args.summary ?? "a lead"}`,

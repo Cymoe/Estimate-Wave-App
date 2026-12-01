@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useConfirm } from '../common/ConfirmDialog';
-import { leadAssistantAPI, type LeadAssistantChanges } from '../../lib/api';
+import { leadAssistantAPI, type EmailTestResult, type LeadAssistantChanges } from '../../lib/api';
 import { useLeadAssistantSettings, useLeadVisits } from '../../lib/live';
 import { ErrorLine, describeError, input, secondary } from './ui';
 
@@ -20,6 +20,25 @@ export interface LeadAssistantSettings {
   ownCompany?: { id: string; name: string } | null;
   /** The companies to choose it from (the owner only). */
   companies?: Array<{ id: string; name: string }>;
+  /** Where email stands. Never the key or the reply secret: only whether each is set, and its last four. */
+  email?: EmailSetupStatus;
+}
+
+/** "deployment": set up outside the app, where it can't be changed from here. "app": saved in this panel. */
+type SetupSource = 'deployment' | 'app' | null;
+export interface EmailSetupStatus {
+  keySet: boolean;
+  keyLast4: string | null;
+  keyFrom: SetupSource;
+  from: string | null;
+  fromFrom: SetupSource;
+  replyDomain: string | null;
+  replyDomainFrom: SetupSource;
+  replySecretSet: boolean;
+  replySecretLast4: string | null;
+  replySecretFrom: SetupSource;
+  canSend: boolean;
+  canReceive: boolean;
 }
 
 export interface LeadVisit {
@@ -60,6 +79,215 @@ const Switch: React.FC<{ label: string; on: boolean; disabled?: boolean; onChang
     <span className={`absolute top-1 w-5 h-5 rounded-full bg-white transition-all ${on ? 'left-6' : 'left-1'}`} />
   </button>
 );
+
+const OUTSIDE = 'Already set up outside the app';
+
+/**
+ * A key or secret: a password box and Save until one is stored, then only
+ * "Saved, ends in 1234" with Replace and Remove. What was typed is cleared
+ * the moment it is saved, and the saved value never comes back to the page.
+ */
+const SecretRow: React.FC<{
+  label: string;
+  hint: string;
+  set: boolean;
+  last4: string | null;
+  source: SetupSource;
+  busy: boolean;
+  onSave: (value: string) => Promise<boolean>;
+  onRemove: () => Promise<boolean>;
+}> = ({ label, hint, set, last4, source, busy, onSave, onRemove }) => {
+  const [draft, setDraft] = useState('');
+  const [replacing, setReplacing] = useState(false);
+  const saveDraft = async () => {
+    if (await onSave(draft)) {
+      setDraft('');
+      setReplacing(false);
+    }
+  };
+  return (
+    <div>
+      <p className="text-sm text-gray-200">{label}</p>
+      <p className="text-xs text-gray-500 mb-1.5">{hint}</p>
+      {source === 'deployment' ? (
+        <p className="text-sm text-gray-300">{OUTSIDE}.</p>
+      ) : set && !replacing ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm text-emerald-300">Saved, ends in {last4 ?? '…'}</span>
+          <button type="button" disabled={busy} onClick={() => setReplacing(true)} className={secondary} aria-label={`Replace the ${label.toLowerCase()}`}>
+            Replace
+          </button>
+          <button type="button" disabled={busy} onClick={() => void onRemove()} className={secondary} aria-label={`Remove the ${label.toLowerCase()}`}>
+            Remove
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            autoComplete="off"
+            value={draft}
+            disabled={busy}
+            onChange={(e) => setDraft(e.target.value)}
+            aria-label={label}
+            placeholder="Paste it here"
+            className={`${input} !w-auto flex-1 min-w-[12rem]`}
+          />
+          <button type="button" disabled={busy || !draft.trim()} onClick={saveDraft} className={secondary} aria-label={`Save the ${label.toLowerCase()}`}>
+            Save
+          </button>
+          {replacing && (
+            <button type="button" disabled={busy} onClick={() => (setReplacing(false), setDraft(''))} className={secondary}>
+              Keep the saved one
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** A plain setting (the sender address, the reply domain): a box that starts from what is saved, and Save. */
+const TextRow: React.FC<{
+  label: string;
+  hint: string;
+  value: string | null;
+  source: SetupSource;
+  placeholder: string;
+  busy: boolean;
+  onSave: (value: string) => Promise<boolean>;
+}> = ({ label, hint, value, source, placeholder, busy, onSave }) => {
+  const [draft, setDraft] = useState(value ?? '');
+  // Follows what is saved until someone types.
+  useEffect(() => setDraft(value ?? ''), [value]);
+  return (
+    <div>
+      <p className="text-sm text-gray-200">{label}</p>
+      <p className="text-xs text-gray-500 mb-1.5">{hint}</p>
+      {source === 'deployment' ? (
+        <p className="text-sm text-gray-300">
+          {value} <span className="text-gray-500">({OUTSIDE.toLowerCase()})</span>
+        </p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <input type="text" value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} aria-label={label} placeholder={placeholder} className={`${input} !w-auto flex-1 min-w-[12rem]`} />
+          <button type="button" disabled={busy || draft.trim() === (value ?? '')} onClick={() => void onSave(draft)} className={secondary} aria-label={`Save the ${label.toLowerCase()}`}>
+            Save
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** What a test email did, in words. */
+function testWords(r: EmailTestResult): { ok: boolean; text: string } {
+  if (r.status === 'sent') return { ok: true, text: `Sent to ${r.to}. Check your inbox (and the spam folder).` };
+  if (r.status === 'failed') return { ok: false, text: `It didn’t send. The email service said: ${r.error}` };
+  if (r.status === 'no_key') return { ok: false, text: 'There is no email key yet. Save one first.' };
+  return { ok: false, text: 'Your account has no email address to send a test to.' };
+}
+
+/**
+ * Email setup: whether emails can go out and replies come back, and, for the
+ * owner, the boxes that set it up. Staff who are not the owner see the two
+ * status lines only.
+ */
+const EmailSetup: React.FC<{ email: EmailSetupStatus; canEdit: boolean }> = ({ email, canEdit }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirm, confirmDialog] = useConfirm();
+  // Taking a key away stops what depends on it at once, so it asks first.
+  const remove = async (what: string, effect: string, fn: () => Promise<unknown>) => {
+    const yes = await confirm({ title: `Remove the ${what}?`, message: effect, confirmLabel: 'Remove it', cancelLabel: 'Keep it' });
+    return yes ? attempt(fn) : false;
+  };
+  const attempt = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    setTest(null);
+    try {
+      await fn();
+      return true;
+    } catch (err) {
+      setError(describeError(err, 'That didn’t save'));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const sendTest = () =>
+    attempt(async () => {
+      const result = await leadAssistantAPI.sendTestEmail();
+      setTest(testWords(result));
+    });
+  return (
+    <div className="space-y-3 border border-[#2A2A2A] bg-[#1A1A1A] rounded p-3" aria-label="Email setup" role="group">
+      {confirmDialog}
+      <div>
+        <p className="text-sm text-gray-200">Email setup</p>
+        <p className={`text-xs ${email.canSend ? 'text-emerald-300' : 'text-amber-200/80'}`}>{email.canSend ? 'Emails can go out.' : 'No emails will go out yet: there is no email key.'}</p>
+        <p className={`text-xs ${email.canReceive ? 'text-emerald-300' : 'text-amber-200/80'}`}>
+          {email.canReceive ? 'Replies come back to the assistant.' : 'Replies aren’t set up yet, so the assistant won’t see a homeowner’s answer to an email.'}
+        </p>
+      </div>
+      {canEdit && (
+        <>
+          <SecretRow
+            label="Email key"
+            hint="From Resend, the email service that sends for you. It is locked away when you save it and never shown again."
+            set={email.keySet}
+            last4={email.keyLast4}
+            source={email.keyFrom}
+            busy={busy}
+            onSave={(key) => attempt(() => leadAssistantAPI.saveEmailKey(key))}
+            onRemove={() => remove('email key', 'No emails will go out until a new key is saved: not to homeowners, and not the notices to you.', () => leadAssistantAPI.removeEmailKey())}
+          />
+          <TextRow
+            label="Sender address"
+            hint="Who emails come from. It has to be an address at the domain you set up with the email service."
+            value={email.from}
+            source={email.fromFrom}
+            placeholder="GoodFit Painting <hello@goodfitpainting.com>"
+            busy={busy}
+            onSave={(from) => attempt(() => leadAssistantAPI.saveEmailSender(from))}
+          />
+          <TextRow
+            label="Reply domain"
+            hint="Where a homeowner’s reply is sent so the assistant can read it."
+            value={email.replyDomain}
+            source={email.replyDomainFrom}
+            placeholder="reply.goodfitpainting.com"
+            busy={busy}
+            onSave={(domain) => attempt(() => leadAssistantAPI.saveReplyDomain(domain))}
+          />
+          <SecretRow
+            label="Reply secret"
+            hint="The email service’s signing secret for replies, so nobody else can pretend to be a homeowner. Locked away like the key."
+            set={email.replySecretSet}
+            last4={email.replySecretLast4}
+            source={email.replySecretFrom}
+            busy={busy}
+            onSave={(secret) => attempt(() => leadAssistantAPI.saveReplySecret(secret))}
+            onRemove={() => remove('reply secret', 'The assistant will stop seeing homeowners’ answers to its emails until a new one is saved.', () => leadAssistantAPI.removeReplySecret())}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="button" disabled={busy} onClick={() => void sendTest()} className={secondary}>
+              Send me a test
+            </button>
+            {test && (
+              <span role="status" className={`text-xs ${test.ok ? 'text-emerald-300' : 'text-amber-200/80'}`}>
+                {test.text}
+              </span>
+            )}
+          </div>
+          <ErrorLine error={error} onDismiss={() => setError(null)} />
+        </>
+      )}
+    </div>
+  );
+};
 
 /**
  * The lead assistant, for the owner: the switch that lets it write to new
@@ -254,6 +482,7 @@ export const LeadAssistantPanel: React.FC = () => {
             </div>
             <Switch label="Email" on={settings.emailEnabled} disabled={locked} onChange={(on) => save({ emailEnabled: on })} />
           </div>
+          {settings.email && <EmailSetup email={settings.email} canEdit={settings.canEdit} />}
 
           <div>
             <p className="text-sm text-gray-200 mb-1">When you can visit</p>

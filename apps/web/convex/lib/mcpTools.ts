@@ -15,6 +15,8 @@ import { dollars, leadPriceCents } from "./wallet";
 import { ESTIMATING_TOOLS } from "./mcpEstimating";
 import { OUTREACH_TOOLS } from "./mcpOutreach";
 import { searchTools } from "./mcpSearch";
+import { DEFAULT_TIMEZONE, spokenTime } from "./leadAgent";
+import { atWallClock, wallClock } from "../recruiting/lib/time";
 
 // The connector's tools: what Claude or ChatGPT can do in Webb Leads for
 // the person who connected it. Each runs the same code as the web app
@@ -152,6 +154,26 @@ function leadSummary(lead: Doc<"leads">, trade?: string) {
 
 const leadLine = (l: ReturnType<typeof leadSummary>) =>
   `- ${l.name} (${l.statusLabel})${l.trade ? ` · ${l.trade}` : ""}${l.city ? ` · ${l.city}` : ""}${l.phone ? ` · ${l.phone}` : ""} · ${l.origin} · id ${l.id}`;
+
+/**
+ * "2026-12-08 17:00" on a Central-time clock → the ISO instant it happens,
+ * daylight saving included. Refuses anything that isn't a real day and time,
+ * and a time that has already gone by.
+ */
+function visitInstant(text: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})$/.exec(text.trim());
+  const shape = 'visit_at must look like "2026-12-08 17:00": the day, then the time on a 24-hour clock, in Central time';
+  if (!m) fail("INVALID", shape);
+  const parts = { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]), hour: Number(m[4]), minute: Number(m[5]) };
+  if (parts.hour > 23 || parts.minute > 59) fail("INVALID", shape);
+  const at = atWallClock(parts, DEFAULT_TIMEZONE);
+  // A day that doesn't exist (Feb 30) or an hour skipped when the clocks go
+  // forward reads back as a different time: refuse it rather than guess.
+  const back = wallClock(at, DEFAULT_TIMEZONE);
+  if (back.year !== parts.year || back.month !== parts.month || back.day !== parts.day || back.hour !== parts.hour || back.minute !== parts.minute) fail("INVALID", `${text} isn't a real day and time. ${shape}`);
+  if (at.getTime() <= Date.now()) fail("INVALID", `${spokenTime(at, DEFAULT_TIMEZONE)} (Central) has already passed. Give a visit time that is still to come.`);
+  return at.toISOString();
+}
 
 const leadIdArg = { lead_id: { type: "string", description: "The lead's id, from list_my_leads or whats_new." } };
 
@@ -341,7 +363,7 @@ export const TOOLS: Tool[] = [
         `Origin: ${leadRoute(lead)}`,
         lead.verified ? `Webb Leads confirmed it with the homeowner${lead.verified.note ? `: ${lead.verified.note}` : ""}` : "",
         lead.followUpDate ? `Follow up: ${lead.followUpDate}` : "",
-        lead.appointmentAt ? `Estimate visit: ${lead.appointmentAt}` : "",
+        lead.appointmentAt ? `Estimate visit: ${spokenTime(new Date(lead.appointmentAt), DEFAULT_TIMEZONE)} (Central)` : "",
         `Calls ${lead.contacts ?? 0}, texts ${lead.texts ?? 0}${lead.lastContactAt ? `, last ${lead.lastContactAt.slice(0, 10)}` : ""}`,
         lead.marketplaceLeadId && !lead.acknowledgedAt ? 'Not marked "Got it" yet.' : "",
         lead.creditRequest ? `Credit request: ${lead.creditRequest.status}` : "",
@@ -355,7 +377,7 @@ export const TOOLS: Tool[] = [
     name: "update_lead",
     title: "Update a lead",
     description:
-      "Moves a lead to another stage (for example scheduled once the estimate visit is booked, won once the job is sold, lost with a reason) or sets its follow-up day. To add a note, use log_contact.",
+      'Moves a lead to another stage (won once the job is sold, lost with a reason), sets its follow-up day, or books, moves or cancels its estimate visit. For "book Dana for Tuesday at 5" or "move Lee to Thursday 6pm", give visit_at: the day and time in Central time (Texas), as "YYYY-MM-DD HH:MM" on a 24-hour clock, for example "2026-12-08 17:00". Booking a visit moves a new lead to scheduled on its own. Read the day and time in the reply back to the person so a wrong date is caught. To cancel a visit, give clear_visit. To add a note, use log_contact.',
     inputSchema: {
       type: "object",
       properties: {
@@ -363,6 +385,8 @@ export const TOOLS: Tool[] = [
         status: { type: "string", enum: STATUSES, description: "won means the company sold the job; lost needs lost_reason." },
         lost_reason: { type: "string", description: "Why it was lost, when status is lost." },
         follow_up_date: { type: "string", description: "Next follow-up day, YYYY-MM-DD." },
+        visit_at: { type: "string", description: 'When the estimate visit is, in Central time: "YYYY-MM-DD HH:MM", 24-hour clock (5 PM is 17:00). Must be in the future.' },
+        clear_visit: { type: "boolean", description: "True to cancel the estimate visit that is booked." },
       },
       required: ["lead_id"],
       additionalProperties: false,
@@ -381,13 +405,28 @@ export const TOOLS: Tool[] = [
         if (!/^\d{4}-\d{2}-\d{2}$/.test(followUp)) fail("INVALID", "follow_up_date must be YYYY-MM-DD");
         data.followUpDate = followUp;
       }
-      if (!Object.keys(data).length) fail("INVALID", "Give a status or a follow_up_date to change");
-      await ownLead(ctx, connection, id);
+      const visitAt = str(args, "visit_at");
+      const clearVisit = args.clear_visit === true;
+      if (visitAt && clearVisit) fail("INVALID", "Give visit_at to book or move the visit, or clear_visit to cancel it, not both");
+      if (visitAt) data.appointmentAt = visitInstant(visitAt);
+      // null clears the field in leads.update.
+      if (clearVisit) data.appointmentAt = null;
+      if (!Object.keys(data).length) fail("INVALID", "Give a status, a follow_up_date or a visit_at to change");
+      const before = await ownLead(ctx, connection, id);
+      // A visit on the calendar is what "scheduled" means, so an early lead moves
+      // there on its own; one already quoted or sold keeps its stage. Cancelling
+      // the visit steps a scheduled lead back. A stage given in the same call wins.
+      if (!status && visitAt && ["new", "no_answer", "contacted"].includes(before.status)) data.status = "scheduled";
+      if (!status && clearVisit && before.status === "scheduled") data.status = "contacted";
       const lead = (await updateDef.handler(ctx, { id, data }))!;
-      return {
-        text: `${lead.name} is now ${STATUS_LABELS[lead.status]}${lead.followUpDate ? `, follow up ${lead.followUpDate}` : ""}.`,
-        data: leadSummary(lead),
-      };
+      const followUpText = lead.followUpDate ? `, follow up ${lead.followUpDate}` : "";
+      // The visit is said back in words, so a wrong day is caught before anyone drives out.
+      const text = visitAt
+        ? `${lead.name}: estimate visit ${spokenTime(new Date(lead.appointmentAt!), DEFAULT_TIMEZONE)} (Central). Now ${STATUS_LABELS[lead.status]}${followUpText}.`
+        : clearVisit
+          ? `${lead.name}: ${before.appointmentAt ? `estimate visit ${spokenTime(new Date(before.appointmentAt), DEFAULT_TIMEZONE)} cancelled` : "there was no estimate visit booked"}. Now ${STATUS_LABELS[lead.status]}${followUpText}.`
+          : `${lead.name} is now ${STATUS_LABELS[lead.status]}${followUpText}.`;
+      return { text, data: leadSummary(lead) };
     },
   },
   {

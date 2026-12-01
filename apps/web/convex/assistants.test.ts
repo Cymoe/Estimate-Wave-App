@@ -371,6 +371,66 @@ describe("the connector", () => {
     expect((await tool(t, accessToken, "my_bids")).text).toContain("No standing bids.");
   });
 
+  test("books an estimate visit from a Central-time day and hour, says it back in words, and moves a new lead to scheduled", async () => {
+    // Monday Dec 1, 2026, 9am in Texas (winter: six hours behind UTC).
+    vi.useFakeTimers({ now: Date.parse("2026-12-01T15:00:00.000Z"), toFake: ["Date"] });
+    const { t, roofer } = await roofingCompany();
+    const { accessToken } = await connect(t, roofer);
+    const dana = await roofer.as.mutation(api.leads.create, { organizationId: roofer.organizationId, data: { name: "Dana Reyes", phone: "432-555-0144" } });
+
+    const booked = await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: "2026-12-08 17:00" });
+    expect(booked.text).toBe("Dana Reyes: estimate visit Tue, Dec 8 at 5:00 PM (Central). Now Estimate scheduled.");
+    expect(booked.data).toMatchObject({ status: "scheduled", appointmentAt: "2026-12-08T23:00:00.000Z" });
+    expect((await tool(t, accessToken, "get_lead", { lead_id: dana!._id })).text).toContain("Estimate visit: Tue, Dec 8 at 5:00 PM (Central)");
+
+    // Moving it keeps the stage. A summer day is five hours behind UTC, not six.
+    const moved = await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: "2027-06-10 18:30" });
+    expect(moved.text).toBe("Dana Reyes: estimate visit Thu, Jun 10 at 6:30 PM (Central). Now Estimate scheduled.");
+    expect(moved.data).toMatchObject({ status: "scheduled", appointmentAt: "2027-06-10T23:30:00.000Z" });
+
+    // A lead already quoted keeps its stage when its visit is set.
+    const lee = await roofer.as.mutation(api.leads.create, { organizationId: roofer.organizationId, data: { name: "Lee Park", status: "quoted" } });
+    const quoted = await tool(t, accessToken, "update_lead", { lead_id: lee!._id, visit_at: "2026-12-03 18:00" });
+    expect(quoted.text).toBe("Lee Park: estimate visit Thu, Dec 3 at 6:00 PM (Central). Now Estimate sent.");
+    expect(quoted.data).toMatchObject({ status: "quoted", appointmentAt: "2026-12-04T00:00:00.000Z" });
+  });
+
+  test("cancels a visit, and refuses a malformed time, a time gone by, and another company's lead", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-01T15:00:00.000Z"), toFake: ["Date"] });
+    const { t, roofer } = await roofingCompany();
+    const { accessToken } = await connect(t, roofer);
+    const dana = await roofer.as.mutation(api.leads.create, { organizationId: roofer.organizationId, data: { name: "Dana Reyes" } });
+    const stored = async () => (await tool(t, accessToken, "get_lead", { lead_id: dana!._id })).data;
+
+    for (const bad of ["Tuesday at 5", "2026-12-08", "2026-12-08 5pm", "2026-12-08 25:00", "2026-02-30 10:00", "12/08/2026 17:00"]) {
+      expect(await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: bad })).toMatchObject({ isError: true, text: expect.stringContaining('visit_at must look like "2026-12-08 17:00"') });
+    }
+    // 8am today has gone by: it is 9am in Texas.
+    expect(await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: "2026-12-01 08:00" })).toMatchObject({
+      isError: true,
+      text: "Tue, Dec 1 at 8:00 AM (Central) has already passed. Give a visit time that is still to come.",
+    });
+    expect(await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: "2026-12-08 17:00", clear_visit: true })).toMatchObject({ isError: true });
+    expect(await tool(t, accessToken, "update_lead", { lead_id: dana!._id })).toMatchObject({ isError: true, text: "Give a status, a follow_up_date or a visit_at to change" });
+    expect(await stored()).toMatchObject({ status: "new" });
+    expect((await stored()).appointmentAt).toBeUndefined();
+
+    await tool(t, accessToken, "update_lead", { lead_id: dana!._id, visit_at: "2026-12-08 17:00" });
+    const cleared = await tool(t, accessToken, "update_lead", { lead_id: dana!._id, clear_visit: true });
+    expect(cleared.text).toBe("Dana Reyes: estimate visit Tue, Dec 8 at 5:00 PM cancelled. Now Contacted.");
+    expect(cleared.data.appointmentAt).toBeUndefined();
+    expect(await stored()).toMatchObject({ status: "contacted" });
+    expect((await tool(t, accessToken, "update_lead", { lead_id: dana!._id, clear_visit: true })).text).toBe("Dana Reyes: there was no estimate visit booked. Now Contacted.");
+
+    const other = await signUp(t, "x@other.example");
+    const theirs = await other.as.mutation(api.leads.create, { organizationId: other.organizationId, data: { name: "Private Lead" } });
+    expect(await tool(t, accessToken, "update_lead", { lead_id: theirs!._id, visit_at: "2026-12-08 17:00" })).toMatchObject({ isError: true, text: "Not found" });
+    expect(await tool(t, accessToken, "update_lead", { lead_id: theirs!._id, clear_visit: true })).toMatchObject({ isError: true });
+    const untouched = await t.run((ctx) => ctx.db.get(theirs!._id));
+    expect(untouched).toMatchObject({ status: "new" });
+    expect(untouched!.appointmentAt).toBeUndefined();
+  });
+
   test("disconnecting, or leaving the company, cuts the assistant off at once", async () => {
     const { t, roofer } = await roofingCompany();
     const { accessToken } = await connect(t, roofer);

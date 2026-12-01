@@ -1082,7 +1082,17 @@ export const leadAssistantAPI = {
   send: (intakeLeadId: string, body: string, channel?: 'sms' | 'email'): Promise<{ sent: boolean; scheduledFor?: string }> =>
     run('action', api.leadAgent.staff.send, defined({ intakeLeadId, body, channel })),
   cancelVisit: (appointmentId: string) => run('mutation', api.leadAgent.staff.cancelVisit, { appointmentId }),
+  /** Email setup (the owner only). The key and the reply secret are sealed on the server and never come back: only their last four. */
+  saveEmailKey: (key: string): Promise<{ last4: string }> => run('action', api.leadAgent.email.saveKey, { key }),
+  removeEmailKey: () => run('mutation', api.leadAgent.email.removeKey, {}),
+  saveEmailSender: (from: string) => run('mutation', api.leadAgent.email.saveSender, { from }),
+  saveReplyDomain: (domain: string) => run('mutation', api.leadAgent.email.saveReplyDomain, { domain }),
+  saveReplySecret: (secret: string): Promise<{ last4: string }> => run('action', api.leadAgent.email.saveReplySecret, { secret }),
+  removeReplySecret: () => run('mutation', api.leadAgent.email.removeReplySecret, {}),
+  /** One short email to the owner's own address, to see that email works. */
+  sendTestEmail: (): Promise<EmailTestResult> => run('action', api.leadAgent.email.sendTest, {}),
 };
+export type EmailTestResult = { status: 'sent'; to: string } | { status: 'failed'; to: string; error: string } | { status: 'no_key' } | { status: 'no_address' };
 
 /** The demand board: where funded bids are, by county and trade (staff). */
 export const demandAPI = {

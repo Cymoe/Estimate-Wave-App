@@ -112,6 +112,16 @@ export const leadAgentTables = {
     timezone: v.string(),
     // Our own company: leads we keep (Midland and Odessa) go into its Leads, not onto the Lead Market.
     ownOrganizationId: v.optional(v.id("organizations")),
+    // Email setup typed into the Lead assistant panel (leadAgent/email.ts). The key and the reply secret are sealed
+    // with MAILBOX_KEY (lib/secretBox.ts) and never leave the server; only their last four characters are shown.
+    emailKeyEnc: v.optional(v.string()),
+    emailKeyLast4: v.optional(v.string()),
+    // Who emails come from, e.g. "GoodFit Painting <hello@goodfitpainting.com>".
+    emailFrom: v.optional(v.string()),
+    // Replies come back to r-<token>@<replyDomain>, signed by the email service with the reply secret.
+    replyDomain: v.optional(v.string()),
+    replySecretEnc: v.optional(v.string()),
+    replySecretLast4: v.optional(v.string()),
     updatedAt: v.string(),
   }),
 };

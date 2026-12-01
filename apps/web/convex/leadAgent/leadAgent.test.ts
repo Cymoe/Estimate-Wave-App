@@ -46,7 +46,10 @@ type T = ReturnType<typeof setup>;
 /** Twilio and Resend, stubbed: what was texted, and what was emailed (to homeowners and to staff). */
 function stubNet(opts: { received?: Record<string, { from: string; subject: string; text: string }> } = {}) {
   const texts: Array<{ to: string; body: string }> = [];
-  const emails: Array<{ to: string[]; subject: string; text: string; replyTo?: string }> = [];
+  const emails: Array<{ to: string[]; subject: string; text: string; replyTo?: string; from: string; key: string }> = [];
+  /** The key each received email was read back with. */
+  const reads: string[] = [];
+  const keyOf = (init?: RequestInit) => String((init?.headers as Record<string, string> | undefined)?.authorization ?? "").replace("Bearer ", "");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init?: RequestInit) => {
@@ -56,10 +59,13 @@ function stubNet(opts: { received?: Record<string, { from: string; subject: stri
         texts.push({ to: p.get("To")!, body: p.get("Body")! });
         return new Response(JSON.stringify({ sid: `SM${texts.length}` }), { status: 201 });
       }
-      if (u.includes("api.resend.com/emails/receiving/")) return new Response(JSON.stringify(opts.received?.[u.split("/").pop()!] ?? {}));
+      if (u.includes("api.resend.com/emails/receiving/")) {
+        reads.push(keyOf(init));
+        return new Response(JSON.stringify(opts.received?.[u.split("/").pop()!] ?? {}));
+      }
       if (u.includes("api.resend.com/emails")) {
         const b = JSON.parse(String(init!.body));
-        emails.push({ to: b.to, subject: b.subject, text: b.text, replyTo: b.reply_to });
+        emails.push({ to: b.to, subject: b.subject, text: b.text, replyTo: b.reply_to, from: b.from, key: keyOf(init) });
         return new Response(JSON.stringify({ id: `em_${emails.length}` }));
       }
       throw new Error(`unexpected fetch to ${u}`);
@@ -68,7 +74,7 @@ function stubNet(opts: { received?: Record<string, { from: string; subject: stri
   /** Emails to a homeowner, not the ones telling staff. */
   const toHomeowner = (email = DANA.email) => emails.filter((e) => e.to.includes(email));
   const toStaff = () => emails.filter((e) => e.to.includes("owner@goodfit.example"));
-  return { texts, emails, toHomeowner, toStaff };
+  return { texts, emails, reads, toHomeowner, toStaff };
 }
 
 /** Lets scheduled work due in the next `ms` run, and what that schedules in turn, without jumping to far-off reminders. */
@@ -287,7 +293,7 @@ describe("the first message", () => {
     await tick(t, 70_000);
     expect(net.texts).toEqual([]);
     const th = await thread(id);
-    expect(net.toHomeowner()).toEqual([
+    expect(net.toHomeowner()).toMatchObject([
       {
         to: [DANA.email],
         subject: `Your request to ${BRAND}`,
@@ -308,9 +314,9 @@ describe("the first message", () => {
     expect(claude.calls[0].tools.map((x) => x.name)).toEqual(["save_lead", "get_open_times", "book_visit", "reschedule_visit", "cancel_visit", "hand_off", "not_interested"]);
   });
 
-  test("without a reply address set up it still sends, and the settings say replies won't be seen", async () => {
-    vi.stubEnv("REPLY_DOMAIN", "");
+  test("when the reply address is taken away after it was turned on it still sends, and the settings say replies won't be seen", async () => {
     const { t, net, owner, lead } = await world({ enabled: true });
+    vi.stubEnv("REPLY_DOMAIN", "");
     script(say("Hi Dana, what would you like painted?"));
     await lead();
     await tick(t, FIRST);
@@ -402,6 +408,10 @@ describe("a conversation that ends in a visit", () => {
     expect(visits).toMatchObject([{ intakeLeadId: id, threadId: th._id, start: "2026-11-10T23:00:00.000Z", end: "2026-11-11T00:00:00.000Z", address: "12 Oak St, Midland", status: "booked", createdBy: "agent" }]);
     expect(th.attempts.at(-1)).toMatchObject({ outcome: "texted", note: expect.stringContaining("You're booked!") });
     expect(net.toStaff().map((e) => e.subject)).toContain("Webb Leads Ops: Visit booked: Dana Reyes, Tue, Nov 10 at 5:00 PM");
+    // The notice says what is being painted too, from what the assistant learned.
+    expect(net.toStaff().find((e) => e.subject.includes("Visit booked"))!.text).toContain(
+      "When: Tue, Nov 10 at 5:00 PM\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St, Midland\nWhat: kitchen cabinets, about 20 doors\nNotes: Kitchen cabinets, about 20 doors, owner, next month.",
+    );
 
     // A second homeowner is never offered that time, and can't take it by asking for it.
     script(say("Hi Sam, what would you like painted?"));
@@ -426,6 +436,32 @@ describe("a conversation that ends in a visit", () => {
     expect((await t.mutation(internal.leadAgent.threads.book, { threadId: third, start: "2026-11-11T16:00:00.000Z", address: "1 A St" })).ok).toBe(false); // Wednesday 10am
     expect((await t.mutation(internal.leadAgent.threads.book, { threadId: third, start: "2026-11-09T23:00:00.000Z", address: "1 A St" })).ok).toBe(false); // tonight
     expect((await t.mutation(internal.leadAgent.threads.book, { threadId: third, start: "2026-11-11T23:00:00.000Z" })).ok).toBe(false); // no address
+  });
+
+  test("a visit put on one of our own company's leads by hand or by talking takes that time off what the assistant offers", async () => {
+    const { t, owner, lead, thread } = await world({ enabled: true, smsEnabled: true });
+    await owner.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: owner.organizationId });
+    script(say("Hi Dana, what would you like painted?"));
+    const id = await lead();
+    await tick(t, FIRST);
+    const threadId = (await thread(id))._id;
+    const open = async () => (await t.query(internal.leadAgent.threads.openTimes, { threadId, limit: 40 })).map((x) => x.start);
+    const before = await open();
+    expect(before.length).toBeGreaterThan(1);
+    // The owner books someone else for the first of those times, straight onto the company's lead.
+    const now = new Date().toISOString();
+    await t.run((ctx) => ctx.db.insert("leads", { organizationId: owner.organizationId, userId: owner.userId, name: "Lee Park", status: "scheduled", appointmentAt: before[0], createdAt: now, updatedAt: now }));
+    const after = await open();
+    expect(after).not.toContain(before[0]);
+    expect(after).toContain(before[1]);
+    // And the assistant can't book it either.
+    expect(await t.mutation(internal.leadAgent.threads.book, { threadId, start: before[0], address: "4 Elm St, Midland" })).toMatchObject({ ok: false });
+    // A lead that was lost frees its time again.
+    await t.run(async (ctx) => {
+      const l = (await ctx.db.query("leads").collect()).find((x) => x.name === "Lee Park")!;
+      await ctx.db.patch(l._id, { status: "lost" });
+    });
+    expect(await open()).toContain(before[0]);
   });
 
   test("a booked visit gets one reminder the morning before; a homeowner can move it or cancel it", async () => {
@@ -475,7 +511,17 @@ describe("a conversation that ends in a visit", () => {
     expect(net.texts.at(-1)!.body).toContain("your visit is cancelled");
     expect((await thread(id)).status).toBe("active");
     expect(await owner.as.query(api.leadAgent.staff.upcoming, {})).toEqual([]);
-    expect(net.toStaff().map((e) => e.subject)).toContain("Webb Leads Ops: Visit cancelled: Dana Reyes");
+    // The owner was told each time, with everything needed to go: when, who and their phone, where, what.
+    const notices = net.toStaff().filter((e) => e.subject.includes("Visit "));
+    expect(notices.map((e) => e.subject)).toEqual([
+      "Webb Leads Ops: Visit booked: Dana Reyes, Sat, Nov 14 at 10:00 AM",
+      "Webb Leads Ops: Visit moved: Dana Reyes, Sat, Nov 14 at 11:00 AM",
+      "Webb Leads Ops: Visit cancelled: Dana Reyes, Sat, Nov 14 at 11:00 AM",
+    ]);
+    expect(notices[0].text).toContain("When: Sat, Nov 14 at 10:00 AM\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St");
+    expect(notices[1].text).toContain("Moved to Sat, Nov 14 at 11:00 AM. It was Sat, Nov 14 at 10:00 AM: that time is open again.\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St");
+    expect(notices[2].text).toContain("The homeowner cancelled it. It was Sat, Nov 14 at 11:00 AM: that time is open again.\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St");
+    for (const e of notices) expect(e.text).toContain("/ops?tab=intake");
     // The visit is off our company's lead, which goes back to contacted: one lead still, not a second.
     expect(await ourLead()).toMatchObject({ status: "contacted" });
     expect((await ourLead()).appointmentAt).toBeUndefined();
@@ -483,7 +529,7 @@ describe("a conversation that ends in a visit", () => {
   });
 
   test("staff can cancel a visit from the list, which frees the time and pauses the assistant", async () => {
-    const { t, owner, lead, sms, thread } = await world({ enabled: true, smsEnabled: true });
+    const { t, net, owner, lead, sms, thread } = await world({ enabled: true, smsEnabled: true });
     const staff = await signUp(t, "va@goodfit.example", { role: "staff" });
     script(say("Hi Dana, what would you like painted?"));
     const id = await lead();
@@ -498,6 +544,11 @@ describe("a conversation that ends in a visit", () => {
     expect(th).toMatchObject({ status: "active", paused: true });
     expect((await t.query(internal.leadAgent.threads.openTimes, { threadId: th._id, limit: 50 })).map((o) => o.start)).toContain("2026-11-14T16:00:00.000Z");
     await expect(staff.as.mutation(api.leadAgent.staff.cancelVisit, { appointmentId: visit.id })).rejects.toThrow();
+    // The owner hears about it, and who did it, once.
+    await tick(t);
+    const cancelled = net.toStaff().filter((e) => e.subject.includes("Visit cancelled"));
+    expect(cancelled.map((e) => e.subject)).toEqual(["Webb Leads Ops: Visit cancelled: Dana Reyes, Sat, Nov 14 at 10:00 AM"]);
+    expect(cancelled[0].text).toContain("va cancelled it from the visits list. It was Sat, Nov 14 at 10:00 AM: that time is open again.\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St");
   });
 });
 
@@ -985,5 +1036,356 @@ describe("not interested", () => {
     await sweep();
     expect(net.texts.length).toBe(2);
     expect(claude.calls.length).toBe(3);
+  });
+});
+
+// ---- Email set up in the app, not on the deployment ----
+
+const APP_KEY = "re_test_app_key_WXYZ";
+const APP_SECRET = `whsec_${btoa("another-reply-secret-0123456789")}`;
+const SENDER = "GoodFit Painting <hello@goodfitpainting.example>";
+
+/** A deployment with no email settings of its own, and the lock that seals what is typed into the app. */
+function noDeploymentEmail() {
+  for (const k of ["RESEND_API_KEY", "RESEND_FROM", "REPLY_DOMAIN", "RESEND_WEBHOOK_SECRET"]) vi.stubEnv(k, "");
+  vi.stubEnv("MAILBOX_KEY", btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))));
+}
+
+/** A reply arriving at /email/inbound, signed with `secret` as the email service signs it. */
+async function inboundReply(t: T, secret: string, to: string, emailId = "in_1") {
+  const body = JSON.stringify({ type: "email.received", data: { email_id: emailId, from: DANA.email, to: [to], subject: "Re: Your request" } });
+  const ts = Math.floor(Date.now() / 1000);
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(atob(secret.replace("whsec_", "")), (c) => c.charCodeAt(0)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`msg_1.${ts}.${body}`)));
+  return t.fetch("/email/inbound", { method: "POST", headers: { "svix-id": "msg_1", "svix-timestamp": String(ts), "svix-signature": `v1,${btoa(String.fromCharCode(...mac))}` }, body });
+}
+
+describe("email set up in the app", () => {
+  test("the key and the reply secret are stored sealed and no query gives them back: only that they are set, and their last four", async () => {
+    noDeploymentEmail();
+    const { t, owner } = await world({});
+    const staff = await signUp(t, "va@goodfit.example", { role: "staff" });
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: false, keyLast4: null, keyFrom: null, from: null, replyDomain: null, replySecretSet: false, canSend: false, canReceive: false });
+
+    // Pasted with a space and "Bearer" in front: tidied, sealed, and only the end is said back.
+    expect(await owner.as.action(api.leadAgent.email.saveKey, { key: `  Bearer ${APP_KEY} ` })).toEqual({ last4: "WXYZ" });
+    expect(await owner.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET })).toEqual({ last4: APP_SECRET.slice(-4) });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: `  ${SENDER} ` });
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: " @Reply.GoodFitPainting.example " });
+    const row = (await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!;
+    expect(row.emailKeyEnc).toMatch(/^v1\./);
+    expect(row.replySecretEnc).toMatch(/^v1\./);
+    expect(JSON.stringify(row)).not.toContain(APP_KEY);
+    expect(JSON.stringify(row)).not.toContain(APP_SECRET);
+    expect(row).toMatchObject({ emailKeyLast4: "WXYZ", emailFrom: SENDER, replyDomain: "reply.goodfitpainting.example", enabled: false });
+
+    for (const who of [owner, staff]) {
+      const got = await who.as.query(api.leadAgent.settings.get, {});
+      expect(got.email).toEqual({
+        keySet: true,
+        keyLast4: "WXYZ",
+        keyFrom: "app",
+        from: SENDER,
+        fromFrom: "app",
+        replyDomain: "reply.goodfitpainting.example",
+        replyDomainFrom: "app",
+        replySecretSet: true,
+        replySecretLast4: APP_SECRET.slice(-4),
+        replySecretFrom: "app",
+        canSend: true,
+        canReceive: true,
+      });
+      // Nothing the panel reads carries the key, the secret, or their sealed forms.
+      const all = JSON.stringify(got);
+      for (const secret of [APP_KEY, APP_SECRET, row.emailKeyEnc!, row.replySecretEnc!]) expect(all).not.toContain(secret);
+      expect(got.notes.join(" ")).not.toContain("Email isn't set up");
+    }
+
+    // Taking each away again.
+    await owner.as.mutation(api.leadAgent.email.removeReplySecret, {});
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).notes.join(" ")).toContain("Emails will go out, but replies by email aren't set up yet");
+    await owner.as.mutation(api.leadAgent.email.removeKey, {});
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: "" });
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "" });
+    const after = await owner.as.query(api.leadAgent.settings.get, {});
+    expect(after.email).toMatchObject({ keySet: false, keyLast4: null, keyFrom: null, from: null, replyDomain: null, replySecretSet: false, canSend: false });
+    expect(after.notes.join(" ")).toContain("Email isn't set up yet, so no emails will go out.");
+    const cleared = (await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!;
+    for (const field of ["emailKeyEnc", "emailKeyLast4", "emailFrom", "replyDomain", "replySecretEnc", "replySecretLast4"] as const) expect(cleared[field]).toBeUndefined();
+  });
+
+  test("only the owner saves, removes or tests; a value that can't be right is turned away and nothing is stored", async () => {
+    noDeploymentEmail();
+    const { t, owner } = await world({});
+    const staff = await signUp(t, "va@goodfit.example", { role: "staff" });
+    const stranger = await signUp(t, "someone@else.example");
+    for (const who of [staff, stranger]) {
+      await expect(who.as.action(api.leadAgent.email.saveKey, { key: APP_KEY })).rejects.toThrow();
+      await expect(who.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET })).rejects.toThrow();
+      await expect(who.as.mutation(api.leadAgent.email.saveSender, { from: SENDER })).rejects.toThrow();
+      await expect(who.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "reply.goodfit.example" })).rejects.toThrow();
+      await expect(who.as.mutation(api.leadAgent.email.removeKey, {})).rejects.toThrow();
+      await expect(who.as.mutation(api.leadAgent.email.removeReplySecret, {})).rejects.toThrow();
+      await expect(who.as.action(api.leadAgent.email.sendTest, {})).rejects.toThrow();
+    }
+    await expect(owner.as.action(api.leadAgent.email.saveKey, { key: "re_short" })).rejects.toThrow(/doesn't look like an email key/);
+    await expect(owner.as.action(api.leadAgent.email.saveKey, { key: "re_test two words here" })).rejects.toThrow(/doesn't look like an email key/);
+    await expect(owner.as.action(api.leadAgent.email.saveReplySecret, { secret: "not a secret!!" })).rejects.toThrow(/doesn't look like a reply secret/);
+    await expect(owner.as.mutation(api.leadAgent.email.saveSender, { from: "GoodFit Painting" })).rejects.toThrow(/sender address looks like/);
+    await expect(owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "hello@goodfit.example" })).rejects.toThrow(/reply domain looks like/);
+    expect(await t.run((ctx) => ctx.db.query("leadAgentSettings").collect())).toEqual([]);
+
+    // Without the lock that seals it, a key is refused rather than stored in the open.
+    vi.stubEnv("MAILBOX_KEY", "");
+    await expect(owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY })).rejects.toThrow(/Nothing was saved/);
+    expect(await t.run((ctx) => ctx.db.query("leadAgentSettings").collect())).toEqual([]);
+  });
+
+  test("the deployment's own key and sender win over the app's", async () => {
+    vi.stubEnv("MAILBOX_KEY", btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))));
+    const { net, owner } = await world({});
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
+    // The deployment's key is never shown, not even its end.
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: true, keyFrom: "deployment", keyLast4: null, from: SENDER, fromFrom: "app", replyDomain: "reply.goodfit.example", replyDomainFrom: "deployment", canReceive: true });
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "sent", to: "owner@goodfit.example" });
+    // The deployment has a key but no sender of its own: its key, the app's sender.
+    expect(net.emails.at(-1)).toMatchObject({ key: "re_test", from: SENDER });
+    vi.stubEnv("RESEND_FROM", "Webb Leads <ops@webbleads.example>");
+    await owner.as.action(api.leadAgent.email.sendTest, {});
+    expect(net.emails.at(-1)).toMatchObject({ key: "re_test", from: "Webb Leads <ops@webbleads.example>" });
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ from: "Webb Leads <ops@webbleads.example>", fromFrom: "deployment" });
+  });
+
+  test("with no key anywhere nothing goes out, the panel says so, and the assistant can't be turned on", async () => {
+    noDeploymentEmail();
+    const { t, net, owner } = await world({});
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "no_key" });
+    expect(await t.action(internal.notify.send, { subject: "A notice", lines: ["One line."], path: "/ops?tab=intake" })).toMatchObject({ status: "skipped" });
+    expect(net.emails).toEqual([]);
+    const got = await owner.as.query(api.leadAgent.settings.get, {});
+    expect(got.email).toMatchObject({ keySet: false, canSend: false, canReceive: false });
+    expect(got.notes).toContain("Email isn't set up yet, so no emails will go out.");
+
+    // Email only, and email can't send: refused. A key alone isn't enough either, with no way to hear back.
+    await expect(owner.as.mutation(api.leadAgent.settings.save, { enabled: true })).rejects.toThrow(/has no way to write to a homeowner and hear back/);
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await expect(owner.as.mutation(api.leadAgent.settings.save, { enabled: true })).rejects.toThrow(/has no way to write to a homeowner and hear back/);
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).enabled).toBe(false);
+    // Texting off and email switched off: refused whatever is set up.
+    await expect(owner.as.mutation(api.leadAgent.settings.save, { enabled: true, emailEnabled: false })).rejects.toThrow(/has no way/);
+    // Replies set up: now it can.
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "reply.goodfit.example" });
+    await owner.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET });
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: true });
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).enabled).toBe(true);
+  });
+
+  test("texting set up is enough to turn it on; texting switched on but not set up is not", async () => {
+    noDeploymentEmail();
+    const { owner } = await world({});
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: true, smsEnabled: true });
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: false });
+    vi.stubEnv("TWILIO_FROM", "");
+    await expect(owner.as.mutation(api.leadAgent.settings.save, { enabled: true })).rejects.toThrow(/has no way/);
+    // Switches other than the master one still save while it is off.
+    await owner.as.mutation(api.leadAgent.settings.save, { smsEnabled: false, visitMinutes: 45 });
+    expect(await owner.as.query(api.leadAgent.settings.get, {})).toMatchObject({ enabled: false, smsEnabled: false, visitMinutes: 45 });
+  });
+
+  test("with only the app's key, a staff notice and the assistant's email go out with that key and sender, and replies come back to the app's reply domain", async () => {
+    noDeploymentEmail();
+    const { t, net, owner, lead, thread } = await world({});
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "reply.goodfitpainting.example" });
+    await owner.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET });
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: true });
+
+    expect(await t.action(internal.notify.send, { subject: "A notice", lines: ["One line."], path: "/ops?tab=intake" })).toMatchObject({ status: "sent" });
+    expect(net.toStaff()).toMatchObject([{ subject: "Webb Leads Ops: A notice", key: APP_KEY, from: SENDER }]);
+
+    script(say("Hi Dana, what would you like painted?"));
+    const id = await lead();
+    await tick(t, FIRST);
+    const token = (await thread(id)).replyToken;
+    expect(net.toHomeowner()).toMatchObject([{ key: APP_KEY, from: SENDER, replyTo: `r-${token}@reply.goodfitpainting.example` }]);
+    expect((await thread(id)).messages).toMatchObject([{ direction: "out", channel: "email", providerId: "em_2" }]);
+  });
+
+  test("a reply is checked with the app's reply secret when the deployment has none, and read back with the app's key", async () => {
+    noDeploymentEmail();
+    const t = setup();
+    const net = stubNet({ received: { in_1: { from: "Dana <dana@example.com>", subject: "Re: Your request", text: "The whole exterior.\n\nOn Mon, Nov 9, 2026 GoodFit wrote:\n> Hi Dana" } } });
+    const owner = await signUp(t, "owner@goodfit.example", { role: "super_admin" });
+    // Nothing saved yet: replies aren't set up at all.
+    expect((await inboundReply(t, APP_SECRET, "r-sometoken1234@reply.goodfitpainting.example")).status).toBe(503);
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "reply.goodfitpainting.example" });
+    await owner.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET });
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: true });
+    script(say("Hi Dana, what would you like painted?"));
+    await t.mutation(internal.intake.receive, { payload: { full_name: "Dana Reyes", email: DANA.email, city: "Midland", leadgen_id: "E1", campaign_name: "Painting", consent: "yes" }, source: "meta" });
+    await tick(t, FIRST);
+    const th = (await t.run((ctx) => ctx.db.query("leadThreads").first()))!;
+    const to = `r-${th.replyToken}@reply.goodfitpainting.example`;
+
+    // Signed with some other secret: turned away, nothing read, nothing stored.
+    expect((await inboundReply(t, WEBHOOK_SECRET, to)).status).toBe(403);
+    expect(net.reads).toEqual([]);
+    script(say("Thanks! Is it your own home?"));
+    expect((await inboundReply(t, APP_SECRET, to)).status).toBe(200);
+    await tick(t);
+    expect(net.reads).toEqual([APP_KEY]);
+    expect((await t.run((ctx) => ctx.db.query("leadMessages").collect())).map((m) => [m.direction, m.channel, m.body])).toEqual([
+      ["out", "email", "Hi Dana, what would you like painted?"],
+      ["in", "email", "The whole exterior."],
+      ["out", "email", "Thanks! Is it your own home?"],
+    ]);
+  });
+
+  test("the test email goes to the owner's own address and says in words why it didn't, when it didn't", async () => {
+    noDeploymentEmail();
+    const { net, owner } = await world({});
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "sent", to: "owner@goodfit.example" });
+    expect(net.emails).toMatchObject([{ to: ["owner@goodfit.example"], subject: "Test email: it works", key: APP_KEY, from: SENDER }]);
+    expect(net.emails[0].text).toContain(`This is a test from ${BRAND}'s lead assistant.`);
+
+    // The email service says no: its own reason comes back.
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ message: "The goodfitpainting.example domain is not verified." }), { status: 403 })));
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "failed", to: "owner@goodfit.example", error: "The goodfitpainting.example domain is not verified." });
+  });
+
+  test("saving another setting keeps the email setup and our own company; taking the company away still works", async () => {
+    noDeploymentEmail();
+    const { t, owner } = await world({});
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    await owner.as.action(api.leadAgent.email.saveReplySecret, { secret: APP_SECRET });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
+    await owner.as.mutation(api.leadAgent.email.saveReplyDomain, { domain: "reply.goodfitpainting.example" });
+    await owner.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: owner.organizationId });
+    const before = (await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!;
+
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: true, smsEnabled: true, visitMinutes: 90, hours: [{ day: 2, from: "08:00", to: "12:00" }] });
+    await owner.as.mutation(api.leadAgent.settings.save, { enabled: false });
+    const after = (await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!;
+    expect(after).toMatchObject({
+      emailKeyEnc: before.emailKeyEnc,
+      emailKeyLast4: "WXYZ",
+      emailFrom: SENDER,
+      replyDomain: "reply.goodfitpainting.example",
+      replySecretEnc: before.replySecretEnc,
+      replySecretLast4: before.replySecretLast4,
+      ownOrganizationId: owner.organizationId,
+      visitMinutes: 90,
+      smsEnabled: true,
+    });
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toMatchObject({ status: "sent" });
+
+    // And the other way: saving the email setup leaves the switches alone.
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: "hello@goodfitpainting.example" });
+    expect((await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!).toMatchObject({ emailFrom: "hello@goodfitpainting.example", visitMinutes: 90, smsEnabled: true, ownOrganizationId: owner.organizationId });
+
+    // Choosing no company takes the field off the row, as it did before.
+    await owner.as.mutation(api.leadAgent.settings.save, { ownOrganizationId: null });
+    const none = (await t.run((ctx) => ctx.db.query("leadAgentSettings").first()))!;
+    expect(none.ownOrganizationId).toBeUndefined();
+    expect(none.emailKeyLast4).toBe("WXYZ");
+  });
+});
+
+// ---- Telling the owner ----
+
+describe("telling the owner", () => {
+  /** A lead posted to the intake webhook, as Zapier or a form posts it. */
+  const post = async (t: T, payload: Record<string, unknown>) => {
+    const res = await t.fetch("/intake/lead?key=s3cret&source=meta", { method: "POST", body: JSON.stringify(payload) });
+    await tick(t);
+    return res.status;
+  };
+  const MIDLAND = { full_name: "Dana Reyes", phone_number: "432-555-0101", email: DANA.email, city: "Midland", zip_code: "79705", what_would_you_like_painted: "cabinets", timeline: "next month", leadgen_id: "N1", consent: "yes" };
+
+  test("a new lead in Midland or Odessa: one notice with who they are, how to reach them and what they want; not for one out of the area, a duplicate or a repeat", async () => {
+    vi.stubEnv("INTAKE_KEY", "s3cret");
+    vi.stubEnv("SITE_URL", "https://app.example");
+    const { t, net } = await world({});
+    expect(await post(t, MIDLAND)).toBe(201);
+    expect(net.toStaff().map((e) => e.subject)).toEqual(["Webb Leads Ops: New lead of yours: Dana Reyes, cabinets"]);
+    expect(net.toStaff()[0].text).toBe(
+      [
+        "Phone: 432-555-0101 · dana@example.com",
+        "Where: Midland, 79705",
+        "What they want: cabinets · next month",
+        "Nobody has written to them yet: it is in Intake waiting for a call.",
+        "",
+        "https://app.example/ops?tab=intake",
+      ].join("\n"),
+    );
+    // No mobile saved for the owner: no text is sent to anyone.
+    expect(net.texts).toEqual([]);
+
+    // The form firing again for the same lead is not news.
+    expect(await post(t, MIDLAND)).toBe(200);
+    expect(net.toStaff().length).toBe(1);
+
+    // Outside Midland and Odessa: the general notice, as before.
+    expect(await post(t, { ...MIDLAND, full_name: "Lee Park", phone_number: "806-555-0102", email: "lee@example.com", city: "Lubbock", zip_code: "79401", leadgen_id: "N2" })).toBe(201);
+    expect(net.toStaff().map((e) => e.subject)[1]).toMatch(/^Webb Leads Ops: New lead to confirm: Lee Park/);
+
+    // The same phone again under a new id is a possible duplicate: the general notice, never "of yours".
+    expect(await post(t, { ...MIDLAND, leadgen_id: "N3" })).toBe(201);
+    expect(net.toStaff().map((e) => e.subject)[2]).toMatch(/^Webb Leads Ops: New lead to confirm: Dana Reyes/);
+    expect(net.toStaff().length).toBe(3);
+    expect(net.toStaff().filter((e) => e.subject.includes("of yours")).length).toBe(1);
+  });
+
+  test("with the assistant on, the notice says it is writing to them; an Odessa ZIP alone counts", async () => {
+    vi.stubEnv("INTAKE_KEY", "s3cret");
+    const { t, net } = await world({ enabled: true });
+    script(say("Hi Sam, what would you like painted?"));
+    expect(await post(t, { full_name: "Sam Ortiz", phone_number: "432-555-0102", email: "sam@example.com", zip_code: "79761", leadgen_id: "N9", consent: "yes" })).toBe(201);
+    const notice = net.toStaff().find((e) => e.subject.includes("of yours"))!;
+    expect(notice.subject).toBe("Webb Leads Ops: New lead of yours: Sam Ortiz");
+    expect(notice.text).toContain("Where: 79761");
+    expect(notice.text).toContain("What they want: not said yet");
+    expect(notice.text).toContain("The assistant is writing to them now to set up an estimate visit.");
+  });
+
+  test("the owner's own mobile gets the same words by text: a new lead, a visit booked; never in test mode, never a made-up number", async () => {
+    vi.stubEnv("INTAKE_KEY", "s3cret");
+    const { t, net, owner, lead, sms } = await world({ enabled: true, smsEnabled: true });
+    const staff = await signUp(t, "va@goodfit.example", { role: "staff" });
+    const OWNER_MOBILE = "+14325550000";
+    // The number the owner saved for himself (Company settings → Notifications). Staff's is not texted.
+    await t.run(async (ctx) => {
+      await ctx.db.patch(owner.userId, { mobile: OWNER_MOBILE });
+      await ctx.db.patch(staff.userId, { mobile: "+14325550001" });
+    });
+    const toOwner = () => net.texts.filter((x) => x.to === OWNER_MOBILE).map((x) => x.body);
+
+    // An ordinary staff notice is an email only.
+    await t.action(internal.notify.send, { subject: "A notice", lines: ["One line."], path: "/ops?tab=intake" });
+    expect(toOwner()).toEqual([]);
+
+    await post(t, { ...MIDLAND, phone_number: "432-555-0177", email: "pat@example.com", full_name: "Pat Lin", consent: undefined });
+    expect(toOwner()).toEqual(["New lead of yours: Pat Lin, cabinets\nPhone: 432-555-0177 · pat@example.com\nWhere: Midland, 79705\nWhat they want: cabinets · next month\nNobody has written to them yet: it is in Intake waiting for a call."]);
+    expect(net.texts.filter((x) => x.to === "+14325550001")).toEqual([]);
+
+    script(say("Hi Dana, what would you like painted?"));
+    await lead();
+    await tick(t, FIRST);
+    script(use("book_visit", { start: "2026-11-14T16:00:00.000Z", address: "12 Oak St" }), say("unused"));
+    await sms("Exterior, 12 Oak St, Saturday at 10");
+    await tick(t);
+    expect(toOwner().at(-1)).toBe("Visit booked: Dana Reyes, Sat, Nov 14 at 10:00 AM\nWhen: Sat, Nov 14 at 10:00 AM\nWho: Dana Reyes, 432-555-0101\nWhere: 12 Oak St");
+
+    // Test mode: nothing real is texted, to the owner either.
+    vi.stubEnv("LEAD_SMS_MODE", "simulate");
+    const before = net.texts.length;
+    await post(t, { ...MIDLAND, phone_number: "432-555-0178", email: "kim@example.com", full_name: "Kim Vo", leadgen_id: "N5", consent: undefined });
+    expect(net.toStaff().at(-1)!.subject).toBe("Webb Leads Ops: New lead of yours: Kim Vo, cabinets");
+    expect(net.texts.length).toBe(before);
   });
 });

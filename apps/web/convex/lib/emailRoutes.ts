@@ -5,6 +5,7 @@ import type { HttpRouter } from "convex/server";
 import { internal } from "../_generated/api";
 import { httpAction } from "../_generated/server";
 import { siteUrl } from "../delivery";
+import { emailAuth, replySetup } from "../leadAgent/email";
 import { tokenFrom, svixOk } from "./emailOutreach";
 import { exchangeCode, GMAIL_SCOPE } from "./gmail";
 import { DRIVE_SCOPE } from "./googleDrive";
@@ -86,11 +87,12 @@ export function addEmailRoutes(http: HttpRouter) {
   });
 
   // Replies to r-<token>@REPLY_DOMAIN, from Resend's receiving webhook (signed with RESEND_WEBHOOK_SECRET).
+  // The secret and the key are the deployment's, or the ones the owner saved in the Lead assistant panel.
   http.route({
     path: "/email/inbound",
     method: "POST",
     handler: httpAction(async (ctx, request) => {
-      const secret = process.env.RESEND_WEBHOOK_SECRET;
+      const { secret } = await replySetup(ctx);
       if (!secret) return new Response("Replies aren't set up", { status: 503 });
       const body = await request.text();
       const signed = await svixOk(secret, { id: request.headers.get("svix-id"), timestamp: request.headers.get("svix-timestamp"), signature: request.headers.get("svix-signature") }, body);
@@ -100,7 +102,7 @@ export function addEmailRoutes(http: HttpRouter) {
       const token = tokenFrom(event.data.to ?? []);
       if (!token) return new Response("not a reply address");
       // The webhook carries no body: it's fetched from Resend's received-emails API.
-      const res = await fetch(`https://api.resend.com/emails/receiving/${event.data.email_id}`, { headers: { authorization: `Bearer ${process.env.RESEND_API_KEY ?? ""}` } });
+      const res = await fetch(`https://api.resend.com/emails/receiving/${event.data.email_id}`, { headers: { authorization: `Bearer ${(await emailAuth(ctx))?.key ?? ""}` } });
       if (!res.ok) return new Response("couldn't read the email", { status: 502 });
       const email = (await res.json()) as { from?: string; subject?: string; text?: string | null; html?: string | null; headers?: Record<string, string> };
       const text = email.text ?? (email.html ? htmlText(email.html) : "");

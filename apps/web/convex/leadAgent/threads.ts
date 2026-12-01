@@ -12,7 +12,7 @@ import { intakeLabel } from "../lib/intake";
 import { dayBeforeMorning, emailStopWord, isOurs, nextAllowed, openSlots, spokenTime } from "../lib/leadAgent";
 import { randomToken } from "../lib/oauth";
 import { consumerBrand } from "../lib/support";
-import { tellStaff } from "../notify";
+import { tellOwner, tellStaff } from "../notify";
 import { e164, keywordOf } from "../recruiting/lib/texts";
 import { readSettings, simulating } from "./settings";
 import { channel } from "./tables";
@@ -87,6 +87,34 @@ export async function bookedVisits(ctx: QueryCtx, now = Date.now()): Promise<Doc
   const from = new Date(now - 24 * 3_600_000).toISOString();
   const rows = await ctx.db.query("leadAppointments").withIndex("by_status_start", (q) => q.eq("status", "booked").gte("start", from)).collect();
   return rows.filter((a) => Date.parse(a.end) > now);
+}
+
+/**
+ * Every time that is taken, for working out what is still open: the visits the assistant booked, and the estimate
+ * visits put on our own company's leads by hand or by talking ("book Dana for Tuesday at 5"), which never pass
+ * through the assistant. Without the second, it could offer a homeowner a time the owner had already given away.
+ * `except`: a visit being moved, which doesn't block the time it is moving to (nor does its own lead's copy of it).
+ */
+export async function takenTimes(ctx: QueryCtx, visitMinutes: number, except?: Doc<"leadAppointments"> | null): Promise<Array<{ start: string; end: string }>> {
+  const mine = (await bookedVisits(ctx)).filter((a) => a._id !== except?._id);
+  const taken: Array<{ start: string; end: string }> = mine.map((a) => ({ start: a.start, end: a.end }));
+  const org = await ownCompany(ctx);
+  if (!org) return taken;
+  const now = Date.now();
+  const leads = await ctx.db
+    .query("leads")
+    .withIndex("by_organization", (q) => q.eq("organizationId", org._id))
+    .take(2000);
+  for (const l of leads) {
+    if (!l.appointmentAt || ["won", "lost"].includes(l.status)) continue;
+    const at = Date.parse(l.appointmentAt);
+    if (!Number.isFinite(at) || at + visitMinutes * 60_000 <= now) continue;
+    // The assistant's own booking is already counted, and the visit being moved doesn't block itself.
+    if (mine.some((a) => a.start === l.appointmentAt)) continue;
+    if (except && l.intakeLeadId === except.intakeLeadId) continue;
+    taken.push({ start: new Date(at).toISOString(), end: new Date(at + visitMinutes * 60_000).toISOString() });
+  }
+  return taken;
 }
 
 async function cancelJobs(ctx: MutationCtx, thread: Doc<"leadThreads">) {
@@ -420,7 +448,7 @@ export async function bookIn(ctx: MutationCtx, threadId: Id<"leadThreads">, star
   if (!where) return { ok: false, error: "Ask for the address of the home first, then book." };
   const settings = await readSettings(ctx);
   // Their own visit doesn't block the time they are moving to.
-  const booked = (await bookedVisits(ctx)).filter((a) => a._id !== existing?._id);
+  const booked = await takenTimes(ctx, settings.visitMinutes, existing);
   const slot = openSlots({ hours: settings.hours, visitMinutes: settings.visitMinutes, timezone: settings.timezone, booked, now: Date.now() }).find((s) => Date.parse(s.start) === at);
   if (!slot) return { ok: false, error: "That time isn't open any more. Get the open times again and offer those." };
   await cancelJobs(ctx, t);
@@ -439,13 +467,28 @@ export async function bookIn(ctx: MutationCtx, threadId: Id<"leadThreads">, star
   await ctx.db.patch(threadId, { status: t.status === "handed_off" || t.status === "opted_out" ? t.status : "booked", jobIds, nudgePending: false, learned: { ...t.learned, address: t.learned.address ?? where } });
   const lead = await ctx.db.get(t.intakeLeadId);
   await logAttempt(ctx, t.intakeLeadId, "reached", `Lead assistant: visit ${existing ? "moved to" : "booked for"} ${spokenTime(new Date(at), settings.timezone)} at ${where}`);
-  await tellStaff(
+  const when = spokenTime(new Date(at), settings.timezone);
+  await tellOwner(
     ctx,
-    `Visit ${existing ? "moved" : "booked"}: ${lead ? intakeLabel(lead) : "a homeowner"}, ${spokenTime(new Date(at), settings.timezone)}`,
-    [`${lead ? intakeLabel(lead) : "A homeowner"}${lead?.phone ? `, ${lead.phone}` : ""}: estimate visit ${spokenTime(new Date(at), settings.timezone)} at ${where}.`, ...(t.summary ? [`What they want: ${t.summary}`] : [])],
+    `Visit ${existing ? "moved" : "booked"}: ${lead ? intakeLabel(lead) : "a homeowner"}, ${when}`,
+    [
+      existing ? `Moved to ${when}. It was ${spokenTime(new Date(existing.start), settings.timezone)}: that time is open again.` : `When: ${when}`,
+      ...visitLines(lead, t, where),
+    ],
     INTAKE_TAB,
   );
   return { ok: true, start: slot.start, end: slot.end, address: where, moved: existing !== null };
+}
+
+/** What the owner needs to go to a visit without opening anything: who, their phone, where, and what is being painted. */
+function visitLines(lead: Doc<"intakeLeads"> | null, t: Doc<"leadThreads">, where: string): string[] {
+  const what = [t.learned.scope ?? lead?.scope, t.learned.size].filter((x) => x?.trim()).join(", ");
+  return [
+    `Who: ${lead ? intakeLabel(lead) : "A homeowner"}${lead?.phone ? `, ${lead.phone}` : ""}`,
+    `Where: ${where}`,
+    ...(what ? [`What: ${what}`] : []),
+    ...(t.summary ? [`Notes: ${t.summary}`] : []),
+  ];
 }
 
 export const book = internalMutation({
@@ -468,7 +511,18 @@ export async function cancelVisitIn(ctx: MutationCtx, appointmentId: Id<"leadApp
     await cancelJobs(ctx, t);
     if (t.status === "booked") await ctx.db.patch(t._id, { status: "active" });
   }
-  await logAttempt(ctx, a.intakeLeadId, "reached", `${by}: visit on ${spokenTime(new Date(a.start), settings.timezone)} cancelled`, userId);
+  const when = spokenTime(new Date(a.start), settings.timezone);
+  await logAttempt(ctx, a.intakeLeadId, "reached", `${by}: visit on ${when} cancelled`, userId);
+  // The owner hears whoever cancelled it, the homeowner through the assistant or someone on staff from the list.
+  await tellOwner(
+    ctx,
+    `Visit cancelled: ${of ? intakeLabel(of) : "a homeowner"}, ${when}`,
+    [
+      `${userId ? `${by} cancelled it from the visits list` : "The homeowner cancelled it"}. It was ${when}: that time is open again.`,
+      ...(t ? visitLines(of, t, a.address) : [`Where: ${a.address}`]),
+    ],
+    INTAKE_TAB,
+  );
   return true;
 }
 
@@ -477,11 +531,8 @@ export const cancelVisit = internalMutation({
   handler: async (ctx, { threadId }): Promise<boolean> => {
     const visit = await visitOf(ctx, threadId);
     if (!visit) return false;
-    const done = await cancelVisitIn(ctx, visit._id, "Lead assistant");
-    const t = await ctx.db.get(threadId);
-    const lead = t ? await ctx.db.get(t.intakeLeadId) : null;
-    if (done) await tellStaff(ctx, `Visit cancelled: ${lead ? intakeLabel(lead) : "a homeowner"}`, [`${lead ? intakeLabel(lead) : "A homeowner"} cancelled their estimate visit. The time is open again.`], INTAKE_TAB);
-    return done;
+    // cancelVisitIn tells the owner.
+    return await cancelVisitIn(ctx, visit._id, "Lead assistant");
   },
 });
 
@@ -491,7 +542,7 @@ export const openTimes = internalQuery({
   handler: async (ctx, { threadId, limit }) => {
     const settings = await readSettings(ctx);
     const own = await visitOf(ctx, threadId);
-    const booked = (await bookedVisits(ctx)).filter((a) => a._id !== own?._id);
+    const booked = await takenTimes(ctx, settings.visitMinutes, own);
     return openSlots({ hours: settings.hours, visitMinutes: settings.visitMinutes, timezone: settings.timezone, booked, now: Date.now(), limit: limit ?? 6 }).map((s) => ({
       start: s.start,
       says: spokenTime(new Date(s.start), settings.timezone),

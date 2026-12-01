@@ -3,6 +3,8 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, type MutationCtx } from "./_generated/server";
 import { sendEmail, siteUrl } from "./delivery";
+import { emailAuth } from "./leadAgent/email";
+import { sendSms } from "./lib/sms";
 
 /**
  * Things that need a person at Webb Leads, by email, the moment they happen:
@@ -23,9 +25,33 @@ export const staffEmails = internalQuery({
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
+/**
+ * The owner's own mobile, for the few notices that are also texted (a lead
+ * of ours, a visit booked, moved or cancelled). It is the number the owner
+ * saved for themselves in Company settings → Notifications (users.mobile):
+ * nothing is guessed, and with none saved no text goes. This is the one
+ * place that decides who is texted.
+ */
+export const ownerMobiles = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const users = await ctx.db.query("users").take(5000);
+    return [...new Set(users.filter((u) => u.role === "super_admin").map((u) => u.mobile).filter((m): m is string => Boolean(m)))];
+  },
+});
+
+/** A text is kept to a few lines: the email carries the rest. */
+const TEXT_CHARS = 480;
+
 export const send = internalAction({
-  args: { subject: v.string(), lines: v.array(v.string()), path: v.string() },
-  handler: async (ctx, { subject, lines, path }) => {
+  // `text`: also texted to the owner's own mobile, when texting is set up (see ownerMobiles).
+  args: { subject: v.string(), lines: v.array(v.string()), path: v.string(), text: v.optional(v.string()) },
+  handler: async (ctx, { subject, lines, path, text: sms }) => {
+    // Never in test mode (LEAD_SMS_MODE=simulate), where no real text goes to anyone. Without Twilio set up it is
+    // skipped quietly, as the email is without a key.
+    if (sms && process.env.LEAD_SMS_MODE !== "simulate") {
+      for (const mobile of await ctx.runQuery(internal.notify.ownerMobiles, {})) await sendSms(mobile, sms.slice(0, TEXT_CHARS));
+    }
     const to = await ctx.runQuery(internal.notify.staffEmails, {});
     if (to.length === 0) return { status: "skipped" as const, error: "Nobody on staff has an email" };
     const link = `${siteUrl()}${path}`;
@@ -34,13 +60,23 @@ export const send = internalAction({
 ${lines.map((l) => `<p style="margin:0 0 8px">${esc(l)}</p>`).join("\n")}
 <p style="margin:12px 0"><a href="${link}" style="display:inline-block;padding:10px 16px;background:#336699;color:#fff;text-decoration:none;border-radius:4px">Open Ops</a></p>
 </div>`;
-    return await sendEmail(to, { subject: `Webb Leads Ops: ${subject}`, text, html });
+    // The deployment's email key, or the one the owner saved in the Lead assistant panel.
+    return await sendEmail(to, { subject: `Webb Leads Ops: ${subject}`, text, html }, (await emailAuth(ctx)) ?? undefined);
   },
 });
 
 /** Queues one email to staff from inside a mutation; the send happens after the write commits. */
 export async function tellStaff(ctx: MutationCtx, subject: string, lines: string[], path: string): Promise<void> {
   await ctx.scheduler.runAfter(0, internal.notify.send, { subject, lines, path });
+}
+
+/**
+ * The same email to staff, and the same words as a text to the owner's own
+ * phone: for what the owner acts on himself (a lead of ours, a visit).
+ * `lines` should say everything, so nothing has to be opened to act on it.
+ */
+export async function tellOwner(ctx: MutationCtx, subject: string, lines: string[], path: string): Promise<void> {
+  await ctx.scheduler.runAfter(0, internal.notify.send, { subject, lines, path, text: [subject, ...lines].join("\n") });
 }
 
 /** Who hears about money at a company: its own email and its owners' and admins'. */
@@ -70,6 +106,8 @@ export const company = internalAction({
 ${lines.map((l) => `<p style="margin:0 0 8px">${esc(l)}</p>`).join("\n")}
 <p style="margin:12px 0"><a href="${link}" style="display:inline-block;padding:10px 16px;background:#336699;color:#fff;text-decoration:none;border-radius:4px">${esc(button)}</a></p>
 </div>`;
+    // To other companies, under the platform's own name: only the deployment's email setup is used here, never the
+    // sender saved in the Lead assistant panel (that one is the painting business's, and they must not see it).
     return await sendEmail(to, { subject: `Webb Leads: ${subject}`, text, html });
   },
 });

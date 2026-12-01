@@ -392,6 +392,17 @@ states a price, guarantee or time promise (`promisesIn`), stops for good on STOP
 and hands off on a price question, a request for a person, or any error. It only starts for a lead with recorded
 consent.
 
+- Email keys are never typed in chat or put on the deployment by hand: the owner pastes the email key, sender
+  address, reply domain and reply secret in the Lead assistant panel (Ops → Intake), where the key and secret are
+  sealed (`leadAgent/email.ts`, `lib/secretBox.ts`) and only their last four are shown. "Send me a test" checks it.
+- Anything that emails for the assistant or to staff gets its key from `emailAuth(ctx)` and the reply setup from
+  `replySetup(ctx)`: the deployment's env first, else the sealed settings. The master switch won't turn on with no
+  way to both send and hear back.
+- "Book Dana for Tuesday at 5" by the connector or the office line is `update_lead` with `visit_at`
+  ("YYYY-MM-DD HH:MM", Central time); `clear_visit` cancels it. The reply says the day and time back in words.
+- The owner is told (email to staff, and a text to the owner's own saved mobile: `tellOwner` in `notify.ts`) when
+  a Midland or Odessa lead arrives and when a visit is booked, moved or cancelled, with who, phone, where and what.
+
 ## What an ad is counted by (Ops → Ads → Live)
 
 Estimates, cost per estimate and jobs come from the app's own Leads and Estimates, never from anything typed on the

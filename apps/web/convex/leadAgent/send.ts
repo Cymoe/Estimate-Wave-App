@@ -11,6 +11,7 @@ import { replyAddress } from "../lib/emailOutreach";
 import { canSendAt } from "../lib/leadAgent";
 import { sendSms } from "../lib/sms";
 import { consumerBrand } from "../lib/support";
+import { emailAuth, replySetup } from "./email";
 import { simulating, type Settings } from "./settings";
 
 export type Channel = "sms" | "email";
@@ -43,8 +44,11 @@ export function channelsFor(now: Now, prefer?: Channel): Channel[] {
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** The email a message goes out as: the words, who it's from, and how to stop. Replies come back to the conversation's own address when that is set up. */
-export function emailOf(body: string, replyToken: string) {
+/**
+ * The email a message goes out as: the words, who it's from, and how to stop. Replies come back to the
+ * conversation's own address when that is set up (`replyDomain`: the deployment's when none is given).
+ */
+export function emailOf(body: string, replyToken: string, replyDomain?: string) {
   const brand = consumerBrand();
   const footer = `${brand}\nReply to this email to answer. To stop these emails, reply "unsubscribe".`;
   return {
@@ -54,7 +58,7 @@ export function emailOf(body: string, replyToken: string) {
       .split(/\n+/)
       .map((l) => `<p style="margin:0 0 10px">${esc(l)}</p>`)
       .join("")}<p style="margin:18px 0 0;font-size:12px;color:#666">${esc(footer).replace(/\n/g, "<br>")}</p></div>`,
-    replyTo: replyAddress(replyToken),
+    replyTo: replyAddress(replyToken, replyDomain),
   };
 }
 
@@ -103,7 +107,8 @@ export async function deliver(
       errors.push(`text: ${r.error ?? r.status}`);
       await ctx.runMutation(internal.leadAgent.threads.logOutbound, { ...log, body: sms, error: r.error ?? r.status });
     } else {
-      const r = await sendEmail([now.thread.email!], emailOf(text, now.thread.replyToken));
+      // The key, sender and reply domain: the deployment's, or the ones the owner saved in the panel.
+      const r = await sendEmail([now.thread.email!], emailOf(text, now.thread.replyToken, (await replySetup(ctx)).domain), (await emailAuth(ctx)) ?? undefined);
       if (r.status === "sent") {
         await ctx.runMutation(internal.leadAgent.threads.logOutbound, { ...log, body: text, providerId: r.providerId });
         return { sent: true, channel };

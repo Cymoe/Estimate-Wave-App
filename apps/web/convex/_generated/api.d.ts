@@ -49,6 +49,7 @@ import type * as industries from "../industries.js";
 import type * as leadAgent_agent from "../leadAgent/agent.js";
 import type * as leadAgent_brief from "../leadAgent/brief.js";
 import type * as leadAgent_claude from "../leadAgent/claude.js";
+import type * as leadAgent_email from "../leadAgent/email.js";
 import type * as leadAgent_followups from "../leadAgent/followups.js";
 import type * as leadAgent_send from "../leadAgent/send.js";
 import type * as leadAgent_settings from "../leadAgent/settings.js";
@@ -129,6 +130,7 @@ declare const fullApi: ApiFromModules<{
   "leadAgent/agent": typeof leadAgent_agent;
   "leadAgent/brief": typeof leadAgent_brief;
   "leadAgent/claude": typeof leadAgent_claude;
+  "leadAgent/email": typeof leadAgent_email;
   "leadAgent/followups": typeof leadAgent_followups;
   "leadAgent/send": typeof leadAgent_send;
   "leadAgent/settings": typeof leadAgent_settings;
