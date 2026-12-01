@@ -162,9 +162,17 @@ const TextRow: React.FC<{
   const [draft, setDraft] = useState(value ?? '');
   // Follows what is saved until someone types.
   useEffect(() => setDraft(value ?? ''), [value]);
+  const changed = draft.trim() !== (value ?? '');
   return (
     <div>
-      <p className="text-sm text-gray-200">{label}</p>
+      <p className="text-sm text-gray-200">
+        {label}
+        {source !== 'deployment' && (
+          <span className={`ml-2 text-xs ${changed || !value ? 'text-amber-200/80' : 'text-emerald-300'}`}>
+            {changed ? 'Not saved yet: press Save' : value ? 'Saved' : 'Not saved yet'}
+          </span>
+        )}
+      </p>
       <p className="text-xs text-gray-500 mb-1.5">{hint}</p>
       {source === 'deployment' ? (
         <p className="text-sm text-gray-300">
@@ -172,10 +180,12 @@ const TextRow: React.FC<{
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <input type="text" value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} aria-label={label} placeholder={placeholder} className={`${input} !w-auto flex-1 min-w-[12rem]`} />
-          <button type="button" disabled={busy || draft.trim() === (value ?? '')} onClick={() => void onSave(draft)} className={secondary} aria-label={`Save the ${label.toLowerCase()}`}>
+          <input type="text" value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} aria-label={label} className={`${input} !w-auto flex-1 min-w-[12rem]`} />
+          <button type="button" disabled={busy || !changed} onClick={() => void onSave(draft)} className={secondary} aria-label={`Save the ${label.toLowerCase()}`}>
             Save
           </button>
+          {/* The example sits under the box, never inside it, so an empty box can't be read as filled in. */}
+          {!value && <p className="basis-full text-xs text-gray-500">For example: {placeholder}</p>}
         </div>
       )}
     </div>

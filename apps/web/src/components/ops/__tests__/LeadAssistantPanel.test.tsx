@@ -225,7 +225,14 @@ describe('LeadAssistantPanel', () => {
     // What was typed is gone from the page once it is saved.
     expect((labelled('Email key') as HTMLInputElement).value).toBe('');
 
+    // An empty box is empty: the example sits under it, and the row says it isn't saved.
+    expect((labelled('Sender address') as HTMLInputElement).value).toBe('');
+    expect(labelled('Sender address')!.getAttribute('placeholder')).toBeNull();
+    expect(setup.textContent).toContain('Sender addressNot saved yet');
+    expect(setup.textContent).toContain('For example: GoodFit Painting <hello@goodfitpainting.com>');
+    expect(setup.textContent).toContain('For example: reply.goodfitpainting.com');
     await type(labelled('Sender address'), 'GoodFit Painting <hello@goodfitpainting.example>');
+    expect(setup.textContent).toContain('Sender addressNot saved yet: press Save');
     await click(labelled('Save the sender address'));
     expect(saveEmailSender).toHaveBeenCalledWith('GoodFit Painting <hello@goodfitpainting.example>');
     await type(labelled('Reply domain'), 'reply.goodfitpainting.example');
@@ -248,6 +255,9 @@ describe('LeadAssistantPanel', () => {
     expect(labelled('Email key')).toBeNull();
     expect((labelled('Sender address') as HTMLInputElement).value).toBe('GoodFit Painting <hello@goodfitpainting.example>');
     expect((labelled('Reply domain') as HTMLInputElement).value).toBe('reply.goodfitpainting.example');
+    expect(setup.textContent).toContain('Sender addressSaved');
+    expect(setup.textContent).toContain('Reply domainSaved');
+    expect(setup.textContent).not.toContain('For example');
 
     await click(labelled('Replace the email key'));
     expect((labelled('Email key') as HTMLInputElement).value).toBe('');
