@@ -49,6 +49,7 @@ import {
   type CondensedOccupant,
   type CondensedRealtor,
   type CondensedSold,
+  type DealParcel,
   recentDeeds,
   soldKindOf,
   facetFor,
@@ -57,6 +58,7 @@ import {
   guessDefinition,
   listOrder,
   mailKey,
+  ownerKey,
   matches,
   propertyFor,
   underFloor,
@@ -327,8 +329,30 @@ export const recentSoldPage = internalQuery({
   },
 });
 
+/**
+ * One page of the county's parcels with a deed history, each with all of it: what every owner's earlier sales are
+ * read from (lib/outreach.ts DealIndex).
+ */
+export const dealPage = internalQuery({
+  args: { cursor: v.optional(v.string()), county: v.optional(v.string()) },
+  handler: async (ctx, { cursor, county = COUNTY }) => {
+    const page = await ctx.db
+      .query("parcels")
+      .withIndex("by_county_and_address_key", (q) => q.eq("county", county))
+      .paginate({ cursor: cursor ?? null, numItems: PAGE });
+    const rows: DealParcel[] = [];
+    for (const p of page.page) {
+      if (p.retiredAt || !p.deeds?.length) continue;
+      const kind = p.kind === "storage" || p.kind === "industrial" ? p.kind : undefined;
+      rows.push({ parcelId: p._id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents, ...(kind ? { kind } : {}), owner: p.owner, deeds: p.deeds.map((d) => ({ seller: d.seller, date: d.date })) });
+    }
+    return { rows, continueCursor: page.continueCursor, isDone: page.isDone };
+  },
+});
+
 const boughtFrom = v.object({ name: v.string(), date: v.optional(v.string()) });
 const sale = v.object({ kind: v.union(v.literal("storage"), v.literal("industrial"), v.literal("commercial"), v.literal("multifamily"), v.literal("home")), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()) });
+const pastSale = v.object({ kind: v.optional(v.union(v.literal("storage"), v.literal("industrial"))), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()) });
 const soldTally = v.object({ count: v.number(), valueCents: v.number(), date: v.optional(v.string()) });
 const ownerRow = v.object({
   key: v.string(),
@@ -358,6 +382,7 @@ const ownerRow = v.object({
   industrialFrom: v.optional(v.array(boughtFrom)),
   sales: v.optional(v.array(sale)),
   holds: v.optional(v.number()),
+  soldBefore: v.optional(v.array(pastSale)),
   sold: v.optional(v.object({ commercial: v.optional(soldTally), multifamily: v.optional(soldTally), home: v.optional(soldTally) })),
   brand: v.optional(v.string()),
   ownerOccupied: v.boolean(),
@@ -387,8 +412,8 @@ const OWNER_KEYS = [
 ] as const;
 const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
   OWNER_KEYS.every((k) => (a[k] ?? undefined) === (b[k] ?? undefined)) &&
-  JSON.stringify([a.mailing, a.useCodes, a.streets, a.tops, a.signals, a.trades, a.contacts, a.sources, a.license, a.storageFrom, a.industrialFrom, a.sales, a.holds]) ===
-    JSON.stringify([b.mailing, b.useCodes, b.streets, b.tops, b.signals, b.trades, b.contacts, b.sources, b.license, b.storageFrom, b.industrialFrom, b.sales, b.holds]);
+  JSON.stringify([a.mailing, a.useCodes, a.streets, a.tops, a.signals, a.trades, a.contacts, a.sources, a.license, a.storageFrom, a.industrialFrom, a.sales, a.holds, a.soldBefore]) ===
+    JSON.stringify([b.mailing, b.useCodes, b.streets, b.tops, b.signals, b.trades, b.contacts, b.sources, b.license, b.storageFrom, b.industrialFrom, b.sales, b.holds, b.soldBefore]);
 
 /**
  * An owner's facet rows made to match `facets`, stamped with this build.
@@ -1621,6 +1646,8 @@ export const properties = query({
         ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
         ...(office ? { owner: tidyCase(p.owner) ?? p.owner } : {}),
       }));
+    // What they sold before, from every property's deed history (the owners rebuild, DealIndex).
+    const o = onRoll && !office ? await ctx.db.query("owners").withIndex("by_county_and_key", (q) => q.eq("county", county).eq("key", c.key)).first() : null;
     return {
       rows,
       /** How many the owner holds in all, as its row says; the list may be shorter (PROPERTIES_MAX, or a roll read since). */
@@ -1628,7 +1655,79 @@ export const properties = query({
       more: read.length > PROPERTIES_MAX,
       city: cityOf(county),
       filed: rows.length > 0 || c.properties === 0 || !onRoll,
+      soldBefore: (o?.soldBefore ?? []).map(soldView),
+      deals: hasDeedHistory(county),
     };
+  },
+});
+
+/** Whether a county's parcels carry a deed history (who sold to whom): Midland's, from the district's web file. */
+const hasDeedHistory = (county: string) => county === COUNTY;
+
+/** A past sale as the sheet shows it. */
+const soldView = (s: { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string }) => ({
+  id: `${s.parcelId}:${s.date ?? ""}`,
+  address: tidyCase(s.address) ?? s.address,
+  useCode: s.useCode,
+  valueCents: s.valueCents,
+  ...(s.kind ? { kind: s.kind } : {}),
+  sold: { to: displayName(s.to), date: s.date },
+});
+
+/** How many properties a name's sheet lists, each of what they hold now and what they sold. */
+const PERSON_MAX = 60;
+
+/**
+ * Anyone named on a deed, by name, in the county of the owner whose sheet named them: what they hold on the roll now
+ * (every owner row under the name, whatever address their bills go to) and what they sold, from the deed histories.
+ * Opened from a "Bought from" or "Sold to" on a sheet, so the chain can be followed from one owner to the next.
+ */
+export const person = query({
+  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), name: v.string() },
+  handler: async (ctx, { organizationId, contactId, name }) => {
+    await requirePro(ctx, organizationId);
+    const c = await ctx.db.get(contactId);
+    if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
+    const county = knownCounty(await countyOfOwner(ctx, c));
+    const sk = ownerKey(name);
+    if (!sk) return { name, holds: [], holdsTotal: 0, sold: [], city: cityOf(county), deals: hasDeedHistory(county) };
+    // Every owner row under this name ("NAME|where the bill goes"), and their past-owner row ("seller:NAME").
+    const rows = await ctx.db
+      .query("owners")
+      .withIndex("by_county_and_key", (q) => q.eq("county", county).gte("key", `${sk}|`).lt("key", `${sk}|\uffff`))
+      .take(20);
+    const sellerRow = await ctx.db.query("owners").withIndex("by_county_and_key", (q) => q.eq("county", county).eq("key", `seller:${sk}`)).first();
+    const holdsTotal = rows.reduce((n, o) => n + o.parcels, 0);
+    const parcels = [];
+    for (const o of rows) {
+      if (parcels.length >= PERSON_MAX) break;
+      parcels.push(...(await ctx.db.query("parcels").withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", o.key)).take(PERSON_MAX - parcels.length)));
+    }
+    const holds = parcels
+      .sort((a, b) => (b.marketValueCents ?? 0) - (a.marketValueCents ?? 0) || a.siteAddress.localeCompare(b.siteAddress))
+      .map((p) => ({
+        id: p._id,
+        address: tidyCase(p.siteAddress) ?? p.siteAddress,
+        useCode: p.useCode,
+        valueCents: p.marketValueCents,
+        deedDate: p.deedDate,
+        ...(p.kind ? { kind: p.kind } : {}),
+        ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
+      }));
+    // Their sales: from the owner rows (every deed) and the past-owner row (the lists' kinds), each deed once, newest first.
+    const seen = new Set<string>();
+    const sold = [...rows.flatMap((o) => o.soldBefore ?? []), ...(sellerRow?.sales ?? []).map((x) => ({ ...x, kind: x.kind === "storage" || x.kind === "industrial" ? x.kind : undefined }))]
+      .filter((x) => {
+        const k = `${x.parcelId}:${x.date ?? ""}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))
+      .slice(0, PERSON_MAX)
+      .map(soldView);
+    const shown = rows[0]?.name ?? sellerRow?.name ?? displayName(name);
+    return { name: shown, holds, holdsTotal: Math.max(holdsTotal, holds.length), sold, city: cityOf(county), deals: hasDeedHistory(county) };
   },
 });
 

@@ -1543,7 +1543,13 @@ export type OwnerProperties = {
   more: boolean;
   city: string;
   filed: boolean;
+  /** What the owner sold before, from every property's deed history, newest first, each with who bought it. */
+  soldBefore?: OwnerProperties['rows'];
+  /** The county's records carry who sold to whom. */
+  deals?: boolean;
 };
+/** Anyone named on a deed: what they hold on the roll now, and what they sold. */
+export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsTotal: number; sold: OwnerProperties['rows']; city: string; deals: boolean };
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
   connected: { email: string; name?: string; dailyCap: number; connectedAt: string } | null;
@@ -1614,6 +1620,8 @@ export const outreachAPI = {
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
   properties: (organizationId: string, contactId: string): Promise<OwnerProperties> => run('query', api.outreach.properties, { organizationId, contactId }),
+  /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */
+  person: (organizationId: string, contactId: string, name: string): Promise<OwnerPerson> => run('query', api.outreach.person, { organizationId, contactId, name }),
   /** Asks for the lists' numbers (worked, sent, sold) to be counted again where owners changed; they arrive on the lists (watchLists). */
   tally: (organizationId: string): Promise<{ counting: number }> => run('mutation', api.outreach.tally, { organizationId }),
   /** The lists, now and on every change. Returns a stop function. */
