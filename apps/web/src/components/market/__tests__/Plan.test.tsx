@@ -28,7 +28,7 @@ jest.mock('../../layouts/DashboardLayout', () => ({
   OrganizationContext: require('react').createContext({ selectedOrg: { id: 'o2', name: 'Mio Homes', industry: 'Landscaping' } }),
 }));
 
-import { PlanGate, PlanPanel, planLabel } from '../plan';
+import { PlanGate, PlanLockPreview, PlanPanel, planLabel } from '../plan';
 
 const flush = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); });
 // Roots are unmounted after each test, so a screen left from one test can't react to the next.
@@ -143,6 +143,17 @@ describe('the monthly plan', () => {
     await act(async () => Array.from(dialog.querySelectorAll('button')).find((b) => b.textContent === 'Keep it')!.click());
     await flush();
     expect(document.body.textContent).not.toContain('Plan cancelled');
+  });
+
+  it('previews the lock screen for a company on the plan, with its buttons off', async () => {
+    balance = 1147700;
+    const container = await render(<PlanLockPreview />);
+    expect(container.querySelector('[data-testid="plan-lock-preview"]')).not.toBeNull();
+    expect(container.querySelector('h1')?.textContent).toBe("Trial's over.Back to work.");
+    const start = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Start Pro — $99.00')!;
+    expect(start.disabled).toBe(true);
+    await act(async () => start.click());
+    expect(startPlan).not.toHaveBeenCalled();
   });
 
   it('gates a super admin too when the company they are looking at is off the plan', async () => {

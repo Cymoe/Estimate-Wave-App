@@ -36,7 +36,7 @@ import PlanPage from './pages/PlanPage';
 import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
-import { PlanGate } from './components/market/plan';
+import { PlanGate, PlanLockPreview } from './components/market/plan';
 import FundAccountPage from './pages/FundAccountPage';
 import JobApplyPage from './pages/JobApplyPage';
 import HiresPage from './pages/HiresPage';
@@ -285,6 +285,16 @@ function AppRoutes() {
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
               <PlanPage />
+            </DashboardLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/plan/lock-preview"
+        element={
+          <ProtectedRoute>
+            <DashboardLayout fullWidth={true}>
+              <PlanLockPreview />
             </DashboardLayout>
           </ProtectedRoute>
         }

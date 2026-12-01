@@ -204,7 +204,7 @@ const PRO_TOOLS = (included: number, extra: number) => [
  * `.plan-lock`), so the screen reads as a stop. A balance short of the fee
  * gets Add funds instead of a start the backend would refuse.
  */
-export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSummary | null }> = ({ organizationId, plan }) => {
+export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSummary | null; preview?: boolean }> = ({ organizationId, plan, preview = false }) => {
   const { busy, message, setMessage, toast, start, addFunds } = usePlanActions(organizationId);
   const live = useWallet<WalletSummary>(organizationId);
   const [once, setOnce] = useState<WalletSummary | null>(null);
@@ -227,6 +227,12 @@ export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSumma
 
   return (
     <div className="plan-lock p-4 md:p-10 max-w-6xl" data-testid="plan-lock">
+      {preview && (
+        <p className="mb-6 border-l-4 pl-3 py-1 text-sm plan-lock-dim" style={{ borderColor: 'var(--pl-yellow)' }} data-testid="plan-lock-preview">
+          Preview: this is what a contractor sees when their trial has ended. The buttons are off here.{' '}
+          <Link to="/plan" className="underline underline-offset-2 plan-lock-ink">Back to Billing &amp; Plan</Link>
+        </p>
+      )}
       <h1 className="font-condensed font-black uppercase leading-[0.9] tracking-tight text-[3.25rem] sm:text-7xl lg:text-8xl">
         <span className="block plan-lock-ink">{top}</span>
         <span className="block plan-lock-yellow">{bottom}</span>
@@ -272,13 +278,13 @@ export const PlanLockScreen: React.FC<{ organizationId?: string; plan: PlanSumma
             )}
             {short || message?.short ? (
               <>
-                <button type="button" onClick={addFunds} disabled={busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
+                <button type="button" onClick={addFunds} disabled={preview || busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
                   Add funds
                 </button>
                 <p className="mt-2 text-sm plan-lock-dim">Add at least {money(fee - (balance ?? 0))}, then start Pro here.</p>
               </>
             ) : (
-              <button type="button" onClick={start} disabled={busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
+              <button type="button" onClick={start} disabled={preview || busy || !organizationId} className="plan-lock-button mt-5 w-full py-4 font-condensed font-black uppercase text-xl tracking-wide disabled:opacity-50">
                 {paused ? `Pay and resume — ${money(fee)}` : `Start Pro — ${money(fee)}`}
               </button>
             )}
@@ -320,4 +326,18 @@ export const PlanGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
   if (active) return <>{children}</>;
   if (loading || !organizationId) return null;
   return <PlanLockScreen organizationId={organizationId} plan={plan} />;
+};
+
+/**
+ * The lock screen as a company sees it once its trial has ended, for the
+ * owner to look at while their own plan is on. Their real balance, the
+ * buttons off, so nothing can be started or charged from here.
+ */
+export const PlanLockPreview: React.FC = () => {
+  const { selectedOrg } = useContext(OrganizationContext);
+  const organizationId = selectedOrg?.id || undefined;
+  const { plan, loading } = usePlan(organizationId);
+  if (loading || !organizationId) return null;
+  const ended: PlanSummary | null = plan ? { ...plan, status: 'trial', active: false } : null;
+  return <PlanLockScreen organizationId={organizationId} plan={ended} preview />;
 };
