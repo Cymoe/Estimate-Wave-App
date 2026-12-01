@@ -2269,13 +2269,13 @@ describe("a company's lists", () => {
     const got = await t.query(internal.outreach.listGaps, { title: "real estate investors" });
     if ("error" in got) throw new Error(got.error);
     expect(got.list).toContain(`${rows.length} owners`);
-    expect(got.reach["person / phone / email"]).toBe(1);
-    expect(got.reach["person / no phone / no email"]).toBe(1);
+    expect(got.reach).toContain("1 x person / phone / email");
+    expect(got.reach).toContain("1 x person / no phone / no email");
     expect(got.phone.status).toMatchObject({ found: 1, failed: 1 });
-    expect(got.phone.tries).toMatchObject({ "tracerfy: hit": 1, "tracerfy: error": 1 });
+    expect([...got.phone.tries].sort()).toEqual(["1 x tracerfy: error", "1 x tracerfy: hit"]);
     // A note's digits are blanked, so no number rides out in it.
-    expect(got.phone.notes).toEqual({ "tracerfy: No credits left at ##########": 1 });
-    expect(got.phone.errors).toEqual({ "tracerfy: out of credits": 1 });
+    expect(got.phone.notes).toEqual(["1 x tracerfy: No credits left at ##########"]);
+    expect(got.phone.errors).toEqual(["1 x tracerfy: out of credits"]);
     expect(got.unreached).toMatchObject({ owners: rows.length - 1, withPersonNamed: 1, personHasOwnAddress: 1 });
     expect(got.connected).toHaveProperty("tracerfy");
     const out = JSON.stringify(got);

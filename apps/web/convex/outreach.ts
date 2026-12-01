@@ -4182,7 +4182,8 @@ export const listGaps = internalQuery({
     const tally = (into: Record<string, number>, key: string) => {
       into[key] = (into[key] ?? 0) + 1;
     };
-    const top = (counts: Record<string, number>, n = 8) => Object.fromEntries(Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n));
+    // As a list of lines, not an object: a source's note can hold characters a field name may not.
+    const top = (counts: Record<string, number>, n = 8) => Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, n).map(([what, count]) => `${count} x ${what}`);
     const reach: Record<string, number> = {};
     const fields = { person: {}, phone: {}, email: {} } as Record<"person" | "phone" | "email", { status: Record<string, number>; tries: Record<string, number>; notes: Record<string, number>; errors: Record<string, number> }>;
     for (const f of ["person", "phone", "email"] as const) fields[f] = { status: {}, tries: {}, notes: {}, errors: {} };
