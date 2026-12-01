@@ -267,6 +267,34 @@ describe('LeadAssistantPanel', () => {
     expect(removeReplySecret).toHaveBeenCalledTimes(1);
   });
 
+  it('email setup: the address replies are sent to is shown to copy, with the steps until replies work', async () => {
+    const writeText = jest.fn(async () => {});
+    Object.assign(navigator, { clipboard: { writeText } });
+    settings = { ...base, email: { ...NO_EMAIL, inboundUrl: 'https://x.convex.site/email/inbound' } };
+    await render();
+    await click(button('Texting, email and open hours'));
+    const where = labelled('Where replies are sent')!;
+    expect(where.textContent).toContain('https://x.convex.site/email/inbound');
+    expect(where.textContent).toContain('email.received');
+    await click(button('Copy'));
+    expect(writeText).toHaveBeenCalledWith('https://x.convex.site/email/inbound');
+    expect(labelled('Where replies are sent')!.textContent).toContain('Copied');
+    await act(async () => root.unmount());
+    document.body.innerHTML = '';
+    // Once replies work the steps go; the address stays.
+    settings = { ...base, email: { ...EMAIL_SET, inboundUrl: 'https://x.convex.site/email/inbound' } };
+    await render();
+    await click(button('Texting, email and open hours'));
+    expect(labelled('Where replies are sent')!.textContent).not.toContain('email.received');
+    // Staff who can't edit don't see it.
+    await act(async () => root.unmount());
+    document.body.innerHTML = '';
+    settings = { ...base, canEdit: false, email: { ...NO_EMAIL, inboundUrl: 'https://x.convex.site/email/inbound' } };
+    await render();
+    await click(button('Texting, email and open hours'));
+    expect(labelled('Where replies are sent')).toBeNull();
+  });
+
   it('email setup: "Send me a test" says what happened in words, and a save that fails shows why', async () => {
     settings = { ...base, email: EMAIL_SET };
     await render();

@@ -1066,6 +1066,11 @@ describe("email set up in the app", () => {
     const { t, owner } = await world({});
     const staff = await signUp(t, "va@goodfit.example", { role: "staff" });
     expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: false, keyLast4: null, keyFrom: null, from: null, replyDomain: null, replySecretSet: false, canSend: false, canReceive: false });
+    // The address replies are sent to, for the owner to copy into the email service.
+    vi.stubEnv("CONVEX_SITE_URL", "https://x.convex.site/");
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email.inboundUrl).toBe("https://x.convex.site/email/inbound");
+    vi.stubEnv("CONVEX_SITE_URL", "");
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email.inboundUrl).toBeNull();
 
     // Pasted with a space and "Bearer" in front: tidied, sealed, and only the end is said back.
     expect(await owner.as.action(api.leadAgent.email.saveKey, { key: `  Bearer ${APP_KEY} ` })).toEqual({ last4: "WXYZ" });
@@ -1094,6 +1099,7 @@ describe("email set up in the app", () => {
         replySecretFrom: "app",
         canSend: true,
         canReceive: true,
+        inboundUrl: got.email.inboundUrl,
       });
       // Nothing the panel reads carries the key, the secret, or their sealed forms.
       const all = JSON.stringify(got);

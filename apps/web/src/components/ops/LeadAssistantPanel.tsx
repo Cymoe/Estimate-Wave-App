@@ -39,6 +39,8 @@ export interface EmailSetupStatus {
   replySecretFrom: SetupSource;
   canSend: boolean;
   canReceive: boolean;
+  /** The web address the email service sends replies to, to copy into it. */
+  inboundUrl?: string | null;
 }
 
 export interface LeadVisit {
@@ -222,6 +224,7 @@ const EmailSetup: React.FC<{ email: EmailSetupStatus; canEdit: boolean }> = ({ e
       const result = await leadAssistantAPI.sendTestEmail();
       setTest(testWords(result));
     });
+  const [copied, setCopied] = useState(false);
   return (
     <div className="space-y-3 border border-[#2A2A2A] bg-[#1A1A1A] rounded p-3" aria-label="Email setup" role="group">
       {confirmDialog}
@@ -262,6 +265,31 @@ const EmailSetup: React.FC<{ email: EmailSetupStatus; canEdit: boolean }> = ({ e
             busy={busy}
             onSave={(domain) => attempt(() => leadAssistantAPI.saveReplyDomain(domain))}
           />
+          {email.inboundUrl && (
+            <div className="space-y-1" aria-label="Where replies are sent" role="group">
+              <p className="text-xs text-gray-400">The email service sends replies to:</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="text-xs text-gray-200 break-all">{email.inboundUrl}</code>
+                <button
+                  type="button"
+                  className={secondary}
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(email.inboundUrl ?? '');
+                    setCopied(true);
+                  }}
+                >
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              {!email.canReceive && (
+                <ol className="list-decimal pl-4 text-xs text-gray-500 space-y-0.5">
+                  <li>In the email service, add your reply domain for receiving, and add the MX record it shows where your domain is kept.</li>
+                  <li>In its Webhooks page, add the address above for the “email.received” event.</li>
+                  <li>Paste the signing secret it then shows (it starts with whsec_) into Reply secret below.</li>
+                </ol>
+              )}
+            </div>
+          )}
           <SecretRow
             label="Reply secret"
             hint="The email service’s signing secret for replies, so nobody else can pretend to be a homeowner. Locked away like the key."

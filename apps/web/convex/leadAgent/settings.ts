@@ -66,6 +66,8 @@ export function emailStatus(row: Doc<"leadAgentSettings"> | null | undefined) {
     canSend: keySet,
     // A reply is read back from the email service with the same key, so receiving needs all three.
     canReceive: keySet && Boolean(replyDomain) && replySecretSet,
+    // The web address the email service sends replies to (lib/emailRoutes.ts), for the owner to copy into it.
+    inboundUrl: process.env.CONVEX_SITE_URL ? `${process.env.CONVEX_SITE_URL.replace(/\/$/, "")}/email/inbound` : null,
   };
 }
 export type EmailStatus = ReturnType<typeof emailStatus>;
