@@ -563,6 +563,8 @@ export const listAssets = query({
         contentType: a.contentType,
         size: a.size,
         durationSec: a.durationSec,
+        // Made with AI from one of our photos: its ad is an AI showcase, not a job site ad.
+        animated: Boolean(a.animatedFrom),
         tags: a.tags,
         pairKey: a.pairKey,
         pairSetBy: a.pairSetBy,

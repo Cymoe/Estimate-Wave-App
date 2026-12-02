@@ -2818,6 +2818,9 @@ export default defineSchema({
         // A job site clip cut to its good parts: the parts drawn, in order.
         cuts: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
         muteClip: v.optional(v.boolean()),
+        // An AI showcase (footage.ts): a clip made with AI from our own photos, played silent under music with one short
+        // line per scene, never passed off as footage of the work.
+        showcase: v.optional(v.boolean()),
         // A quick offer: about 9 seconds, one job, a local hook, then the free quote.
         quick: v.optional(v.boolean()),
         // How the first reel stored where to look, by photo. No longer written or read.

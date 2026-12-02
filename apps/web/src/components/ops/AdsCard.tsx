@@ -160,6 +160,8 @@ export interface LiveAd extends AdCreative {
 export interface AdAsset {
   id: string;
   url?: string;
+  /** A clip made with AI from one of our photos: it makes an AI showcase, not a job site ad. */
+  animated?: boolean;
   kind: 'photo' | 'video';
   fileName: string;
   tags: string[];
@@ -2970,10 +2972,15 @@ const AssetTile: React.FC<{ a: AdAsset; jobs: AdJob[]; onOpen: () => void; act: 
             type="button"
             className={`${secondary} text-xs py-1 w-full`}
             onClick={() =>
-              act(() => adsAPI.makeFootage(a.id), 'Making a job site ad from this clip. It shows under This week once it is written, then drawn.')
+              act(
+                () => adsAPI.makeFootage(a.id),
+                a.animated
+                  ? 'Making an AI showcase from this clip: music and a line per scene. It shows under This week once it is written, then drawn.'
+                  : 'Making a job site ad from this clip. It shows under This week once it is written, then drawn.',
+              )
             }
           >
-            Make a job site ad
+            {a.animated ? 'Make a showcase ad' : 'Make a job site ad'}
           </button>
         </div>
       )}

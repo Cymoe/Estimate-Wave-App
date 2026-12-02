@@ -118,7 +118,7 @@ export const Ad: React.FC<AdProps> = (props) => {
           askAt={closeAt}
           voiceEnd={props.audioSec}
           punch={props.punch}
-          under={footage ? FOOTAGE_MUSIC : undefined}
+          under={footage && !(style.kind === "footage" && style.showcase) ? FOOTAGE_MUSIC : undefined}
         />
       ) : null}
     </AbsoluteFill>

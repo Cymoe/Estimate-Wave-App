@@ -933,6 +933,8 @@ export interface Design {
   engine?: "tesseract";
   /** A job site video whose own sound is a song or radio: played silent, with our music instead. */
   muteClip?: boolean;
+  /** An AI showcase: a clip made with AI from our own photos, played silent under music with a line per scene. */
+  showcase?: boolean;
   /** A job site clip stored the wrong way up: how far it is turned clockwise when drawn. */
   turn?: 90 | 180 | 270;
   /** A job site clip cut to its good parts: the parts drawn, in order, in seconds of the clip as filmed. */
@@ -947,7 +949,8 @@ export const ANGLE_LABELS: Record<AdAngle, string> = { story: "Story", lesson: "
 export const angleOf = (design: { style: DesignStyle; quick?: boolean }): AdAngle => (design.quick ? "offer" : design.style === "explainer" ? "lesson" : "story");
 /** What the card in Ops → Ads calls an ad: its angle and, for a lesson, its look. */
 export const LOOK_LABELS: Record<AdLook, string> = { collage: "collage", markup: "marked-up", versus: "face-off" };
-export function designLabel(design: { style: DesignStyle; quick?: boolean; look?: AdLook; engine?: "tesseract" }): string {
+export function designLabel(design: { style: DesignStyle; quick?: boolean; look?: AdLook; engine?: "tesseract"; showcase?: boolean }): string {
+  if (design.style === "footage" && design.showcase) return "AI showcase";
   if (design.style === "footage") return design.engine === "tesseract" ? "Job site video (Tesseract)" : "Job site video";
   const angle = angleOf(design);
   if (angle === "offer") return ANGLE_LABELS.offer;
@@ -1514,6 +1517,21 @@ function drawnFrom(input: {
   presenterUrl?: string;
 }) {
   const { design, script } = input;
+  if (design.style === "footage" && design.showcase) {
+    // An AI showcase: the clip plays silent under our music, a short line per scene, then the end card.
+    return {
+      ratio: input.ratio,
+      style: { kind: "footage" as const, showcase: true },
+      brand: input.brand,
+      headline: design.title,
+      lines: (script.shots ?? []).map((x) => ({ voice: x.voice, start: x.start ?? 0, end: x.end ?? 0, ...(x.words ? { words: x.words } : {}) })),
+      audio: "",
+      audioSec: input.audioSec,
+      photos: [] as Array<{ src: string }>,
+      footage: { src: input.audioUrl, ...(design.turn ? { turn: design.turn } : {}) },
+      ...(input.music ? { sound: { music: input.music.url, ...(input.music.from ? { musicFrom: input.music.from } : {}), ...(input.music.beats?.length ? { beats: input.music.beats } : {}) } } : {}),
+    };
+  }
   if (design.style === "footage") {
     // The clip is the picture and its sound the voice: the audio is the clip itself.
     return {

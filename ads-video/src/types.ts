@@ -90,7 +90,7 @@ export type Style =
   /** The photos fill the frame and never sit still: each line is cut into a few shots, close and wide, and a new line arrives with a move. */
   | { kind: "reel" }
   /** A job site video run as it was shot (`footage`), its own sound the voice, with its title, captions and the ask. */
-  | { kind: "footage" }
+  | { kind: "footage"; showcase?: boolean }
   /** The plain looks: the photos and the voice, no title, labels or effects. cuts: hard cuts; drift: slow move and fades; line: one line of text per photo, no subtitles. */
   | { kind: "plain"; look: "cuts" | "drift" | "line" }
   /**

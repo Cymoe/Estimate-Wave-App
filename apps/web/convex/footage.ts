@@ -12,6 +12,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { ANY_SCOPE, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
+import { SHOWCASE_SCENE_SEC, sceneLines, scenesIn, showcaseProblems, showcasePrompt, type ShowcaseCopy } from "./lib/footage";
 import { WHAT_IT_IS_MAX, firstSentence,
   CLIP_MAX_SEC,
   FOOTAGE_MAX_SEC,
@@ -133,8 +134,9 @@ export const addFootage = internalMutation({
     muteClip: v.optional(v.boolean()),
     cuts: v.optional(v.array(v.object({ from: v.number(), to: v.number() }))),
     turn: v.optional(v.union(v.literal(90), v.literal(180), v.literal(270))),
+    showcase: v.optional(v.boolean()),
   },
-  handler: async (ctx, { batchId, hookId, assetId, copy, lines, durationSec, muteClip, cuts, turn }) => {
+  handler: async (ctx, { batchId, hookId, assetId, copy, lines, durationSec, muteClip, cuts, turn, showcase }) => {
     const asset = await ctx.db.get(assetId);
     if (!asset) throw new Error("The video left the library");
     const script = {
@@ -148,7 +150,8 @@ export const addFootage = internalMutation({
     const ids: Id<"adCreatives">[] = [];
     // The test: each size also drawn with Tesseract, same clip and words, to compare (Settings → Tesseract).
     const settings = (await ctx.db.query("adSettings").take(1))[0];
-    const engines = settings?.tesseractFootage === false ? [undefined] : [undefined, "tesseract" as const];
+    // A showcase is drawn by Remotion only: its lines and music are Remotion's.
+    const engines = showcase || settings?.tesseractFootage === false ? [undefined] : [undefined, "tesseract" as const];
     for (const engine of engines)
     for (const ratio of ["9x16", "4x5"] as const) {
       const base = `${creativeName(hookId, ratio, now)}${engine ? "_tx" : ""}`;
@@ -161,7 +164,7 @@ export const addFootage = internalMutation({
           ratio,
           name,
           script,
-          design: { style: "footage", title: copy.title, ...(engine ? { engine } : {}), ...(muteClip ? { muteClip: true } : {}), ...(cuts?.length ? { cuts } : {}), ...(turn ? { turn } : {}) },
+          design: { style: "footage", title: copy.title, ...(engine ? { engine } : {}), ...(muteClip ? { muteClip: true } : {}), ...(cuts?.length ? { cuts } : {}), ...(turn ? { turn } : {}), ...(showcase ? { showcase: true } : {}) },
           assetIds: [assetId],
           // The clip's own sound is the voice.
           audioStorageId: asset.storageId,
@@ -187,6 +190,30 @@ export const write = internalAction({
       if (!input) throw new Error("The video is gone from the library");
       const clip = await ctx.storage.get(input.storageId);
       if (!clip) throw new Error("The video's file is gone");
+      // Made with AI from our own photos: not a job site clip, an AI showcase (silent, music, a line per scene).
+      if (input.animated) {
+        const durationSec = Math.round((input.durationSec ?? SHOWCASE_SCENE_SEC) * 100) / 100;
+        if (durationSec > 60.5) throw new Error(`The clip runs ${Math.round(durationSec)} seconds. A showcase runs a minute or less`);
+        const scenes = scenesIn(durationSec);
+        const prompt = showcasePrompt({ brand: input.brand, trade: input.trade, scenes, seen: input.seen, what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
+        const content: unknown[] = [{ type: "text", text: prompt }, ...(input.posterUrl ? [{ type: "image", source: { type: "url", url: input.posterUrl } }] : [])];
+        let problems: string[] = [];
+        let copy: ShowcaseCopy | null = null;
+        for (let attempt = 0; attempt < 2 && !copy; attempt++) {
+          const ask = attempt === 0 ? content : [...content, { type: "text", text: `Your last answer had these problems: ${problems.join("; ")}. Fix them and answer again with JSON only.` }];
+          const reply = await callClaude({ model: AD_MODEL, max_tokens: 2000, messages: [{ role: "user", content: ask }] });
+          const plan = parseJson<ShowcaseCopy>(reply.content.map((b) => (typeof b.text === "string" ? b.text : "")).join(""));
+          if (plan && typeof plan.title === "string") plan.title = fitTitle(plan.title);
+          if (plan && typeof plan.primaryText === "string") plan.primaryText = fitPrimary(plan.primaryText);
+          problems = showcaseProblems(plan, { scenes, what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
+          if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), lines: plan!.lines.map((l) => l.trim()) };
+        }
+        if (!copy) throw new Error(`The words for the showcase still broke the rules: ${problems.join("; ")}`);
+        const { lines, ...words } = copy;
+        await ctx.runMutation(internal.footage.addFootage, { batchId, hookId, assetId, copy: words, lines: sceneLines(lines, durationSec), durationSec, muteClip: true, showcase: true, ...(input.turn ? { turn: input.turn } : {}) });
+        await ctx.scheduler.runAfter(0, internal.ads.startRenders, {});
+        return;
+      }
       const all = await heardWords(clip);
       // Cut to its good parts: only what is said in them is captioned, timed on the cut clip, and the ad is as long as they are.
       const cut = input.cuts.length > 0;

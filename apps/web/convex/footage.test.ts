@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { designLabel, forbiddenIn } from "./lib/ads";
-import { narrates, workWords, firstSentence, fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
+import { narrates, workWords, firstSentence, fitPrimary, buildCuts, labelsPrompt, packLabels, readLabels, shakyFrames, unpackLabels, cleanCuts, cutTotal, readUpright, readCuts, scanEvery, wordsInCuts, FOOTAGE_MARK, footageProblems, footagePrompt, sceneLines, scenesIn, showcaseProblems, FOOTAGE_PRIMARY_MAX, isWorkFootage, linesFromHeard, pickFootageSwipe, fitTitle } from "./lib/footage";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -81,6 +81,21 @@ describe("the pure parts", () => {
     expect(prompt).toContain('Lyrics of a song or a radio');
     expect(prompt).toContain("never as a homeowner or customer");
     expect(footagePrompt({ brand: "B", trade: "Painting", town: "", heard: "" })).toContain("(nothing: it is the work and the job site's sound)");
+  });
+
+  test("a showcase: one short line per scene, never passed off as live work, no promises; each line up for its own scene", () => {
+    const good = { title: "Kitchens, repainted", headline: "Painted, not replaced", primaryText: "Tired of dated cabinets? We paint the ones you have. Free quote.", lines: ["Same kitchen.", "Painted, not replaced."] };
+    expect(scenesIn(20)).toBe(4);
+    expect(scenesIn(9)).toBe(2);
+    expect(scenesIn(2)).toBe(1);
+    expect(showcaseProblems(good, { scenes: 2 })).toEqual([]);
+    expect(showcaseProblems({ ...good, lines: ["Same kitchen."] }, { scenes: 2 })).toEqual(["2 on-screen lines, one per scene (there were 1)"]);
+    expect(showcaseProblems({ ...good, lines: ["Same kitchen.", "Watch us paint it live today"] }, { scenes: 2 })).toEqual(["line 2 is over 5 words", "an on-screen line passes the clip off as footage of the work happening"]);
+    expect(showcaseProblems({ ...good, lines: ["Same kitchen.", "Only $999"] }, { scenes: 2 })).toEqual(["on screen: mentions a price or discount"]);
+    const timed = sceneLines(["Same kitchen.", "Painted, not replaced."], 10);
+    expect(timed.map((l) => [l.start, l.end])).toEqual([[0.3, 4.4], [5.3, 9.4]]);
+    // Whole, never split at its comma.
+    expect(timed[1].words).toEqual([{ text: "Painted, not replaced.", start: 5.3, end: 9.4 }]);
   });
 
   test("the words are checked: lengths, and the same banned claims as every ad", () => {
@@ -172,6 +187,9 @@ function stub(calls: Call[], opts: { badFirst?: boolean; alwaysBad?: boolean; si
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       calls.push({ url, body: typeof init?.body === "string" ? init.body : undefined });
+      // An AI showcase: its words and one line per scene.
+      if (url.includes("api.anthropic.com") && String(init?.body).includes("This ad is an AI showcase"))
+        return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ title: "Kitchens, repainted", headline: "Painted, not replaced", primaryText: "Tired of dated cabinets? We paint the ones you already have. Get a free quote.", lines: ["Same kitchen.", "Painted, not replaced."] }) }], stop_reason: "end_turn" }));
       if (url.includes("speech-to-text"))
         return new Response(JSON.stringify({ words: opts.silent ? [] : [at("We", 0.5), at("spray", 0.9), at("every", 1.3), at("door.", 1.7), at("Smooth.", 2.4)] }));
       // The frames, labelled: two of spraying, two of the finish, the rest left out.
@@ -408,11 +426,25 @@ describe("a job site video", () => {
     const calls: Call[] = [];
     stub(calls);
     await run(t, () => owner.as.mutation(api.footage.make, { assetId }));
+    // It is an AI showcase, not a job site ad: written as one, nothing heard, in Remotion's two sizes only.
     const asked = calls.filter((c) => c.url.includes("anthropic") && !String(c.body).includes("You are editing a clip"));
-    expect(asked[0].body).toContain("made from a real photo of a finished");
-    expect(asked[0].body).toContain("NOT footage of the crew at work");
+    expect(asked).toHaveLength(1);
+    expect(asked[0].body).toContain("This ad is an AI showcase");
+    expect(asked[0].body).toContain("never say or hint it is footage of the crew at work");
+    expect(calls.some((c) => c.url.includes("speech-to-text"))).toBe(false);
+    const made = await t.run((ctx) => ctx.db.query("adCreatives").collect());
+    expect(made.map((c) => c.ratio)).toEqual(["9x16", "4x5"]);
+    expect(made[0].design).toMatchObject({ style: "footage", showcase: true, muteClip: true, title: "Kitchens, repainted" });
+    // One line per scene (9 seconds is two), each up for its own scene.
+    expect(made[0].script.shots.map((x) => x.voice)).toEqual(["Same kitchen.", "Painted, not replaced."]);
+    expect(made[0].script.shots[0].start).toBeLessThan(made[0].script.shots[1].start);
+    expect(made[0].script.shots[1].start).toBeGreaterThanOrEqual(4.5);
+    expect((await owner.as.query(api.ads.batches, {}))[0].creatives[0].style.label).toBe("AI showcase");
+    // Drawn silent, its lines on screen, with music when a track is on (none here).
+    const jobs = await t.mutation(internal.ads.claimRenders, {});
+    expect(jobs[0].props).toMatchObject({ style: { kind: "footage", showcase: true }, audio: "", lines: [{ voice: "Same kitchen." }, { voice: "Painted, not replaced." }] });
     // On Live it carries the tag.
-    const creative = (await t.run((ctx) => ctx.db.query("adCreatives").collect()))[0];
+    const creative = made[0];
     await t.run((ctx) => ctx.db.patch(creative._id, { status: "live" }));
     expect((await owner.as.query(api.ads.live, {})).find((r) => r.id === creative._id)).toMatchObject({ aiAnimated: true });
 

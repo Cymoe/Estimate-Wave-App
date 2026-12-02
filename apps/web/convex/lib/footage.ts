@@ -214,6 +214,83 @@ export function narrates(text: string): boolean {
 /** Words that pass a clip off as footage of the work happening: wrong for one animated from a photo. */
 const LIVE_FOOTAGE = /\bwatch (us|our|the crew|them)\b|\bon the job (today|right now)\b|\bin action\b|behind[- ]the[- ]scenes|\bright now\b|\blive\b/i;
 
+// ------------------------------------------------------------------ The AI showcase
+//
+// A clip made with AI from our own finished-job photos (a camera move, a before turning into its after) is not a
+// job site clip (the owner, Dec 2026: "these are not job site clips, not truly"). It is its own ad: the clip plays
+// silent under music, one short line per scene in the clear middle of the screen, then the end card.
+
+/** How a showcase prompt opens (the tests' stand-in for Claude tells it from a job site ad's by this). */
+export const SHOWCASE_MARK = "This ad is an AI showcase";
+/** How long each scene of a showcase runs: the clips are made five seconds each. */
+export const SHOWCASE_SCENE_SEC = 5;
+/** A scene's line: a few words, read at a glance. */
+export const SHOWCASE_LINE_WORDS = 5;
+export const SHOWCASE_LINE_MAX = 32;
+
+/** How many scenes a showcase clip of this length holds. */
+export const scenesIn = (durationSec: number) => Math.max(1, Math.round(durationSec / SHOWCASE_SCENE_SEC));
+
+export interface ShowcaseCopy {
+  title: string;
+  headline: string;
+  primaryText: string;
+  /** One short line per scene, in order. */
+  lines: string[];
+}
+
+export function showcasePrompt(opts: { brand: string; trade: string; scenes: number; seen?: string; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string {
+  return [
+    `${SHOWCASE_MARK} for ${opts.brand}, a ${opts.trade.toLowerCase()} company. The video is ${opts.scenes} scene${opts.scenes === 1 ? "" : "s"} of ${SHOWCASE_SCENE_SEC} seconds, each made from a real photo of a finished job of ours (the first may turn a real "before" photo into its real "after"): the work in them is real; only the camera movement was added.`,
+    "It plays silent under music. Most people watch muted, so the words on screen do the talking.",
+    ...(opts.seen ? ["", `What the clip shows: ${opts.seen}`] : []),
+    "",
+    `Write ${opts.scenes} on-screen line${opts.scenes === 1 ? "" : "s"}, one per scene in order, each at most ${SHOWCASE_LINE_WORDS} words: short, plain, about the homeowner's kitchen and the result (\"Same kitchen.\", \"Painted, not replaced.\", \"Cabinets you already own.\"). Never describe what is on screen, never say or hint it is footage of the crew at work, and no prices, discounts, guarantees or deadlines.`,
+    "Then the words around the ad, to the homeowner about THEIR home:",
+    ...(opts.what?.trim() ? [`- Name the work as the owner does: "${opts.what.trim()}".`] : []),
+    "- End the primary text on the offer: a free quote. That is the whole offer.",
+    ...((opts.usedHeadlines?.length ?? 0) + (opts.usedOpenings?.length ?? 0) > 0
+      ? [
+          ...(opts.usedHeadlines?.length ? [`- Headlines already used, never repeat one: ${opts.usedHeadlines.join(" | ")}`] : []),
+          ...(opts.usedOpenings?.length ? [`- Openings already used, open another way: ${opts.usedOpenings.join(" | ")}`] : []),
+        ]
+      : []),
+    "",
+    `Answer with JSON only: {"title": "a few words naming the ad (${TITLE_MAX} characters at most)", "headline": "${HEADLINE_MAX} characters at most", "primaryText": "one or two short sentences, ${FOOTAGE_PRIMARY_MAX} characters at most", "lines": ["one per scene"]}`,
+  ].join("\n");
+}
+
+export function showcaseProblems(copy: Partial<ShowcaseCopy> | null, opts: { scenes: number; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string[] {
+  if (!copy) return ["the reply wasn't JSON"];
+  // The words around it follow a job site ad's rules, for a clip that is no footage of the work.
+  const out = footageProblems({ ...copy, speech: "none" }, { ...opts, animated: true });
+  const lines = Array.isArray(copy.lines) ? copy.lines.map((l) => String(l ?? "").trim()) : [];
+  if (lines.length !== opts.scenes) out.push(`${opts.scenes} on-screen line${opts.scenes === 1 ? "" : "s"}, one per scene (there were ${lines.length})`);
+  lines.forEach((l, i) => {
+    if (!l) out.push(`line ${i + 1} is empty`);
+    else if (l.split(/\s+/).length > SHOWCASE_LINE_WORDS || l.length > SHOWCASE_LINE_MAX) out.push(`line ${i + 1} is over ${SHOWCASE_LINE_WORDS} words`);
+  });
+  const all = lines.join(" ");
+  if (EMOJI.test(all)) out.push("emoji in the on-screen lines");
+  if (LIVE_FOOTAGE.test(all)) out.push("an on-screen line passes the clip off as footage of the work happening");
+  out.push(...forbiddenIn(all).map((p) => `on screen: ${p}`));
+  return out;
+}
+
+/**
+ * The lines as timed captions: each up whole for its own scene. One caption word per line, so the renderer never
+ * splits a line at its comma ("Painted," then "not replaced.").
+ */
+export function sceneLines(lines: string[], durationSec: number): Array<{ voice: string; start: number; end: number; words: Array<{ text: string; start: number; end: number }> }> {
+  const per = durationSec / Math.max(1, lines.length);
+  const round = (n: number) => Math.round(n * 100) / 100;
+  return lines.map((line, i) => {
+    const start = round(i * per + 0.3);
+    const end = round((i + 1) * per - 0.6);
+    return { voice: line.trim(), start, end, words: [{ text: line.trim(), start, end }] };
+  });
+}
+
 export function footageProblems(copy: Partial<FootageCopy> | null, opts: { what?: string; usedHeadlines?: string[]; usedOpenings?: string[]; animated?: boolean } = {}): string[] {
   if (!copy) return ["the reply wasn't JSON"];
   const out: string[] = [];
