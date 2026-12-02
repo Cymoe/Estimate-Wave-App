@@ -3,6 +3,7 @@ import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
 import { recruitTables } from "./recruiting/tables";
 import { leadAgentTables } from "./leadAgent/tables";
+import { contentTables } from "./content/tables";
 
 /**
  * Webb Leads data model.
@@ -727,6 +728,8 @@ export default defineSchema({
   ...recruitTables,
   // The lead assistant (leadAgent/): its conversations with homeowners, visits, opt-outs and settings.
   ...leadAgentTables,
+  // The Content tab (content/): videos worth copying, the owner's video ideas and scripts.
+  ...contentTables,
 
   // Convex Auth's users table, plus an app-wide role.
   users: defineTable({

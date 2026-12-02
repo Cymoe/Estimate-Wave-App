@@ -110,6 +110,8 @@ export const useIntakeQueue = <T>(status: 'open' | 'closed' | 'confirmed') => us
 export const useIntakeLog = <T>() => useLive<T>(q('intake:recentLog'), {});
 /** The lead assistant's switches, open hours and what isn't set up yet. */
 export const useLeadAssistantSettings = <T>() => useLive<T>(q('leadAgent/settings:get'), {});
+/** The Content tab: saved examples, video ideas with their scripts, and whether the starter ideas can be added. */
+export const useContent = <T>() => useLive<T>(q('content/ideas:list'), {});
 /** The estimate visits coming up, soonest first. */
 export const useLeadVisits = <T>() => useLive<T>(q('leadAgent/staff:upcoming'), {});
 /** One lead's conversation with the assistant; null when it never wrote to them. */

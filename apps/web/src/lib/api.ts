@@ -1075,6 +1075,28 @@ export interface LeadAssistantChanges {
   /** Our own company; null to choose none. */
   ownOrganizationId?: string | null;
 }
+export type ContentStatus = 'idea' | 'filmed' | 'posted';
+export interface ContentIdeaChanges {
+  title?: string;
+  notes?: string;
+  script?: string;
+  exampleId?: string | null;
+  status?: ContentStatus;
+  postUrl?: string;
+  dms?: number;
+}
+/** The Content tab (Ops → Content). Nothing here posts anywhere. */
+export const contentAPI = {
+  addExample: (url: string, hook: string, why?: string) => run('mutation', api.content.ideas.addExample, defined({ url, hook, why })),
+  removeExample: (id: string) => run('mutation', api.content.ideas.removeExample, { id }),
+  addIdea: (title: string, notes?: string) => run('mutation', api.content.ideas.addIdea, defined({ title, notes })),
+  seedIdeas: (): Promise<{ added: number }> => run('mutation', api.content.ideas.seedIdeas, {}),
+  updateIdea: (id: string, changes: ContentIdeaChanges) => run('mutation', api.content.ideas.updateIdea, defined({ id, ...changes })),
+  removeIdea: (id: string) => run('mutation', api.content.ideas.removeIdea, { id }),
+  /** Claude writes the script from the idea and the ads' real numbers; problems are what the checks didn't like. */
+  writeScript: (id: string): Promise<{ script: string; problems: string[] }> => run('action', api.content.ideas.writeScript, { id }),
+};
+
 export const leadAssistantAPI = {
   saveSettings: (changes: LeadAssistantChanges) => run('mutation', api.leadAgent.settings.save, defined({ ...changes })),
   setPaused: (intakeLeadId: string, paused: boolean) => run('mutation', api.leadAgent.staff.setPaused, { intakeLeadId, paused }),

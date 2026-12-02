@@ -27,6 +27,7 @@ import { isStaff, isSuperAdmin } from '../lib/roles';
 import { TeamCard } from '../components/ops/TeamCard';
 import { CallsCard } from '../components/ops/CallsCard';
 import { AdsCard } from '../components/ops/AdsCard';
+import { ContentCard } from '../components/ops/ContentCard';
 import CallsPage from './CallsPage';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { leadRoute } from '../components/market/leadRoute';
@@ -213,8 +214,8 @@ interface CreditRequest {
   requestedAt: string;
 }
 
-type Tab = 'demand' | 'intake' | 'ads' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
-const TABS: Tab[] = ['demand', 'intake', 'ads', 'calls', 'forsale', 'sold', 'companies', 'prices'];
+type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
+const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'calls', 'forsale', 'sold', 'companies', 'prices'];
 /** Tabs that moved to the Real estate side of Ops; old links forward there. */
 const REAL_ESTATE_TABS = ['sellers', 'auction', 'sources'];
 /** Old names in links that were already sent (emails, bookmarks) still open the right tab. */
@@ -1511,6 +1512,7 @@ const LeadMarketPage: React.FC = () => {
               ['demand', 'Demand', counts.demandOpen !== null ? `${counts.demandOpen}/${counts.demandTotal}` : ''],
               ['intake', 'Intake', counts.intake !== null ? `${counts.intake}` : ''],
               ['ads', 'Ads', ''],
+              ['content', 'Content', ''],
               ['calls', 'Calls', ''],
               ['forsale', 'For sale', `${inbox.available.length}`],
               ['sold', 'Sold', counts.overdue > 0 ? `${counts.overdue}` : ''],
@@ -1566,6 +1568,8 @@ const LeadMarketPage: React.FC = () => {
           <IntakeQueue trades={trades} openNew={creating === 'lead'} onCloseNew={closeCreate} onListed={setNotice} />
         ) : tab === 'ads' ? (
           <AdsCard owner={owner} />
+        ) : tab === 'content' ? (
+          <ContentCard />
         ) : tab === 'calls' ? (
           <div className="space-y-6">
             <CallsPage embedded />
