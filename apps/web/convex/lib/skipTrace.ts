@@ -499,6 +499,69 @@ export const plainName = (s?: string) =>
     .map((w) => SAME_WORD[w] ?? w)
     .join(" ");
 
+/**
+ * The roll's name with what isn't the company's name taken off: a "DBA …" tail ("MOMENTUM AUTO GROUP LLC DBA MIDLAND
+ * MITSUBISHI"), a "MANAGING MEMBER OF" head, an "ETAL" tail, and a nonprofit's "A TEXAS NON PROFIT CORPORATION".
+ */
+export function cleanCompany(name: string): string {
+  return name
+    .toUpperCase()
+    .replace(/[’']/g, "")
+    .replace(/\s+D\/?B\/?A\b.*$/, "")
+    .replace(/^MANAGING MEMBER OF\s+/, "")
+    .replace(/[\s,]+ET\s?AL\b.*$/, "")
+    .replace(/,?\s+AN? [A-Z]+ (NON[- ]?PROFIT )?CORPORATION$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Words that only say what kind of company it is: taken off the end of a name before names are compared. */
+const KIND_WORDS = new Set(["LLC", "LC", "LP", "LTD", "LIMITED", "LIABILITY", "PARTNERSHIP", "INC", "INCORPORATED", "CORP", "CORPORATION", "CO", "COMPANY", "LLP", "PLLC", "PC", "PA", "L", "C", "P"]);
+/** How the roll shortens a word, and how a filing spells it. */
+const LONG_WORD: Record<string, string> = {
+  RD: "ROAD", APTS: "APARTMENTS", APT: "APARTMENTS", MGMT: "MANAGEMENT", MGT: "MANAGEMENT", INVS: "INVESTMENTS", INV: "INVESTMENTS", PROPS: "PROPERTIES",
+  AVE: "AVENUE", HWY: "HIGHWAY", BLVD: "BOULEVARD", MTN: "MOUNTAIN", NATL: "NATIONAL", SVCS: "SERVICES", SVC: "SERVICE", INTL: "INTERNATIONAL",
+  ASSOC: "ASSOCIATES", BROS: "BROTHERS", CTR: "CENTER", DEV: "DEVELOPMENT", ENTS: "ENTERPRISES",
+};
+const ROMAN: Record<string, string> = { I: "1", II: "2", III: "3", IV: "4", V: "5", VI: "6", VII: "7", VIII: "8", IX: "9", X: "10" };
+
+/** A company name's own words, in order: cleaned, "&" as AND, the kind of company off the end, short forms spelled out. */
+export function nameWords(name: string): string[] {
+  const words = cleanCompany(name).replace(/&/g, " AND ").replace(/\./g, "").split(/[^A-Z0-9]+/).filter(Boolean);
+  if (words[0] === "THE") words.shift();
+  while (words.length > 1 && KIND_WORDS.has(words[words.length - 1])) words.pop();
+  if (words[words.length - 1] === "THE") words.pop();
+  return words.map((w) => LONG_WORD[w] ?? ROMAN[w] ?? w);
+}
+
+/** Two words close enough to be the same one on a roll: one cut short ("DIST" for "DISTRIBUTORS"), or one letter off ("CATTE"). */
+function closeWords(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (/\d/.test(a) || /\d/.test(b)) return false;
+  if (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a))) return true;
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+  // One letter added, dropped or changed.
+  let i = 0;
+  while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+}
+
+/**
+ * How sure two names are the same company: 3 the same words, 2 the same words in another order (the roll puts a
+ * person's last name first: "CARRILLO LEO REALTY" for "LEO CARRILLO REALTY"), 1 the same words with one cut short or
+ * a letter off; 0 not the same. A word more or less, or a different one ("SOLAR US TARGET A" and "… B"), is never the
+ * same company, and single letters ("D J K", "K D J") only ever count in their own order.
+ */
+export function sameCompany(roll: string, filed: string): 0 | 1 | 2 | 3 {
+  const a = nameWords(roll);
+  const b = nameWords(filed);
+  if (a.length === 0 || a.length !== b.length) return 0;
+  if (a.every((w, i) => w === b[i])) return 3;
+  if (a.every((w) => w.length > 1) && [...a].sort().join(" ") === [...b].sort().join(" ")) return 2;
+  if (a.every((w, i) => closeWords(w, b[i]))) return 1;
+  return 0;
+}
+
 /** An officer filed by a company's name rather than a person's: "TEXAS PACIFIC LAND CORPORATION", "M. P. SHIPTON XIV, L.L.C.", "GLATNER PROPERTIES". */
 export const isCompanyName = (name: string) =>
   /\b(L\.?\s?L\.?\s?C|L\.?\s?L\.?\s?P|INC|LTD|L\.?P|CORP(ORATION)?|COMPANY|CO|TRUST|PROP(ERTY|ERTIES)?|HOLD(ING|INGS)?|PARTNERS(HIP)?|INVEST(MENT|MENTS)?|ENTERPRISES|MANAGEMENT|GROUP|FUND|CAPITAL|VENTURES|REALTY|REAL ESTATE|ASSOCIATES)\b\.?/i.test(name);
@@ -536,7 +599,7 @@ export function comptrollerTexas(
     authority: 3,
     trace: async (input) => {
       if (!input.company) return {};
-      const name = input.company.toUpperCase().replace(/[<>]/g, "").replace(/\s*&\s*$/, "").trim().slice(0, 50);
+      const name = cleanCompany(input.company).replace(/[<>]/g, "").replace(/\s*&\s*$/, "").trim().slice(0, 50);
       if (name.length < 2) return {};
       type Entity = { name?: string; taxpayerId?: string; mailingAddressZip?: string };
       // "too many": the start of a name so common ("TEXAS", "PERMIAN") that the Comptroller won't list its matches (413),
@@ -601,6 +664,28 @@ export function comptrollerTexas(
       if (same.length === 0) same = await shorter((m) => m.length > 0);
       const zip = input.mailing.zip?.slice(0, 5);
       const atZip = (e: Entity) => Boolean(zip) && e.mailingAddressZip?.slice(0, 5) === zip;
+      // Not filed as the roll spells it: filed with the words in another order, a word spelled out ("ROAD" for "RD"), or a
+      // letter off. The list is asked by the name's own words, then by all but one of them in turn (a misspelled word
+      // finds nothing). Only the surest matches are taken, and only when they name one company, or one at the owner's zip.
+      if (same.length === 0 && taxpayerList) {
+        const words = nameWords(name).filter((w) => w !== "AND");
+        const terms = [words, ...(words.length >= 3 ? words.map((_, i) => words.filter((__, j) => j !== i)) : [])].slice(0, 5);
+        let best: Array<{ e: Entity; score: number }> = [];
+        for (const term of terms) {
+          const rows = await fromList(term.join(" "));
+          // The list can't be read: asking it more ways won't help.
+          if (rows === undefined) break;
+          const scored = rows.map((e) => ({ e, score: sameCompany(name, e.name ?? "") })).filter((x) => x.score > 0);
+          if (scored.length) {
+            const top = Math.max(...scored.map((x) => x.score));
+            best = scored.filter((x) => x.score === top);
+            break;
+          }
+        }
+        const names = new Set(best.map((x) => plain(x.e.name)));
+        const here = best.filter((x) => atZip(x.e));
+        same = names.size === 1 ? best.map((x) => x.e) : here.length ? here.map((x) => x.e) : [];
+      }
       // null: a filing whose details the Comptroller won't open (400, 404); the next filing of the same name is tried.
       const officersOf = async (taxpayerId: string) => {
         const details = await fetchFn(`${base}/franchise-tax/${encodeURIComponent(taxpayerId)}`, { headers });
@@ -781,7 +866,7 @@ export function openSosData(key: string | undefined, fetchFn: Fetch = fetch, bas
     trace: async (input) => {
       const state = stateOf(input);
       if (!input.company || !state) return {};
-      const name = input.company.replace(/[<>]/g, "").trim();
+      const name = cleanCompany(input.company).replace(/[<>]/g, "").trim();
       const response = await fetchFn(`${base}/v1/lookup`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", "x-api-key": key ?? "" },
@@ -793,7 +878,7 @@ export function openSosData(key: string | undefined, fetchFn: Fetch = fetch, bas
       const body = (await response.json()) as Body;
       const data = body.data;
       // Only the same company: the registry's nearest name is another one more often than not.
-      if (!body.success || !data?.entityName || plainName(data.entityName) !== plainName(name)) return {};
+      if (!body.success || !data?.entityName || sameCompany(name, data.entityName) === 0) return {};
       const officers = (asArray(data.officers) as Officer[]).filter((o): o is Officer & { name: string } => Boolean(o.name) && !isCompanyName(o.name!) && !ENTITY.test(o.name!) && !NOT_A_NAME.test(o.name!));
       const best = [...officers].sort((a, b) => rankOf(a.title) - rankOf(b.title))[0];
       const agent = agentAsPerson(data.registeredAgentName);

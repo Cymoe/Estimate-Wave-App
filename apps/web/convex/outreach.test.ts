@@ -8,7 +8,7 @@ import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
-import { applyEmailCheck, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
+import { applyEmailCheck, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR } from "./outreach";
 
 afterEach(() => {
@@ -740,6 +740,86 @@ const rebuild = async (t: ReturnType<typeof setup>) => {
   await t.finishAllScheduledFunctions(() => {});
   return result;
 };
+
+describe("a company's name on the roll and in the state's filings", () => {
+  const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+  test("the same company spelled another way is found; a different one never is", () => {
+    // Pairs from the Midland owners the filings found no one for (Dec 2026): the roll's spelling, then the filing's.
+    const same: Array<[string, string]> = [
+      ["COTTON FLAT RD APARTMENTS LLC", "COTTON FLAT ROAD APARTMENTS LLC"],
+      ["MANAGING MEMBER OF TANGKO LLC", "TANGKO, LLC"],
+      ["CALTAM LP", "CALTAM, LIMITED PARTNERSHIP"],
+      ["CARRILLO LEO REALTY LLC", "LEO CARRILLO REALTY, LLC"],
+      ["FRANKLIN MOUNTAIN PERMIAN I LLC", "FRANKLIN MOUNTAIN PERMIAN I, LP"],
+      ["BEZINQUE PROPERTIES 1 LTD", "BEZINQUE PROPERTIES I, LTD."],
+      ["PERMIAN RESOURCES CORPORATION LLC", "PERMIAN RESOURCES, LLC"],
+      ["PARK AT 1788 SOUTH LLC", "THE PARK AT 1788 SOUTH, LLC"],
+      ["ROOSTER RICH LLC", "ROOSTER RICH L.C."],
+      ["VELOZ GEORGE MANAGEMENT LP", "GEORGE VELOZ MANAGEMENT, L.P."],
+      ["TITAN TOWERS L P", "TITAN TOWERS, L.P."],
+      ["SOMERS-LAWSON LAND AND CATTE LLC", "SOMERS-LAWSON LAND & CATTLE, LLC"],
+      ["TH AND EH HOLDINGS LLC", "TH & EH HOLDINGS, LLC"],
+      ["PAPAS HOUSE DAYCARE & ENRICHMENT CENTER LLC", "PAPA'S HOUSE DAYCARE & ENRICHMENT CENTER LLC"],
+      ["MOMENTUM AUTO GROUP LLC DBA MIDLAND MITSUBISHI", "MOMENTUM AUTO GROUP LLC"],
+      ["PERMIAN BASIN COVENENT HOMES REAL ESTATE LLC", "PERMIAN BASIN COVENANT HOMES REAL ESTATE, LLC"],
+      ["VETERINARIAN PRACTIE MANAGMENT SERVICES LLC", "VETERINARIAN PRACTICE MANAGEMENT SERVICES, LLC"],
+      ["STAR TEX GASOLINE & OIL DIST INC", "STAR TEX GASOLINE & OIL DISTRIBUTORS, INC."],
+      ["UFAY PROPERTIES LLC", "UFAY PROPERTIES LIMITED LIABILITY COMPANY"],
+      ["LAS COLINAS APTS LLC", "LAS COLINAS APARTMENTS LLC"],
+      ["MIDL-OLOG A TEXAS NON PROFIT CORPORATION", "MIDL-OLOG"],
+      ["SOUTHBROOK ENTERPRISES LTD ETAL", "SOUTHBROOK ENTERPRISES, LTD."],
+    ];
+    for (const [roll, filed] of same) expect([roll, sameCompany(roll, filed) > 0]).toEqual([roll, true]);
+    // Close, but another company: a word more, a word less, another letter, or initials in another order.
+    const different: Array<[string, string]> = [
+      ["RESOURCES ENTERPRISES INC", "MAX RESOURCES ENTERPRISES LLC"],
+      ["ANDREW INVESTMENTS LLC", "ANDREW MINERAL INVESTMENTS, LLC"],
+      ["SOLAR US TARGET A LLC", "SOLAR US TARGET B, LLC"],
+      ["MIDSPRING PROPERTY LP", "MIDSPRING PROPERTY GP, LLC"],
+      ["D J K INC", "K D J, INC."],
+      ["WH MID 2800 MIDLAND LLC", "WH MID 1800 RANKIN, LLC"],
+      ["TWO COUSINS LEGACY LLC", "TWO COUSINS INVESTMENTS, LLC"],
+      ["KOSF II MIDLAND LLC", "KOSF II - ODESSA, LLC"],
+    ];
+    for (const [roll, filed] of different) expect([roll, sameCompany(roll, filed)]).toEqual([roll, 0]);
+    // The surest match ranks first: the same words, then reordered, then a word cut short or a letter off.
+    expect(sameCompany("KOSF II MIDLAND LLC", "KOSF II - MIDLAND, LLC")).toBe(3);
+    expect(sameCompany("CARRILLO LEO REALTY LLC", "LEO CARRILLO REALTY, LLC")).toBe(2);
+    expect(sameCompany("STAR TEX GASOLINE & OIL DIST INC", "STAR TEX GASOLINE & OIL DISTRIBUTORS, INC.")).toBe(1);
+  });
+
+  test("the Comptroller finds a company filed with its words in another order, by asking the state's list by those words", async () => {
+    const lists: string[] = [];
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url.startsWith(TX_TAXPAYER_LIST)) {
+        const q = new URL(url).searchParams.get("$q") ?? "";
+        lists.push(q);
+        // The list finds names by their words in any order; a close cousin is there too and must be left alone.
+        return json(/CARRILLO/.test(q) ? [{ taxpayer_name: "LEO CARRILLO REALTY, LLC", taxpayer_number: "32011111111", taxpayer_zip: "79705" }, { taxpayer_name: "LEO CARRILLO REALTY HOLDINGS, LLC", taxpayer_number: "32022222222" }] : []);
+      }
+      if (url.includes("franchise-tax-list")) return json({ data: [] });
+      if (url.includes("franchise-tax/32011111111")) return json({ data: { officerInfo: [{ AGNT_NM: "LEO CARRILLO", AGNT_TITL_TX: "MANAGING MEMBER", CITY_NM: "MIDLAND", ST_CD: "TX" }] } });
+      throw new Error(`unexpected call: ${url}`);
+    }) as unknown as typeof fetch;
+    const found = await comptrollerTexas("cpa-key", fetchFn).trace({ name: "CARRILLO LEO REALTY LLC", company: "CARRILLO LEO REALTY LLC", mailing: { zip: "79705" } });
+    expect(found.person).toMatchObject({ name: "Leo Carrillo", title: "Managing Member", source: "tx-comptroller" });
+  });
+
+  test("a DBA on the roll is searched for without it", async () => {
+    const asked: string[] = [];
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url.startsWith(TX_TAXPAYER_LIST)) {
+        asked.push(new URL(url).searchParams.get("$q") ?? "");
+        return json([{ taxpayer_name: "MOMENTUM AUTO GROUP LLC", taxpayer_number: "32033333333" }]);
+      }
+      if (url.includes("franchise-tax/32033333333")) return json({ data: { officerInfo: [{ AGNT_NM: "SAM ORTIZ", AGNT_TITL_TX: "MANAGER" }] } });
+      throw new Error(`unexpected call: ${url}`);
+    }) as unknown as typeof fetch;
+    const found = await comptrollerTexas("cpa-key", fetchFn).trace({ name: "MOMENTUM AUTO GROUP LLC DBA MIDLAND MITSUBISHI", company: "MOMENTUM AUTO GROUP LLC DBA MIDLAND MITSUBISHI", mailing: {} });
+    expect(asked[0]).toBe("MOMENTUM AUTO GROUP");
+    expect(found.person).toMatchObject({ name: "Sam Ortiz" });
+  });
+});
 
 describe("the Comptroller's filing for a company", () => {
   const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
