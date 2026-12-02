@@ -6,7 +6,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
-import { AddressCounter, ContractorGrouper, OWNERS_VERSION, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
+import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, facetsOf, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
 import { COUNTY_ROLLS, MIDLAND_PARCELS } from "./lib/parcels";
 
 const UPSERT_BATCH = 200;
@@ -91,6 +91,10 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
     const soldSince = new Date(Date.now() - SELLER_YEARS * 365.25 * 24 * 3600_000).toISOString().slice(0, 10);
     await readAll<CondensedSold>((cursor) => ctx.runQuery(internal.outreach.recentSoldPage, { cursor, county, since: soldSince }), sold);
     const sellers = sold.grouped((name) => grouper.holder(name));
+    // What each of today's owners sold before, from every property's deed history: shown on their sheet. Read before
+    // grouper.rows, which empties the grouper that `holder` asks.
+    const deals = new DealIndex((_, seller) => grouper.holder(seller) !== undefined);
+    await readAll<DealParcel>((cursor) => ctx.runQuery(internal.outreach.dealPage, { cursor, county }), deals);
     // The agents and brokers licensed here, with their brokerages: rows with no property at all.
     const realtors = new RealtorGrouper();
     await readAll<CondensedRealtor>((cursor) => ctx.runQuery(internal.outreach.realtorPage, { cursor, county }), realtors);
@@ -112,7 +116,23 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
       }
     };
     const all = function* () {
-      yield* grouper.rows(Date.now());
+      for (const row of grouper.rows(Date.now())) {
+        if (row.owner.kind !== "owner") {
+          yield row;
+          continue;
+        }
+        const bar = row.owner.key.indexOf("|");
+        const sk = bar >= 0 ? row.owner.key.slice(0, bar) : row.owner.key;
+        const soldBefore = deals.for(sk);
+        if (!soldBefore.length) {
+          yield row;
+          continue;
+        }
+        // What they sold, and how many of those were resold soon after buying: the flippers list.
+        const flips = deals.flips(sk);
+        const owner = { ...row.owner, soldBefore, ...(flips ? { flips } : {}) };
+        yield { owner, facets: facetsOf(owner, Date.now()) };
+      }
       yield* contractors;
       yield* tenants;
       yield* sellers;

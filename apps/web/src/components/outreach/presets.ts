@@ -43,7 +43,7 @@ export const GROUPS: Array<{ heading: string; presets: Preset[] }> = [
       { label: 'New businesses moving in', blurb: 'Tenants who moved into a space in the last year', needsRecords: true, definition: { county: COUNTY, who: 'occupant' }, explanation: 'Businesses that moved into a space they don\'t own in the last year, newest first: from certificates of occupancy, the tenant named on a build-out permit, and state sales-tax permits. Phones on their permits come along free.' },
       { label: 'Apartment owners', blurb: 'Owners of apartment and multifamily buildings', definition: { county: COUNTY, who: 'multifamily' }, explanation: `Owners of apartment buildings and multifamily, biggest holdings first. ${NO_PHONES}` },
       { label: 'Company investors with 5+ properties', blurb: 'Companies holding five or more Midland properties', definition: { county: COUNTY, who: 'investor', companyOwned: true, minParcels: 5 }, explanation: `Companies holding five or more Midland properties, most first. ${NO_PHONES}` },
-      { label: 'Property managers', blurb: 'Offices handling several owners’ properties', definition: { county: COUNTY, who: 'manager' }, explanation: `Offices that receive the tax bills for several owners' properties. ${NO_PHONES}` },
+      { label: 'One address, many owners', blurb: 'Property managers, and one person behind several companies', definition: { county: COUNTY, who: 'manager' }, explanation: `Addresses that receive the tax bills for several owners' properties: a property manager's office, or one person whose different companies all mail to the same place. One call can reach every property behind it. ${NO_PHONES}` },
     ],
   },
   {
@@ -58,8 +58,10 @@ export const GROUPS: Array<{ heading: string; presets: Preset[] }> = [
     ],
   },
   {
-    heading: 'Recent sellers',
+    heading: 'Buyers and sellers',
     presets: [
+      { label: 'Most active buyers', blurb: 'Bought 2 or more properties in the last 2 years', needsRecords: true, definition: { county: COUNTY, who: 'active_buyer' }, explanation: `Owners the deed records show bought two or more properties in the last two years, most bought first: investors fixing up one place after another. Their sheet shows what they bought, from whom, and what they sold. ${NO_PHONES}` },
+      { label: 'Flippers', blurb: 'Bought and resold within 2 years', needsRecords: true, definition: { county: COUNTY, who: 'flipper' }, explanation: `Owners who resold a property within two years of buying it, in the last three years, most resales first: fix-and-flip investors who need fast work every time. Their sheet shows each sale and how long they held it. ${NO_PHONES}` },
       { label: 'Past commercial owners', blurb: 'Who sold a commercial building in the last 2 years', needsRecords: true, definition: { county: COUNTY, who: 'commercial_seller' }, explanation: `Everyone the deed records show sold a commercial building (shops, offices, warehouses) in the last 2 years: what they sold, who bought it and when, the newest sale first. People with cash from a sale, often looking for the next one. One who still owns property in the county comes with a mailing address; one who doesn't is a name to look up. ${NO_PHONES}` },
       { label: 'Past apartment owners', blurb: 'Who sold apartments in the last 2 years', needsRecords: true, definition: { county: COUNTY, who: 'multifamily_seller' }, explanation: `Everyone the deed records show sold an apartment building or duplex in the last 2 years: what they sold, who bought it and when, the newest sale first. One who still owns property in the county comes with a mailing address; one who doesn't is a name to look up. ${NO_PHONES}` },
       { label: 'Recent home sellers', blurb: 'Who sold a house in the last 2 years', needsRecords: true, definition: { county: COUNTY, who: 'home_seller' }, explanation: `Everyone the deed records show sold a house in the last 2 years: which house, who bought it and when, the newest sale first. Mostly people who moved; the ones who still own property here (a landlord, or a new home in town) come with a mailing address. ${NO_PHONES}` },

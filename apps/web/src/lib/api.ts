@@ -1344,7 +1344,7 @@ export const reportAPI = {
 
 // ---- Outreach ----
 
-export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'custom';
+export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'active_buyer' | 'flipper' | 'custom';
 export type OutreachDefinition = {
   county: string;
   who: OutreachWho;
@@ -1561,13 +1561,26 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string }; cash?: boolean }>;
+  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;
   city: string;
   filed: boolean;
+  /** What the owner sold before, from every property's deed history, newest first, each with who bought it. */
+  soldBefore?: OwnerProperties['rows'];
+  /** The county's records carry who sold to whom. */
+  deals?: boolean;
 };
+/** Anyone named on a deed: what they hold on the roll now, and what they sold. */
+/** The buyers and sellers around one owner: names (ring 0 the center, 1 who they dealt with, 2 the next out) and the sales between them, seller to buyer. */
+export type OwnerConnections = {
+  center: string;
+  nodes: Array<{ key: string; name: string; ring: 0 | 1 | 2; deals: number; via?: string }>;
+  links: Array<{ from: string; to: string; address: string; date?: string }>;
+  deals: boolean;
+};
+export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsTotal: number; sold: OwnerProperties['rows']; city: string; deals: boolean };
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
   connected: { email: string; name?: string; dailyCap: number; connectedAt: string } | null;
@@ -1638,6 +1651,10 @@ export const outreachAPI = {
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
   properties: (organizationId: string, contactId: string): Promise<OwnerProperties> => run('query', api.outreach.properties, { organizationId, contactId }),
+  /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */
+  person: (organizationId: string, contactId: string, name: string): Promise<OwnerPerson> => run('query', api.outreach.person, { organizationId, contactId, name }),
+  /** The connections map around this owner, or around a name on it. */
+  connections: (organizationId: string, contactId: string, name?: string): Promise<OwnerConnections> => run('query', api.outreach.connections, { organizationId, contactId, ...(name ? { name } : {}) }),
   /** Asks for the lists' numbers (worked, sent, sold) to be counted again where owners changed; they arrive on the lists (watchLists). */
   tally: (organizationId: string): Promise<{ counting: number }> => run('mutation', api.outreach.tally, { organizationId }),
   /** The lists, now and on every change. Returns a stop function. */

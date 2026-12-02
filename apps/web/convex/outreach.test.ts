@@ -7,7 +7,7 @@ import { findTool } from "./lib/mcpTools";
 import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
-import { FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
+import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR } from "./outreach";
 
@@ -299,6 +299,52 @@ describe("grouping the roll into owners", () => {
     expect(on("Willis Robert L Jr")).toEqual(expect.arrayContaining(["storage", "homeowner"]));
     expect(by["Smith Jane"].storage).toBeUndefined();
     expect(on("Smith Jane")).not.toContain("storage");
+  });
+
+  test("every sale an owner made, with how long they held it: the flippers, and the most active buyers", () => {
+    expect(monthsBetween("2024-01-15", "2024-09-14")).toBe(7);
+    expect(monthsBetween("2024-01-15", "2024-09-15")).toBe(8);
+    const deals = new DealIndex(() => true).addAll([
+      // Quick Flip LLC bought 12 Elm in Jan 2025 from Old Owner, sold it to New Family 8 months later.
+      { parcelId: "e1", address: "12 ELM ST", useCode: "A1", owner: "NEW FAMILY", deeds: [{ seller: "QUICK FLIP LLC", date: "2025-09-20" }, { seller: "OLD OWNER", date: "2025-01-10" }, { seller: "FIRST BUILDER", date: "1998-03-01" }] },
+      // And held 7 Oak for 4 years: a sale, not a flip.
+      { parcelId: "o1", address: "7 OAK AVE", useCode: "A1", owner: "SOMEBODY", deeds: [{ seller: "QUICK FLIP LLC", date: "2025-06-01" }, { seller: "ANOTHER", date: "2021-05-01" }] },
+    ]);
+    const sold = deals.for(ownerKey("QUICK FLIP LLC"));
+    expect(sold.map((x) => [x.address, x.heldMonths])).toEqual([
+      ["12 ELM ST", 8],
+      ["7 OAK AVE", 49],
+    ]);
+    expect(deals.flips(ownerKey("QUICK FLIP LLC"), NOW)).toBe(1);
+    // Old Owner held 12 Elm for 26 years: no flip.
+    expect(deals.for(ownerKey("OLD OWNER"))[0].heldMonths).toBe(322);
+    expect(deals.flips(ownerKey("OLD OWNER"), NOW)).toBe(0);
+    // The first owner on file has no purchase on file, so no hold time.
+    expect(deals.for(ownerKey("FIRST BUILDER"))[0].heldMonths).toBeUndefined();
+
+    // The lists: a flipper on their row, and an owner who bought twice lately.
+    const base = groupOwners([parcel("x1", { owner: "QUICK FLIP LLC", companyOwned: true, ownerOccupied: false })], NOW).owners[0];
+    const flipper = { ...base, soldBefore: sold, flips: 1 };
+    expect(facetsOf(flipper, NOW).map((f) => f.facet)).toContain("flipper");
+    expect(why(flipper, "flipper")).toBe("Resold 1 property within 2 years of buying: sold 12 Elm St Sep 2025, 8 months after buying it");
+    const recent = new Date(NOW - 200 * 24 * 3600_000).toISOString().slice(0, 10);
+    const older = new Date(NOW - 900 * 24 * 3600_000).toISOString().slice(0, 10);
+    const buyer = groupOwners(
+      [
+        parcel("b1", { owner: "BUSY BUYER LLC", companyOwned: true, ownerOccupied: false, deedDate: recent }),
+        parcel("b2", { owner: "BUSY BUYER LLC", companyOwned: true, ownerOccupied: false, deedDate: recent, mailing: { address: "b1 SPRUCE AV", city: "MIDLAND", state: "TX", zip: "79705" } }),
+        parcel("b3", { owner: "SLOW BUYER LLC", companyOwned: true, ownerOccupied: false, deedDate: recent }),
+        parcel("b4", { owner: "SLOW BUYER LLC", companyOwned: true, ownerOccupied: false, deedDate: older, mailing: { address: "b3 SPRUCE AV", city: "MIDLAND", state: "TX", zip: "79705" } }),
+      ],
+      NOW,
+    );
+    const by = Object.fromEntries(buyer.owners.map((o) => [o.name, o]));
+    expect(by["Busy Buyer LLC"].boughtRecent).toBe(2);
+    expect(facetsOf(by["Busy Buyer LLC"], NOW).map((f) => f.facet)).toContain("active_buyer");
+    expect(by["Slow Buyer LLC"].boughtRecent).toBe(1);
+    expect(facetsOf(by["Slow Buyer LLC"], NOW).map((f) => f.facet)).not.toContain("active_buyer");
+    expect(guessDefinition("show me the flippers")?.definition.who).toBe("flipper");
+    expect(guessDefinition("who are the most active buyers")?.definition.who).toBe("active_buyer");
   });
 
   test("past owners of storage and industrial buildings: everyone the deed history shows sold one, with what, to whom and when", () => {
@@ -5130,6 +5176,71 @@ describe("a list's numbers, kept on the list", () => {
 });
 
 describe("everything an owner holds", () => {
+  test("an owner's sheet shows what they sold before, and a name on a deed opens what that owner holds and sold", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const loftsMail = { address: "100 W WALL ST", city: "MIDLAND", state: "TX", zip: "79701" };
+    const ids = await addParcels(t, [
+      parcel("a1", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "400 N MAIN ST", marketValueCents: 90_000_000, mailing: loftsMail }),
+      parcel("a2", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "7 OAK AVE", marketValueCents: 60_000_000, mailing: loftsMail }),
+      parcel("x1", { owner: "BUYER CO LLC", companyOwned: true, ownerOccupied: false, siteAddress: "900 W OHIO AVE", marketValueCents: 20_000_000, mailing: { address: "PO BOX 1", city: "MIDLAND", state: "TX", zip: "79702" } }),
+      // Buyer Co sold another place on, to Third Party: the second ring of Lofts' map.
+      parcel("z1", { owner: "THIRD PARTY LLC", companyOwned: true, ownerOccupied: false, siteAddress: "5 ELM ST", marketValueCents: 10_000_000, mailing: { address: "PO BOX 3", city: "MIDLAND", state: "TX", zip: "79703" } }),
+    ]);
+    await t.run(async (ctx) => {
+      // Lofts bought 400 N Main from Previous Holder (the first row, Lofts to itself, is no sale); Lofts sold 900 W Ohio to Buyer Co.
+      await ctx.db.patch(ids.a1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2020-01-01" }, { seller: "PREVIOUS HOLDER LP", date: "2019-05-05" }] });
+      await ctx.db.patch(ids.x1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2024-03-01" }, { seller: "OLD OWNER JANE", date: "2010-01-01" }] });
+      await ctx.db.patch(ids.z1, { deeds: [{ seller: "BUYER CO LLC", date: "2025-02-01" }] });
+    });
+    await rebuild(t);
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
+    const owners = (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    const mine = owners.find((r) => r.name.startsWith("Wall Street Lofts"))!;
+
+    const sheet = await co.as.query(api.outreach.properties, { organizationId: org, contactId: mine.id as never });
+    expect(sheet.deals).toBe(true);
+    expect(sheet.rows.map((r) => r.address)).toEqual(["400 N Main St", "7 Oak Ave"]);
+    expect(sheet.rows[0].deeds?.map((d) => d.date)).toEqual(["2019-05-05"]);
+    expect(sheet.soldBefore).toHaveLength(1);
+    expect(sheet.soldBefore[0]).toMatchObject({ address: "900 W Ohio Ave", sold: { date: "2024-03-01" } });
+    expect(sheet.soldBefore[0].sold.to).toMatch(/buyer co/i);
+
+    // Tapping the buyer: what they hold now, with who they bought it from.
+    const buyer = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: sheet.soldBefore[0].sold.to });
+    expect(buyer.holds.map((h) => h.address)).toEqual(["900 W Ohio Ave"]);
+    expect(buyer.holds[0].deeds?.[0].seller).toMatch(/wall street lofts/i);
+    expect(buyer.sold.map((x) => x.address)).toEqual(["5 Elm St"]);
+    // Tapping Lofts from there comes back round: both properties, and the sale.
+    const back = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: buyer.holds[0].deeds![0].seller });
+    expect(back.holds.map((h) => h.address)).toEqual(["400 N Main St", "7 Oak Ave"]);
+    expect(back.holdsTotal).toBe(2);
+    expect(back.sold.map((x) => x.address)).toEqual(["900 W Ohio Ave"]);
+    // The map around Lofts: who they bought from and sold to, then the next name out from the buyer.
+    const map = await co.as.query(api.outreach.connections, { organizationId: org, contactId: mine.id as never });
+    const ring = (n: number) => map.nodes.filter((x) => x.ring === n).map((x) => x.name).sort();
+    expect(ring(0)).toHaveLength(1);
+    expect(ring(0)[0]).toMatch(/wall street lofts/i);
+    expect(ring(1).map((x) => x.toLowerCase())).toEqual(["buyer co llc", "previous holder lp"]);
+    expect(ring(2).map((x) => x.toLowerCase())).toEqual(["third party llc"]);
+    expect(map.links.map((l) => [l.from, l.to, l.address]).sort()).toEqual([
+      [ownerKey("BUYER CO LLC"), ownerKey("THIRD PARTY LLC"), "5 Elm St"],
+      [ownerKey("PREVIOUS HOLDER LP"), ownerKey("WALL STREET LOFTS LLC"), "400 N Main St"],
+      [ownerKey("WALL STREET LOFTS LLC"), ownerKey("BUYER CO LLC"), "900 W Ohio Ave"],
+    ]);
+    // Re-centred on the buyer: Lofts and Third Party around it.
+    const recentred = await co.as.query(api.outreach.connections, { organizationId: org, contactId: mine.id as never, name: "Buyer Co LLC" });
+    expect(recentred.nodes.filter((x) => x.ring === 1).map((x) => x.name.toLowerCase()).sort()).toEqual(["third party llc", "wall street lofts llc"]);
+    // Someone no longer on the roll holds nothing here.
+    const gone = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: "Previous Holder LP" });
+    expect(gone.holds).toEqual([]);
+    vi.useRealTimers();
+  });
+
   test("an owner's properties are listed from the roll, the most valuable first; parcels read before are filed in the background", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const t = setup();

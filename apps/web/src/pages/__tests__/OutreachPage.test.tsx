@@ -102,6 +102,27 @@ const watchLists = jest.fn((_o: string, onUpdate: (l: unknown[]) => void) => {
 const tally = jest.fn(async () => ({ counting: 0 }));
 // An owner's properties from the roll, as the server would answer.
 let ownerProperties: Record<string, unknown> | Error = { rows: [], total: 0, more: false, city: 'Midland', filed: true };
+let people: Record<string, Record<string, unknown>> = {};
+const getConnections = jest.fn(async (_o: string, _c: string, name?: string) => ({
+  center: name ? name.toUpperCase() : 'WALL STREET LOFTS LLC',
+  nodes: name
+    ? [{ key: name.toUpperCase(), name, ring: 0, deals: 1 }, { key: 'WALL STREET LOFTS LLC', name: 'Wall Street Lofts LLC', ring: 1, deals: 2 }]
+    : [
+        { key: 'WALL STREET LOFTS LLC', name: 'Wall Street Lofts LLC', ring: 0, deals: 2 },
+        { key: 'BUYER CO LLC', name: 'Buyer Co LLC', ring: 1, deals: 2 },
+        { key: 'PREVIOUS HOLDER LP', name: 'Previous Holder LP', ring: 1, deals: 1 },
+        { key: 'THIRD PARTY LLC', name: 'Third Party LLC', ring: 2, deals: 1, via: 'BUYER CO LLC' },
+      ],
+  links: name
+    ? [{ from: 'WALL STREET LOFTS LLC', to: name.toUpperCase(), address: '900 W Ohio Ave', date: '2024-03-01' }]
+    : [
+        { from: 'WALL STREET LOFTS LLC', to: 'BUYER CO LLC', address: '900 W Ohio Ave', date: '2024-03-01' },
+        { from: 'PREVIOUS HOLDER LP', to: 'WALL STREET LOFTS LLC', address: '400 N Main St', date: '2019-05-05' },
+        { from: 'BUYER CO LLC', to: 'THIRD PARTY LLC', address: '5 Elm St', date: '2025-02-01' },
+      ],
+  deals: true,
+}));
+const getPerson = jest.fn(async (_o: string, _c: string, name: string) => people[name] ?? { name, holds: [], holdsTotal: 0, sold: [], city: 'Midland', deals: true });
 const getProperties = jest.fn(async (_o: string, _id: string) => {
   if (ownerProperties instanceof Error) throw ownerProperties;
   return ownerProperties;
@@ -123,6 +144,8 @@ jest.mock('../../components/market/WalletBar', () => ({ openFundingPage: jest.fn
 jest.mock('../../lib/api', () => ({
   outreachAPI: {
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
+    person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
+    connections: (...args: unknown[]) => getConnections(...(args as [string, string, string?])),
     lists: async () => lists,
     contacts: (...args: unknown[]) => getContacts(...(args as [])),
     interpret: (...args: unknown[]) => interpret(...(args as [])),
@@ -559,7 +582,7 @@ describe('the Outreach page', () => {
     await render();
     const empty = document.body.querySelector('[data-testid="outreach-empty"]')!;
     const cards = Array.from(empty.querySelectorAll('[data-testid="starter-list"]'));
-    expect(cards).toHaveLength(29);
+    expect(cards).toHaveLength(31);
     expect(cards[3].textContent).toBe('Shopping center ownersOwners of commercial buildings, biggest holdings first');
     // A card opens the sheet straight to that list's count and first look.
     await act(async () => (cards[3] as HTMLButtonElement).click());
@@ -608,7 +631,7 @@ describe('the Outreach page', () => {
       ['Taylor County, TX (Abilene)Coming soon', 'true'],
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
-    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(29);
+    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(31);
     // Just the title: no paragraph of explanation under it.
     expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
     clearPage();
@@ -811,14 +834,14 @@ describe('the Outreach page', () => {
     expect(headings()).toEqual([
       ['Commercial and investors8 lists', 'false'],
       ['Storage and industrial6 lists', 'false'],
-      ['Recent sellers3 lists', 'false'],
+      ['Buyers and sellers5 lists', 'false'],
       ['Homeowners8 lists', 'false'],
       ['People who bring work4 lists', 'false'],
     ]);
     const chips = () => Array.from(dialog.querySelectorAll('[aria-label="Ready-made lists"] [role="group"]')).map((g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('button')).map((b) => b.textContent)]);
     expect(chips()).toEqual([]);
     await click('Commercial and investors');
-    expect(chips()).toEqual([['Commercial and investors', 'Owners of 3+ commercial buildings', 'Large property owners', 'Big portfolios (5+ buildings)', 'Shopping center owners', 'New businesses moving in', 'Apartment owners', 'Company investors with 5+ properties', 'Property managers']]);
+    expect(chips()).toEqual([['Commercial and investors', 'Owners of 3+ commercial buildings', 'Large property owners', 'Big portfolios (5+ buildings)', 'Shopping center owners', 'New businesses moving in', 'Apartment owners', 'Company investors with 5+ properties', 'One address, many owners']]);
     // Storage and industrial, each with its owners, who has been buying, and who sold.
     await click('Storage and industrial');
     expect(chips()).toEqual([['Storage and industrial', 'Storage facility owners', 'Storage buyers, last 5 years', 'Industrial building owners', 'Industrial buyers, last 5 years', 'Past storage owners', 'Past industrial owners']]);
@@ -2349,9 +2372,10 @@ describe('the Outreach page', () => {
     const dialog = () => document.body.querySelector('[role="dialog"]')!;
     const showAll = () => dialog().querySelector('[data-testid="all-properties"]') as HTMLButtonElement | null;
 
-    // A plain commercial owner with one property has nothing more to open.
+    // A plain commercial owner with one property: who owned it before and what they sold, and the map, are a tap away.
     await act(async () => (owners()[1] as HTMLElement).click());
-    expect(showAll()).toBeNull();
+    expect(showAll()!.textContent).toContain('Show who owned it before, and what they sold');
+    expect(dialog().querySelector('[data-testid="see-connections-top"]')).not.toBeNull();
     await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await flush();
 
@@ -2385,6 +2409,84 @@ describe('the Outreach page', () => {
       'Before that, Propetro Services INC, who sold May 2022',
       'Before that, Black Family Partnership LTD',
     ]);
+  });
+
+  it('an owner sheet lists what they sold before, and a name on a deed opens what that owner holds and sold', async () => {
+    lists = [list];
+    contacts = { ...twoContacts(), rows: [contact('r1', { name: 'Wall Street Lofts LLC', properties: 2 }), contact('r2', { name: 'Oak Plaza LLC' })] };
+    ownerProperties = {
+      rows: [
+        { id: 'p1', address: '400 N Main St', useCode: 'F1', valueCents: 90_000_000, deeds: [{ seller: 'Previous Holder LP', date: '2019-05-05' }] },
+        { id: 'p2', address: '7 Oak Ave', useCode: 'F1', valueCents: 60_000_000 },
+      ],
+      total: 2,
+      more: false,
+      city: 'Midland',
+      filed: true,
+      soldBefore: [{ id: 'x1:2024-03-01', address: '900 W Ohio Ave', useCode: 'F1', valueCents: 20_000_000, sold: { to: 'Buyer Co LLC', date: '2024-03-01' } }],
+      deals: true,
+    };
+    people = {
+      'Buyer Co LLC': {
+        name: 'Buyer Co LLC',
+        holds: [{ id: 'x1', address: '900 W Ohio Ave', useCode: 'F1', valueCents: 20_000_000, deeds: [{ seller: 'Wall Street Lofts LLC', date: '2024-03-01' }] }],
+        holdsTotal: 1,
+        sold: [],
+        city: 'Midland',
+        deals: true,
+      },
+    };
+    getPerson.mockClear();
+    await render('/outreach/l1');
+    const owners = () => Array.from(document.body.querySelectorAll('[data-testid="contact-row"]'));
+    await act(async () => (owners()[0] as HTMLElement).click());
+    const dialog = () => document.body.querySelector('[role="dialog"]')!;
+    await act(async () => (dialog().querySelector('[data-testid="all-properties"]') as HTMLButtonElement).click());
+    await flush();
+    const soldBefore = dialog().querySelector('[data-testid="sold-before"]')!;
+    expect(soldBefore.textContent).toContain('900 W Ohio Ave');
+    expect(soldBefore.querySelector('[data-testid="sold-to"]')!.textContent).toBe('Sold to Buyer Co LLC, Mar 2024');
+    expect(dialog().querySelector('[data-testid="deal-coverage"]')!.textContent).toContain('deed records');
+
+    // Tapping the buyer opens what they hold now, with who they bought it from, tappable again.
+    await act(async () => (soldBefore.querySelector('[data-testid="deed-name"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
+    const sheet = document.body.querySelector('[data-testid="person-sheet"]')!;
+    expect(sheet.textContent).toContain('900 W Ohio Ave');
+    expect(sheet.textContent).toContain('No other sales on file for this name.');
+    await act(async () => (sheet.querySelector('[data-testid="deed-name"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Wall Street Lofts LLC');
+    // Back returns to the buyer.
+    const back = Array.from(document.body.querySelectorAll('[data-testid="person-sheet"] button')).find((b) => b.textContent?.includes('Back to Buyer Co LLC')) as HTMLButtonElement;
+    expect(back).toBeDefined();
+    await act(async () => back.click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
+
+    // The connections map: the owner in the middle, the buyer and seller round them, the next name out.
+    getConnections.mockClear();
+    await act(async () => (dialog().querySelector('[data-testid="see-connections"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', undefined);
+    const map = document.body.querySelector('[data-testid="connections"]')!;
+    const nodes = () => Array.from(map.querySelectorAll('[data-testid="connections-node"]'));
+    expect(nodes().map((n) => [n.getAttribute('data-ring'), n.querySelector('text')!.textContent])).toEqual([
+      ['0', 'Wall Street Lofts LLC'],
+      ['1', 'Buyer Co LLC'],
+      ['1', 'Previous Holder LP'],
+      ['2', 'Third Party LLC'],
+    ]);
+    expect(Array.from(map.querySelectorAll('[data-testid="connections-list"] li')).map((li) => li.textContent)).toEqual([
+      'Wall Street Lofts LLC sold 900 W Ohio Ave to Buyer Co LLC, Mar 2024',
+      'Previous Holder LP sold 400 N Main St to Wall Street Lofts LLC, May 2019',
+      'Buyer Co LLC sold 5 Elm St to Third Party LLC, Feb 2025',
+    ]);
+    // Tapping a name puts it in the middle.
+    await act(async () => (nodes()[1] as unknown as { dispatchEvent: (e: Event) => void }).dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await flush();
+    expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
   });
 
   it("a past owner's sheet says what they sold, to whom and when", async () => {

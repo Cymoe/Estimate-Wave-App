@@ -1,11 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
+import { ConnectionsSheet } from './ConnectionsMap';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { tidyCase } from '../../../convex/lib/addressCase';
-import { emailAPI, outreachAPI, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
+import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse } from '../../../convex/lib/parcels';
 import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
@@ -37,6 +38,8 @@ const KIND: Record<OutreachWho, string> = {
   multifamily_seller: 'Sold apartments',
   home_seller: 'Sold a house',
   likely_seller: 'Likely to sell',
+  active_buyer: 'Active buyer',
+  flipper: 'Flipper',
   custom: 'Custom',
 };
 const SIGNAL_LABEL: Record<OutreachSignal['kind'], string> = { code_violation: 'Code violation', dilapidated: 'Dilapidated', demolition: 'Demolition order', stalled_permit: 'Stalled permit' };
@@ -1153,6 +1156,8 @@ export const ContactSheet: React.FC<{
   const [error, setError] = useState<string | null>(null);
   /** The note was just saved: a quiet word under it says so. */
   const [saved, setSaved] = useState(false);
+  // The connections map, opened from the top of the sheet.
+  const [mapOpen, setMapOpen] = useState(false);
   // The note and owner as they are now, for closing: the drawer's Escape handler holds on to the first close it was given.
   const now = useRef({ note, row });
   now.current = { note, row };
@@ -1194,6 +1199,8 @@ export const ContactSheet: React.FC<{
   const realtor = row.kinds.includes('realtor');
   // A past owner, from the deed history: the property on their row is one they sold.
   const seller = row.key.startsWith('seller:');
+  // Midland's records say who sold to whom: an owner there, or a past owner, has deals to show and map.
+  const onRecord = knownCounty(county) === 'Midland' && !/^(contractor|designer|occupant|realtor|office):/.test(row.key);
   const link = 'inline-flex items-center gap-2 text-[15px] text-[#7fb0e0] min-h-[44px]';
   const label = 'text-xs font-medium text-gray-400 uppercase tracking-wider';
   const primary = 'inline-flex items-center gap-2 px-4 min-h-[44px] text-sm font-medium bg-[#336699] hover:bg-[#2a5580] text-white disabled:opacity-50';
@@ -1473,9 +1480,16 @@ export const ContactSheet: React.FC<{
                 {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} properties, ${shortMoney(row.totalValueCents)} in all`}` : ''}
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
-              {organizationId && (row.properties > 1 || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
+              {organizationId && onRecord && (
+                <button type="button" onClick={() => setMapOpen(true)} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
+                  <Share2 className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
+                </button>
+              )}
+              {/* Every owner on Midland's records has a list worth opening: what they hold, who owned it before, and what they sold. */}
+              {organizationId && (row.properties > 1 || onRecord || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
                 <OwnerPropertiesList key={row.id} organizationId={organizationId} contactId={row.id} count={row.properties} sold={seller} />
               )}
+              {organizationId && mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={row.id} name={row.name} onClose={() => setMapOpen(false)} />}
               {deeds && (
                 <a href={deeds.url} target="_blank" rel="noreferrer" className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="deeds">
                   <FileText className="w-4 h-4 shrink-0" /> Deeds at the county clerk
@@ -1575,6 +1589,10 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  // A name on a deed, tapped: its sheet opens over this one.
+  const [person, setPerson] = useState<string | null>(null);
+  // The connections map, opened from under the list.
+  const [mapOpen, setMapOpen] = useState(false);
   // A line of its own (not inline): the deeds link under it would otherwise run on from it.
   const button = 'flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px] disabled:opacity-60';
   const show = async () => {
@@ -1594,7 +1612,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   if (!shown) {
     return (
       <button type="button" onClick={() => void show()} className={button} data-testid="all-properties">
-        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before'}
+        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
       </button>
     );
   }
@@ -1614,43 +1632,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
         </p>
       )}
       {list && !list.filed && <p className="text-sm text-gray-400 pb-2">The full list is still being put together. Try again in a few minutes.</p>}
-      {list && list.rows.length > 0 && (
-        <ul className="divide-y divide-white/5 border-y border-white/5">
-          {list.rows.map((p) => (
-            <li key={p.id} className="flex items-start gap-3 min-h-[44px] py-1.5">
-              <div className="min-w-0 flex-1">
-                <AddressLink address={fullAddress(p.address, list.city, 'TX')} className="text-[15px] text-[#7fb0e0]">
-                  {p.address}
-                </AddressLink>
-                <div className="text-xs text-gray-500 truncate">
-                  {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
-                  {p.owner ? ` · ${p.owner}` : ''}
-                  {p.cash ? ' · Paid cash' : ''}
-                </div>
-                {p.sold && (
-                  <div className="pt-1 text-xs text-gray-400 break-words" data-testid="sold-to">
-                    Sold to <span className="text-gray-200">{p.sold.to}</span>
-                    {p.sold.date ? `, ${monthYear(p.sold.date)}` : ''}
-                  </div>
-                )}
-                {/* Who owned it before, newest first: the first one sold it to this owner. */}
-                {p.deeds && p.deeds.length > 0 && (
-                  <div className="pt-1 text-xs text-gray-400" data-testid="owners-before">
-                    {p.deeds.map((d, i) => (
-                      <div key={`${d.seller}-${d.date ?? i}`} className="break-words">
-                        {i === 0 ? 'Bought from ' : 'Before that, '}
-                        <span className="text-gray-200">{d.seller}</span>
-                        {d.date ? `${i === 0 ? ', ' : ', who sold '}${monthYear(d.date)}` : ''}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="text-sm text-gray-300 tabular-nums shrink-0">{p.valueCents ? shortMoney(p.valueCents) : ''}</div>
-            </li>
-          ))}
-        </ul>
-      )}
+      {list && list.rows.length > 0 && <PropertyRows rows={list.rows} city={list.city} onName={setPerson} />}
       {list && list.filed && left > 0 && (
         <p className="text-xs text-gray-500 pt-2">
           {sold
@@ -1660,7 +1642,136 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
               : `${left} more ${left === 1 ? 'isn\u2019t' : 'aren\u2019t'} on the roll we read (land, or sold since).`}
         </p>
       )}
+      {list && list.soldBefore && list.soldBefore.length > 0 && (
+        <div className="pt-3" data-testid="sold-before">
+          <div className="text-xs font-medium text-gray-400 uppercase tracking-wider pb-1">Sold before</div>
+          <PropertyRows rows={list.soldBefore} city={list.city} onName={setPerson} />
+        </div>
+      )}
+      {list && list.filed && (
+        <p className="text-xs text-gray-500 pt-2" data-testid="deal-coverage">
+          {list.deals ? 'Sales are from the county\u2019s deed records. Tap a name to see what they own and sold.' : 'This county\u2019s records don\u2019t list past sales.'}
+        </p>
+      )}
+      {list && list.filed && list.deals && (
+        <button type="button" onClick={() => setMapOpen(true)} className={button} data-testid="see-connections">
+          <ChevronRight className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
+        </button>
+      )}
+      {person && <PersonSheet organizationId={organizationId} contactId={contactId} name={person} onClose={() => setPerson(null)} />}
+      {mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={contactId} name="" onClose={() => setMapOpen(false)} />}
     </div>
+  );
+};
+
+type PropertyRow = OwnerProperties['rows'][number];
+
+/** A tappable name on a deed: opens what that owner holds and sold. */
+const NameLink: React.FC<{ name: string; onName: (name: string) => void }> = ({ name, onName }) => (
+  <button type="button" onClick={() => onName(name)} className="text-[#7fb0e0] underline underline-offset-2 hover:text-white text-left" data-testid="deed-name">
+    {name}
+  </button>
+);
+
+/**
+ * Properties with who owned each before, or who they were sold to: each address opens in Maps, each name opens that
+ * owner. Used for what an owner holds, what they sold, and the same for anyone named on a deed.
+ */
+const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name: string) => void }> = ({ rows, city, onName }) => (
+  <ul className="divide-y divide-white/5 border-y border-white/5">
+    {rows.map((p) => (
+      <li key={p.id} className="flex items-start gap-3 min-h-[44px] py-1.5">
+        <div className="min-w-0 flex-1">
+          <AddressLink address={fullAddress(p.address, city, 'TX')} className="text-[15px] text-[#7fb0e0]">
+            {p.address}
+          </AddressLink>
+          <div className="text-xs text-gray-500 truncate">
+            {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
+            {p.owner ? ` · ${p.owner}` : ''}
+            {p.cash ? ' · Paid cash' : ''}
+          </div>
+          {p.sold && (
+            <div className="pt-1 text-xs text-gray-400 break-words" data-testid="sold-to">
+              Sold to <NameLink name={p.sold.to} onName={onName} />
+              {p.sold.date ? `, ${monthYear(p.sold.date)}` : ''}
+              {p.sold.heldMonths !== undefined ? ` · held ${p.sold.heldMonths} ${p.sold.heldMonths === 1 ? 'month' : 'months'}` : ''}
+            </div>
+          )}
+          {/* Who owned it before, newest first: the first one sold it to this owner. */}
+          {p.deeds && p.deeds.length > 0 && (
+            <div className="pt-1 text-xs text-gray-400" data-testid="owners-before">
+              {p.deeds.map((d, i) => (
+                <div key={`${d.seller}-${d.date ?? i}`} className="break-words">
+                  {i === 0 ? 'Bought from ' : 'Before that, '}
+                  <NameLink name={d.seller} onName={onName} />
+                  {d.date ? `${i === 0 ? ', ' : ', who sold '}${monthYear(d.date)}` : ''}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="text-sm text-gray-300 tabular-nums shrink-0">{p.valueCents ? shortMoney(p.valueCents) : ''}</div>
+      </li>
+    ))}
+  </ul>
+);
+
+/**
+ * Anyone named on a deed: what they hold on the roll now and what they sold, each name tappable again, so the chain of
+ * buyers and sellers can be followed. Back returns to the name before.
+ */
+const PersonSheet: React.FC<{ organizationId: string; contactId: string; name: string; onClose: () => void }> = ({ organizationId, contactId, name, onClose }) => {
+  const [trail, setTrail] = useState<string[]>([name]);
+  const [seen, setSeen] = useState<OwnerPerson | null>(null);
+  const [failed, setFailed] = useState(false);
+  const current = trail[trail.length - 1];
+  useEffect(() => {
+    let stale = false;
+    setSeen(null);
+    setFailed(false);
+    outreachAPI
+      .person(organizationId, contactId, current)
+      .then((p) => !stale && setSeen(p))
+      .catch(() => !stale && setFailed(true));
+    return () => {
+      stale = true;
+    };
+  }, [organizationId, contactId, current]);
+  const open = (next: string) => setTrail((t) => [...t, next]);
+  const label = 'text-xs font-medium text-gray-400 uppercase tracking-wider pb-1';
+  return (
+    <SlideOutDrawer isOpen onClose={onClose} title={seen?.name ?? current} width="md">
+      <div className="p-6 space-y-4" data-testid="person-sheet">
+        {trail.length > 1 && (
+          <button type="button" onClick={() => setTrail((t) => t.slice(0, -1))} className="flex items-center gap-2 text-sm text-[#7fb0e0] min-h-[44px]">
+            <ChevronRight className="w-4 h-4 rotate-180" /> Back to {trail[trail.length - 2]}
+          </button>
+        )}
+        {!seen && !failed && <p className="text-sm text-gray-500">Reading the county records…</p>}
+        {failed && <p className="text-sm text-gray-400">Couldn’t read their records. Close this and try again.</p>}
+        {seen && (
+          <>
+            <div>
+              <div className={label}>Owns now{seen.holdsTotal ? ` · ${seen.holdsTotal}` : ''}</div>
+              {seen.holds.length > 0 ? (
+                <PropertyRows rows={seen.holds} city={seen.city} onName={open} />
+              ) : (
+                <p className="text-sm text-gray-400">Nothing on the county roll under this name now.</p>
+              )}
+              {seen.holdsTotal > seen.holds.length && <p className="text-xs text-gray-500 pt-2">The {seen.holds.length} most valuable are listed.</p>}
+            </div>
+            <div>
+              <div className={label}>Sold</div>
+              {seen.sold.length > 0 ? (
+                <PropertyRows rows={seen.sold} city={seen.city} onName={open} />
+              ) : (
+                <p className="text-sm text-gray-400">{seen.deals ? 'No other sales on file for this name.' : 'This county\u2019s records don\u2019t list past sales.'}</p>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </SlideOutDrawer>
   );
 };
 
