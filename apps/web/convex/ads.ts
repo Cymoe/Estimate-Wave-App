@@ -3273,6 +3273,8 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
         }
       : null,
     kind: c.kind ?? ("video" as AdKind),
+    // A job site ad whose clip was made with AI from one of our photos: tagged, to compare with real footage.
+    aiAnimated: c.design?.style === "footage" && c.assetIds?.[0] ? Boolean((await ctx.db.get(c.assetIds[0]))?.animatedFrom) : false,
     // How many brand guide rules an image ad was checked against when it was made.
     guide: c.still?.guide?.length,
     // How it moves; none on ads from before they were drawn with Remotion.

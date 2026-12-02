@@ -105,6 +105,8 @@ export const writeInput = internalQuery({
       cuts: cleanCuts(asset.cuts, asset.durationSec ?? 0),
       turn: asset.turn,
       whatItIs: asset.whatItIs,
+      // Made with AI from one of our photos: written about as that, never as the crew at work.
+      animated: Boolean(asset.animatedFrom),
       // What the kept parts show, in the app's own words when it chose them, and the clip's frames to look at.
       cutsNote: asset.cutsBy === "app" ? asset.cutsNote : undefined,
       sheets: await Promise.all((asset.scan?.sheets ?? []).map(async (id) => (await ctx.storage.getUrl(id)) ?? "")),
@@ -200,7 +202,7 @@ export const write = internalAction({
       const seen = cut
         ? `The ad shows ONLY these seconds of the clip, in this order: ${parts}.${input.cutsNote ? ` ${input.cutsNote}` : ""} Write about what those parts show and nothing else in the clip.${input.seen ? ` (The whole clip, most of which is cut: ${input.seen})` : ""}`
         : input.seen;
-      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen, what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
+      const prompt = footagePrompt({ brand: input.brand, trade: input.trade, town: input.town, heard: lines.map((l) => l.voice).join(" "), seen, what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings, animated: input.animated });
       // The sheets that hold the kept parts' frames (each frame is stamped with its second), two at most.
       const kept = cut && input.scanEvery && input.scanPer ? [...new Set(keptCuts.map((c) => Math.floor(Math.round(c.from / input.scanEvery!) / input.scanPer!)))].slice(0, 2).map((i) => input.sheets[i] as string).filter(Boolean) : [];
       const pictures = kept.length
@@ -220,7 +222,7 @@ export const write = internalAction({
         if (plan && typeof plan.title === "string") plan.title = fitTitle(plan.title);
         // The text above it, a little over: cut at the end of a sentence that fits.
         if (plan && typeof plan.primaryText === "string") plan.primaryText = fitPrimary(plan.primaryText);
-        problems = footageProblems(plan, { what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
+        problems = footageProblems(plan, { what: input.whatItIs, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings, animated: input.animated });
         if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), speech: plan!.speech };
       }
       if (!copy) throw new Error(`The words for the video still broke the rules: ${problems.join("; ")}`);
@@ -468,6 +470,9 @@ export const clipForEdit = query({
       turn: a.turn ?? 0,
       turnedBy: a.turnBy,
       whatItIs: a.whatItIs ?? "",
+      // Made with AI from one of our photos: which one, and the photos to choose it from (newest first).
+      animatedFrom: a.animatedFrom ?? null,
+      photos: (await ctx.db.query("adAssets").order("desc").take(400)).filter((p) => p.kind === "photo").map((p) => ({ id: p._id, fileName: p.fileName })),
       total: cutTotal(cuts),
       cutsBy: a.cutsBy,
       note: a.cutsNote,
@@ -532,6 +537,25 @@ async function saveWhatItIs(ctx: MutationCtx, assetId: Id<"adAssets">, text: str
   await ctx.db.patch(assetId, { whatItIs: whatItIs || undefined });
   return { whatItIs };
 }
+
+/**
+ * Marks a Library video as made with AI from one of our own photos (the owner makes it in Higgsfield or the like from
+ * a real job photo: a camera move, nothing invented), naming the photo; null takes the mark off.
+ */
+export const setAnimatedFrom = mutation({
+  args: { assetId: v.id("adAssets"), photoId: v.union(v.id("adAssets"), v.null()) },
+  handler: async (ctx, { assetId, photoId }) => {
+    await requireStaff(ctx);
+    const clip = await ctx.db.get(assetId);
+    if (!clip || clip.kind !== "video") fail("NOT_FOUND", "That video is gone from the library");
+    if (photoId) {
+      const photo = await ctx.db.get(photoId);
+      if (!photo || photo.kind !== "photo") fail("INVALID", "Choose the real photo of ours it was made from");
+    }
+    await ctx.db.patch(assetId, { animatedFrom: photoId ?? undefined });
+    return null;
+  },
+});
 
 export const setWhatItIs = mutation({
   args: { assetId: v.id("adAssets"), text: v.string() },

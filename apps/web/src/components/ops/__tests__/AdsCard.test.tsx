@@ -838,7 +838,7 @@ describe('Ops → Ads', () => {
         intake: { leads: 3, confirmed: 2, sold: 1, revenueCents: 6500, estimates: 2, jobs: 1, jobCents: 650000 },
         total: { spendCents: 9000, leadsMeta: 4, days: 12 },
       },
-      { ...creative({ id: 'c2', name: 'WL_x_45', ratio: '4x5' }), intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 }, total: { spendCents: 1200, leadsMeta: 0, days: 3 } },
+      { ...creative({ id: 'c2', name: 'WL_x_45', ratio: '4x5' }), aiAnimated: true, intake: { leads: 0, confirmed: 0, sold: 0, revenueCents: 0 }, total: { spendCents: 1200, leadsMeta: 0, days: 3 } },
     ];
     await render();
     await tab('Live');
@@ -849,6 +849,9 @@ describe('Ops → Ads', () => {
     expect(rows[0].textContent).toContain('fatigued');
     expect(rows[0].textContent).toContain('retire?');
     expect(rows[1].textContent).not.toContain('retire?');
+    // An ad whose clip was made with AI from one of our photos is tagged, to compare it with real footage.
+    expect(rows[1].querySelector('[data-testid="ai-animated"]')!.textContent).toBe('AI-animated');
+    expect(rows[0].querySelector('[data-testid="ai-animated"]')).toBeNull();
     expect(rows[0].textContent).toContain('$65.00');
     expect(rows[1].textContent).toContain('—');
     // What a lead has cost: all that was spent on the ad, over the leads that reached Intake ($90 over 3).

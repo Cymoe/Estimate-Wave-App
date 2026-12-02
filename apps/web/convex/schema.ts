@@ -2579,6 +2579,9 @@ export default defineSchema({
     // plays upright. Applied when it is looked through, shown and drawn.
     turn: v.optional(v.union(v.literal(90), v.literal(180), v.literal(270))),
     turnBy: v.optional(v.union(v.literal("app"), v.literal("person"))),
+    // A video made with AI from one of our own real photos (a camera move or a light sweep, nothing invented): the photo
+    // it came from. Its ad's words never pass it off as footage of the crew at work (lib/footage.ts), and Live tags it.
+    animatedFrom: v.optional(v.id("adAssets")),
     // A video's work in the owner's own words ("lacquer finish, kitchen cabinets"): an ad made from it names the work
     // from this, never from a guess at what the clip shows.
     whatItIs: v.optional(v.string()),

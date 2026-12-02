@@ -111,6 +111,8 @@ export interface AdCreative {
   style?: { id: string; label: string };
   /** What an older ad is made of. An image ad has no voice: script.onScreen is its printed headline and support line. */
   kind?: AdKind;
+  /** A job site ad whose clip was made with AI from one of our photos. */
+  aiAnimated?: boolean;
   /** How many brand guide rules an image ad was held to when it was made. */
   guide?: number;
   videoUrl?: string;
@@ -887,6 +889,45 @@ const WhatItIs: React.FC<{ assetId: string; saved: string; act: Act }> = ({ asse
   );
 };
 
+/**
+ * A clip made with AI from one of our real photos (a camera move, nothing invented): the photo it came from. Its ad
+ * is written as a finished job's photo with movement, never as the crew at work, and is tagged on Live.
+ */
+const AnimatedFrom: React.FC<{ assetId: string; saved: string | null; photos: Array<{ id: string; fileName: string }>; act: Act }> = ({ assetId, saved, photos, act }) => {
+  const [on, setOn] = useState(Boolean(saved));
+  useEffect(() => setOn(Boolean(saved)), [saved]);
+  return (
+    <div className="space-y-1 text-xs text-gray-400" role="group" aria-label="Made with AI">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => {
+            setOn(e.target.checked);
+            if (!e.target.checked && saved) act(() => adsAPI.setAnimatedFrom(assetId, null), 'Unmarked. Ads from this clip are written as real footage again.');
+          }}
+        />
+        Animated from one of our photos (AI)
+      </label>
+      {on && (
+        <select
+          aria-label="The photo it was made from"
+          value={saved ?? ''}
+          onChange={(e) => e.target.value && act(() => adsAPI.setAnimatedFrom(assetId, e.target.value), 'Marked. Its ad won’t pass it off as the crew at work.')}
+          className="w-full rounded bg-[#1A1A1A] border border-[#2A2A2A] px-2 py-1.5 text-sm text-white"
+        >
+          <option value="">Choose the real photo it was made from</option>
+          {photos.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.fileName}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+};
+
 interface ClipEdit {
   id: string;
   fileName: string;
@@ -901,6 +942,9 @@ interface ClipEdit {
   labels?: string;
   /** What the work is, in the owner's words: ads made from the clip name it from this. */
   whatItIs?: string;
+  /** Made with AI from this photo of ours; null when it is real footage. */
+  animatedFrom?: string | null;
+  photos?: Array<{ id: string; fileName: string }>;
   rating?: 'good' | 'thin' | 'none';
   spraySec?: number;
   finishSec?: number;
@@ -1023,6 +1067,7 @@ const ClipEditor: React.FC<{ assetId: string; act: Act; onReady: (ready: boolean
         </div>
       )}
       <WhatItIs assetId={assetId} saved={data.whatItIs ?? ''} act={act} />
+      <AnimatedFrom assetId={assetId} saved={data.animatedFrom ?? null} photos={data.photos ?? []} act={act} />
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs text-gray-400">
           {data.turn ? `Turned ${data.turn === 180 ? 'the right way up' : 'a quarter'}${data.turnedBy === 'app' ? ' by the app' : ''}.` : 'Sideways or upside down?'}
@@ -2045,6 +2090,7 @@ const Live: React.FC<{ act: Act }> = ({ act }) => {
                   {r.hook ? `${r.hook.familyLabel} · ${scopeLabel(r.hook.scope)}` : 'Hook'} · {r.ratio}
                 </p>
                 <p className="text-[10px] text-gray-600 break-all">{r.name}</p>
+                {r.aiAnimated && <span className="inline-block mt-1 rounded bg-[#2A2340] px-1.5 py-0.5 text-[10px] text-purple-200" data-testid="ai-animated">AI-animated</span>}
               </td>
               <td className="px-3 py-2">
                 <span className={chip}>{STATUS_LABELS[r.status]}</span>

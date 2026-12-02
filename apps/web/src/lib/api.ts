@@ -1229,6 +1229,8 @@ export const adsAPI = {
   runAgain: (id: string): Promise<null> => run('mutation', api.ads.runAgain, { id }),
   checkMetaNow: (): Promise<null> => run('mutation', api.ads.checkMetaNow, {}),
   setWhatItIs: (assetId: string, text: string): Promise<{ whatItIs: string }> => run('mutation', api.footage.setWhatItIs, { assetId, text }),
+  /** Marks a clip as made with AI from one of our photos (naming it), or takes the mark off with null. */
+  setAnimatedFrom: (assetId: string, photoId: string | null) => run('mutation', api.footage.setAnimatedFrom, { assetId, photoId }),
   turnClip: (assetId: string, by: 90 | 180): Promise<{ turn: number }> => run('mutation', api.footage.turnBy, { assetId, by }),
   /** The owner's own parts of a clip to keep, in the order shown. */
   setCuts: (assetId: string, cuts: Array<{ from: number; to: number }>): Promise<{ parts: number; total: number }> => run('mutation', api.footage.setCuts, { assetId, cuts }),

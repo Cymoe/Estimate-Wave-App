@@ -112,9 +112,13 @@ export function workWords(what: string | undefined): string[] {
 
 const plainWords = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
-export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string {
+export function footagePrompt(opts: { brand: string; trade: string; town: string; heard: string; seen?: string; what?: string; usedHeadlines?: string[]; usedOpenings?: string[]; animated?: boolean }): string {
   return [
-    `${FOOTAGE_MARK}: a clip ${opts.brand}'s crew shot on a ${opts.trade.toLowerCase()} job, run as it was shot, with its own sound.`,
+    ...(opts.animated
+      ? [
+          `${FOOTAGE_MARK}: a short clip made from a real photo of a finished ${opts.trade.toLowerCase()} job by ${opts.brand}. The photo and the work in it are real; only the camera movement was added. It is NOT footage of the crew at work: never say or hint that it is (no "watch us", "on the job today", "in action", "behind the scenes").`,
+        ]
+      : [`${FOOTAGE_MARK}: a clip ${opts.brand}'s crew shot on a ${opts.trade.toLowerCase()} job, run as it was shot, with its own sound.`]),
     "Write only the short words around it. Nothing is written over the clip but captions of what the crew says in it.",
     "",
     "What speech-to-text heard in the clip's sound:",
@@ -207,7 +211,10 @@ export function narrates(text: string): boolean {
 }
 
 /** What is wrong with the words written for a job site video. */
-export function footageProblems(copy: Partial<FootageCopy> | null, opts: { what?: string; usedHeadlines?: string[]; usedOpenings?: string[] } = {}): string[] {
+/** Words that pass a clip off as footage of the work happening: wrong for one animated from a photo. */
+const LIVE_FOOTAGE = /\bwatch (us|our|the crew|them)\b|\bon the job (today|right now)\b|\bin action\b|behind[- ]the[- ]scenes|\bright now\b|\blive\b/i;
+
+export function footageProblems(copy: Partial<FootageCopy> | null, opts: { what?: string; usedHeadlines?: string[]; usedOpenings?: string[]; animated?: boolean } = {}): string[] {
   if (!copy) return ["the reply wasn't JSON"];
   const out: string[] = [];
   const title = copy.title?.trim() ?? "";
@@ -226,6 +233,8 @@ export function footageProblems(copy: Partial<FootageCopy> | null, opts: { what?
   const missing = workWords(opts.what).filter((w) => !new RegExp(`\\b${w}`, "i").test(primary));
   if (primary && missing.length) out.push(`the primary text doesn't name the work as the owner does: say "${missing.join('", "')}"`);
   if (narrates(primary)) out.push("the primary text describes the video: speak to the homeowner about their home instead (what they want or are tired of, one reason, the free quote)");
+  if (opts.animated && LIVE_FOOTAGE.test([title, headline, primary].join(" ")))
+    out.push("the words pass the clip off as footage of the work happening; it is a finished job's photo with camera movement: speak to the homeowner about their home instead");
   if (!SPEECH.includes(copy.speech as Speech)) out.push('no "speech" (crew, song or none)');
   out.push(...forbiddenIn([title, headline, primary].join(" ")));
   return out;

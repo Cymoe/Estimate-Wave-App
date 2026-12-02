@@ -90,6 +90,12 @@ describe("the pure parts", () => {
     expect(footageProblems({ ...good, title: "x".repeat(31) })).toEqual(["title over 30 characters"]);
     expect(footageProblems({ ...good, primaryText: "Only $999, guaranteed. Free quote." })).toEqual(["mentions a price or discount", "mentions a warranty or guarantee"]);
     expect(footageProblems({ ...good, headline: "" })).toEqual(["no headline"]);
+    // A clip animated from a photo may not pass itself off as the work happening; real footage may say so.
+    const live = { ...good, primaryText: "Watch us spray every door in action. Free quote." };
+    expect(footageProblems(live, { animated: true })).toContain("the words pass the clip off as footage of the work happening; it is a finished job's photo with camera movement: speak to the homeowner about their home instead");
+    expect(footageProblems(good, { animated: true })).toEqual([]);
+    expect(footagePrompt({ brand: "GoodFit Painting", trade: "Painting", town: "Midland", heard: "", animated: true })).toContain("only the camera movement was added");
+    expect(footagePrompt({ brand: "GoodFit Painting", trade: "Painting", town: "Midland", heard: "" })).toContain("crew shot on a painting job");
     // Short, whatever the competitor's length: one or two plain sentences, no emoji or check-mark lists.
     expect(FOOTAGE_PRIMARY_MAX).toBe(220);
     expect(footageProblems({ ...good, primaryText: "x".repeat(221) })).toEqual(["primary text over 220 characters"]);
@@ -383,6 +389,37 @@ describe("a job site video", () => {
     expect((jobs.at(-1)!.props as Record<string, any>).footage).toMatchObject({ turn: 180 });
     expect((jobs[0].props as Record<string, any>).footage.cuts).toEqual([{ from: 2.2, to: 3.4 }, { from: 0.4, to: 2 }]);
     expect((jobs[0].props as Record<string, any>).audioSec).toBe(2.8);
+  });
+
+  test("a clip made with AI from one of our photos: marked with its photo, written as that and never as the crew at work, and tagged on Live", async () => {
+    vi.useFakeTimers();
+    const { t, owner, assetId } = await ready();
+    const photoId = await t.run(async (ctx) =>
+      ctx.db.insert("adAssets", { storageId: await ctx.storage.store(new Blob(["jpg"], { type: "image/jpeg" })), kind: "photo", fileName: "cabinets-after.jpg", contentType: "image/jpeg", size: 3, tags: ["cabinets", "after"], uploadedBy: owner.userId, createdAt: new Date().toISOString() }),
+    );
+    // Only a photo of ours can be what it came from; a company can't mark it.
+    await expect(owner.as.mutation(api.footage.setAnimatedFrom, { assetId, photoId: assetId })).rejects.toThrow("real photo");
+    const company = await signUp(t, "painter@elsewhere.example");
+    await expect(company.as.mutation(api.footage.setAnimatedFrom, { assetId, photoId })).rejects.toThrow();
+    await owner.as.mutation(api.footage.setAnimatedFrom, { assetId, photoId });
+    const editing = await owner.as.query(api.footage.clipForEdit, { assetId });
+    expect(editing).toMatchObject({ animatedFrom: photoId, photos: [{ id: photoId, fileName: "cabinets-after.jpg" }] });
+
+    const calls: Call[] = [];
+    stub(calls);
+    await run(t, () => owner.as.mutation(api.footage.make, { assetId }));
+    const asked = calls.filter((c) => c.url.includes("anthropic") && !String(c.body).includes("You are editing a clip"));
+    expect(asked[0].body).toContain("made from a real photo of a finished");
+    expect(asked[0].body).toContain("NOT footage of the crew at work");
+    // On Live it carries the tag.
+    const creative = (await t.run((ctx) => ctx.db.query("adCreatives").collect()))[0];
+    await t.run((ctx) => ctx.db.patch(creative._id, { status: "live" }));
+    expect((await owner.as.query(api.ads.live, {})).find((r) => r.id === creative._id)).toMatchObject({ aiAnimated: true });
+
+    // Unmarked, it is real footage again.
+    await owner.as.mutation(api.footage.setAnimatedFrom, { assetId, photoId: null });
+    expect((await owner.as.query(api.footage.clipForEdit, { assetId }))!.animatedFrom).toBeNull();
+    expect((await owner.as.query(api.ads.live, {})).find((r) => r.id === creative._id)).toMatchObject({ aiAnimated: false });
   });
 
   test("refused: a photo, a clip over 90 seconds, no competitor ad on file, or someone who isn't staff", async () => {
