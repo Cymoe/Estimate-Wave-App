@@ -3042,8 +3042,8 @@ export default defineSchema({
     trade: v.optional(v.string()),
     scenes: v.array(
       v.object({
-        // "ribbons" was the first effect tried; no longer made.
-        kind: v.union(v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons")),
+        // Light and camera only now; "wave", "splash", "sheen" and "ribbons" were paint effects, no longer made.
+        kind: v.union(v.literal("reveal"), v.literal("daylight"), v.literal("glide"), v.literal("dusk"), v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons")),
         from: v.id("adAssets"),
         to: v.id("adAssets"),
         requestId: v.optional(v.string()),

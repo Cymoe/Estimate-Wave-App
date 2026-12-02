@@ -6,7 +6,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, mutation, type ActionCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { ANY_SCOPE, adServiceOf, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
@@ -84,8 +84,17 @@ export const removeKey = mutation({
 /** "AI effects" in Create ads: picks the photos and starts the scenes. */
 export const create = mutation({
   args: { service: v.string(), trade: v.optional(v.string()) },
-  handler: async (ctx, { service: key, trade: slug }) => {
-    const me = await requireStaff(ctx);
+  handler: async (ctx, { service, trade }) => await startEffects(ctx, service, trade, (await requireStaff(ctx))._id),
+});
+
+/** The same from a cloud session (the deploy workflow), when the owner asks for one to be made for him. */
+export const createOutside = internalMutation({
+  args: { service: v.string(), trade: v.optional(v.string()) },
+  handler: async (ctx, { service, trade }) => await startEffects(ctx, service, trade),
+});
+
+async function startEffects(ctx: MutationCtx, key: string, slug: string | undefined, startedBy?: Id<"users">) {
+  {
     const trade = tradeOf(slug);
     const service = adServiceOf(trade.slug, key);
     if (!service) fail("INVALID", "Choose what the ad is about");
@@ -108,7 +117,7 @@ export const create = mutation({
       losses: 0,
       createdAt: nowIso(),
     });
-    const batchId = await ctx.db.insert("adBatches", { trade: trade.slug, weekOf: weekOf(new Date()), status: "drafting", startedBy: me._id, createdAt: nowIso() });
+    const batchId = await ctx.db.insert("adBatches", { trade: trade.slug, weekOf: weekOf(new Date()), status: "drafting", startedBy, createdAt: nowIso() });
     const runId = await ctx.db.insert("adEffectRuns", {
       batchId,
       hookId,
@@ -121,8 +130,8 @@ export const create = mutation({
     });
     await ctx.scheduler.runAfter(0, internal.effects.submit, { runId });
     return { batchId, scenes: scenes!.length };
-  },
-});
+  }
+}
 
 export const runInput = internalQuery({
   args: { runId: v.id("adEffectRuns") },
@@ -174,7 +183,7 @@ export const submit = internalAction({
         const { from, to } = run.urls[index];
         if (!from || !to) throw new Error("A photo a scene starts or ends on is gone from the library");
         const body = await higgsfield(
-          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "ribbons" ? "sheen" : scene.kind }, from, to)) }),
+          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" ? scene.kind : "glide" }, from, to)) }),
         );
         if (typeof body.request_id !== "string" || typeof body.status_url !== "string") throw new Error("Higgsfield took a scene but gave no way to follow it");
         started.push({ index, requestId: body.request_id, statusUrl: body.status_url });

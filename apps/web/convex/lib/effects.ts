@@ -27,14 +27,18 @@ export const EFFECT_SCENES = 3;
 export const EFFECT_POLL_SEC = 20;
 export const EFFECT_POLL_TRIES = 60;
 
-export type EffectKind = "wave" | "splash" | "sheen";
+export type EffectKind = "reveal" | "daylight" | "glide" | "dusk";
 
-/** What each effect does: the prompt, and whether it runs from a before to its after or starts and ends on one photo. */
+/**
+ * What each effect does. Light and camera only: the owner, Dec 2026, of paint splashes and waves: "don't throw
+ * paint on it. That is cheesy." Every scene starts and ends on our real photo; nothing in the room moves or changes.
+ */
+const STILL = "Nothing in the room moves, warps or changes shape: same cabinets, counters, appliances and objects as in the photo. No people, no hands, no text. Photographic, natural, high-end real-estate film look.";
 export const EFFECT_PROMPTS: Record<EffectKind, string> = {
-  wave: "Locked-off camera. A huge, glossy wave of thick paint sweeps across the room in slow motion; wherever it passes, the room becomes exactly the final photo. Start exactly on the first photo and end exactly on the final photo. Satisfying, high-end commercial look. No people, no hands, no brushes, no text.",
-  splash: "Locked-off camera on this exact room. Bursts of thick liquid paint splash across the cabinets in slow motion, and each splash leaves them a new solid colour: first deep navy, then crisp white, then back to exactly their colour in the photo, glossy and clean. Only the cabinet colour changes; the room, counters, window, appliances and objects stay exactly as in the photo. End exactly on the photo. No people, no hands, no brushes, no text.",
-  // The first live ad's paint ribbons warped a sink (Dec 2026): a sweep of light over the finish moves nothing.
-  sheen: "Slow, smooth camera push-in. A bright band of light sweeps across the cabinets like light catching a fresh, wet finish, making them gleam. Nothing in the room moves, warps or changes shape; everything stays exactly as in the photo. End exactly on the photo. Satisfying, high-end commercial look. No people, no hands, no brushes, no text.",
+  reveal: `Locked-off camera. A soft wipe of warm light passes slowly across the room, and where it passes the room becomes exactly the final photo. Start exactly on the first photo and end exactly on the final photo. No people, no hands, no text. Photographic, natural.`,
+  daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room, shadows sliding gently over the cabinets and counters, and settles into the light of the photo. End exactly on the photo. ${STILL}`,
+  glide: `A slow, smooth cinematic dolly glide along the cabinets, as if on a slider, with gentle parallax. End exactly on the photo. ${STILL}`,
+  dusk: `Locked-off camera at dusk: the room starts in soft evening shade, then the ceiling lights and under-cabinet lights come on one by one and the room settles into the warm, bright light of the photo. End exactly on the photo. ${STILL}`,
 };
 
 export interface EffectPhoto {
@@ -77,14 +81,14 @@ const usable = (service: AdService, p: EffectPhoto) => {
 
 /**
  * The scenes of one effects ad, from the library: a before washed into its own after when the service has a pair,
- * then the least used finished photos with the colour splash and the gloss sweep. Null when there are too few photos.
+ * then the starred and least used finished photos with a camera glide, daylight and dusk. Null when there are too few photos.
  */
 export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectScene[] | null {
   // The owner's starred best shots first, then the least used.
   const byUse = (a: EffectPhoto, b: EffectPhoto) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (a.uses ?? 0) - (b.uses ?? 0);
   const scenes: EffectScene[] = [];
   const used = new Set<string>();
-  // A before and its after of one job: the wave runs from one to the other.
+  // A before and its after of one job: a wipe of light runs from one to the other.
   const pairs = new Map<string, EffectPhoto[]>();
   for (const p of photos) if (p.pairKey) pairs.set(p.pairKey, [...(pairs.get(p.pairKey) ?? []), p]);
   const pair = [...pairs.values()]
@@ -95,14 +99,14 @@ export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectSce
     .filter((x) => !otherWork(service, x.after))
     .sort((a, b) => byUse(a.after, b.after))[0];
   if (pair) {
-    scenes.push({ kind: "wave", from: pair.before.id, to: pair.after.id });
+    scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
     used.add(pair.before.id).add(pair.after.id);
   }
   const finished = photos.filter((p) => usable(service, p) && !used.has(p.id)).sort(byUse);
-  const kinds: EffectKind[] = ["splash", "sheen", "splash"];
+  const kinds: EffectKind[] = ["glide", "daylight", "dusk"];
   for (const p of finished) {
     if (scenes.length >= EFFECT_SCENES) break;
-    scenes.push({ kind: kinds[scenes.length - (pair ? 1 : 0)] ?? "sheen", from: p.id, to: p.id });
+    scenes.push({ kind: kinds[scenes.length - (pair ? 1 : 0)] ?? "glide", from: p.id, to: p.id });
   }
   return scenes.length === EFFECT_SCENES ? scenes : null;
 }

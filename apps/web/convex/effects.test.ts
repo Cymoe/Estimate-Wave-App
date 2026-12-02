@@ -24,17 +24,17 @@ describe("the rules", () => {
     const pair = [photo("b1", ["cabinets", "cabinets-painted", "before"], { pairKey: "p1", description: "Dated oak cabinets before painting." }), photo("a1", ["cabinets", "cabinets-painted", "after"], { pairKey: "p1" })];
     const finished = [photo("f1", ["cabinets", "cabinets-painted", "after"], { uses: 5 }), photo("f2", ["cabinets", "cabinets-painted", "after"], { uses: 1 }), photo("f3", ["cabinets", "cabinets-painted", "after"], { uses: 3 })];
     expect(pickScenes(cabinets, [...pair, ...finished])).toEqual([
-      { kind: "wave", from: "b1", to: "a1" },
-      { kind: "splash", from: "f2", to: "f2" },
-      { kind: "sheen", from: "f3", to: "f3" },
+      { kind: "reveal", from: "b1", to: "a1" },
+      { kind: "glide", from: "f2", to: "f2" },
+      { kind: "daylight", from: "f3", to: "f3" },
     ]);
     // A pair whose after also shows new floors isn't used: the wave would credit us with the floors.
     const floors = [pair[0], photo("a1", ["cabinets", "cabinets-painted", "flooring-lvp", "after"], { pairKey: "p1" })];
-    expect(pickScenes(cabinets, [...floors, ...finished])!.map((s) => s.kind)).toEqual(["splash", "sheen", "splash"]);
+    expect(pickScenes(cabinets, [...floors, ...finished])!.map((s) => s.kind)).toEqual(["glide", "daylight", "dusk"]);
     // A starred best shot comes first, however often it has been used.
     expect(pickScenes(cabinets, [...finished, photo("star", ["cabinets", "cabinets-painted", "after"], { uses: 9, best: true } as never)])![0].from).toBe("star");
     // No pair: three finished photos, each starting and ending on itself.
-    expect(pickScenes(cabinets, finished)!.map((s) => [s.kind, s.from, s.to])).toEqual([["splash", "f2", "f2"], ["sheen", "f3", "f3"], ["splash", "f1", "f1"]]);
+    expect(pickScenes(cabinets, finished)!.map((s) => [s.kind, s.from, s.to])).toEqual([["glide", "f2", "f2"], ["daylight", "f3", "f3"], ["dusk", "f1", "f1"]]);
     // A person in the picture (even in a mirror), a bathroom vanity or a pantry shelf, or a photo not tagged after, never.
     const vanity = photo("v", ["cabinets", "cabinets-painted", "after"], { description: "A finished bathroom vanity with white painted cabinets and a mirror reflecting a person." });
     const pantry = photo("p", ["cabinets", "cabinets-painted", "after"], { description: "Pantry with white painted shelves over a microwave; no people." });
@@ -50,8 +50,10 @@ describe("the rules", () => {
   });
 
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
-    expect(effectRequest({ kind: "wave" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "1080p", aspect_ratio: "9:16", generate_audio: false });
-    expect(effectRequest({ kind: "splash" }, "u", "u").prompt).toContain("End exactly on the photo");
+    expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "1080p", aspect_ratio: "9:16", generate_audio: false });
+    expect(effectRequest({ kind: "glide" }, "u", "u").prompt).toContain("End exactly on the photo");
+    // Light and camera only: no paint thrown, splashed or poured (the owner: "that is cheesy").
+    for (const kind of ["reveal", "daylight", "glide", "dusk"] as const) expect(effectRequest({ kind }, "u", "u").prompt).not.toMatch(/paint|splash|pour|wave/i);
     expect(keyParts(" abcd1234:secretsecret ")).toEqual({ id: "abcd1234", secret: "secretsecret" });
     expect(keyParts("no-colon-here")).toBeNull();
     expect(keyParts("ab:cd")).toBeNull();
