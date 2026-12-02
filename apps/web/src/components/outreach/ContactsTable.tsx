@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { connectionsPath } from './ConnectionsMap';
 import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
-import { ConnectionsSheet } from './ConnectionsMap';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { tidyCase } from '../../../convex/lib/addressCase';
@@ -1156,8 +1157,9 @@ export const ContactSheet: React.FC<{
   const [error, setError] = useState<string | null>(null);
   /** The note was just saved: a quiet word under it says so. */
   const [saved, setSaved] = useState(false);
-  // The connections map, opened from the top of the sheet.
-  const [mapOpen, setMapOpen] = useState(false);
+  // The connections map opens on a page of its own, from the top of the sheet.
+  const navigate = useNavigate();
+  const location = useLocation();
   // The note and owner as they are now, for closing: the drawer's Escape handler holds on to the first close it was given.
   const now = useRef({ note, row });
   now.current = { note, row };
@@ -1481,7 +1483,7 @@ export const ContactSheet: React.FC<{
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
               {organizationId && onRecord && (
-                <button type="button" onClick={() => setMapOpen(true)} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
+                <button type="button" onClick={() => navigate(connectionsPath(row.id, row.name, location.pathname))} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
                   <Share2 className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
                 </button>
               )}
@@ -1489,7 +1491,6 @@ export const ContactSheet: React.FC<{
               {organizationId && (row.properties > 1 || onRecord || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
                 <OwnerPropertiesList key={row.id} organizationId={organizationId} contactId={row.id} count={row.properties} sold={seller} />
               )}
-              {organizationId && mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={row.id} name={row.name} onClose={() => setMapOpen(false)} />}
               {deeds && (
                 <a href={deeds.url} target="_blank" rel="noreferrer" className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="deeds">
                   <FileText className="w-4 h-4 shrink-0" /> Deeds at the county clerk
@@ -1591,8 +1592,9 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   const [failed, setFailed] = useState(false);
   // A name on a deed, tapped: its sheet opens over this one.
   const [person, setPerson] = useState<string | null>(null);
-  // The connections map, opened from under the list.
-  const [mapOpen, setMapOpen] = useState(false);
+  // The connections map opens on a page of its own, from under the list.
+  const navigate = useNavigate();
+  const location = useLocation();
   // A line of its own (not inline): the deeds link under it would otherwise run on from it.
   const button = 'flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px] disabled:opacity-60';
   const show = async () => {
@@ -1654,12 +1656,11 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
         </p>
       )}
       {list && list.filed && list.deals && (
-        <button type="button" onClick={() => setMapOpen(true)} className={button} data-testid="see-connections">
+        <button type="button" onClick={() => navigate(connectionsPath(contactId, '', location.pathname))} className={button} data-testid="see-connections">
           <ChevronRight className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
         </button>
       )}
       {person && <PersonSheet organizationId={organizationId} contactId={contactId} name={person} onClose={() => setPerson(null)} />}
-      {mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={contactId} name="" onClose={() => setMapOpen(false)} />}
     </div>
   );
 };
