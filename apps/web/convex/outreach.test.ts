@@ -2707,6 +2707,21 @@ describe("a company's lists", () => {
     expect((await t.mutation(internal.outreach.lookUpPhones, { onlyFailed: true, dryRun: true })).names).toEqual([madeUp.name]);
     expect((await t.mutation(internal.outreach.lookUpPhones, { limit: 1 })).names).toEqual([madeUp.name]);
     expect((await read()).rows.find((r) => r.id === real.id)!.phones).toEqual([realPhone]);
+    // Aimed at one owner by name, to try a source on them: nobody else is asked.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    await set(madeUp.id, { phone: { status: "none", at: earlier, tries: [{ source: "tracerfy", outcome: "miss", note: "No match" }] } });
+    expect((await t.mutation(internal.outreach.lookUpPhones, { names: ["Nobody Here LLC"], dryRun: true })).asked).toBe(0);
+    expect((await t.mutation(internal.outreach.lookUpPhones, { names: [madeUp.name], dryRun: true })).names).toEqual([madeUp.name]);
+    // The report for a public log: what each source said and how many were found, never the people, numbers or emails.
+    const report = await t.query(internal.outreach.recentLookups, { private: true });
+    expect(report.map((r) => r.name).sort()).toEqual([real.name, madeUp.name].sort());
+    const text = JSON.stringify(report);
+    for (const hidden of ["4326827788", "Bailey", "Mark Ellison", "Haller"]) expect(text).not.toContain(hidden);
+    expect(report.find((r) => r.name === real.name)).toMatchObject({ phonesFound: 1, decisionMaker: true });
+    const missed = await t.query(internal.outreach.recentLookups, { private: true, phoneStatus: "none" });
+    expect(missed.map((r) => [r.name, (r.cells as Record<string, { tries: string[] }>).phone.tries])).toEqual([[madeUp.name, ["tracerfy:miss (No match)"]]]);
 
     // Staff's "Retry failed lookups" button: every owner whose phone lookup failed, company or person, with or without
     // a decision maker. Counting first changes nothing; the company itself can't press it.

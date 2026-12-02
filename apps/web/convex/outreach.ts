@@ -3095,8 +3095,9 @@ export const retryNobody = internalMutation({
  * `npx convex run outreach:lookUpPhones '{"limit":10}'`.
  */
 export const lookUpPhones = internalMutation({
-  args: { limit: v.optional(v.number()), dryRun: v.optional(v.boolean()), onlyFailed: v.optional(v.boolean()) },
-  handler: async (ctx, { limit = 300, dryRun = false, onlyFailed = false }) => {
+  /** `names`: only these owners (their names exactly as on the list), to try a source on one owner. */
+  args: { limit: v.optional(v.number()), dryRun: v.optional(v.boolean()), onlyFailed: v.optional(v.boolean()), names: v.optional(v.array(v.string())) },
+  handler: async (ctx, { limit = 300, dryRun = false, onlyFailed = false, names }) => {
     const now = nowIso();
     const asked: string[] = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
@@ -3107,6 +3108,7 @@ export const lookUpPhones = internalMutation({
         .take(1000);
       for (const c of rows) {
         if (asked.length >= limit) break;
+        if (names && !names.includes(c.name)) continue;
         if (!isCompany(c) || isSampleRun(c)) continue;
         const cells = cellsOf(c);
         const person = cellFor(cells, "person");
@@ -4317,10 +4319,13 @@ export const checkStorage = internalAction({
 /**
  * The lookups run lately, newest first, across the companies: who was looked up, what each field found and from
  * where, to check them by hand. Nothing is saved. `npx convex run outreach:recentLookups '{"limit":40}'`.
+ * `private`: no decision maker, numbers, emails or address, only the owner's name, what each source answered and how
+ * many were found; for runs whose output lands somewhere public (the deploy workflow's log). `phoneStatus`: only owners
+ * whose phone lookup ended so ("none" is a miss).
  */
 export const recentLookups = internalQuery({
-  args: { limit: v.optional(v.number()) },
-  handler: async (ctx, { limit = 40 }) => {
+  args: { limit: v.optional(v.number()), private: v.optional(v.boolean()), phoneStatus: v.optional(v.string()) },
+  handler: async (ctx, { limit = 40, private: quiet = false, phoneStatus }) => {
     const out = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
       const rows = await ctx.db
@@ -4332,6 +4337,17 @@ export const recentLookups = internalQuery({
         const cells = cellsOf(c);
         const looked = (["person", "phone", "email", "research"] as const).filter((f) => cells[f] && cells[f]!.status !== "locked");
         if (looked.length === 0) continue;
+        if (phoneStatus && cellFor(cells, "phone").status !== phoneStatus) continue;
+        const said = Object.fromEntries(
+          looked.map((f) => {
+            const cell = cells[f]!;
+            return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note ? ` (${t.note})` : ""}`) : [] }];
+          }),
+        );
+        if (quiet) {
+          out.push({ organization: org.name, name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: said, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length });
+          continue;
+        }
         out.push({
           organization: org.name,
           name: c.name,
