@@ -415,7 +415,7 @@ no listing, no auction, no charge.
 
 - **AI effects** (Create ads → Video → AI effects, `apps/web/convex/effects.ts`, `convex/lib/effects.ts`): the app
   picks real photos of the chosen work (a before and its own after when there is a pair, else finished photos) and
-  asks Higgsfield's developer API (MAGI-2, `sand/magi-2/image-to-video`, 1080p 9:16, $0.08 a second) for three 5-second scenes: light and camera only (a glide, daylight, dusk; a wipe of light from a before to its after). The owner, Dec 2026: no paint thrown, splashed or poured, "that is cheesy".
+  asks Higgsfield's developer API (Seedance 2.5 at 720p, $0.26 a second; MAGI-2 answers 403 model_unavailable on the owner's account) for three 5-second scenes: light and camera only (a glide, daylight, dusk; a wipe of light from a before to its after). The owner, Dec 2026: no paint thrown, splashed or poured, "that is cheesy".
   Every scene starts and ends on a real photo of our own work; the effect between is plainly an effect. It polls,
   keeps the clips, writes the words as an AI showcase, and the renderer joins the scenes (`joinScenes` in
   `ads-video/scripts/render-queue.mjs`). Needs the Higgsfield key in Ads → Settings ("KEY_ID:KEY_SECRET", a

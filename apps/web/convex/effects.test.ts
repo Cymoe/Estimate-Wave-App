@@ -50,7 +50,7 @@ describe("the rules", () => {
   });
 
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
-    expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "1080p", aspect_ratio: "9:16", generate_audio: false });
+    expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
     expect(effectRequest({ kind: "glide" }, "u", "u").prompt).toContain("End exactly on the photo");
     // Light and camera only: no paint thrown, splashed or poured (the owner: "that is cheesy").
     for (const kind of ["reveal", "daylight", "glide", "dusk"] as const) expect(effectRequest({ kind }, "u", "u").prompt).not.toMatch(/paint|splash|pour|wave/i);
