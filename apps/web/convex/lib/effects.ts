@@ -13,7 +13,9 @@ export const HIGGSFIELD_API = "https://api.higgsfield.ai";
 export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video`;
 /** Each scene's length and size. Billed per second of output on the owner's Higgsfield balance. */
 export const EFFECT_SCENE_SEC = 5;
-export const EFFECT_RESOLUTION = "1080p";
+// 720p, not 1080p: Higgsfield charges $0.2647 a second at 720p against $0.6518 at 1080p (open.higgsfield.ai, Dec
+// 2026), so a 15-second ad is about $4 instead of about $10; the renderer fills the tall frame either way.
+export const EFFECT_RESOLUTION = "720p";
 /** How many scenes an effects ad is made of. */
 export const EFFECT_SCENES = 3;
 /** How often the app asks Higgsfield whether the scenes are done, and for how long before it gives up. */
