@@ -352,7 +352,7 @@ export const dealPage = internalQuery({
 
 const boughtFrom = v.object({ name: v.string(), date: v.optional(v.string()) });
 const sale = v.object({ kind: v.union(v.literal("storage"), v.literal("industrial"), v.literal("commercial"), v.literal("multifamily"), v.literal("home")), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()) });
-const pastSale = v.object({ kind: v.optional(v.union(v.literal("storage"), v.literal("industrial"))), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()) });
+const pastSale = v.object({ kind: v.optional(v.union(v.literal("storage"), v.literal("industrial"))), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()), heldMonths: v.optional(v.number()) });
 const soldTally = v.object({ count: v.number(), valueCents: v.number(), date: v.optional(v.string()) });
 const ownerRow = v.object({
   key: v.string(),
@@ -383,6 +383,8 @@ const ownerRow = v.object({
   sales: v.optional(v.array(sale)),
   holds: v.optional(v.number()),
   soldBefore: v.optional(v.array(pastSale)),
+  boughtRecent: v.optional(v.number()),
+  flips: v.optional(v.number()),
   sold: v.optional(v.object({ commercial: v.optional(soldTally), multifamily: v.optional(soldTally), home: v.optional(soldTally) })),
   brand: v.optional(v.string()),
   ownerOccupied: v.boolean(),
@@ -408,7 +410,7 @@ const facetRow = v.object({ facet: v.string(), sort: v.number() });
 
 const OWNER_KEYS = [
   "kind", "name", "company", "parcels", "residential", "multifamily", "commercial", "totalValueCents", "maxValueCents",
-  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
+  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "boughtRecent", "flips", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
 ] as const;
 const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
   OWNER_KEYS.every((k) => (a[k] ?? undefined) === (b[k] ?? undefined)) &&
@@ -1665,13 +1667,13 @@ export const properties = query({
 const hasDeedHistory = (county: string) => county === COUNTY;
 
 /** A past sale as the sheet shows it. */
-const soldView = (s: { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string }) => ({
+const soldView = (s: { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string; heldMonths?: number }) => ({
   id: `${s.parcelId}:${s.date ?? ""}`,
   address: tidyCase(s.address) ?? s.address,
   useCode: s.useCode,
   valueCents: s.valueCents,
   ...(s.kind ? { kind: s.kind } : {}),
-  sold: { to: displayName(s.to), date: s.date },
+  sold: { to: displayName(s.to), date: s.date, ...(s.heldMonths !== undefined ? { heldMonths: s.heldMonths } : {}) },
 });
 
 /** How many properties a name's sheet lists, each of what they hold now and what they sold. */

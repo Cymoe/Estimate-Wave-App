@@ -37,6 +37,8 @@ const KIND: Record<OutreachWho, string> = {
   multifamily_seller: 'Sold apartments',
   home_seller: 'Sold a house',
   likely_seller: 'Likely to sell',
+  active_buyer: 'Active buyer',
+  flipper: 'Flipper',
   custom: 'Custom',
 };
 const SIGNAL_LABEL: Record<OutreachSignal['kind'], string> = { code_violation: 'Code violation', dilapidated: 'Dilapidated', demolition: 'Demolition order', stalled_permit: 'Stalled permit' };
@@ -1672,6 +1674,7 @@ const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name:
             <div className="pt-1 text-xs text-gray-400 break-words" data-testid="sold-to">
               Sold to <NameLink name={p.sold.to} onName={onName} />
               {p.sold.date ? `, ${monthYear(p.sold.date)}` : ''}
+              {p.sold.heldMonths !== undefined ? ` · held ${p.sold.heldMonths} ${p.sold.heldMonths === 1 ? 'month' : 'months'}` : ''}
             </div>
           )}
           {/* Who owned it before, newest first: the first one sold it to this owner. */}

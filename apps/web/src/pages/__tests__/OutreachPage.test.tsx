@@ -562,7 +562,7 @@ describe('the Outreach page', () => {
     await render();
     const empty = document.body.querySelector('[data-testid="outreach-empty"]')!;
     const cards = Array.from(empty.querySelectorAll('[data-testid="starter-list"]'));
-    expect(cards).toHaveLength(29);
+    expect(cards).toHaveLength(31);
     expect(cards[3].textContent).toBe('Shopping center ownersOwners of commercial buildings, biggest holdings first');
     // A card opens the sheet straight to that list's count and first look.
     await act(async () => (cards[3] as HTMLButtonElement).click());
@@ -611,7 +611,7 @@ describe('the Outreach page', () => {
       ['Taylor County, TX (Abilene)Coming soon', 'true'],
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
-    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(29);
+    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(31);
     // Just the title: no paragraph of explanation under it.
     expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
     clearPage();
@@ -814,14 +814,14 @@ describe('the Outreach page', () => {
     expect(headings()).toEqual([
       ['Commercial and investors8 lists', 'false'],
       ['Storage and industrial6 lists', 'false'],
-      ['Recent sellers3 lists', 'false'],
+      ['Buyers and sellers5 lists', 'false'],
       ['Homeowners8 lists', 'false'],
       ['People who bring work4 lists', 'false'],
     ]);
     const chips = () => Array.from(dialog.querySelectorAll('[aria-label="Ready-made lists"] [role="group"]')).map((g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('button')).map((b) => b.textContent)]);
     expect(chips()).toEqual([]);
     await click('Commercial and investors');
-    expect(chips()).toEqual([['Commercial and investors', 'Owners of 3+ commercial buildings', 'Large property owners', 'Big portfolios (5+ buildings)', 'Shopping center owners', 'New businesses moving in', 'Apartment owners', 'Company investors with 5+ properties', 'Property managers']]);
+    expect(chips()).toEqual([['Commercial and investors', 'Owners of 3+ commercial buildings', 'Large property owners', 'Big portfolios (5+ buildings)', 'Shopping center owners', 'New businesses moving in', 'Apartment owners', 'Company investors with 5+ properties', 'One address, many owners']]);
     // Storage and industrial, each with its owners, who has been buying, and who sold.
     await click('Storage and industrial');
     expect(chips()).toEqual([['Storage and industrial', 'Storage facility owners', 'Storage buyers, last 5 years', 'Industrial building owners', 'Industrial buyers, last 5 years', 'Past storage owners', 'Past industrial owners']]);

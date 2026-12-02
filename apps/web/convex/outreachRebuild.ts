@@ -6,7 +6,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
-import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
+import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, facetsOf, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
 import { COUNTY_ROLLS, MIDLAND_PARCELS } from "./lib/parcels";
 
 const UPSERT_BATCH = 200;
@@ -122,8 +122,16 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
           continue;
         }
         const bar = row.owner.key.indexOf("|");
-        const soldBefore = deals.for(bar >= 0 ? row.owner.key.slice(0, bar) : row.owner.key);
-        yield soldBefore.length ? { ...row, owner: { ...row.owner, soldBefore } } : row;
+        const sk = bar >= 0 ? row.owner.key.slice(0, bar) : row.owner.key;
+        const soldBefore = deals.for(sk);
+        if (!soldBefore.length) {
+          yield row;
+          continue;
+        }
+        // What they sold, and how many of those were resold soon after buying: the flippers list.
+        const flips = deals.flips(sk);
+        const owner = { ...row.owner, soldBefore, ...(flips ? { flips } : {}) };
+        yield { owner, facets: facetsOf(owner, Date.now()) };
       }
       yield* contractors;
       yield* tenants;

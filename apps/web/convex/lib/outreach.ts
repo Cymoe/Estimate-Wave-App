@@ -90,6 +90,10 @@ export type OwnerRow = {
   holds?: number;
   /** Owner: what they sold before on any property with a deed history here, newest first (SOLD_BEFORE_KEEP at most). */
   soldBefore?: PastSale[];
+  /** Owner: how many of what they hold they bought within ACTIVE_BUY_YEARS. */
+  boughtRecent?: number;
+  /** Owner: how many they resold within FLIP_MONTHS of buying, over the last FLIP_YEARS. */
+  flips?: number;
   /** Seller: of the commercial buildings, apartment buildings and houses they sold within SELLER_YEARS, how many, the most valuable, and the newest sale. */
   sold?: Partial<Record<RecentSold, { count: number; valueCents: number; date?: string }>>;
   ownerOccupied: boolean;
@@ -151,7 +155,18 @@ export type Sale = { kind: SoldKind; parcelId: string; address: string; useCode:
 /** How many sales a past owner's row keeps. */
 export const SALES_KEEP = 8;
 /** One sale an owner made before, from any property's deed history: `kind` only for a storage or industrial building. */
-export type PastSale = { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string };
+export type PastSale = { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string; heldMonths?: number };
+/** A property bought within this many years counts towards an active buyer; ACTIVE_BUYS or more make one. */
+export const ACTIVE_BUY_YEARS = 2;
+export const ACTIVE_BUYS = 2;
+/** A resale this many months or fewer after buying is a flip, counted over the last FLIP_YEARS. */
+export const FLIP_MONTHS = 24;
+export const FLIP_YEARS = 3;
+/** Whole months between two ISO dates. */
+export function monthsBetween(from: string, to: string): number {
+  const [a, b] = [new Date(`${from}T12:00:00Z`), new Date(`${to}T12:00:00Z`)];
+  return Math.max(0, (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth()) - (b.getUTCDate() < a.getUTCDate() ? 1 : 0));
+}
 /** How many earlier sales an owner's row keeps. */
 export const SOLD_BEFORE_KEEP = 25;
 
@@ -167,10 +182,10 @@ export type RealtorLicense = {
   supervisor: boolean;
 };
 
-export const FACETS = ["investor", "builder", "office", "commercial", "portfolio", "multifamily", "storage", "industrial", "homeowner", "absentee", "out_of_state", "buyer", "long_owned", "violation", "stalled", "contractor", "designer", "occupant", "realtor", "storage_seller", "industrial_seller", "commercial_seller", "multifamily_seller", "home_seller", "likely_seller"] as const;
+export const FACETS = ["investor", "builder", "office", "commercial", "portfolio", "multifamily", "storage", "industrial", "homeowner", "absentee", "out_of_state", "buyer", "long_owned", "violation", "stalled", "contractor", "designer", "occupant", "realtor", "storage_seller", "industrial_seller", "commercial_seller", "multifamily_seller", "home_seller", "likely_seller", "active_buyer", "flipper"] as const;
 export type Facet = (typeof FACETS)[number];
 
-export const WHO = ["investor", "builder", "manager", "commercial", "portfolio", "multifamily", "storage", "industrial", "wealthy", "recent_buyer", "absentee", "long_owned", "violation", "stalled", "contractor", "designer", "occupant", "realtor", "storage_seller", "industrial_seller", "commercial_seller", "multifamily_seller", "home_seller", "likely_seller", "custom"] as const;
+export const WHO = ["investor", "builder", "manager", "commercial", "portfolio", "multifamily", "storage", "industrial", "wealthy", "recent_buyer", "absentee", "long_owned", "violation", "stalled", "contractor", "designer", "occupant", "realtor", "storage_seller", "industrial_seller", "commercial_seller", "multifamily_seller", "home_seller", "likely_seller", "active_buyer", "flipper", "custom"] as const;
 export type Who = (typeof WHO)[number];
 
 export type Definition = {
@@ -348,7 +363,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 16;
+export const OWNERS_VERSION = 17;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -434,6 +449,7 @@ type Acc = {
   industrialFrom?: BoughtFrom[];
   brand?: string;
   latestDeed?: string;
+  boughtRecent?: number;
   /** The deed on the home they live in (the newest, when they own several). */
   homeDeed?: string;
   useCodes: string[];
@@ -514,6 +530,7 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
     top("multifamily");
   }
   if (p.deedDate && (!acc.latestDeed || p.deedDate > acc.latestDeed)) acc.latestDeed = p.deedDate;
+  if (p.deedDate && Date.now() - Date.parse(`${p.deedDate}T12:00:00Z`) <= ACTIVE_BUY_YEARS * 365.25 * DAY_MS) acc.boughtRecent = (acc.boughtRecent ?? 0) + 1;
   if (!acc.useCodes.includes(p.useCode)) acc.useCodes.push(p.useCode);
   const street = p.street ?? streetKey(p.siteAddress);
   if (street && acc.streets.length < MAX_STREETS && !acc.streets.includes(street)) acc.streets.push(street);
@@ -547,6 +564,7 @@ function rowFor(acc: Acc, name: string, company: boolean): OwnerRow {
     ownerOccupied: acc.homes > 0,
     outOfState: outOfState(acc.mailing),
     latestDeed: acc.latestDeed,
+    ...(acc.boughtRecent ? { boughtRecent: acc.boughtRecent } : {}),
     homeDeed: acc.homeDeed,
     useCodes: [...acc.useCodes].sort(),
     streets: acc.streets,
@@ -617,6 +635,8 @@ export function facetsOf(row: OwnerRow, now: number): Array<{ facet: Facet; sort
     }
     // A person (or an estate) whose home stacks enough seller signs: the highest score first, then the most valuable
     // home. Never a home posted for the foreclosure auction: its roll owner isn't called (schema.ts foreclosures).
+    if ((row.boughtRecent ?? 0) >= ACTIVE_BUYS) out.push({ facet: "active_buyer", sort: row.boughtRecent! * 1e13 + (row.latestDeed ? Date.parse(`${row.latestDeed}T12:00:00Z`) : 0) });
+    if (row.flips) out.push({ facet: "flipper", sort: row.flips * 1e13 + (row.soldBefore?.[0]?.date ? Date.parse(`${row.soldBefore[0].date}T12:00:00Z`) : 0) });
     if (likelySeller(row)) out.push({ facet: "likely_seller", sort: row.seller!.score * 1e10 + Math.min(row.tops.seller?.valueCents ?? 0, 1e10 - 1) });
   }
   return out;
@@ -1354,22 +1374,31 @@ export class DealIndex {
 
   add(p: DealParcel) {
     let buyer = p.owner;
-    for (const d of p.deeds) {
+    p.deeds.forEach((d, i) => {
       const sk = ownerKey(d.seller);
       if (sk && sk !== ownerKey(buyer) && this.wanted(sk, d.seller)) {
         let xs = this.bySeller.get(sk);
         if (!xs) this.bySeller.set(sk, (xs = []));
+        // The deed below this one is the sale to this seller: how long they held it.
+        const bought = p.deeds[i + 1]?.date;
+        const heldMonths = bought && d.date && ownerKey(p.deeds[i + 1].seller) !== sk ? monthsBetween(bought, d.date) : undefined;
         if (!xs.some((x) => x.parcelId === p.parcelId && x.date === d.date)) {
-          xs.push({ ...(p.kind ? { kind: p.kind } : {}), parcelId: p.parcelId, address: p.address, useCode: p.useCode, ...(p.valueCents ? { valueCents: p.valueCents } : {}), to: signedName(buyer), ...(d.date ? { date: d.date } : {}) });
+          xs.push({ ...(p.kind ? { kind: p.kind } : {}), parcelId: p.parcelId, address: p.address, useCode: p.useCode, ...(p.valueCents ? { valueCents: p.valueCents } : {}), to: signedName(buyer), ...(d.date ? { date: d.date } : {}), ...(heldMonths !== undefined ? { heldMonths } : {}) });
         }
       }
       buyer = d.seller;
-    }
+    });
   }
 
   addAll(rows: DealParcel[]) {
     for (const p of rows) this.add(p);
     return this;
+  }
+
+  /** How many the owner under this key resold within FLIP_MONTHS of buying, over the last FLIP_YEARS. */
+  flips(sellerKey: string, now = Date.now()): number {
+    const since = new Date(now - FLIP_YEARS * 365.25 * DAY_MS).toISOString().slice(0, 10);
+    return (this.bySeller.get(sellerKey) ?? []).filter((x) => x.heldMonths !== undefined && x.heldMonths <= FLIP_MONTHS && (x.date ?? "") >= since).length;
   }
 
   /** What the owner under this key sold, newest first, SOLD_BEFORE_KEEP at most. */
@@ -1514,6 +1543,10 @@ export function facetFor(def: Definition): Facet {
       return def.who;
     case "likely_seller":
       return "likely_seller";
+    case "active_buyer":
+      return "active_buyer";
+    case "flipper":
+      return "flipper";
     case "custom": {
       const codes = def.useCodes ?? [];
       if (codes.some((c) => c.startsWith("F"))) return "commercial";
@@ -1594,7 +1627,7 @@ export function recordDate(row: OwnerRow, facet: Facet): string | undefined {
 export function underFloor(row: OwnerRow, def: Definition, facet: Facet): boolean {
   if (facet === "investor" || facet === "builder" || facet === "office" || facet === "contractor" || facet === "designer" || facet === "portfolio" || facet === "storage" || facet === "industrial") return def.minParcels !== undefined && holdings(row, facet) < def.minParcels;
   // Sorted by deed date, licence or seller score, not by value: no floor to stop at.
-  if (facet === "buyer" || facet === "realtor" || facet === "likely_seller") return false;
+  if (facet === "buyer" || facet === "realtor" || facet === "likely_seller" || facet === "active_buyer" || facet === "flipper") return false;
   // Longest owned first: once a home was bought after the cutoff, every one after it was too.
   if (facet === "long_owned") return def.ownedForDays !== undefined && Boolean(row.homeDeed) && Date.parse(`${row.homeDeed}T12:00:00Z`) > Date.now() - def.ownedForDays * DAY_MS;
   // Newest record first: once one is older than the window, the rest are too.
@@ -1671,6 +1704,8 @@ export function listOrder(def: Definition): { label: string; key: (row: { proper
   if (facet === "realtor") return { label: "sponsoring brokers first, then longest licensed", key: () => 0 };
   if (facet === "storage_seller" || facet === "industrial_seller" || isRecentSeller(facet)) return { label: "newest sale first", key: () => 0 };
   if (facet === "likely_seller") return { label: "most signs of selling first", key: () => 0 };
+  if (facet === "active_buyer") return { label: "most bought first", key: () => 0 };
+  if (facet === "flipper") return { label: "most resales first", key: () => 0 };
   return { label: "highest value first", key: (r) => r.property?.valueCents ?? r.totalValueCents };
 }
 
@@ -1778,6 +1813,13 @@ export function why(row: OwnerRow, facet: Facet, county = "Midland"): string {
       const through = l.expires ? `; license through ${monthYear(l.expires)}` : "";
       return `${what}${where}${since}${sponsors}${through}`;
     }
+    case "active_buyer":
+      return `Bought ${plural(row.boughtRecent ?? 0, "property", "properties")} in the last ${ACTIVE_BUY_YEARS} years${row.latestDeed ? `, the newest ${monthYear(row.latestDeed)}` : ""}`;
+    case "flipper": {
+      const flip = (row.soldBefore ?? []).find((x) => x.heldMonths !== undefined && x.heldMonths <= FLIP_MONTHS);
+      const one = flip ? `: sold ${ownerName(flip.address)}${flip.date ? ` ${monthYear(flip.date)}` : ""}, ${plural(flip.heldMonths!, "month")} after buying it` : "";
+      return `Resold ${plural(row.flips ?? 0, "property", "properties")} within ${FLIP_MONTHS / 12} years of buying${one}`;
+    }
     case "likely_seller": {
       // The lists behind the score, strongest first, as plain words: "Inherited · moved out · owned since 1998".
       const words = (row.seller?.lists ?? []).map((l) => SELLER_WORDS[l] ?? l.replace(/_/g, " "));
@@ -1839,6 +1881,8 @@ export const WHO_GUIDE = `Pick exactly one who:
 - commercial_seller: NOT today's owners: who sold a commercial building (shops, offices, warehouses) in the last ${SELLER_YEARS} years (Midland only), newest sale first: people with cash from a sale. "Past commercial owners", "who sold a building", "recent commercial sellers".
 - multifamily_seller: the same for apartment buildings and duplexes. "Past apartment owners", "who sold apartments".
 - home_seller: the same for houses. "Recent home sellers", "who sold their house", "people who just sold".
+- active_buyer: owners who bought ${ACTIVE_BUYS} or more properties in the last ${ACTIVE_BUY_YEARS} years (Midland's deeds), most bought first: investors renovating one after another. "Active buyers", "who's buying the most", "busiest investors", "buying a lot".
+- flipper: owners who resold a property within ${FLIP_MONTHS / 12} years of buying it, in the last ${FLIP_YEARS} years (Midland only), most resales first: fix-and-flip investors who need fast work every time. "Flippers", "fix and flip", "house flippers", "who flips houses".
 - likely_seller: NOT people who already sold: homeowners likely to sell soon (Midland and Odessa), scored on public signs: an estate or heirs on the deed, probate, tax-delinquent, divorce or lis pendens filings, moved out (homestead dropped), the district's mail returned, code violations and dilapidated houses, an out-of-state or absentee owner, over 65 and owned for years, a landlord with 5+ homes. Most signs first; homes posted for foreclosure are left out. "Likely to sell", "motivated sellers", "might sell", "thinking of selling", "distressed homes", "inherited homes", "probate", "pre-listing", "tired landlords".
 - industrial: owns an industrial building or warehouse (the state's F2, and the appraisal district's industrial and warehouse land codes), whoever holds the most first; min_parcels is how many. "Industrial buildings", "warehouses", "shops and yards", "industrial parks". For who has been buying them, set deed_within_days.
 - wealthy: owner-occupied homes worth at least min_value (default $1,000,000). "Wealthy", "rich", "luxury", "high-end homes", "homes worth over $X".
@@ -2033,7 +2077,9 @@ export function guessDefinition(ask: string, county = "Midland"): { definition: 
   else if (has(/portfolio|retail|storefront|\bshops?\b|\bstores?\b|\bchains?\b|several (commercial )?buildings|multiple (commercial )?buildings|\d+\+? ?(or more )?(commercial )?buildings/)) definition = { county, who: "portfolio" };
   else if (has(/commercial|office building|plaza|\bcenters?\b/)) definition = { county, who: "commercial" };
   else if (has(/apartment|multi-?family|complex|duplex/)) definition = { county, who: "multifamily" };
-  else if (has(/investor|landlord|flipper|rental/)) definition = { county, who: "investor" };
+  else if (has(/\bflip(per|pers|ping|s)?\b|fix[- ]and[- ]flip/)) definition = { county, who: "flipper" };
+  else if (has(/active buyers?|most active|buying (a lot|the most|up)|who('s| is) buying|busiest (investors|buyers)/)) definition = { county, who: "active_buyer" };
+  else if (has(/investor|landlord|rental/)) definition = { county, who: "investor" };
   else if (has(/absentee|out[- ]of[- ](state|town)/)) definition = { county, who: "absentee" };
   else if (has(/\bbought\b|new (home)?owners?|recent|just moved/)) definition = { county, who: "recent_buyer" };
   else if (has(/wealthy|\brich\b|luxury|high-end|expensive|million|\bover \$|worth/) || amount !== undefined) definition = { county, who: "wealthy" };
@@ -2125,6 +2171,8 @@ export function defaultTitle(def: Definition): string {
     multifamily_seller: "Past apartment owners",
     home_seller: "Recent home sellers",
     likely_seller: "Likely to sell",
+    active_buyer: "Most active buyers",
+    flipper: "Flippers",
     wealthy: "Wealthy homeowners",
     recent_buyer: "Recent buyers",
     absentee: "Absentee owners",
@@ -2173,6 +2221,8 @@ export const WHO_LABEL: Record<Who, string> = {
   multifamily_seller: "Past apartment owners",
   home_seller: "Recent home sellers",
   likely_seller: "Likely to sell",
+  active_buyer: "Active buyers",
+  flipper: "Flippers",
   wealthy: "Wealthy homeowners",
   recent_buyer: "Recent buyers",
   absentee: "Absentee owners",
