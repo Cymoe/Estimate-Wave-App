@@ -75,6 +75,8 @@ export type Vendor = {
   fields: Field[];
   /** True when the deployment holds its key. */
   connected: boolean;
+  /** Not asked on this lookup, with why ("Missed before"): an owner tried again for a newly connected source only. */
+  skipNote?: string;
   /** Costs nothing per call: still asked for the person after a hit, so two sources naming the same one can be shown. */
   free?: boolean;
   /** How much a free source's word on the person counts: a filed record (3) outranks a permit's applicant (2), which outranks a guess from the roll (1). A higher one that disagrees takes over. */
@@ -1489,6 +1491,19 @@ export type Reuse = (field: "phone" | "email", input: TraceInput) => Promise<{ f
 /** Told before each source is asked, with the field's turns so far, so the page can say what the lookup is doing. */
 export type Progress = (field: Field, tries: Try[], asking?: string) => Promise<void>;
 
+/** A source's note when the deployment holds no key for it. */
+export const NOT_CONNECTED = "Not connected";
+/** A source's note when an owner is tried again for a newly connected source: the sources that missed before aren't paid again. */
+export const MISSED_BEFORE = "Missed before; not asked again";
+
+/**
+ * The sources a lookup passed over as not connected that are connected now: an owner who came back empty then may
+ * have an answer from them. `tries` are the lines of one field's last lookup.
+ */
+export function newlyConnected(tries: Array<{ source: string; outcome: string; note?: string }>, connected: ReadonlySet<string>): string[] {
+  return tries.filter((t) => t.outcome === "skipped" && t.note === NOT_CONNECTED && connected.has(t.source)).map((t) => t.source);
+}
+
 export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress): Promise<Outcome[]> {
   const answers = new Map<string, Promise<Found>>();
   const ask = (vendor: Vendor) => {
@@ -1520,8 +1535,12 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
     }
     for (const vendor of vendors) {
       if (!vendor.fields.includes(field)) continue;
+      if (vendor.skipNote) {
+        tries.push({ source: vendor.name, outcome: "skipped", note: vendor.skipNote });
+        continue;
+      }
       if (!vendor.connected) {
-        tries.push({ source: vendor.name, outcome: "skipped", note: "Not connected" });
+        tries.push({ source: vendor.name, outcome: "skipped", note: NOT_CONNECTED });
         continue;
       }
       // A free source is still asked for the person once one is found: two sources naming the same one is the best confidence there is.

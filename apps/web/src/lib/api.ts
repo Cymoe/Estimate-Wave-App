@@ -1701,6 +1701,9 @@ export const outreachAPI = {
   /** Staff: the stack in order, with this company's hit rates and spend. */
   retryFailed: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
     run('mutation', api.outreach.retryFailed, { organizationId, dryRun }),
+  /** Staff: owners who came back empty before a source now connected was, asked again by the new sources only. */
+  retryNewSources: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
+    run('mutation', api.outreach.retryNewSources, { organizationId, dryRun }),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),

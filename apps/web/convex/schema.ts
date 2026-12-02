@@ -1744,6 +1744,8 @@ export default defineSchema({
     phoneCents: v.optional(v.number()),
     // A lookup tried again on its own after a source said "slow down": how many times so far.
     attempt: v.optional(v.number()),
+    // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
+    skip: v.optional(v.array(v.string())),
   })
     .index("by_state_and_organization", ["state", "organizationId", "notBefore"])
     .index("by_contact", ["contactId"]),

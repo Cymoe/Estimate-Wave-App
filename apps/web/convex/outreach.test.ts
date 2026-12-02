@@ -2742,6 +2742,30 @@ describe("a company's lists", () => {
     expect((await read()).rows.find((r) => r.id === real.id)!.phones).toEqual([realPhone]);
     // Pressed again while those are on their way: nothing more to ask.
     expect((await ops.as.mutation(api.outreach.retryFailed, { organizationId: org, dryRun: true })).asked).toBe(0);
+
+    // "Try new sources": an owner who came back empty while EnformionGO wasn't connected is asked again once it is, by
+    // EnformionGO alone; Tracerfy, which missed them, isn't asked or paid again.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    const before = [
+      { source: "tracerfy", outcome: "miss", note: "No match" },
+      { source: "enformion", outcome: "skipped", note: "Not connected" },
+    ];
+    await set(madeUp.id, { person: { status: "found", at: earlier, source: "tx-comptroller" }, phone: { status: "none", at: earlier, tries: before }, email: { status: "none", at: earlier, tries: before } });
+    vi.stubEnv("ENFORMION_AP_NAME", "");
+    expect((await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).asked).toBe(0);
+    vi.stubEnv("ENFORMION_AP_NAME", "ap-name");
+    vi.stubEnv("ENFORMION_AP_PASSWORD", "ap-pass");
+    await expect(co.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).rejects.toThrow();
+    expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false, sources: ["enformion"] });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+    expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org })).toMatchObject({ asked: 1, dryRun: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone", "email"], true, ["tracerfy"]]]);
+    const asked = (await read()).rows.find((r) => r.id === madeUp.id)!;
+    expect([asked.enrichment.phone.status, asked.enrichment.email.status]).toEqual(["running", "running"]);
+    // Once asked, not counted again; an owner already asked by EnformionGO was never counted.
+    expect((await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).asked).toBe(0);
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {
@@ -4327,6 +4351,16 @@ describe("the wider stack", () => {
     const refused = guarded(async () => (calls++, json({}, 401)), 50, wait);
     expect((await refused("https://x.example")).status).toBe(401);
     expect([calls, waits]).toEqual([1, []]);
+  });
+
+  test("a source that missed an owner before isn't asked again when the owner is tried for a newly connected one", async () => {
+    let asked = 0;
+    const missedBefore = { name: "tracerfy", fields: ["phone" as const], connected: true, skipNote: "Missed before; not asked again", trace: async () => (asked++, { phones: [] }) };
+    const fresh = { name: "enformion", fields: ["phone" as const], connected: true, trace: async () => ({ phones: [{ number: "4325550100", type: "mobile", source: "enformion" }] }) };
+    const [o] = await waterfall({ name: "Jane Doe", mailing: { address: "1 Main St", city: "Midland", state: "TX", zip: "79701" } } as TraceInput, [missedBefore, fresh] as never, ["phone"]);
+    expect(asked).toBe(0);
+    expect(o.source).toBe("enformion");
+    expect(o.tries.map((x) => `${x.source}:${x.outcome}${x.note && x.outcome !== "hit" ? ` (${x.note})` : ""}`)).toEqual(["tracerfy:skipped (Missed before; not asked again)", "enformion:hit"]);
   });
 
   test("EnformionGO traces a named person at their mailing address: connected lines score higher; a company with nobody named is skipped", async () => {

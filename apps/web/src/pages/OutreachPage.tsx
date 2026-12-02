@@ -175,6 +175,63 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
       )}
       {open && sources === null && <span className="basis-full">The sources couldn't be read.</span>}
       {open && <RetryFailed organizationId={organizationId} />}
+      {open && <TryNewSources organizationId={organizationId} />}
+    </div>
+  );
+};
+
+/**
+ * Staff only: owners whose phone or email came back empty before a source now connected was (EnformionGO, added after
+ * the lists were looked up) are asked again by the new sources alone. The sources that missed them aren't paid again.
+ * It counts first and says which sources; nothing is spent until Yes.
+ */
+const TryNewSources: React.FC<{ organizationId: string }> = ({ organizationId }) => {
+  const [count, setCount] = useState<{ asked: number; more: boolean; sources: string[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const names = (sources: string[]) => sources.map(sourceName).join(' and ') || 'the new sources';
+  const go = async (dryRun: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const out = await outreachAPI.retryNewSources(organizationId, dryRun);
+      if (dryRun) setCount(out.asked ? out : null);
+      else setCount(null);
+      setNote(
+        dryRun
+          ? out.asked
+            ? null
+            : 'Every owner that came back empty has been tried by every connected source.'
+          : `${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner is' : 'owners are'} being asked. Numbers fill in over the next few minutes.${out.more ? ' There are more: press it again when these finish.' : ''}`,
+      );
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="basis-full mt-2 flex flex-wrap items-center gap-2" data-testid="try-new-sources">
+      {count ? (
+        <>
+          <span className="text-amber-200">
+            {count.asked.toLocaleString('en-US')}
+            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} came back empty before {names(count.sources)} was connected. Asking now uses up to{' '}
+            {count.asked.toLocaleString('en-US')} {names(count.sources)} {count.asked === 1 ? 'lookup' : 'lookups'}; the sources that missed them aren't asked again.
+          </span>
+          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
+            {busy ? 'Starting…' : 'Yes, ask them'}
+          </button>
+          <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
+          {busy ? 'Counting…' : 'Try new sources on owners that came back empty'}
+        </button>
+      )}
+      {note && <span role="status">{note}</span>}
     </div>
   );
 };
