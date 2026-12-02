@@ -50,7 +50,7 @@ describe("the rules", () => {
   });
 
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
-    expect(effectRequest({ kind: "wave" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
+    expect(effectRequest({ kind: "wave" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "1080p", aspect_ratio: "9:16", generate_audio: false });
     expect(effectRequest({ kind: "splash" }, "u", "u").prompt).toContain("End exactly on the photo");
     expect(keyParts(" abcd1234:secretsecret ")).toEqual({ id: "abcd1234", secret: "secretsecret" });
     expect(keyParts("no-colon-here")).toBeNull();

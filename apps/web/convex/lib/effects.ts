@@ -10,12 +10,17 @@ import { isCollage, isDetailShot, photoOfService } from "./ads";
 
 /** Higgsfield's developer API (docs.higgsfield.ai): one image-to-video request per scene. */
 export const HIGGSFIELD_API = "https://api.higgsfield.ai";
-export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video`;
+// MAGI-2 (Sand AI), the owner's pick (Dec 2026): $0.08 a second at 1080p, vertical on its own (aspect_ratio), so a
+// 15-second ad is about $1.20. Its fields, from open.higgsfield.ai/models/sand/magi-2/image-to-video: image_url
+// (required), end_image_url, prompt, duration 4–30, resolution "1080p" only, aspect_ratio, generate_audio, seed; no
+// others accepted. Seedance 2.5 was first ($0.2647 a second at 720p, $0.6518 at 1080p; no aspect_ratio):
+//   `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video` with resolution "720p" and no aspect_ratio.
+export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/sand/magi-2/image-to-video`;
 /** Each scene's length and size. Billed per second of output on the owner's Higgsfield balance. */
 export const EFFECT_SCENE_SEC = 5;
-// 720p, not 1080p: Higgsfield charges $0.2647 a second at 720p against $0.6518 at 1080p (open.higgsfield.ai, Dec
-// 2026), so a 15-second ad is about $4 instead of about $10; the renderer fills the tall frame either way.
-export const EFFECT_RESOLUTION = "720p";
+export const EFFECT_RESOLUTION = "1080p";
+/** Made tall, for Reels and Stories; the renderer fills the feed size from it. */
+export const EFFECT_ASPECT = "9:16";
 /** How many scenes an effects ad is made of. */
 export const EFFECT_SCENES = 3;
 /** How often the app asks Higgsfield whether the scenes are done, and for how long before it gives up. */
@@ -110,6 +115,7 @@ export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUr
     prompt: EFFECT_PROMPTS[scene.kind],
     duration: EFFECT_SCENE_SEC,
     resolution: EFFECT_RESOLUTION,
+    aspect_ratio: EFFECT_ASPECT,
     generate_audio: false,
   };
 }

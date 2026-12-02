@@ -1507,7 +1507,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             {isEffects && (
               <p className={`text-sm ${effectsReady ? 'text-gray-300' : 'text-amber-200/80'}`} role="status">
                 {effectsReady
-                  ? 'One ad of three effect scenes, 5 seconds each, from your real photos of this work. About $4 an ad from your Higgsfield API balance (15 seconds at 720p). It takes a few minutes.'
+                  ? 'One ad of three effect scenes, 5 seconds each, from your real photos of this work. About $1.20 an ad from your Higgsfield API balance (15 seconds of MAGI-2 at 1080p). It takes a few minutes.'
                   : 'AI effects need the Higgsfield key: add it in Ads → Settings first.'}
               </p>
             )}
