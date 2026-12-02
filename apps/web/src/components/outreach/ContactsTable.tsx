@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { ConnectionsSheet } from './ConnectionsMap';
@@ -1156,6 +1156,8 @@ export const ContactSheet: React.FC<{
   const [error, setError] = useState<string | null>(null);
   /** The note was just saved: a quiet word under it says so. */
   const [saved, setSaved] = useState(false);
+  // The connections map, opened from the top of the sheet.
+  const [mapOpen, setMapOpen] = useState(false);
   // The note and owner as they are now, for closing: the drawer's Escape handler holds on to the first close it was given.
   const now = useRef({ note, row });
   now.current = { note, row };
@@ -1197,6 +1199,8 @@ export const ContactSheet: React.FC<{
   const realtor = row.kinds.includes('realtor');
   // A past owner, from the deed history: the property on their row is one they sold.
   const seller = row.key.startsWith('seller:');
+  // Midland's records say who sold to whom: an owner there, or a past owner, has deals to show and map.
+  const onRecord = knownCounty(county) === 'Midland' && !/^(contractor|designer|occupant|realtor|office):/.test(row.key);
   const link = 'inline-flex items-center gap-2 text-[15px] text-[#7fb0e0] min-h-[44px]';
   const label = 'text-xs font-medium text-gray-400 uppercase tracking-wider';
   const primary = 'inline-flex items-center gap-2 px-4 min-h-[44px] text-sm font-medium bg-[#336699] hover:bg-[#2a5580] text-white disabled:opacity-50';
@@ -1476,9 +1480,16 @@ export const ContactSheet: React.FC<{
                 {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} properties, ${shortMoney(row.totalValueCents)} in all`}` : ''}
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
-              {organizationId && (row.properties > 1 || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
+              {organizationId && onRecord && (
+                <button type="button" onClick={() => setMapOpen(true)} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
+                  <Share2 className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
+                </button>
+              )}
+              {/* Every owner on Midland's records has a list worth opening: what they hold, who owned it before, and what they sold. */}
+              {organizationId && (row.properties > 1 || onRecord || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
                 <OwnerPropertiesList key={row.id} organizationId={organizationId} contactId={row.id} count={row.properties} sold={seller} />
               )}
+              {organizationId && mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={row.id} name={row.name} onClose={() => setMapOpen(false)} />}
               {deeds && (
                 <a href={deeds.url} target="_blank" rel="noreferrer" className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="deeds">
                   <FileText className="w-4 h-4 shrink-0" /> Deeds at the county clerk
@@ -1601,7 +1612,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   if (!shown) {
     return (
       <button type="button" onClick={() => void show()} className={button} data-testid="all-properties">
-        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before'}
+        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
       </button>
     );
   }

@@ -2372,9 +2372,10 @@ describe('the Outreach page', () => {
     const dialog = () => document.body.querySelector('[role="dialog"]')!;
     const showAll = () => dialog().querySelector('[data-testid="all-properties"]') as HTMLButtonElement | null;
 
-    // A plain commercial owner with one property has nothing more to open.
+    // A plain commercial owner with one property: who owned it before and what they sold, and the map, are a tap away.
     await act(async () => (owners()[1] as HTMLElement).click());
-    expect(showAll()).toBeNull();
+    expect(showAll()!.textContent).toContain('Show who owned it before, and what they sold');
+    expect(dialog().querySelector('[data-testid="see-connections-top"]')).not.toBeNull();
     await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await flush();
 
