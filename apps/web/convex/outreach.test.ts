@@ -2720,7 +2720,10 @@ describe("a company's lists", () => {
     const text = JSON.stringify(report);
     for (const hidden of ["4326827788", "Bailey", "Mark Ellison", "Haller"]) expect(text).not.toContain(hidden);
     // Nor whose list it is.
-    for (const r of report) expect(Object.keys(r).sort()).toEqual(["cells", "decisionMaker", "emailsFound", "name", "phonesFound", "updatedAt"]);
+    for (const r of report) expect(Object.keys(r).sort()).toEqual(["cells", "decisionMaker", "emailsFound", "mailingState", "name", "phonesFound", "updatedAt"]);
+    expect(report.every((r) => typeof r.mailingState === "string" && r.mailingState.length === 2)).toBe(true);
+    expect(await t.query(internal.outreach.recentLookups, { private: true, personStatus: "none" })).toEqual([]);
+    expect((await t.query(internal.outreach.recentLookups, { private: true, personStatus: "found" })).length).toBe(2);
     expect(report.find((r) => r.name === real.name)).toMatchObject({ phonesFound: 1, decisionMaker: true });
     const missed = await t.query(internal.outreach.recentLookups, { private: true, phoneStatus: "none" });
     expect(missed.map((r) => [r.name, (r.cells as Record<string, { tries: string[] }>).phone.tries])).toEqual([[madeUp.name, ["tracerfy:miss (No match)"]]]);
