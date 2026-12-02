@@ -1691,45 +1691,133 @@ export const person = query({
     const c = await ctx.db.get(contactId);
     if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
     const county = knownCounty(await countyOfOwner(ctx, c));
-    const sk = ownerKey(name);
-    if (!sk) return { name, holds: [], holdsTotal: 0, sold: [], city: cityOf(county), deals: hasDeedHistory(county) };
-    // Every owner row under this name ("NAME|where the bill goes"), and their past-owner row ("seller:NAME").
-    const rows = await ctx.db
-      .query("owners")
-      .withIndex("by_county_and_key", (q) => q.eq("county", county).gte("key", `${sk}|`).lt("key", `${sk}|\uffff`))
-      .take(20);
-    const sellerRow = await ctx.db.query("owners").withIndex("by_county_and_key", (q) => q.eq("county", county).eq("key", `seller:${sk}`)).first();
-    const holdsTotal = rows.reduce((n, o) => n + o.parcels, 0);
-    const parcels = [];
-    for (const o of rows) {
-      if (parcels.length >= PERSON_MAX) break;
-      parcels.push(...(await ctx.db.query("parcels").withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", o.key)).take(PERSON_MAX - parcels.length)));
+    const facts = await personFacts(ctx, county, name, PERSON_MAX);
+    return { ...facts, city: cityOf(county), deals: hasDeedHistory(county) };
+  },
+});
+
+/**
+ * What a name holds on the roll (every owner row under it, whatever address their bills go to) and what they sold
+ * (from the owner rows' deeds and their past-owner row), at most `max` of each.
+ */
+async function personFacts(ctx: QueryCtx, county: string, name: string, max: number) {
+  const sk = ownerKey(name);
+  if (!sk) return { name, holds: [], holdsTotal: 0, sold: [] };
+  // Every owner row under this name ("NAME|where the bill goes"), and their past-owner row ("seller:NAME").
+  const rows = await ctx.db
+    .query("owners")
+    .withIndex("by_county_and_key", (q) => q.eq("county", county).gte("key", `${sk}|`).lt("key", `${sk}|\uffff`))
+    .take(20);
+  const sellerRow = await ctx.db.query("owners").withIndex("by_county_and_key", (q) => q.eq("county", county).eq("key", `seller:${sk}`)).first();
+  const holdsTotal = rows.reduce((n, o) => n + o.parcels, 0);
+  const parcels = [];
+  for (const o of rows) {
+    if (parcels.length >= max) break;
+    parcels.push(...(await ctx.db.query("parcels").withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", o.key)).take(max - parcels.length)));
+  }
+  const holds = parcels
+    .sort((a, b) => (b.marketValueCents ?? 0) - (a.marketValueCents ?? 0) || a.siteAddress.localeCompare(b.siteAddress))
+    .map((p) => ({
+      id: p._id,
+      address: tidyCase(p.siteAddress) ?? p.siteAddress,
+      useCode: p.useCode,
+      valueCents: p.marketValueCents,
+      deedDate: p.deedDate,
+      ...(p.kind ? { kind: p.kind } : {}),
+      ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
+    }));
+  // Their sales: from the owner rows (every deed) and the past-owner row (the lists' kinds), each deed once, newest first.
+  const seen = new Set<string>();
+  const sold = [...rows.flatMap((o) => o.soldBefore ?? []), ...(sellerRow?.sales ?? []).map((x) => ({ ...x, kind: x.kind === "storage" || x.kind === "industrial" ? x.kind : undefined }))]
+    .filter((x) => {
+      const k = `${x.parcelId}:${x.date ?? ""}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))
+    .slice(0, max)
+    .map(soldView);
+  const shown = rows[0]?.name ?? sellerRow?.name ?? displayName(name);
+  return { name: shown, holds, holdsTotal: Math.max(holdsTotal, holds.length), sold };
+}
+
+/** A sale between two names on a map: who sold, who bought, which property and when. */
+type Deal = { from: string; to: string; address: string; date?: string };
+
+/** The sales a name is on, newest first: what they bought (from the deeds on what they hold) and what they sold. */
+function dealsOf(facts: Awaited<ReturnType<typeof personFacts>>): Deal[] {
+  const out: Deal[] = [];
+  for (const h of facts.holds) {
+    const d = h.deeds?.[0];
+    if (d) out.push({ from: d.seller, to: facts.name, address: h.address, ...(d.date ? { date: d.date } : {}) });
+  }
+  for (const x of facts.sold) out.push({ from: facts.name, to: x.sold.to, address: x.address, ...(x.sold.date ? { date: x.sold.date } : {}) });
+  return out.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+}
+
+/** How many names a connections map draws around the center, and around each of those. */
+export const MAP_FIRST = 12;
+export const MAP_SECOND = 5;
+
+/**
+ * The buyers and sellers around one owner, for the connections map: the center, everyone they bought from or sold
+ * to (MAP_FIRST at most, newest deals first), and around each of those the next names out (MAP_SECOND each). Each
+ * link is a sale, seller to buyer. Names are matched as the owners are (ownerKey), so one name is one node.
+ */
+export const connections = query({
+  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), name: v.optional(v.string()) },
+  handler: async (ctx, { organizationId, contactId, name }) => {
+    await requirePro(ctx, organizationId);
+    const c = await ctx.db.get(contactId);
+    if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
+    const county = knownCounty(await countyOfOwner(ctx, c));
+    const nodes = new Map<string, { key: string; name: string; ring: 0 | 1 | 2; deals: number; via?: string }>();
+    const links: Array<Deal & { fromKey: string; toKey: string }> = [];
+    const linked = new Set<string>();
+    const addLink = (d: Deal) => {
+      const [fromKey, toKey] = [ownerKey(d.from), ownerKey(d.to)];
+      if (!fromKey || !toKey || fromKey === toKey) return;
+      const k = `${fromKey}>${toKey}>${d.address}>${d.date ?? ""}`;
+      if (linked.has(k)) return;
+      linked.add(k);
+      links.push({ ...d, fromKey, toKey });
+    };
+    const center = await personFacts(ctx, county, name ?? c.name, 30);
+    const centerKey = ownerKey(center.name) || ownerKey(name ?? c.name) || "center";
+    const centerDeals = dealsOf(center);
+    nodes.set(centerKey, { key: centerKey, name: center.name, ring: 0, deals: centerDeals.length });
+    // The first ring: everyone the center dealt with, newest first.
+    for (const d of centerDeals) {
+      const other = ownerKey(d.from) === centerKey ? d.to : d.from;
+      const ok = ownerKey(other);
+      if (!ok || ok === centerKey) continue;
+      if (!nodes.has(ok)) {
+        if (nodes.size > MAP_FIRST) continue;
+        nodes.set(ok, { key: ok, name: other, ring: 1, deals: 0 });
+      }
+      addLink(d);
     }
-    const holds = parcels
-      .sort((a, b) => (b.marketValueCents ?? 0) - (a.marketValueCents ?? 0) || a.siteAddress.localeCompare(b.siteAddress))
-      .map((p) => ({
-        id: p._id,
-        address: tidyCase(p.siteAddress) ?? p.siteAddress,
-        useCode: p.useCode,
-        valueCents: p.marketValueCents,
-        deedDate: p.deedDate,
-        ...(p.kind ? { kind: p.kind } : {}),
-        ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
-      }));
-    // Their sales: from the owner rows (every deed) and the past-owner row (the lists' kinds), each deed once, newest first.
-    const seen = new Set<string>();
-    const sold = [...rows.flatMap((o) => o.soldBefore ?? []), ...(sellerRow?.sales ?? []).map((x) => ({ ...x, kind: x.kind === "storage" || x.kind === "industrial" ? x.kind : undefined }))]
-      .filter((x) => {
-        const k = `${x.parcelId}:${x.date ?? ""}`;
-        if (seen.has(k)) return false;
-        seen.add(k);
-        return true;
-      })
-      .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""))
-      .slice(0, PERSON_MAX)
-      .map(soldView);
-    const shown = rows[0]?.name ?? sellerRow?.name ?? displayName(name);
-    return { name: shown, holds, holdsTotal: Math.max(holdsTotal, holds.length), sold, city: cityOf(county), deals: hasDeedHistory(county) };
+    // The second ring: around each of those, their other deals.
+    for (const n of [...nodes.values()].filter((x) => x.ring === 1)) {
+      const facts = await personFacts(ctx, county, n.name, 12);
+      const theirs = dealsOf(facts);
+      n.deals = theirs.length;
+      if (facts.name) n.name = facts.name;
+      let added = 0;
+      for (const d of theirs) {
+        const other = ownerKey(d.from) === n.key ? d.to : d.from;
+        const ok = ownerKey(other);
+        if (!ok || ok === n.key) continue;
+        if (!nodes.has(ok)) {
+          if (added >= MAP_SECOND) continue;
+          nodes.set(ok, { key: ok, name: other, ring: 2, deals: 1, via: n.key });
+          added++;
+        } else if (nodes.get(ok)!.ring === 2) nodes.get(ok)!.deals++;
+        addLink(d);
+      }
+    }
+    return { center: centerKey, nodes: [...nodes.values()], links: links.map(({ fromKey, toKey, address, date }) => ({ from: fromKey, to: toKey, address, ...(date ? { date } : {}) })), deals: hasDeedHistory(county) };
   },
 });
 

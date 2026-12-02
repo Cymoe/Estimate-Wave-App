@@ -1573,6 +1573,13 @@ export type OwnerProperties = {
   deals?: boolean;
 };
 /** Anyone named on a deed: what they hold on the roll now, and what they sold. */
+/** The buyers and sellers around one owner: names (ring 0 the center, 1 who they dealt with, 2 the next out) and the sales between them, seller to buyer. */
+export type OwnerConnections = {
+  center: string;
+  nodes: Array<{ key: string; name: string; ring: 0 | 1 | 2; deals: number; via?: string }>;
+  links: Array<{ from: string; to: string; address: string; date?: string }>;
+  deals: boolean;
+};
 export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsTotal: number; sold: OwnerProperties['rows']; city: string; deals: boolean };
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
@@ -1646,6 +1653,8 @@ export const outreachAPI = {
   properties: (organizationId: string, contactId: string): Promise<OwnerProperties> => run('query', api.outreach.properties, { organizationId, contactId }),
   /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */
   person: (organizationId: string, contactId: string, name: string): Promise<OwnerPerson> => run('query', api.outreach.person, { organizationId, contactId, name }),
+  /** The connections map around this owner, or around a name on it. */
+  connections: (organizationId: string, contactId: string, name?: string): Promise<OwnerConnections> => run('query', api.outreach.connections, { organizationId, contactId, ...(name ? { name } : {}) }),
   /** Asks for the lists' numbers (worked, sent, sold) to be counted again where owners changed; they arrive on the lists (watchLists). */
   tally: (organizationId: string): Promise<{ counting: number }> => run('mutation', api.outreach.tally, { organizationId }),
   /** The lists, now and on every change. Returns a stop function. */

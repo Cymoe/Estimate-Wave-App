@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
+import { ConnectionsSheet } from './ConnectionsMap';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { tidyCase } from '../../../convex/lib/addressCase';
@@ -1579,6 +1580,8 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   const [failed, setFailed] = useState(false);
   // A name on a deed, tapped: its sheet opens over this one.
   const [person, setPerson] = useState<string | null>(null);
+  // The connections map, opened from under the list.
+  const [mapOpen, setMapOpen] = useState(false);
   // A line of its own (not inline): the deeds link under it would otherwise run on from it.
   const button = 'flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px] disabled:opacity-60';
   const show = async () => {
@@ -1639,7 +1642,13 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
           {list.deals ? 'Sales are from the county\u2019s deed records. Tap a name to see what they own and sold.' : 'This county\u2019s records don\u2019t list past sales.'}
         </p>
       )}
+      {list && list.filed && list.deals && (
+        <button type="button" onClick={() => setMapOpen(true)} className={button} data-testid="see-connections">
+          <ChevronRight className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
+        </button>
+      )}
       {person && <PersonSheet organizationId={organizationId} contactId={contactId} name={person} onClose={() => setPerson(null)} />}
+      {mapOpen && <ConnectionsSheet organizationId={organizationId} contactId={contactId} name="" onClose={() => setMapOpen(false)} />}
     </div>
   );
 };

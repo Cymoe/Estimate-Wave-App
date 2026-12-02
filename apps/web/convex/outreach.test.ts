@@ -5184,11 +5184,14 @@ describe("everything an owner holds", () => {
       parcel("a1", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "400 N MAIN ST", marketValueCents: 90_000_000, mailing: loftsMail }),
       parcel("a2", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "7 OAK AVE", marketValueCents: 60_000_000, mailing: loftsMail }),
       parcel("x1", { owner: "BUYER CO LLC", companyOwned: true, ownerOccupied: false, siteAddress: "900 W OHIO AVE", marketValueCents: 20_000_000, mailing: { address: "PO BOX 1", city: "MIDLAND", state: "TX", zip: "79702" } }),
+      // Buyer Co sold another place on, to Third Party: the second ring of Lofts' map.
+      parcel("z1", { owner: "THIRD PARTY LLC", companyOwned: true, ownerOccupied: false, siteAddress: "5 ELM ST", marketValueCents: 10_000_000, mailing: { address: "PO BOX 3", city: "MIDLAND", state: "TX", zip: "79703" } }),
     ]);
     await t.run(async (ctx) => {
       // Lofts bought 400 N Main from Previous Holder (the first row, Lofts to itself, is no sale); Lofts sold 900 W Ohio to Buyer Co.
       await ctx.db.patch(ids.a1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2020-01-01" }, { seller: "PREVIOUS HOLDER LP", date: "2019-05-05" }] });
       await ctx.db.patch(ids.x1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2024-03-01" }, { seller: "OLD OWNER JANE", date: "2010-01-01" }] });
+      await ctx.db.patch(ids.z1, { deeds: [{ seller: "BUYER CO LLC", date: "2025-02-01" }] });
     });
     await rebuild(t);
     await t.mutation(internal.parcels.fileOwners, {});
@@ -5211,12 +5214,27 @@ describe("everything an owner holds", () => {
     const buyer = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: sheet.soldBefore[0].sold.to });
     expect(buyer.holds.map((h) => h.address)).toEqual(["900 W Ohio Ave"]);
     expect(buyer.holds[0].deeds?.[0].seller).toMatch(/wall street lofts/i);
-    expect(buyer.sold).toEqual([]);
+    expect(buyer.sold.map((x) => x.address)).toEqual(["5 Elm St"]);
     // Tapping Lofts from there comes back round: both properties, and the sale.
     const back = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: buyer.holds[0].deeds![0].seller });
     expect(back.holds.map((h) => h.address)).toEqual(["400 N Main St", "7 Oak Ave"]);
     expect(back.holdsTotal).toBe(2);
     expect(back.sold.map((x) => x.address)).toEqual(["900 W Ohio Ave"]);
+    // The map around Lofts: who they bought from and sold to, then the next name out from the buyer.
+    const map = await co.as.query(api.outreach.connections, { organizationId: org, contactId: mine.id as never });
+    const ring = (n: number) => map.nodes.filter((x) => x.ring === n).map((x) => x.name).sort();
+    expect(ring(0)).toHaveLength(1);
+    expect(ring(0)[0]).toMatch(/wall street lofts/i);
+    expect(ring(1).map((x) => x.toLowerCase())).toEqual(["buyer co llc", "previous holder lp"]);
+    expect(ring(2).map((x) => x.toLowerCase())).toEqual(["third party llc"]);
+    expect(map.links.map((l) => [l.from, l.to, l.address]).sort()).toEqual([
+      [ownerKey("BUYER CO LLC"), ownerKey("THIRD PARTY LLC"), "5 Elm St"],
+      [ownerKey("PREVIOUS HOLDER LP"), ownerKey("WALL STREET LOFTS LLC"), "400 N Main St"],
+      [ownerKey("WALL STREET LOFTS LLC"), ownerKey("BUYER CO LLC"), "900 W Ohio Ave"],
+    ]);
+    // Re-centred on the buyer: Lofts and Third Party around it.
+    const recentred = await co.as.query(api.outreach.connections, { organizationId: org, contactId: mine.id as never, name: "Buyer Co LLC" });
+    expect(recentred.nodes.filter((x) => x.ring === 1).map((x) => x.name.toLowerCase()).sort()).toEqual(["third party llc", "wall street lofts llc"]);
     // Someone no longer on the roll holds nothing here.
     const gone = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: "Previous Holder LP" });
     expect(gone.holds).toEqual([]);

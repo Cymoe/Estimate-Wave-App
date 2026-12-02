@@ -103,6 +103,25 @@ const tally = jest.fn(async () => ({ counting: 0 }));
 // An owner's properties from the roll, as the server would answer.
 let ownerProperties: Record<string, unknown> | Error = { rows: [], total: 0, more: false, city: 'Midland', filed: true };
 let people: Record<string, Record<string, unknown>> = {};
+const getConnections = jest.fn(async (_o: string, _c: string, name?: string) => ({
+  center: name ? name.toUpperCase() : 'WALL STREET LOFTS LLC',
+  nodes: name
+    ? [{ key: name.toUpperCase(), name, ring: 0, deals: 1 }, { key: 'WALL STREET LOFTS LLC', name: 'Wall Street Lofts LLC', ring: 1, deals: 2 }]
+    : [
+        { key: 'WALL STREET LOFTS LLC', name: 'Wall Street Lofts LLC', ring: 0, deals: 2 },
+        { key: 'BUYER CO LLC', name: 'Buyer Co LLC', ring: 1, deals: 2 },
+        { key: 'PREVIOUS HOLDER LP', name: 'Previous Holder LP', ring: 1, deals: 1 },
+        { key: 'THIRD PARTY LLC', name: 'Third Party LLC', ring: 2, deals: 1, via: 'BUYER CO LLC' },
+      ],
+  links: name
+    ? [{ from: 'WALL STREET LOFTS LLC', to: name.toUpperCase(), address: '900 W Ohio Ave', date: '2024-03-01' }]
+    : [
+        { from: 'WALL STREET LOFTS LLC', to: 'BUYER CO LLC', address: '900 W Ohio Ave', date: '2024-03-01' },
+        { from: 'PREVIOUS HOLDER LP', to: 'WALL STREET LOFTS LLC', address: '400 N Main St', date: '2019-05-05' },
+        { from: 'BUYER CO LLC', to: 'THIRD PARTY LLC', address: '5 Elm St', date: '2025-02-01' },
+      ],
+  deals: true,
+}));
 const getPerson = jest.fn(async (_o: string, _c: string, name: string) => people[name] ?? { name, holds: [], holdsTotal: 0, sold: [], city: 'Midland', deals: true });
 const getProperties = jest.fn(async (_o: string, _id: string) => {
   if (ownerProperties instanceof Error) throw ownerProperties;
@@ -126,6 +145,7 @@ jest.mock('../../lib/api', () => ({
   outreachAPI: {
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
     person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
+    connections: (...args: unknown[]) => getConnections(...(args as [string, string, string?])),
     lists: async () => lists,
     contacts: (...args: unknown[]) => getContacts(...(args as [])),
     interpret: (...args: unknown[]) => interpret(...(args as [])),
@@ -2443,6 +2463,29 @@ describe('the Outreach page', () => {
     await act(async () => back.click());
     await flush();
     expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
+
+    // The connections map: the owner in the middle, the buyer and seller round them, the next name out.
+    getConnections.mockClear();
+    await act(async () => (dialog().querySelector('[data-testid="see-connections"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', undefined);
+    const map = document.body.querySelector('[data-testid="connections"]')!;
+    const nodes = () => Array.from(map.querySelectorAll('[data-testid="connections-node"]'));
+    expect(nodes().map((n) => [n.getAttribute('data-ring'), n.querySelector('text')!.textContent])).toEqual([
+      ['0', 'Wall Street Lofts LLC'],
+      ['1', 'Buyer Co LLC'],
+      ['1', 'Previous Holder LP'],
+      ['2', 'Third Party LLC'],
+    ]);
+    expect(Array.from(map.querySelectorAll('[data-testid="connections-list"] li')).map((li) => li.textContent)).toEqual([
+      'Wall Street Lofts LLC sold 900 W Ohio Ave to Buyer Co LLC, Mar 2024',
+      'Previous Holder LP sold 400 N Main St to Wall Street Lofts LLC, May 2019',
+      'Buyer Co LLC sold 5 Elm St to Third Party LLC, Feb 2025',
+    ]);
+    // Tapping a name puts it in the middle.
+    await act(async () => (nodes()[1] as unknown as { dispatchEvent: (e: Event) => void }).dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await flush();
+    expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
   });
 
   it("a past owner's sheet says what they sold, to whom and when", async () => {
