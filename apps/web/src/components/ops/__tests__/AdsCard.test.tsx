@@ -357,7 +357,13 @@ describe('Ops → Ads', () => {
     expect(dialog().querySelector('[aria-label="Kind of video"]')).toBeNull();
     await act(async () => radios('Static image or video')[1].click());
     expect(dialog().querySelector('[aria-label="Type of ad"]')).toBeNull();
-    expect(radios('Kind of video').map((b) => b.querySelector('span')!.textContent)).toEqual(['Job site clip', 'On camera (UGC)', 'Story', 'Lesson', 'Quick offer']);
+    expect(radios('Kind of video').map((b) => b.querySelector('span')!.textContent)).toEqual(['AI effects', 'Job site clip', 'On camera (UGC)', 'Story', 'Lesson', 'Quick offer']);
+    // AI effects comes first: without the Higgsfield key it says so and makes nothing; no competitor ad or count to choose.
+    expect(radios('Kind of video')[0].getAttribute('aria-checked')).toBe('true');
+    expect(dialog().textContent).toContain('AI effects need the Higgsfield key: add it in Ads → Settings first.');
+    expect((byText('Make the AI effects ad') as HTMLButtonElement).disabled).toBe(true);
+    expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
+    await act(async () => radios('Kind of video')[1].click());
     // A job site clip: the service's clips to pick from, no competitor ad or count to choose, and nothing made until one is picked.
     expect(dialog().querySelector('[aria-label="Competitor ad to model"]')).toBeNull();
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
@@ -389,7 +395,7 @@ describe('Ops → Ads', () => {
     await open();
     await act(async () => radios('What it is about')[0].click());
     await act(async () => radios('Static image or video')[1].click());
-    await act(async () => radios('Kind of video')[4].click());
+    await act(async () => radios('Kind of video')[5].click());
     expect(radios('How many').map((b) => b.textContent)).toEqual(['1', '2', '3']);
     await act(async () => radios('How many')[1].click());
     await act(async () => byText('Create 2 cabinet painting quick offer videos')!.click());
@@ -400,7 +406,7 @@ describe('Ops → Ads', () => {
     await open();
     await act(async () => radios('What it is about')[1].click());
     await act(async () => radios('Static image or video')[1].click());
-    await act(async () => radios('Kind of video')[0].click());
+    await act(async () => radios('Kind of video')[1].click());
     expect(dialog().textContent).toContain('No exterior painting clip in the Library yet. Upload one in Library.');
   });
 

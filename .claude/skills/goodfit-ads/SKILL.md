@@ -410,3 +410,17 @@ Intake lead: intake lead → the company's lead (`keptLeadId`, or `confirmedLead
 status and accepted estimate (`convex/lib/keep.ts` `companyLeadOf`, `outcomeOf`). A lead that is ours is kept
 (`intake:keep`, or the lead assistant on booking) into the company chosen as our own in the Lead assistant panel:
 no listing, no auction, no charge.
+
+## AI effects and AI showcase (Higgsfield)
+
+- **AI effects** (Create ads → Video → AI effects, `apps/web/convex/effects.ts`, `convex/lib/effects.ts`): the app
+  picks real photos of the chosen work (a before and its own after when there is a pair, else finished photos) and
+  asks Higgsfield's developer API (`bytedance/seedance-2.5/image-to-video`) for three 5-second paint-effect scenes.
+  Every scene starts and ends on a real photo of our own work; the effect between is plainly an effect. It polls,
+  keeps the clips, writes the words as an AI showcase, and the renderer joins the scenes (`joinScenes` in
+  `ads-video/scripts/render-queue.mjs`). Needs the Higgsfield key in Ads → Settings ("KEY_ID:KEY_SECRET", a
+  pay-as-you-go developer balance, separate from a Higgsfield plan). Labelled "AI effects", tagged on Live.
+- **AI showcase** (a Library clip ticked "Animated from one of our photos (AI)"): silent under music, one line of at
+  most five words per 5-second scene, never passed off as footage of the crew at work; end card holds 3 seconds.
+- The owner (Dec 2026): effects the whole way through, not slow camera moves over photos; never claim work in a
+  photo we didn't do (a before and after that also shows new floors or counters needs the owner's word first).

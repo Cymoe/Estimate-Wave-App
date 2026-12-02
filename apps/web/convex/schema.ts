@@ -2830,6 +2830,10 @@ export default defineSchema({
         // An AI showcase (footage.ts): a clip made with AI from our own photos, played silent under music with one short
         // line per scene, never passed off as footage of the work.
         showcase: v.optional(v.boolean()),
+        // An AI effects ad (effects.ts): a showcase made of several scenes Higgsfield made from our photos, joined in
+        // this order when drawn (the first is also audioStorageId).
+        effects: v.optional(v.boolean()),
+        clips: v.optional(v.array(v.id("_storage"))),
         // A quick offer: about 9 seconds, one job, a local hook, then the free quote.
         quick: v.optional(v.boolean()),
         // How the first reel stored where to look, by photo. No longer written or read.
@@ -3028,6 +3032,28 @@ export default defineSchema({
     startedBy: v.optional(v.id("users")),
   }),
 
+  // One AI effects ad being made (effects.ts): its scenes, each a Higgsfield request from one real photo to another.
+  adEffectRuns: defineTable({
+    batchId: v.id("adBatches"),
+    hookId: v.id("adHooks"),
+    service: v.string(),
+    trade: v.optional(v.string()),
+    scenes: v.array(
+      v.object({
+        kind: v.union(v.literal("wave"), v.literal("splash"), v.literal("ribbons")),
+        from: v.id("adAssets"),
+        to: v.id("adAssets"),
+        requestId: v.optional(v.string()),
+        statusUrl: v.optional(v.string()),
+        clipStorageId: v.optional(v.id("_storage")),
+      }),
+    ),
+    status: v.union(v.literal("making"), v.literal("writing"), v.literal("done"), v.literal("failed")),
+    tries: v.number(),
+    error: v.optional(v.string()),
+    createdAt: v.string(),
+  }).index("by_batch", ["batchId"]),
+
   adSettings: defineTable({
     // Beside each reel that shows a before and its after from one job, a still of that pair.
     stills: v.optional(v.boolean()),
@@ -3045,6 +3071,11 @@ export default defineSchema({
     scrapeKeyEnc: v.optional(v.string()),
     scrapeKeyHint: v.optional(v.string()),
     scrapeKeySetAt: v.optional(v.string()),
+    // The Higgsfield developer API key ("KEY_ID:KEY_SECRET") for AI effects ads (effects.ts), pasted in Settings:
+    // sealed, only its last four shown. HIGGSFIELD_API_KEY on the deployment wins when set.
+    higgsfieldKeyEnc: v.optional(v.string()),
+    higgsfieldKeyHint: v.optional(v.string()),
+    higgsfieldKeySetAt: v.optional(v.string()),
     metaTokenEnc: v.optional(v.string()),
     metaTokenHint: v.optional(v.string()),
     metaTokenSetAt: v.optional(v.string()),

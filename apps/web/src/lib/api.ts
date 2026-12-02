@@ -1235,6 +1235,11 @@ export const adsAPI = {
   /** The owner's own parts of a clip to keep, in the order shown. */
   setCuts: (assetId: string, cuts: Array<{ from: number; to: number }>): Promise<{ parts: number; total: number }> => run('mutation', api.footage.setCuts, { assetId, cuts }),
   makeFootage: (assetId: string): Promise<{ batchId: string }> => run('mutation', api.footage.make, { assetId }),
+  /** An AI effects ad: Higgsfield makes paint-effect scenes from real photos of this work, billed to the Higgsfield balance. */
+  createEffectsAd: (service: string, trade?: string): Promise<{ batchId: string; scenes: number }> => run('mutation', api.effects.create, defined({ service, trade })),
+  /** The Higgsfield developer API key ("KEY_ID:KEY_SECRET"): checked with Higgsfield, then stored sealed. */
+  saveHiggsfieldKey: (key: string) => run('action', api.effects.saveKey, { key }),
+  removeHiggsfieldKey: () => run('mutation', api.effects.removeKey, {}),
   /** Puts an on-camera creator's take (already uploaded) on an ad and its other size. */
   addTake: (id: string, storageId: string, fileName?: string): Promise<number> =>
     run('mutation', api.onCamera.addTake, defined({ id, storageId, fileName })),

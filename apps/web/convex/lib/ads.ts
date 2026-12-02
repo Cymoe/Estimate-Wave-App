@@ -938,6 +938,9 @@ export interface Design {
   muteClip?: boolean;
   /** An AI showcase: a clip made with AI from our own photos, played silent under music with a line per scene. */
   showcase?: boolean;
+  /** An AI effects ad: several Higgsfield scenes, joined in order when drawn. */
+  effects?: boolean;
+  clips?: string[];
   /** A job site clip stored the wrong way up: how far it is turned clockwise when drawn. */
   turn?: 90 | 180 | 270;
   /** A job site clip cut to its good parts: the parts drawn, in order, in seconds of the clip as filmed. */
@@ -952,7 +955,8 @@ export const ANGLE_LABELS: Record<AdAngle, string> = { story: "Story", lesson: "
 export const angleOf = (design: { style: DesignStyle; quick?: boolean }): AdAngle => (design.quick ? "offer" : design.style === "explainer" ? "lesson" : "story");
 /** What the card in Ops → Ads calls an ad: its angle and, for a lesson, its look. */
 export const LOOK_LABELS: Record<AdLook, string> = { collage: "collage", markup: "marked-up", versus: "face-off" };
-export function designLabel(design: { style: DesignStyle; quick?: boolean; look?: AdLook; engine?: "tesseract"; showcase?: boolean }): string {
+export function designLabel(design: { style: DesignStyle; quick?: boolean; look?: AdLook; engine?: "tesseract"; showcase?: boolean; effects?: boolean }): string {
+  if (design.style === "footage" && design.effects) return "AI effects";
   if (design.style === "footage" && design.showcase) return "AI showcase";
   if (design.style === "footage") return design.engine === "tesseract" ? "Job site video (Tesseract)" : "Job site video";
   const angle = angleOf(design);
@@ -1518,6 +1522,8 @@ function drawnFrom(input: {
   music?: { url: string; from?: number; beats?: number[] };
   /** An on-camera creator's take, keyed and stood in front of the photos. */
   presenterUrl?: string;
+  /** An AI effects ad's scenes, in order: joined into one clip when drawn. */
+  clipUrls?: string[];
 }) {
   const { design, script } = input;
   if (design.style === "footage" && design.showcase) {
@@ -1533,7 +1539,7 @@ function drawnFrom(input: {
       // The end card holds longer than on other ads: the effect is quick, and this is the moment to tap Get quote.
       holdSec: SHOWCASE_HOLD_SEC,
       photos: [] as Array<{ src: string }>,
-      footage: { src: input.audioUrl, ...(design.turn ? { turn: design.turn } : {}) },
+      footage: { src: input.audioUrl, ...(design.turn ? { turn: design.turn } : {}), ...(input.clipUrls && input.clipUrls.length > 1 ? { clips: input.clipUrls } : {}) },
       ...(input.music ? { sound: { music: input.music.url, ...(input.music.from ? { musicFrom: input.music.from } : {}), ...(input.music.beats?.length ? { beats: input.music.beats } : {}) } } : {}),
     };
   }

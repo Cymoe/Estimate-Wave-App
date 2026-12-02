@@ -146,7 +146,7 @@ export type AdProps = {
    */
   presenter?: { src: string };
   /** A job site video, for the footage style: the whole picture, and (as `audio`) the sound. */
-  footage?: { src: string };
+  footage?: { src: string; clips?: string[] };
 };
 
 export const FPS = 30;

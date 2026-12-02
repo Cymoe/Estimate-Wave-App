@@ -136,6 +136,27 @@ async function joinParts(file, cuts, out, turn) {
   await run("npx", ["remotion", "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", out], { cwd: root });
 }
 
+/**
+ * An AI effects ad's scenes (apps/web/convex/effects.ts), each its own file, joined in order into one clip: each is
+ * filled to the tall frame first, since a scene is as wide as the photo it was made from.
+ */
+async function joinScenes(files, out) {
+  const dir = path.dirname(out);
+  const parts = [];
+  for (const [i, file] of files.entries()) {
+    const part = path.join(dir, `scene${i}.mp4`);
+    await run(
+      "npx",
+      ["remotion", "ffmpeg", "-y", "-loglevel", "error", "-i", file, "-an", "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", "30", part],
+      { cwd: root },
+    );
+    parts.push(part);
+  }
+  const list = path.join(dir, "scenes.txt");
+  await writeFile(list, parts.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join("\n"));
+  await run("npx", ["remotion", "ffmpeg", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", out], { cwd: root });
+}
+
 async function cutPhoto(file, size, crop) {
   const out = file.replace(/(\.[a-z]+)$/i, `-${crop.down ? "d" : ""}${crop.from}-${crop.to}.jpg`);
   const share = (crop.to - crop.from) / 100;
@@ -219,7 +240,16 @@ async function localProps(job, serveDir, base) {
   let footage = job.props.footage;
   if (footage?.src) {
     const clip = path.join(serveDir, "public", folder, "clip.mp4");
-    if (footage.cuts?.length || footage.turn) {
+    if (footage.clips?.length > 1) {
+      // An AI effects ad: its scenes fetched and joined in order.
+      const files = [];
+      for (const [i, src] of footage.clips.entries()) {
+        const file = path.join(serveDir, "public", folder, `scene-src${i}.mp4`);
+        await writeFile(file, await bytesOf(src, base));
+        files.push(file);
+      }
+      await joinScenes(files, clip);
+    } else if (footage.cuts?.length || footage.turn) {
       // Cut to its good parts (the owner's edit, apps/web/convex/footage.ts): the parts are joined in the order
       // given, and that joined clip is what is drawn and heard. A clip stored the wrong way up is turned upright
       // on the way (whole, when it has no parts).

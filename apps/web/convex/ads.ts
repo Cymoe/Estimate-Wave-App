@@ -390,6 +390,15 @@ export const setThumb = mutation({
 });
 
 /** The image Claude can look at for an asset: its still, or the photo itself when Claude reads that type. */
+/** An AI effects ad's scenes as links, in order, for the renderer to join; none for any other ad. */
+async function clipUrlsOf(ctx: QueryCtx, c: Doc<"adCreatives">): Promise<string[] | undefined> {
+  const clips = c.design?.clips ?? [];
+  if (clips.length < 2) return undefined;
+  const urls = await Promise.all(clips.map((id) => ctx.storage.getUrl(id)));
+  if (urls.some((u) => !u)) throw new Error("A scene of this effects ad is gone");
+  return urls as string[];
+}
+
 async function lookUrl(ctx: QueryCtx, a: Doc<"adAssets">): Promise<string | undefined> {
   if (a.posterStorageId) return (await ctx.storage.getUrl(a.posterStorageId)) ?? undefined;
   if (a.kind === "photo" && CLAUDE_IMAGE_TYPES.includes(a.contentType)) return (await ctx.storage.getUrl(a.storageId)) ?? undefined;
@@ -2420,6 +2429,8 @@ export const settings = query({
       keys: { ...keys(), meta: keys().meta || Boolean(row?.metaTokenEnc), library: keys().apify || keys().scrape || Boolean(row?.scrapeKeyEnc) },
       // The competitor search key pasted here: its last four characters and when. Never the key.
       scrapeKey: row?.scrapeKeyEnc ? { hint: row.scrapeKeyHint, setAt: row.scrapeKeySetAt, fromServer: keys().scrape } : null,
+      // The Higgsfield key for AI effects ads (effects.ts): only its last four and when it was saved.
+      higgsfieldKey: process.env.HIGGSFIELD_API_KEY ? { fromServer: true } : row?.higgsfieldKeyEnc ? { hint: row.higgsfieldKeyHint, setAt: row.higgsfieldKeySetAt, fromServer: false } : null,
       // The token pasted here: only that one is set, its last four characters and when. Never the token.
       metaToken: row?.metaTokenEnc ? { hint: row.metaTokenHint, setAt: row.metaTokenSetAt, fromServer: keys().meta } : null,
       adAccountId: row?.adAccountId,
@@ -3276,7 +3287,7 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
       : null,
     kind: c.kind ?? ("video" as AdKind),
     // A job site ad whose clip was made with AI from one of our photos: tagged, to compare with real footage.
-    aiAnimated: c.design?.style === "footage" && c.assetIds?.[0] ? Boolean((await ctx.db.get(c.assetIds[0]))?.animatedFrom) : false,
+    aiAnimated: c.design?.effects ? true : c.design?.style === "footage" && c.assetIds?.[0] ? Boolean((await ctx.db.get(c.assetIds[0]))?.animatedFrom) : false,
     // How many brand guide rules an image ad was checked against when it was made.
     guide: c.still?.guide?.length,
     // How it moves; none on ads from before they were drawn with Remotion.
@@ -4569,6 +4580,7 @@ export const renderInputOf = internalQuery({
         brand,
         music,
         presenterUrl: c.presenter ? ((await ctx.storage.getUrl(c.presenter.storageId)) ?? undefined) : undefined,
+        clipUrls: await clipUrlsOf(ctx, c),
       }),
     };
   },
@@ -4646,6 +4658,7 @@ export const claimRenders = internalMutation({
           brand,
           music,
           presenterUrl: c.presenter ? ((await ctx.storage.getUrl(c.presenter.storageId)) ?? undefined) : undefined,
+        clipUrls: await clipUrlsOf(ctx, c),
         });
         let props: ReturnType<typeof renderProps> | NonNullable<ReturnType<typeof stillProps>> = reel;
         if (c.kind === "image") {

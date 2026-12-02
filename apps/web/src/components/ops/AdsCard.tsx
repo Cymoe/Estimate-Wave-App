@@ -231,6 +231,8 @@ export interface AdSettings {
   /** The Meta token pasted in Settings, as far as it's ever shown: its last four characters and when. */
   metaToken?: { hint?: string; setAt?: string; fromServer: boolean } | null;
   scrapeKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
+  /** The Higgsfield key for AI effects ads: only its last four and when it was saved. */
+  higgsfieldKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
   adAccountId?: string;
   pageId?: string;
   leadFormId?: string;
@@ -823,6 +825,7 @@ const AdGroups: React.FC<{ batches: AdBatch[]; act: Act }> = ({ batches, act }) 
 
 /** The kinds of video on offer, in the owner's words. A job site clip is made from a clip; the rest are written. */
 const VIDEO_TYPES: Array<[string, string, string]> = [
+  ['effects', 'AI effects', 'Scroll-stopping paint effects the whole way through, made by Higgsfield from your real job photos: each scene starts and ends on your own work. Music, a line per scene, then the free quote.'],
   ['clip', 'Job site clip', 'A clip the crew shot, run as it was filmed, with captions of what is said. The natural one.'],
   ['oncamera', 'On camera (UGC)', 'A real person speaks the script in front of your job photos. The app writes the script and the brief; you upload their take.'],
   ['story', 'Story', "One job's photos with a voice-over, from before to after."],
@@ -1239,6 +1242,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const [clipReady, setClipReady] = useState(false);
   const saveClip = useRef<() => Promise<void>>(async () => undefined);
   const isClip = medium === 'video' && videoType === 'clip';
+  // AI effects: one ad, its scenes made by Higgsfield from the Library's photos of the work.
+  const isEffects = medium === 'video' && videoType === 'effects';
+  const adsSettings = useAdsSettings<AdSettings>();
+  const effectsReady = Boolean(adsSettings?.higgsfieldKey);
   const clips = useAdsServiceClips<ServiceClip[]>(service, trade === DEFAULT_TRADE ? undefined : trade, open && isClip);
   // 'auto': the app builds each ad on one of the best long-running competitor image ads, a different one each.
   const [model, setModel] = useState('auto');
@@ -1261,6 +1268,12 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     setMade(null);
     void act(async () => {
       const inTrade = trade === DEFAULT_TRADE ? undefined : trade;
+      if (isEffects) {
+        const e = await adsAPI.createEffectsAd(service, inTrade);
+        setOpen(false);
+        setMade(`Higgsfield is making the ${e.scenes} effect scenes from your photos. It takes a few minutes; the ad shows below once the scenes are in, written and drawn.`);
+        return;
+      }
       if (isClip) {
         await saveClip.current();
         await adsAPI.makeFootage(clip);
@@ -1491,7 +1504,14 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               </div>
             </fieldset>
             )}
-            {!isClip && (
+            {isEffects && (
+              <p className={`text-sm ${effectsReady ? 'text-gray-300' : 'text-amber-200/80'}`} role="status">
+                {effectsReady
+                  ? 'One ad of three effect scenes, 5 seconds each, from your real photos of this work. Higgsfield bills its API balance per second of video. It takes a few minutes.'
+                  : 'AI effects need the Higgsfield key: add it in Ads → Settings first.'}
+              </p>
+            )}
+            {!isClip && !isEffects && (
             <fieldset>
               <legend className="text-sm font-medium text-white mb-2">5. How many?</legend>
               <div role="radiogroup" aria-label="How many" className="flex gap-2">
@@ -1538,14 +1558,16 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               </>
             )}
             <div className="flex items-center gap-3">
-              <button type="button" className={`${primary} flex-1`} disabled={busy || !picked || (isClip && (!clip || !clipReady))} onClick={create}>
+              <button type="button" className={`${primary} flex-1`} disabled={busy || !picked || (isClip && (!clip || !clipReady)) || (isEffects && !effectsReady)} onClick={create}>
                 {busy
-                  ? isClip
+                  ? isClip || isEffects
                     ? 'Starting…'
                     : `Choosing photos and writing${count > 1 ? ` ${count} ads` : ''}…`
                   : !picked
                     ? 'Choose what it is about first'
-                    : isClip
+                    : isEffects
+                      ? 'Make the AI effects ad'
+                      : isClip
                       ? clip
                         ? clipReady
                           ? 'Make a job site ad from these parts'
@@ -4624,6 +4646,52 @@ const Swipes: React.FC<{ act: Act; owner: boolean; onMakeHook: (draft: HookDraft
   );
 };
 
+/** The Higgsfield developer API key, for AI effects ads: pasted once, checked with Higgsfield, stored locked. */
+const HiggsfieldKey: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
+  const live = useAdsSettings<AdSettings>();
+  const saved = live?.higgsfieldKey;
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  if (saved?.fromServer) return <p className="text-sm text-emerald-300">A Higgsfield key is set on the server.</p>;
+  if (saved)
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-sm" aria-label="Higgsfield key">
+        <span className="text-emerald-300">Higgsfield key saved</span>
+        <span className="text-gray-500">
+          ends …{saved.hint}
+          {saved.setAt ? ` · ${ago(saved.setAt)}` : ''}
+        </span>
+        {owner && (
+          <button type="button" className="text-gray-400 underline text-xs" onClick={() => act(() => adsAPI.removeHiggsfieldKey(), 'Higgsfield key removed.')}>
+            Remove
+          </button>
+        )}
+      </div>
+    );
+  if (!owner) return <p className="text-sm text-gray-500">No Higgsfield key yet: AI effects ads are off.</p>;
+  return (
+    <div className="flex flex-wrap gap-2 items-end" aria-label="Higgsfield key">
+      <Field label="Higgsfield key (for AI effects ads)" hint='From Higgsfield’s developer console → API keys, as "KEY_ID:KEY_SECRET". Separate from your Higgsfield plan: it bills a pay-as-you-go balance. Checked with Higgsfield, stored locked, never shown again.'>
+        <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} className={input} aria-label="Higgsfield key value" />
+      </Field>
+      <button
+        type="button"
+        className={secondary}
+        disabled={!key.trim() || busy}
+        onClick={() => {
+          setBusy(true);
+          void act(async () => {
+            await adsAPI.saveHiggsfieldKey(key);
+            setKey('');
+          }, 'Higgsfield took the key: AI effects ads are on.').finally(() => setBusy(false));
+        }}
+      >
+        {busy ? 'Checking…' : 'Save Higgsfield key'}
+      </button>
+    </div>
+  );
+};
+
 /**
  * The competitor search key (ScrapeCreators): pasted once, checked with one small search, stored locked. Only its last
  * four characters show after.
@@ -4852,6 +4920,7 @@ const Settings: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
         delete rest.keys;
         delete rest.metaToken;
         delete rest.scrapeKey;
+        delete rest.higgsfieldKey;
         void act(() => adsAPI.saveSettings(rest), 'Settings saved.');
       }}
     >
@@ -4948,6 +5017,11 @@ const Settings: React.FC<{ owner: boolean; act: Act }> = ({ owner, act }) => {
             </Field>
           </>
         )}
+      </fieldset>
+      <fieldset className="border border-[#2A2A2A] rounded p-4 space-y-3">
+        <legend className="text-sm text-gray-300 px-1">AI effects</legend>
+        <p className="text-xs text-gray-500">Paint-effect video ads made by Higgsfield from your real job photos (Create ads → Video → AI effects).</p>
+        <HiggsfieldKey owner={owner} act={act} />
       </fieldset>
       <fieldset className="border border-[#2A2A2A] rounded p-4 space-y-3">
         <legend className="text-sm text-gray-300 px-1">Niche research</legend>
