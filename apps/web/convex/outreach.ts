@@ -4319,8 +4319,8 @@ export const checkStorage = internalAction({
 /**
  * The lookups run lately, newest first, across the companies: who was looked up, what each field found and from
  * where, to check them by hand. Nothing is saved. `npx convex run outreach:recentLookups '{"limit":40}'`.
- * `private`: no decision maker, numbers, emails or address, only the owner's name, what each source answered and how
- * many were found; for runs whose output lands somewhere public (the deploy workflow's log). `phoneStatus`: only owners
+ * `private`: no decision maker, numbers, emails, address or company, only the owner's name, what each source answered
+ * (without a hit's note, which names what it found) and how many were found; for runs whose output lands somewhere public (the deploy workflow's log). `phoneStatus`: only owners
  * whose phone lookup ended so ("none" is a miss).
  */
 export const recentLookups = internalQuery({
@@ -4345,7 +4345,14 @@ export const recentLookups = internalQuery({
           }),
         );
         if (quiet) {
-          out.push({ organization: org.name, name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: said, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length });
+          // A source's note on a hit names who or what it found (the decision maker, a number): only its outcome is kept.
+          const bare = Object.fromEntries(
+            looked.map((f) => {
+              const cell = cells[f]!;
+              return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note && t.outcome !== "hit" ? ` (${t.note})` : ""}`) : [] }];
+            }),
+          );
+          out.push({ name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: bare, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length });
           continue;
         }
         out.push({
