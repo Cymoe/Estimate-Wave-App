@@ -70,6 +70,7 @@ const removeUnlisted = jest.fn(async () => ({ removed: 2, kept: 0 }));
 const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, total: 2340, truncated: false }));
 const enrich = jest.fn(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
 const sources = jest.fn(async () => []);
+const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
 const getContacts = jest.fn(async () => contacts);
 // The live feed: a test can push what the server would send. The page reads its view once, then hears only of owners
 // that changed; pushContacts takes a whole view (as the tests have them) and sends its owners and balance down that feed.
@@ -165,6 +166,8 @@ jest.mock('../../lib/api', () => ({
     tally: (...args: unknown[]) => tally(...(args as [])),
     watchProgress: (...args: unknown[]) => watchProgress(...(args as [string, (p: unknown) => void])),
     sources: (...args: unknown[]) => sources(...(args as [])),
+    retryFailed: async () => ({ asked: 0, dryRun: true, more: false }),
+    retryNewSources: (...args: unknown[]) => retryNewSources(...(args as [string, boolean?])),
     status: async () => ownersState,
     rebuild: () => rebuild(),
     refresh: () => refresh(),
@@ -272,6 +275,22 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('staff can ask a newly connected source about owners that came back empty, counted first, without asking the sources that missed again', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    await click('Data sources');
+    retryNewSources.mockClear();
+    await click('Try new sources on owners that came back empty');
+    expect(retryNewSources).toHaveBeenLastCalledWith('o1', true);
+    const panel = document.body.querySelector('[data-testid="try-new-sources"]')!;
+    expect(panel.textContent).toContain("3 owners came back empty before EnformionGO was connected. Asking now uses up to 3 EnformionGO lookups; the sources that missed them aren't asked again.");
+    await click('Yes, ask them');
+    expect(retryNewSources).toHaveBeenLastCalledWith('o1', false);
+    expect(panel.textContent).toContain('3 owners are being asked.');
+  });
+
   it('answers at once: a change the server sends shows without a re-read, a lookup shows running before the server replies, and a refused status goes back', async () => {
     lists = [list];
     contacts = twoContacts();

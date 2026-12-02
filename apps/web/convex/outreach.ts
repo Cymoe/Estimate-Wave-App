@@ -76,7 +76,7 @@ import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { planIsActive } from "./lib/plan";
-import { BUSY_RETRY_MS, fullTitle, isCompanyName, needsAttention, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
+import { BUSY_RETRY_MS, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
@@ -2897,7 +2897,7 @@ async function pumpQueue(ctx: MutationCtx) {
           continue;
         }
         await ctx.db.patch(row._id, { state: "active", startedAt: nowMs });
-        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.attempt ? { attempt: row.attempt } : {}) });
+        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
         // The watchdog: should the lookup be killed before it writes anything, these cells still end up failed, with Retry.
         await ctx.scheduler.runAfter(GIVE_UP_AFTER_MS, internal.outreach.giveUp, { contactId: row.contactId, fields: row.fields, at: row.at, queueId: row._id });
         running.set(w.organizationId, (running.get(w.organizationId) ?? 0) + 1);
@@ -3144,6 +3144,86 @@ export const lookUpPhones = internalMutation({
 
 /** The most failed lookups one press of the button asks for again. */
 const RETRY_FAILED_MAX = 500;
+
+/**
+ * Staff's "Try new sources" button on a company's Outreach page: every owner whose phone or email came back empty while a
+ * source now connected wasn't yet (EnformionGO, connected Dec 2026, after the lists were looked up) is asked again, by
+ * the new sources only. The sources that missed them before aren't asked or paid again. Only owners there's a name to
+ * look for (a person, or a company's decision maker). `dryRun` only counts, and says which sources, so the page can say
+ * so before anything is spent. Charged to nobody's Outreach balance, like Retry failed lookups; the sources bill their
+ * own accounts. Goes through the queue like any lookup.
+ */
+export const retryNewSources = mutation({
+  args: { organizationId: v.id("organizations"), dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, dryRun = false }) => {
+    await requireStaff(ctx);
+    return await queueNewSources(ctx, organizationId, dryRun);
+  },
+});
+
+/**
+ * The same for every company at once, run by hand: `npx convex run outreach:tryNewSources '{"dryRun":true}'`. Counts
+ * only (no names), so its output can land in a public log.
+ */
+export const tryNewSources = internalMutation({
+  args: { dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { dryRun = false }) => {
+    let asked = 0;
+    let more = false;
+    const sources = new Set<string>();
+    for (const org of await ctx.db.query("organizations").take(50)) {
+      const one = await queueNewSources(ctx, org._id, dryRun);
+      asked += one.asked;
+      more ||= one.more;
+      for (const s of one.sources) sources.add(s);
+    }
+    return { asked, dryRun, more, sources: [...sources] };
+  },
+});
+
+async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean) {
+    const now = nowIso();
+    const connected = new Set(vendors(process.env).filter((s) => s.connected).map((s) => s.name));
+    let asked = 0;
+    const sources = new Set<string>();
+    const rows = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_updated", (q) => q.eq("organizationId", organizationId))
+      .order("desc")
+      .take(2000);
+    for (const c of rows) {
+      if (asked >= RETRY_FAILED_MAX) break;
+      if (isSampleRun(c)) continue;
+      // A name to look for: a company's decision maker found for real, or the owner themselves.
+      const cells = cellsOf(c);
+      const person = cellFor(cells, "person");
+      if (isCompany(c) && (person.status !== "found" || person.simulated || !c.person?.name || isCompanyName(c.person.name))) continue;
+      const triesOf = (f: "phone" | "email") => {
+        const cell = cellFor(cells, f);
+        return "tries" in cell ? (cell.tries ?? []) : [];
+      };
+      const fields = (["phone", "email"] as const).filter((f) => {
+        const cell = cellFor(cells, f);
+        return cell.status === "none" && !cell.simulated && newlyConnected(triesOf(f), connected).length > 0;
+      });
+      if (!fields.length) continue;
+      const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)));
+      if (covered) continue;
+      for (const f of fields) for (const s of newlyConnected(triesOf(f), connected)) sources.add(s);
+      asked++;
+      if (dryRun) continue;
+      // Sources that were asked and missed for every field being asked again: not asked, or paid, a second time.
+      const missed = (f: "phone" | "email") => new Set(triesOf(f).filter((t) => t.outcome === "miss").map((t) => t.source));
+      const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
+      const next = { ...cells };
+      for (const f of fields) next[f] = { status: "running", at: now };
+      await ctx.db.patch(c._id, { enrichment: next, updatedAt: now });
+      await clearProgress(ctx, c._id, [...fields]);
+      await ctx.db.insert("outreachQueue", { organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", free: true, ...(skip.length ? { skip } : {}) });
+    }
+    if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { asked, dryRun, more: asked >= RETRY_FAILED_MAX, sources: [...sources] };
+}
 
 /**
  * Staff's "Retry failed lookups" button on a company's Outreach page: every owner there whose phone lookup failed (a
@@ -4340,21 +4420,17 @@ export const recentLookups = internalQuery({
         if (looked.length === 0) continue;
         if (phoneStatus && cellFor(cells, "phone").status !== phoneStatus) continue;
         if (personStatus && cellFor(cells, "person").status !== personStatus) continue;
-        const said = Object.fromEntries(
-          looked.map((f) => {
-            const cell = cells[f]!;
-            return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note ? ` (${t.note})` : ""}`) : [] }];
-          }),
-        );
-        if (quiet) {
-          // A source's note on a hit names who or what it found (the decision maker, a number): only its outcome is kept.
-          const bare = Object.fromEntries(
+        // Each field's outcome and the turns its sources took. For a public log, a hit's note goes: it names what was found.
+        const said = (keepHitNotes: boolean) =>
+          Object.fromEntries(
             looked.map((f) => {
               const cell = cells[f]!;
-              return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note && t.outcome !== "hit" ? ` (${t.note})` : ""}`) : [] }];
+              const line = (t: { source: string; outcome: string; note?: string }) => `${t.source}:${t.outcome}${t.note && (keepHitNotes || t.outcome !== "hit") ? ` (${t.note})` : ""}`;
+              return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map(line) : [] }];
             }),
           );
-          out.push({ name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: bare, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length, mailingState: (c.mailing?.state ?? "").toUpperCase().slice(0, 2) || null });
+        if (quiet) {
+          out.push({ name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: said(false), phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length, mailingState: (c.mailing?.state ?? "").toUpperCase().slice(0, 2) || null });
           continue;
         }
         out.push({
@@ -4364,12 +4440,7 @@ export const recentLookups = internalQuery({
           property: c.property?.address ?? null,
           updatedAt: c.updatedAt ?? null,
           person: c.person ?? null,
-          cells: Object.fromEntries(
-            looked.map((f) => {
-              const cell = cells[f]!;
-              return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note ? ` (${t.note})` : ""}`) : [] }];
-            }),
-          ),
+          cells: said(true),
           phones: (c.phones ?? []).map((p) => `${p.number}${p.name ? ` ${p.name}` : ""}`),
           emails: (c.emails ?? []).map((e) => e.email),
         });
