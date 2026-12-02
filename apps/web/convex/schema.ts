@@ -1374,6 +1374,10 @@ export default defineSchema({
       ),
     ),
     holds: v.optional(v.number()),
+    // An owner: what they sold before on any property with a deed history here, newest first (lib/outreach.ts DealIndex).
+    soldBefore: v.optional(
+      v.array(v.object({ kind: v.optional(v.union(v.literal("storage"), v.literal("industrial"))), parcelId: v.string(), address: v.string(), useCode: v.string(), valueCents: v.optional(v.number()), to: v.string(), date: v.optional(v.string()) })),
+    ),
     // A seller of commercial buildings, apartments or houses within lib/outreach.ts SELLER_YEARS: how many, the most valuable, the newest sale.
     sold: v.optional(v.object({ commercial: v.optional(v.object({ count: v.number(), valueCents: v.number(), date: v.optional(v.string()) })), multifamily: v.optional(v.object({ count: v.number(), valueCents: v.number(), date: v.optional(v.string()) })), home: v.optional(v.object({ count: v.number(), valueCents: v.number(), date: v.optional(v.string()) })) })),
     // A storage owner's name on the sign ("KO Storage"), when the roll's name is only the LLC behind it.

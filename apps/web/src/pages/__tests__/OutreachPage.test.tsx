@@ -102,6 +102,8 @@ const watchLists = jest.fn((_o: string, onUpdate: (l: unknown[]) => void) => {
 const tally = jest.fn(async () => ({ counting: 0 }));
 // An owner's properties from the roll, as the server would answer.
 let ownerProperties: Record<string, unknown> | Error = { rows: [], total: 0, more: false, city: 'Midland', filed: true };
+let people: Record<string, Record<string, unknown>> = {};
+const getPerson = jest.fn(async (_o: string, _c: string, name: string) => people[name] ?? { name, holds: [], holdsTotal: 0, sold: [], city: 'Midland', deals: true });
 const getProperties = jest.fn(async (_o: string, _id: string) => {
   if (ownerProperties instanceof Error) throw ownerProperties;
   return ownerProperties;
@@ -123,6 +125,7 @@ jest.mock('../../components/market/WalletBar', () => ({ openFundingPage: jest.fn
 jest.mock('../../lib/api', () => ({
   outreachAPI: {
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
+    person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
     lists: async () => lists,
     contacts: (...args: unknown[]) => getContacts(...(args as [])),
     interpret: (...args: unknown[]) => interpret(...(args as [])),
@@ -2385,6 +2388,61 @@ describe('the Outreach page', () => {
       'Before that, Propetro Services INC, who sold May 2022',
       'Before that, Black Family Partnership LTD',
     ]);
+  });
+
+  it('an owner sheet lists what they sold before, and a name on a deed opens what that owner holds and sold', async () => {
+    lists = [list];
+    contacts = { ...twoContacts(), rows: [contact('r1', { name: 'Wall Street Lofts LLC', properties: 2 }), contact('r2', { name: 'Oak Plaza LLC' })] };
+    ownerProperties = {
+      rows: [
+        { id: 'p1', address: '400 N Main St', useCode: 'F1', valueCents: 90_000_000, deeds: [{ seller: 'Previous Holder LP', date: '2019-05-05' }] },
+        { id: 'p2', address: '7 Oak Ave', useCode: 'F1', valueCents: 60_000_000 },
+      ],
+      total: 2,
+      more: false,
+      city: 'Midland',
+      filed: true,
+      soldBefore: [{ id: 'x1:2024-03-01', address: '900 W Ohio Ave', useCode: 'F1', valueCents: 20_000_000, sold: { to: 'Buyer Co LLC', date: '2024-03-01' } }],
+      deals: true,
+    };
+    people = {
+      'Buyer Co LLC': {
+        name: 'Buyer Co LLC',
+        holds: [{ id: 'x1', address: '900 W Ohio Ave', useCode: 'F1', valueCents: 20_000_000, deeds: [{ seller: 'Wall Street Lofts LLC', date: '2024-03-01' }] }],
+        holdsTotal: 1,
+        sold: [],
+        city: 'Midland',
+        deals: true,
+      },
+    };
+    getPerson.mockClear();
+    await render('/outreach/l1');
+    const owners = () => Array.from(document.body.querySelectorAll('[data-testid="contact-row"]'));
+    await act(async () => (owners()[0] as HTMLElement).click());
+    const dialog = () => document.body.querySelector('[role="dialog"]')!;
+    await act(async () => (dialog().querySelector('[data-testid="all-properties"]') as HTMLButtonElement).click());
+    await flush();
+    const soldBefore = dialog().querySelector('[data-testid="sold-before"]')!;
+    expect(soldBefore.textContent).toContain('900 W Ohio Ave');
+    expect(soldBefore.querySelector('[data-testid="sold-to"]')!.textContent).toBe('Sold to Buyer Co LLC, Mar 2024');
+    expect(dialog().querySelector('[data-testid="deal-coverage"]')!.textContent).toContain('deed records');
+
+    // Tapping the buyer opens what they hold now, with who they bought it from, tappable again.
+    await act(async () => (soldBefore.querySelector('[data-testid="deed-name"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
+    const sheet = document.body.querySelector('[data-testid="person-sheet"]')!;
+    expect(sheet.textContent).toContain('900 W Ohio Ave');
+    expect(sheet.textContent).toContain('No other sales on file for this name.');
+    await act(async () => (sheet.querySelector('[data-testid="deed-name"]') as HTMLButtonElement).click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Wall Street Lofts LLC');
+    // Back returns to the buyer.
+    const back = Array.from(document.body.querySelectorAll('[data-testid="person-sheet"] button')).find((b) => b.textContent?.includes('Back to Buyer Co LLC')) as HTMLButtonElement;
+    expect(back).toBeDefined();
+    await act(async () => back.click());
+    await flush();
+    expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
   });
 
   it("a past owner's sheet says what they sold, to whom and when", async () => {

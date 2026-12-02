@@ -88,6 +88,8 @@ export type OwnerRow = {
   /** Seller: what they sold, newest first (SALES_KEEP at most), and how many properties they still hold on the roll here. */
   sales?: Sale[];
   holds?: number;
+  /** Owner: what they sold before on any property with a deed history here, newest first (SOLD_BEFORE_KEEP at most). */
+  soldBefore?: PastSale[];
   /** Seller: of the commercial buildings, apartment buildings and houses they sold within SELLER_YEARS, how many, the most valuable, and the newest sale. */
   sold?: Partial<Record<RecentSold, { count: number; valueCents: number; date?: string }>>;
   ownerOccupied: boolean;
@@ -148,6 +150,10 @@ export function soldKindOf(useCode: string): RecentSold | undefined {
 export type Sale = { kind: SoldKind; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string };
 /** How many sales a past owner's row keeps. */
 export const SALES_KEEP = 8;
+/** One sale an owner made before, from any property's deed history: `kind` only for a storage or industrial building. */
+export type PastSale = { kind?: "storage" | "industrial"; parcelId: string; address: string; useCode: string; valueCents?: number; to: string; date?: string };
+/** How many earlier sales an owner's row keeps. */
+export const SOLD_BEFORE_KEEP = 25;
 
 export type RealtorLicense = {
   number: string;
@@ -342,7 +348,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 15;
+export const OWNERS_VERSION = 16;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -1330,6 +1336,46 @@ export class SellerGrouper {
       out.push({ owner, facets: facetsOf(owner, now) });
     }
     return out;
+  }
+}
+
+/** One parcel with its whole deed history, newest first, as the rebuild reads it for the owners' past sales. */
+export type DealParcel = { parcelId: string; address: string; useCode: string; valueCents?: number; kind?: "storage" | "industrial"; owner: string; deeds: Array<{ seller: string; date?: string }> };
+
+/**
+ * Every sale on every deed history, by who sold, for the names `wanted` (today's owners): each deed row is someone who
+ * conveyed the parcel, to today's owner (the first row) or to the seller above it, as SellerGrouper reads it. A row with
+ * the same name on both sides (a deed said twice, a transfer to oneself) is no sale, and the same deed twice is one.
+ */
+export class DealIndex {
+  private bySeller = new Map<string, PastSale[]>();
+
+  constructor(private wanted: (sellerKey: string, seller: string) => boolean) {}
+
+  add(p: DealParcel) {
+    let buyer = p.owner;
+    for (const d of p.deeds) {
+      const sk = ownerKey(d.seller);
+      if (sk && sk !== ownerKey(buyer) && this.wanted(sk, d.seller)) {
+        let xs = this.bySeller.get(sk);
+        if (!xs) this.bySeller.set(sk, (xs = []));
+        if (!xs.some((x) => x.parcelId === p.parcelId && x.date === d.date)) {
+          xs.push({ ...(p.kind ? { kind: p.kind } : {}), parcelId: p.parcelId, address: p.address, useCode: p.useCode, ...(p.valueCents ? { valueCents: p.valueCents } : {}), to: signedName(buyer), ...(d.date ? { date: d.date } : {}) });
+        }
+      }
+      buyer = d.seller;
+    }
+  }
+
+  addAll(rows: DealParcel[]) {
+    for (const p of rows) this.add(p);
+    return this;
+  }
+
+  /** What the owner under this key sold, newest first, SOLD_BEFORE_KEEP at most. */
+  for(sellerKey: string): PastSale[] {
+    const xs = this.bySeller.get(sellerKey) ?? [];
+    return [...xs].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || a.address.localeCompare(b.address)).slice(0, SOLD_BEFORE_KEEP);
   }
 }
 

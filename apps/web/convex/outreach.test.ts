@@ -5130,6 +5130,53 @@ describe("a list's numbers, kept on the list", () => {
 });
 
 describe("everything an owner holds", () => {
+  test("an owner's sheet shows what they sold before, and a name on a deed opens what that owner holds and sold", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const loftsMail = { address: "100 W WALL ST", city: "MIDLAND", state: "TX", zip: "79701" };
+    const ids = await addParcels(t, [
+      parcel("a1", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "400 N MAIN ST", marketValueCents: 90_000_000, mailing: loftsMail }),
+      parcel("a2", { owner: "WALL STREET LOFTS LLC", companyOwned: true, ownerOccupied: false, siteAddress: "7 OAK AVE", marketValueCents: 60_000_000, mailing: loftsMail }),
+      parcel("x1", { owner: "BUYER CO LLC", companyOwned: true, ownerOccupied: false, siteAddress: "900 W OHIO AVE", marketValueCents: 20_000_000, mailing: { address: "PO BOX 1", city: "MIDLAND", state: "TX", zip: "79702" } }),
+    ]);
+    await t.run(async (ctx) => {
+      // Lofts bought 400 N Main from Previous Holder (the first row, Lofts to itself, is no sale); Lofts sold 900 W Ohio to Buyer Co.
+      await ctx.db.patch(ids.a1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2020-01-01" }, { seller: "PREVIOUS HOLDER LP", date: "2019-05-05" }] });
+      await ctx.db.patch(ids.x1, { deeds: [{ seller: "WALL STREET LOFTS LLC", date: "2024-03-01" }, { seller: "OLD OWNER JANE", date: "2010-01-01" }] });
+    });
+    await rebuild(t);
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
+    const owners = (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    const mine = owners.find((r) => r.name.startsWith("Wall Street Lofts"))!;
+
+    const sheet = await co.as.query(api.outreach.properties, { organizationId: org, contactId: mine.id as never });
+    expect(sheet.deals).toBe(true);
+    expect(sheet.rows.map((r) => r.address)).toEqual(["400 N Main St", "7 Oak Ave"]);
+    expect(sheet.rows[0].deeds?.map((d) => d.date)).toEqual(["2019-05-05"]);
+    expect(sheet.soldBefore).toHaveLength(1);
+    expect(sheet.soldBefore[0]).toMatchObject({ address: "900 W Ohio Ave", sold: { date: "2024-03-01" } });
+    expect(sheet.soldBefore[0].sold.to).toMatch(/buyer co/i);
+
+    // Tapping the buyer: what they hold now, with who they bought it from.
+    const buyer = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: sheet.soldBefore[0].sold.to });
+    expect(buyer.holds.map((h) => h.address)).toEqual(["900 W Ohio Ave"]);
+    expect(buyer.holds[0].deeds?.[0].seller).toMatch(/wall street lofts/i);
+    expect(buyer.sold).toEqual([]);
+    // Tapping Lofts from there comes back round: both properties, and the sale.
+    const back = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: buyer.holds[0].deeds![0].seller });
+    expect(back.holds.map((h) => h.address)).toEqual(["400 N Main St", "7 Oak Ave"]);
+    expect(back.holdsTotal).toBe(2);
+    expect(back.sold.map((x) => x.address)).toEqual(["900 W Ohio Ave"]);
+    // Someone no longer on the roll holds nothing here.
+    const gone = await co.as.query(api.outreach.person, { organizationId: org, contactId: mine.id as never, name: "Previous Holder LP" });
+    expect(gone.holds).toEqual([]);
+    vi.useRealTimers();
+  });
+
   test("an owner's properties are listed from the roll, the most valuable first; parcels read before are filed in the background", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const t = setup();
