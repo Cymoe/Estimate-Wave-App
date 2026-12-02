@@ -26,10 +26,23 @@ describe("the rules", () => {
     expect(pickScenes(cabinets, [...pair, ...finished])).toEqual([
       { kind: "wave", from: "b1", to: "a1" },
       { kind: "splash", from: "f2", to: "f2" },
-      { kind: "ribbons", from: "f3", to: "f3" },
+      { kind: "sheen", from: "f3", to: "f3" },
     ]);
+    // A pair whose after also shows new floors isn't used: the wave would credit us with the floors.
+    const floors = [pair[0], photo("a1", ["cabinets", "cabinets-painted", "flooring-lvp", "after"], { pairKey: "p1" })];
+    expect(pickScenes(cabinets, [...floors, ...finished])!.map((s) => s.kind)).toEqual(["splash", "sheen", "splash"]);
+    // A starred best shot comes first, however often it has been used.
+    expect(pickScenes(cabinets, [...finished, photo("star", ["cabinets", "cabinets-painted", "after"], { uses: 9, best: true } as never)])![0].from).toBe("star");
     // No pair: three finished photos, each starting and ending on itself.
-    expect(pickScenes(cabinets, finished)!.map((s) => [s.kind, s.from, s.to])).toEqual([["splash", "f2", "f2"], ["ribbons", "f3", "f3"], ["splash", "f1", "f1"]]);
+    expect(pickScenes(cabinets, finished)!.map((s) => [s.kind, s.from, s.to])).toEqual([["splash", "f2", "f2"], ["sheen", "f3", "f3"], ["splash", "f1", "f1"]]);
+    // A person in the picture (even in a mirror), a bathroom vanity or a pantry shelf, or a photo not tagged after, never.
+    const vanity = photo("v", ["cabinets", "cabinets-painted", "after"], { description: "A finished bathroom vanity with white painted cabinets and a mirror reflecting a person." });
+    const pantry = photo("p", ["cabinets", "cabinets-painted", "after"], { description: "Pantry with white painted shelves over a microwave; no people." });
+    const untagged = photo("u", ["cabinets", "cabinets-painted"]);
+    const person = photo("m", ["cabinets", "cabinets-painted", "after"], { description: "A man stands in a finished kitchen with painted cabinets." });
+    expect(pickScenes(cabinets, [finished[0], finished[1], vanity, pantry, untagged, person])).toBeNull();
+    // "No people" in the description is fine.
+    expect(pickScenes(cabinets, [...finished.slice(0, 2), photo("n", ["cabinets", "cabinets-painted", "after"], { description: "A finished kitchen with painted cabinets; no people or tools." })])).not.toBeNull();
     // Collages, close details and other work don't count; two usable photos are too few.
     const collage = photo("c", ["cabinets", "cabinets-painted", "after"], { description: "Collage of three kitchens" });
     const exterior = photo("x", ["exterior", "exterior-repaint", "after"]);

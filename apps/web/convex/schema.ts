@@ -3040,7 +3040,8 @@ export default defineSchema({
     trade: v.optional(v.string()),
     scenes: v.array(
       v.object({
-        kind: v.union(v.literal("wave"), v.literal("splash"), v.literal("ribbons")),
+        // "ribbons" was the first effect tried; no longer made.
+        kind: v.union(v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons")),
         from: v.id("adAssets"),
         to: v.id("adAssets"),
         requestId: v.optional(v.string()),

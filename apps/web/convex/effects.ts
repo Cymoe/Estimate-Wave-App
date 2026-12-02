@@ -94,7 +94,7 @@ export const create = mutation({
     const photos = (await ctx.db.query("adAssets").take(1000)).filter((a) => a.kind === "photo" && tradeOf(a.trade).slug === trade.slug);
     const scenes = pickScenes(
       service!,
-      photos.map((a) => ({ id: a._id, tags: a.tags, description: a.description, pairKey: a.pairKey, uses: a.uses })),
+      photos.map((a) => ({ id: a._id, tags: a.tags, description: a.description, pairKey: a.pairKey, uses: a.uses, best: a.best })),
     );
     if (!scenes) fail("INVALID", `Not enough clean finished ${service!.label.toLowerCase()} photos in the Library for an effects ad: it needs three (or a before and after pair and two more).`);
     const hookId = await ctx.db.insert("adHooks", {
@@ -174,7 +174,7 @@ export const submit = internalAction({
         const { from, to } = run.urls[index];
         if (!from || !to) throw new Error("A photo a scene starts or ends on is gone from the library");
         const body = await higgsfield(
-          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest(scene, from, to)) }),
+          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "ribbons" ? "sheen" : scene.kind }, from, to)) }),
         );
         if (typeof body.request_id !== "string" || typeof body.status_url !== "string") throw new Error("Higgsfield took a scene but gave no way to follow it");
         started.push({ index, requestId: body.request_id, statusUrl: body.status_url });

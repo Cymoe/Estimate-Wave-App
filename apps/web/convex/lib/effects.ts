@@ -20,13 +20,14 @@ export const EFFECT_SCENES = 3;
 export const EFFECT_POLL_SEC = 20;
 export const EFFECT_POLL_TRIES = 60;
 
-export type EffectKind = "wave" | "splash" | "ribbons";
+export type EffectKind = "wave" | "splash" | "sheen";
 
 /** What each effect does: the prompt, and whether it runs from a before to its after or starts and ends on one photo. */
 export const EFFECT_PROMPTS: Record<EffectKind, string> = {
   wave: "Locked-off camera. A huge, glossy wave of thick paint sweeps across the room in slow motion; wherever it passes, the room becomes exactly the final photo. Start exactly on the first photo and end exactly on the final photo. Satisfying, high-end commercial look. No people, no hands, no brushes, no text.",
   splash: "Locked-off camera on this exact room. Bursts of thick liquid paint splash across the cabinets in slow motion, and each splash leaves them a new solid colour: first deep navy, then crisp white, then back to exactly their colour in the photo, glossy and clean. Only the cabinet colour changes; the room, counters, window, appliances and objects stay exactly as in the photo. End exactly on the photo. No people, no hands, no brushes, no text.",
-  ribbons: "Slow, smooth camera push-in. Ribbons of liquid paint in the cabinets' own colour swirl through the air and settle onto the cabinets, leaving them exactly as in the photo, smooth and freshly finished. Everything else in the room stays exactly as in the photo. End exactly on the photo. Satisfying, high-end commercial look. No people, no hands, no brushes, no text.",
+  // The first live ad's paint ribbons warped a sink (Dec 2026): a sweep of light over the finish moves nothing.
+  sheen: "Slow, smooth camera push-in. A bright band of light sweeps across the cabinets like light catching a fresh, wet finish, making them gleam. Nothing in the room moves, warps or changes shape; everything stays exactly as in the photo. End exactly on the photo. Satisfying, high-end commercial look. No people, no hands, no brushes, no text.",
 };
 
 export interface EffectPhoto {
@@ -35,6 +36,8 @@ export interface EffectPhoto {
   description?: string;
   pairKey?: string;
   uses?: number;
+  /** Starred in the Library as one of the owner's best shots: used first. */
+  best?: boolean;
 }
 
 export interface EffectScene {
@@ -46,16 +49,32 @@ export interface EffectScene {
 
 const isBefore = (p: EffectPhoto) => p.tags.includes("before") && !p.tags.includes("after");
 const isAfter = (p: EffectPhoto) => p.tags.includes("after") && !p.tags.includes("before");
-/** A finished photo a scene can stand on: of the service, not a before, not a collage or a close detail. */
-const usable = (service: AdService, p: EffectPhoto) =>
-  photoOfService(service, p) && !p.tags.includes("before") && !p.tags.includes("process") && Boolean(p.description) && !isCollage(p.description!) && !isDetailShot(p.description!);
+/** A person in the picture (a reflection in a mirror counts): the first live ad showed one (Dec 2026). */
+const PERSON = /\b(person|people|man|woman|someone|reflect\w*|selfie|homeowner|worker|painter)\b/i;
+const NO_PEOPLE = /\bno (people|person|one)\b/i;
+/** A room the work is the whole picture of: for cabinets, a kitchen, not a pantry shelf or a bathroom vanity. */
+const ROOM_FOR: Record<string, RegExp> = { cabinets: /\bkitchen\b/i };
+
+/** Work in a photo besides the service's own (its tags name kinds of work with a dash: "flooring-lvp", "interior-walls"). */
+const otherWork = (service: AdService, p: EffectPhoto) => p.tags.some((t) => t.includes("-") && !service.works.includes(t));
+
+/** A finished photo a scene can stand on: tagged after, of the service, the right room, nobody in it, not a collage or a close detail. */
+const usable = (service: AdService, p: EffectPhoto) => {
+  const d = p.description ?? "";
+  if (!d || !photoOfService(service, p) || !isAfter(p) || p.tags.includes("process")) return false;
+  if (isCollage(d) || isDetailShot(d)) return false;
+  if (PERSON.test(d.replace(NO_PEOPLE, ""))) return false;
+  const room = ROOM_FOR[service.key];
+  return !room || room.test(d);
+};
 
 /**
  * The scenes of one effects ad, from the library: a before washed into its own after when the service has a pair,
- * then the least used finished photos with the colour splash and the paint ribbons. Null when there are too few photos.
+ * then the least used finished photos with the colour splash and the gloss sweep. Null when there are too few photos.
  */
 export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectScene[] | null {
-  const byUse = (a: EffectPhoto, b: EffectPhoto) => (a.uses ?? 0) - (b.uses ?? 0);
+  // The owner's starred best shots first, then the least used.
+  const byUse = (a: EffectPhoto, b: EffectPhoto) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (a.uses ?? 0) - (b.uses ?? 0);
   const scenes: EffectScene[] = [];
   const used = new Set<string>();
   // A before and its after of one job: the wave runs from one to the other.
@@ -64,16 +83,19 @@ export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectSce
   const pair = [...pairs.values()]
     .map((halves) => ({ before: halves.find(isBefore), after: halves.find((h) => isAfter(h) && usable(service, h)) }))
     .filter((x): x is { before: EffectPhoto; after: EffectPhoto } => Boolean(x.before && x.after))
+    // An after that also shows other work (new floors, brick) would credit us with it from a before: the owner isn't
+    // sure every such job was ours (Dec 2026), so those pairs aren't used. Finished photos alone claim nothing extra.
+    .filter((x) => !otherWork(service, x.after))
     .sort((a, b) => byUse(a.after, b.after))[0];
   if (pair) {
     scenes.push({ kind: "wave", from: pair.before.id, to: pair.after.id });
     used.add(pair.before.id).add(pair.after.id);
   }
   const finished = photos.filter((p) => usable(service, p) && !used.has(p.id)).sort(byUse);
-  const kinds: EffectKind[] = ["splash", "ribbons", "splash"];
+  const kinds: EffectKind[] = ["splash", "sheen", "splash"];
   for (const p of finished) {
     if (scenes.length >= EFFECT_SCENES) break;
-    scenes.push({ kind: kinds[scenes.length - (pair ? 1 : 0)] ?? "ribbons", from: p.id, to: p.id });
+    scenes.push({ kind: kinds[scenes.length - (pair ? 1 : 0)] ?? "sheen", from: p.id, to: p.id });
   }
   return scenes.length === EFFECT_SCENES ? scenes : null;
 }
