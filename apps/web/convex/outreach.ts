@@ -4321,11 +4321,12 @@ export const checkStorage = internalAction({
  * where, to check them by hand. Nothing is saved. `npx convex run outreach:recentLookups '{"limit":40}'`.
  * `private`: no decision maker, numbers, emails, address or company, only the owner's name, what each source answered
  * (without a hit's note, which names what it found) and how many were found; for runs whose output lands somewhere public (the deploy workflow's log). `phoneStatus`: only owners
- * whose phone lookup ended so ("none" is a miss).
+ * whose phone lookup ended so ("none" is a miss); `personStatus`, whose decision maker lookup did. A private row says which
+ * state the mail goes to (two letters), to see which registry the state filings were searched in.
  */
 export const recentLookups = internalQuery({
-  args: { limit: v.optional(v.number()), private: v.optional(v.boolean()), phoneStatus: v.optional(v.string()) },
-  handler: async (ctx, { limit = 40, private: quiet = false, phoneStatus }) => {
+  args: { limit: v.optional(v.number()), private: v.optional(v.boolean()), phoneStatus: v.optional(v.string()), personStatus: v.optional(v.string()) },
+  handler: async (ctx, { limit = 40, private: quiet = false, phoneStatus, personStatus }) => {
     const out = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
       const rows = await ctx.db
@@ -4338,6 +4339,7 @@ export const recentLookups = internalQuery({
         const looked = (["person", "phone", "email", "research"] as const).filter((f) => cells[f] && cells[f]!.status !== "locked");
         if (looked.length === 0) continue;
         if (phoneStatus && cellFor(cells, "phone").status !== phoneStatus) continue;
+        if (personStatus && cellFor(cells, "person").status !== personStatus) continue;
         const said = Object.fromEntries(
           looked.map((f) => {
             const cell = cells[f]!;
@@ -4352,7 +4354,7 @@ export const recentLookups = internalQuery({
               return [f, { status: cell.status, source: "source" in cell ? (cell.source ?? null) : null, simulated: "simulated" in cell ? Boolean(cell.simulated) : false, error: "error" in cell ? (cell.error ?? null) : null, tries: "tries" in cell ? (cell.tries ?? []).map((t) => `${t.source}:${t.outcome}${t.note && t.outcome !== "hit" ? ` (${t.note})` : ""}`) : [] }];
             }),
           );
-          out.push({ name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: bare, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length });
+          out.push({ name: c.name, updatedAt: c.updatedAt ?? null, decisionMaker: Boolean(c.person?.name), cells: bare, phonesFound: (c.phones ?? []).length, emailsFound: (c.emails ?? []).length, mailingState: (c.mailing?.state ?? "").toUpperCase().slice(0, 2) || null });
           continue;
         }
         out.push({
