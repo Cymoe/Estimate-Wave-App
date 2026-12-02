@@ -175,6 +175,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
 }));
 
 import OutreachPage from '../OutreachPage';
+import ConnectionsPage from '../ConnectionsPage';
 import { openFundingPage } from '../../components/market/WalletBar';
 import { ContactsTable, Live } from '../../components/outreach/ContactsTable';
 
@@ -220,6 +221,7 @@ async function render(at = '/outreach') {
         <Routes>
           <Route path="/outreach" element={<OutreachPage />} />
           <Route path="/outreach/:listId" element={<OutreachPage />} />
+          <Route path="/outreach/connections/:contactId" element={<ConnectionsPage />} />
         </Routes>
       </MemoryRouter>,
     ),
@@ -2375,7 +2377,14 @@ describe('the Outreach page', () => {
     // A plain commercial owner with one property: who owned it before and what they sold, and the map, are a tap away.
     await act(async () => (owners()[1] as HTMLElement).click());
     expect(showAll()!.textContent).toContain('Show who owned it before, and what they sold');
-    expect(dialog().querySelector('[data-testid="see-connections-top"]')).not.toBeNull();
+    // The map's button at the top opens its page, named for the owner.
+    await act(async () => (dialog().querySelector('[data-testid="see-connections-top"]') as HTMLButtonElement).click());
+    await flush();
+    expect(path).toMatch(/^\/outreach\/connections\/[^?]+\?name=.+&from=%2Foutreach%2Fl1$/);
+    expect(document.body.querySelector('[data-testid="connections"]')).not.toBeNull();
+    await act(async () => (document.body.querySelector('[data-testid="connections-leave"]') as HTMLButtonElement).click());
+    await flush();
+    await flush();
     await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await flush();
 
@@ -2465,10 +2474,12 @@ describe('the Outreach page', () => {
     await flush();
     expect(getPerson).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
 
-    // The connections map: the owner in the middle, the buyer and seller round them, the next name out.
+    // The connections map opens on a page of its own: the owner in the middle, the buyer and seller round them, the next name out.
     getConnections.mockClear();
     await act(async () => (dialog().querySelector('[data-testid="see-connections"]') as HTMLButtonElement).click());
     await flush();
+    expect(path).toBe('/outreach/connections/r1?from=%2Foutreach%2Fl1');
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', undefined);
     const map = document.body.querySelector('[data-testid="connections"]')!;
     const nodes = () => Array.from(map.querySelectorAll('[data-testid="connections-node"]'));
@@ -2487,6 +2498,18 @@ describe('the Outreach page', () => {
     await act(async () => (nodes()[1] as unknown as { dispatchEvent: (e: Event) => void }).dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await flush();
     expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', 'Buyer Co LLC');
+    expect(map.querySelector('h1')!.textContent).toBe('Connections · Buyer Co LLC');
+    // Back puts the owner in the middle again; leaving goes back to the list with the owner's sheet open.
+    const mapBack = map.querySelector('[data-testid="connections-back"]') as HTMLButtonElement;
+    expect(mapBack.textContent).toContain('Back to Wall Street Lofts LLC');
+    await act(async () => mapBack.click());
+    await flush();
+    expect(getConnections).toHaveBeenLastCalledWith('o1', 'r1', undefined);
+    await act(async () => (document.body.querySelector('[data-testid="connections-leave"]') as HTMLButtonElement).click());
+    await flush();
+    await flush();
+    expect(path).toBe('/outreach/l1');
+    expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain('Wall Street Lofts LLC');
   });
 
   it("a past owner's sheet says what they sold, to whom and when", async () => {

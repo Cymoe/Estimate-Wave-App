@@ -36,6 +36,7 @@ import PlanPage from './pages/PlanPage';
 import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
+import ConnectionsPage from './pages/ConnectionsPage';
 import { PlanGate, PlanLockPreview } from './components/market/plan';
 import FundAccountPage from './pages/FundAccountPage';
 import JobApplyPage from './pages/JobApplyPage';
@@ -260,6 +261,18 @@ function AppRoutes() {
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
               <ReportPage />
+            </DashboardLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/outreach/connections/:contactId"
+        element={
+          <ProtectedRoute>
+            <DashboardLayout fullWidth={true}>
+              <PlanGate>
+                <ConnectionsPage />
+              </PlanGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
