@@ -125,6 +125,8 @@ export type AdProps = {
   /** The voice track, and how long it runs. */
   audio: string;
   audioSec: number;
+  /** How long the end card holds after the last line, when not the usual HOLD_SEC (a showcase holds longer, to give time to tap). */
+  holdSec?: number;
   /** One photo per spoken line; a photo used for lines in a row stays up. */
   photos: Photo[];
   /** In a reel, photos that fit the ad and that no line uses: the opening and the closing look-back show these before showing one again. */

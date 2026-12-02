@@ -37,7 +37,7 @@ export const Root: React.FC = () => (
       height={1920}
       durationInFrames={300}
       defaultProps={placeholder}
-      calculateMetadata={({ props }) => ({ ...SIZES[props.ratio], durationInFrames: Math.ceil((props.audioSec + HOLD_SEC) * FPS) })}
+      calculateMetadata={({ props }) => ({ ...SIZES[props.ratio], durationInFrames: Math.ceil((props.audioSec + (props.holdSec ?? HOLD_SEC)) * FPS) })}
     />
     <Composition
       id="Still"

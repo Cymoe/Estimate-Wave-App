@@ -909,6 +909,9 @@ export type AdLook = (typeof AD_LOOKS)[number];
 /** How an ad is drawn: one of the styles Claude picks from, or a job site video run as it was shot (lib/footage.ts). */
 export type DesignStyle = AdStyle | "footage";
 
+/** How long a showcase's end card holds after its last scene, in seconds. */
+export const SHOWCASE_HOLD_SEC = 3;
+
 export interface Design {
   style: DesignStyle;
   title: string;
@@ -1527,6 +1530,8 @@ function drawnFrom(input: {
       lines: (script.shots ?? []).map((x) => ({ voice: x.voice, start: x.start ?? 0, end: x.end ?? 0, ...(x.words ? { words: x.words } : {}) })),
       audio: "",
       audioSec: input.audioSec,
+      // The end card holds longer than on other ads: the effect is quick, and this is the moment to tap Get quote.
+      holdSec: SHOWCASE_HOLD_SEC,
       photos: [] as Array<{ src: string }>,
       footage: { src: input.audioUrl, ...(design.turn ? { turn: design.turn } : {}) },
       ...(input.music ? { sound: { music: input.music.url, ...(input.music.from ? { musicFrom: input.music.from } : {}), ...(input.music.beats?.length ? { beats: input.music.beats } : {}) } } : {}),

@@ -442,7 +442,7 @@ describe("a job site video", () => {
     expect((await owner.as.query(api.ads.batches, {}))[0].creatives[0].style.label).toBe("AI showcase");
     // Drawn silent, its lines on screen, with music when a track is on (none here).
     const jobs = await t.mutation(internal.ads.claimRenders, {});
-    expect(jobs[0].props).toMatchObject({ style: { kind: "footage", showcase: true }, audio: "", lines: [{ voice: "Same kitchen." }, { voice: "Painted, not replaced." }] });
+    expect(jobs[0].props).toMatchObject({ style: { kind: "footage", showcase: true }, audio: "", holdSec: 3, lines: [{ voice: "Same kitchen." }, { voice: "Painted, not replaced." }] });
     // On Live it carries the tag.
     const creative = made[0];
     await t.run((ctx) => ctx.db.patch(creative._id, { status: "live" }));
