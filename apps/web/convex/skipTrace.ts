@@ -9,13 +9,13 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField } from "./schema";
-import { KEY_FOR, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { KEY_FOR, MISSED_BEFORE, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number };
+type TraceArgs = { contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -43,7 +43,8 @@ async function retryWhenBusy(ctx: ActionCtx, contactId: TraceArgs["contactId"], 
 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), attempt: v.optional(v.number()) },
+  /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
   handler: async (ctx, { queueId, ...args }) => {
     try {
       await run(ctx, args);
@@ -60,7 +61,7 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0 }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: TraceArgs) {
   const input = await ctx.runQuery(internal.outreach.contactForTrace, { contactId });
   if (!input) return;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
@@ -88,7 +89,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0 }: TraceArgs
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
   if (simulate) return await runPractice(ctx, contactId, input, wanted, own, attempt);
-  const external = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx));
+  const external = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx)).map((s) => (skip?.includes(s.name) ? { ...s, skipNote: MISSED_BEFORE } : s));
   const stack = [...own, ...external];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
