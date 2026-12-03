@@ -19,6 +19,7 @@ import { SharedServiceOption } from './pages/SharedServiceOption';
 // Packages page removed as part of simplification
 import LeadsLanding from './pages/LeadsLanding';
 import GrowthPage from './pages/GrowthPage';
+import { SiteByHost, SitePreview, isSiteHost } from './site/SiteRoot';
 import ConnectAssistant from './pages/ConnectAssistant';
 import OpenInAssistant from './pages/OpenInAssistant';
 import { Callback } from './components/auth/Callback';
@@ -198,6 +199,8 @@ function AppRoutes() {
       <Route path="/apply" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding scrollTo="apply" />} />
       {/* The growth page painting company owners land on from the owner's videos: open signed in or out. */}
       <Route path="/growth" element={<GrowthPage />} />
+      {/* A company website's preview, before its domain points here. */}
+      <Route path="/site/:slug/*" element={<SitePreview />} />
       {/* The Webb Leads lead marketplace page, with its sign-in: moved here from / (Dec 2026). /leads is the app's own Leads page. */}
       <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding />} />
       <Route path="/auth/callback" element={<Callback />} />
@@ -597,7 +600,8 @@ function App() {
       <AuthProvider>
         <ThemeProvider>
           <Toaster position="top-right" />
-          <AppRoutes />
+          {/* On a company's own domain the whole page is its website (site/SiteRoot.tsx); everywhere else, the app. */}
+          {isSiteHost(window.location.hostname) ? <SiteByHost /> : <AppRoutes />}
         </ThemeProvider>
       </AuthProvider>
     </BrowserRouter>

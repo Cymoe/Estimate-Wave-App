@@ -49,6 +49,7 @@ import type * as industries from "../industries.js";
 import type * as content_ideas from "../content/ideas.js";
 import type * as content_growth from "../content/growth.js";
 import type * as content_trends from "../content/trends.js";
+import type * as sites_sites from "../sites/sites.js";
 import type * as effects from "../effects.js";
 import type * as content_tables from "../content/tables.js";
 import type * as leadAgent_agent from "../leadAgent/agent.js";
@@ -135,6 +136,7 @@ declare const fullApi: ApiFromModules<{
   "content/ideas": typeof content_ideas;
   "content/growth": typeof content_growth;
   "content/trends": typeof content_trends;
+  "sites/sites": typeof sites_sites;
   effects: typeof effects;
   "content/tables": typeof content_tables;
   "leadAgent/agent": typeof leadAgent_agent;

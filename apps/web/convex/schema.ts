@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { recruitTables } from "./recruiting/tables";
 import { leadAgentTables } from "./leadAgent/tables";
 import { contentTables } from "./content/tables";
+import { siteTables } from "./sites/tables";
 
 /**
  * Webb Leads data model.
@@ -732,6 +733,8 @@ export default defineSchema({
   ...leadAgentTables,
   // The Content tab (content/): videos worth copying, the owner's video ideas and scripts.
   ...contentTables,
+  // Company websites (sites/): each company's site, on its own domain.
+  ...siteTables,
 
   // Convex Auth's users table, plus an app-wide role.
   users: defineTable({

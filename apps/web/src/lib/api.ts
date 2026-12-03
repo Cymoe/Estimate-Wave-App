@@ -1098,6 +1098,44 @@ export interface GrowthApplicationForm {
   instagram?: string;
   notes?: string;
 }
+export interface SiteEstimateForm {
+  siteId: string;
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  service?: string;
+  timing?: string;
+  details?: string;
+}
+export interface SiteChanges {
+  name?: string;
+  phone?: string;
+  city?: string;
+  state?: string;
+  serviceArea?: string[];
+  eyebrow?: string;
+  headline?: string;
+  headlineAccent?: string;
+  about?: string;
+  rating?: number | null;
+  reviewCount?: number | null;
+  trust?: string[];
+  services?: string[];
+  faqs?: Array<{ q: string; a: string }>;
+  reviews?: Array<{ name: string; text: string; town?: string }>;
+  domains?: string[];
+  colors?: { primary: string; accent: string };
+}
+/** Company websites: the public estimate form, and Ops → Website. */
+export const siteAPI = {
+  requestEstimate: (form: SiteEstimateForm) => run('mutation', api.sites.sites.requestEstimate, defined({ ...form })),
+  startSample: (): Promise<string> => run('mutation', api.sites.sites.startSample, {}),
+  save: (id: string, changes: SiteChanges) => run('mutation', api.sites.sites.save, defined({ id, ...changes })),
+  confirm: (id: string) => run('mutation', api.sites.sites.confirm, { id }),
+  setPublished: (id: string, published: boolean) => run('mutation', api.sites.sites.setPublished, { id, published }),
+};
+
 export type TrendPlatform = 'youtube' | 'tiktok' | 'instagram';
 /** Find what's working: searches YouTube (its API) and TikTok and Instagram (Apify), keeps the results. */
 export const trendsAPI = {

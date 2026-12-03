@@ -28,6 +28,7 @@ import { TeamCard } from '../components/ops/TeamCard';
 import { CallsCard } from '../components/ops/CallsCard';
 import { AdsCard } from '../components/ops/AdsCard';
 import { ContentCard } from '../components/ops/ContentCard';
+import { WebsiteCard } from '../components/ops/WebsiteCard';
 import CallsPage from './CallsPage';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { leadRoute } from '../components/market/leadRoute';
@@ -214,8 +215,8 @@ interface CreditRequest {
   requestedAt: string;
 }
 
-type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
-const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'calls', 'forsale', 'sold', 'companies', 'prices'];
+type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'website' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
+const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'website', 'calls', 'forsale', 'sold', 'companies', 'prices'];
 /** Tabs that moved to the Real estate side of Ops; old links forward there. */
 const REAL_ESTATE_TABS = ['sellers', 'auction', 'sources'];
 /** Old names in links that were already sent (emails, bookmarks) still open the right tab. */
@@ -252,6 +253,8 @@ const TAB_TITLES: Record<Tab, string> = {
   demand: 'Demand',
   intake: 'Intake',
   ads: 'Ads',
+  content: 'Content',
+  website: 'Website',
   calls: 'Calls',
   forsale: 'For sale',
   sold: 'Sold',
@@ -1513,6 +1516,7 @@ const LeadMarketPage: React.FC = () => {
               ['intake', 'Intake', counts.intake !== null ? `${counts.intake}` : ''],
               ['ads', 'Ads', ''],
               ['content', 'Content', ''],
+              ['website', 'Website', ''],
               ['calls', 'Calls', ''],
               ['forsale', 'For sale', `${inbox.available.length}`],
               ['sold', 'Sold', counts.overdue > 0 ? `${counts.overdue}` : ''],
@@ -1570,6 +1574,8 @@ const LeadMarketPage: React.FC = () => {
           <AdsCard owner={owner} />
         ) : tab === 'content' ? (
           <ContentCard />
+        ) : tab === 'website' ? (
+          <WebsiteCard />
         ) : tab === 'calls' ? (
           <div className="space-y-6">
             <CallsPage embedded />
