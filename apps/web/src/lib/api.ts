@@ -1085,6 +1085,27 @@ export interface ContentIdeaChanges {
   postUrl?: string;
   dms?: number;
 }
+export type GrowthStatus = 'new' | 'talking' | 'signed' | 'declined';
+export interface GrowthApplicationForm {
+  name: string;
+  company: string;
+  email: string;
+  phone: string;
+  town: string;
+  state: string;
+  jobsPerMonth?: string;
+  adSpend?: string;
+  instagram?: string;
+  notes?: string;
+}
+/** The public growth page's form, and its settings and applications in Ops → Content. */
+export const growthAPI = {
+  apply: (form: GrowthApplicationForm): Promise<{ duplicate: boolean }> => run('mutation', api.content.growth.apply, defined({ ...form })),
+  saveSettings: (changes: { instagram?: string; tiktok?: string; showNumbers?: boolean }) => run('mutation', api.content.growth.saveSettings, defined({ ...changes })),
+  setStatus: (id: string, status: GrowthStatus) => run('mutation', api.content.growth.setStatus, { id, status }),
+  remove: (id: string) => run('mutation', api.content.growth.remove, { id }),
+};
+
 /** The Content tab (Ops → Content). Nothing here posts anywhere. */
 export const contentAPI = {
   addExample: (url: string, hook: string, why?: string) => run('mutation', api.content.ideas.addExample, defined({ url, hook, why })),

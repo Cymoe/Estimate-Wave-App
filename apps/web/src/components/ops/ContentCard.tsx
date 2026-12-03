@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useConfirm } from '../common/ConfirmDialog';
-import { contentAPI, type ContentStatus } from '../../lib/api';
-import { useContent } from '../../lib/live';
+import { contentAPI, growthAPI, type ContentStatus, type GrowthStatus } from '../../lib/api';
+import { useContent, useGrowthAdmin } from '../../lib/live';
 import { ErrorLine, describeError, input, primary, secondary } from './ui';
 
 export interface ContentExample {
@@ -231,6 +231,116 @@ const IdeaRow: React.FC<{ idea: ContentIdea; examples: ContentExample[] }> = ({ 
   );
 };
 
+export interface GrowthAdmin {
+  settings: { instagram: string; tiktok: string; showNumbers: boolean };
+  applications: Array<{
+    id: string;
+    name: string;
+    company: string;
+    email: string;
+    phone: string;
+    town: string;
+    state: string;
+    jobsPerMonth: string | null;
+    adSpend: string | null;
+    instagram: string | null;
+    notes: string | null;
+    status: GrowthStatus;
+    createdAt: string;
+  }>;
+}
+
+const GROWTH_STATUSES: Array<[GrowthStatus, string]> = [
+  ['new', 'New'],
+  ['talking', 'Talking'],
+  ['signed', 'Signed'],
+  ['declined', 'Declined'],
+];
+
+/** The public growth page (/growth): where people find the owner, whether GoodFit's numbers show, and who applied. */
+const GrowthSection: React.FC = () => {
+  const data = useGrowthAdmin<GrowthAdmin>();
+  const { busy, error, setError, attempt } = useAttempt();
+  const [confirm, confirmDialog] = useConfirm();
+  const [instagram, setInstagram] = useState('');
+  const [tiktok, setTiktok] = useState('');
+  useEffect(() => setInstagram(data?.settings.instagram ?? ''), [data?.settings.instagram]);
+  useEffect(() => setTiktok(data?.settings.tiktok ?? ''), [data?.settings.tiktok]);
+  if (!data) return null;
+  const changed = instagram !== data.settings.instagram || tiktok !== data.settings.tiktok;
+  const fresh = data.applications.filter((a) => a.status === 'new').length;
+  return (
+    <section className="space-y-3" aria-label="Growth page">
+      {confirmDialog}
+      <div>
+        <h3 className="text-sm text-gray-200">Growth page</h3>
+        <p className="text-xs text-gray-500">
+          The page your videos send painting company owners to: <a href="/growth" target="_blank" rel="noreferrer" className="text-[#6FA8DC] underline">/growth</a>. Your story, your videos, and a form for those who won’t DM.
+        </p>
+      </div>
+      <div className="grid gap-2 md:grid-cols-[1fr_1fr_auto]">
+        <input className={input} aria-label="Instagram handle" placeholder="Instagram handle" value={instagram} disabled={busy} onChange={(e) => setInstagram(e.target.value)} />
+        <input className={input} aria-label="TikTok handle" placeholder="TikTok handle" value={tiktok} disabled={busy} onChange={(e) => setTiktok(e.target.value)} />
+        <button type="button" className={secondary} disabled={busy || !changed} onClick={() => void attempt(() => growthAPI.saveSettings({ instagram, tiktok }))}>
+          Save handles
+        </button>
+      </div>
+      <label className="flex items-center gap-2 text-sm text-gray-300">
+        <input type="checkbox" aria-label="Show GoodFit's numbers" checked={data.settings.showNumbers} disabled={busy} onChange={(e) => void attempt(() => growthAPI.saveSettings({ showNumbers: e.target.checked }))} />
+        Show GoodFit’s ad numbers on the page (spend, leads, estimates booked, jobs sold; totals only)
+      </label>
+      <ErrorLine error={error} onDismiss={() => setError(null)} />
+      <p className="text-xs text-gray-400">
+        {data.applications.length === 0 ? 'No applications yet.' : `${data.applications.length} application${data.applications.length === 1 ? '' : 's'}${fresh ? `, ${fresh} new` : ''}.`}
+      </p>
+      {data.applications.length > 0 && (
+        <ul className="divide-y divide-[#2A2A2A] border border-[#2A2A2A] rounded" aria-label="Growth applications">
+          {data.applications.map((a) => (
+            <li key={a.id} className="p-3 flex flex-wrap items-start gap-3">
+              <div className="flex-1 min-w-[14rem] text-sm">
+                <p className="text-gray-200">
+                  {a.company} · {a.name} <span className="text-gray-500">({a.town}, {a.state})</span>
+                </p>
+                <p className="text-xs text-gray-400 break-all">
+                  {a.phone} · {a.email}
+                  {a.instagram ? ` · @${a.instagram}` : ''}
+                </p>
+                <p className="text-xs text-gray-500">
+                  {[a.jobsPerMonth ? `${a.jobsPerMonth} jobs a month` : '', a.adSpend ? `${a.adSpend} a month on ads` : ''].filter(Boolean).join(' · ')}
+                  {a.notes ? ` · ${a.notes}` : ''}
+                </p>
+              </div>
+              <select
+                className={`${input} !w-auto`}
+                aria-label={`Where ${a.company} stands`}
+                value={a.status}
+                disabled={busy}
+                onChange={(e) => void attempt(() => growthAPI.setStatus(a.id, e.target.value as GrowthStatus))}
+              >
+                {GROWTH_STATUSES.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="text-xs text-gray-500 underline"
+                disabled={busy}
+                onClick={async () => {
+                  if (await confirm({ title: `Remove ${a.company}’s application?`, message: 'It can’t be brought back.', confirmLabel: 'Remove' })) await attempt(() => growthAPI.remove(a.id));
+                }}
+              >
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+};
+
 /** Ops → Content: videos worth copying, the owner's video ideas with their scripts, and how each did. */
 export const ContentCard: React.FC = () => {
   const data = useContent<ContentTab>();
@@ -282,6 +392,7 @@ export const ContentCard: React.FC = () => {
         <ErrorLine error={error} onDismiss={() => setError(null)} />
       </section>
       <Examples examples={data.examples} />
+      <GrowthSection />
     </div>
   );
 };

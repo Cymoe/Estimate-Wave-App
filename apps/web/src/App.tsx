@@ -18,6 +18,7 @@ import { EstimateContractView } from './components/contracts/EstimateContractVie
 import { SharedServiceOption } from './pages/SharedServiceOption';
 // Packages page removed as part of simplification
 import LeadsLanding from './pages/LeadsLanding';
+import GrowthPage from './pages/GrowthPage';
 import ConnectAssistant from './pages/ConnectAssistant';
 import OpenInAssistant from './pages/OpenInAssistant';
 import { Callback } from './components/auth/Callback';
@@ -190,6 +191,8 @@ function AppRoutes() {
       {/* Public routes */}
       <Route path="/" element={renderLanding()} />
       <Route path="/apply" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding scrollTo="apply" />} />
+      {/* The growth page painting company owners land on from the owner's videos: open signed in or out. */}
+      <Route path="/growth" element={<GrowthPage />} />
       <Route path="/auth/callback" element={<Callback />} />
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />

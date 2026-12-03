@@ -5,7 +5,33 @@ import { v } from "convex/values";
 
 export const contentStatus = v.union(v.literal("idea"), v.literal("filmed"), v.literal("posted"));
 
+export const growthStatus = v.union(v.literal("new"), v.literal("talking"), v.literal("signed"), v.literal("declined"));
+
 export const contentTables = {
+  // A painting company owner asking to work with us, from the public growth page (content/growth.ts).
+  growthApplications: defineTable({
+    name: v.string(),
+    company: v.string(),
+    email: v.string(),
+    phone: v.string(),
+    town: v.string(),
+    state: v.string(),
+    jobsPerMonth: v.optional(v.string()),
+    adSpend: v.optional(v.string()),
+    instagram: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    status: growthStatus,
+    createdAt: v.string(),
+  })
+    .index("by_email", ["email"])
+    .index("by_phone", ["phone"]),
+  // The growth page's settings: where the owner posts, and whether GoodFit's ad numbers show on it.
+  contentSettings: defineTable({
+    instagram: v.optional(v.string()),
+    tiktok: v.optional(v.string()),
+    showNumbers: v.boolean(),
+    updatedAt: v.string(),
+  }),
   // A video someone else made that is worth copying the shape of: pasted in by hand (no platform lets us search them).
   contentExamples: defineTable({
     url: v.string(),

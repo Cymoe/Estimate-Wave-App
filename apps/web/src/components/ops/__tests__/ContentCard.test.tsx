@@ -14,9 +14,16 @@ const calls = {
   removeIdea: jest.fn(async (..._args: unknown[]) => null),
   writeScript: jest.fn(async (..._args: unknown[]) => ({ script: 'HOOK: a', problems: [] as string[] })),
 };
-jest.mock('../../../lib/live', () => ({ useContent: () => data }));
+let growth: unknown;
+const growthCalls = {
+  saveSettings: jest.fn(async (..._args: unknown[]) => null),
+  setStatus: jest.fn(async (..._args: unknown[]) => null),
+  remove: jest.fn(async (..._args: unknown[]) => null),
+};
+jest.mock('../../../lib/live', () => ({ useContent: () => data, useGrowthAdmin: () => growth }));
 jest.mock('../../../lib/api', () => ({
   contentAPI: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => (calls as Record<string, (...a: unknown[]) => unknown>)[name](...args) }),
+  growthAPI: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => (growthCalls as Record<string, (...a: unknown[]) => unknown>)[name](...args) }),
 }));
 
 const IDEA: ContentIdea = {
@@ -65,6 +72,8 @@ const pick = async (el: Element | null, value: string) => {
 };
 
 beforeEach(() => {
+  growth = undefined;
+  for (const fn of Object.values(growthCalls)) fn.mockClear();
   data = { examples: [], ideas: [], canSeed: true };
   for (const fn of Object.values(calls)) fn.mockClear();
 });
@@ -120,5 +129,24 @@ describe('ContentCard', () => {
     await type(labelled('GROWTH DMs'), '5');
     await click(button('Save'));
     expect(calls.updateIdea).toHaveBeenLastCalledWith('i1', { postUrl: 'https://www.instagram.com/reel/x', dms: 5 });
+  });
+
+  it('the growth page section: handles and the numbers switch save; applications show and move along', async () => {
+    growth = {
+      settings: { instagram: '', tiktok: '', showNumbers: false },
+      applications: [{ id: 'g1', name: 'Dana Reyes', company: 'Reyes Painting', email: 'dana@reyes.example', phone: '5125550142', town: 'Austin', state: 'TX', jobsPerMonth: '8', adSpend: '$1,500', instagram: 'reyespainting', notes: null, status: 'new', createdAt: '2026-12-03T00:00:00.000Z' }],
+    };
+    await render();
+    const section = labelled('Growth page')!;
+    expect(section.textContent).toContain('1 application, 1 new.');
+    expect(section.textContent).toContain('Reyes Painting · Dana Reyes');
+    expect(section.textContent).toContain('8 jobs a month · $1,500 a month on ads');
+    await type(labelled('Instagram handle'), '@goodfitpainting');
+    await click(button('Save handles'));
+    expect(growthCalls.saveSettings).toHaveBeenCalledWith({ instagram: '@goodfitpainting', tiktok: '' });
+    await click(labelled("Show GoodFit's numbers"));
+    expect(growthCalls.saveSettings).toHaveBeenLastCalledWith({ showNumbers: true });
+    await pick(labelled('Where Reyes Painting stands'), 'talking');
+    expect(growthCalls.setStatus).toHaveBeenCalledWith('g1', 'talking');
   });
 });

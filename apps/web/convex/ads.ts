@@ -3316,6 +3316,27 @@ async function creativeView(ctx: QueryCtx, c: Doc<"adCreatives">, hooks: Map<str
 }
 
 /** An ad's spend and Meta's lead count over every day on record (the daily pull keeps a row for each day). */
+/**
+ * Our own ads' totals to date, for the public growth page (content/growth.ts): what was spent, the leads they
+ * brought, the estimates booked and the jobs sold from those leads. Totals only: no ad, lead or customer named.
+ */
+export async function adTotals(ctx: QueryCtx): Promise<{ running: number; spendCents: number; leads: number; estimates: number; jobs: number; jobCents: number }> {
+  const creatives = (await ctx.db.query("adCreatives").order("desc").take(1000)).filter((c) => !c.partOf && (c.status === "live" || c.status === "paused" || c.status === "retired"));
+  let spendCents = 0;
+  for (const c of creatives) spendCents += (await spentInAll(ctx, c._id)).spendCents;
+  const out = { running: creatives.filter((c) => c.status === "live").length, spendCents, leads: 0, estimates: 0, jobs: 0, jobCents: 0 };
+  for (const l of (await ctx.db.query("intakeLeads").order("desc").take(3000)).filter((x) => x.adName)) {
+    out.leads += 1;
+    const became = await outcomeOf(ctx, await companyLeadOf(ctx, l));
+    if (became.estimate) out.estimates += 1;
+    if (became.won) {
+      out.jobs += 1;
+      out.jobCents += became.cents;
+    }
+  }
+  return out;
+}
+
 async function spentInAll(ctx: QueryCtx, id: Id<"adCreatives">): Promise<{ spendCents: number; leadsMeta: number; days: number }> {
   const days = await ctx.db
     .query("adStats")

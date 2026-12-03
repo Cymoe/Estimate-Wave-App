@@ -110,6 +110,10 @@ export const useIntakeQueue = <T>(status: 'open' | 'closed' | 'confirmed') => us
 export const useIntakeLog = <T>() => useLive<T>(q('intake:recentLog'), {});
 /** The lead assistant's switches, open hours and what isn't set up yet. */
 export const useLeadAssistantSettings = <T>() => useLive<T>(q('leadAgent/settings:get'), {});
+/** The public growth page: handles, latest videos, and GoodFit's ad totals when switched on. Works signed out. */
+export const useGrowthPage = <T>() => useLive<T>(q('content/growth:page'), {});
+/** Ops: growth applications and the page's settings. */
+export const useGrowthAdmin = <T>() => useLive<T>(q('content/growth:admin'), {});
 /** The Content tab: saved examples, video ideas with their scripts, and whether the starter ideas can be added. */
 export const useContent = <T>() => useLive<T>(q('content/ideas:list'), {});
 /** The estimate visits coming up, soonest first. */
