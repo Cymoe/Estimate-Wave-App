@@ -9,7 +9,7 @@ import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
-import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR } from "./outreach";
+import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT } from "./outreach";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -2888,6 +2888,28 @@ describe("a company's lists", () => {
     expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", dryRun: true })).toMatchObject({ asked: 0 });
     expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", busy: true })).toMatchObject({ asked: 1, dryRun: false });
     expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone"], true, ["tracerfy"]]]);
+
+    // A company the state records named no one for: Claude is asked who runs it (the Research column), free. A company
+    // with its decision maker isn't, nor one already in line.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    await set(madeUp.id, { person: { status: "none", at: earlier }, phone: { status: "none", at: earlier }, research: { status: "locked" } }, { person: undefined });
+    const title = await t.run(async (ctx) => (await ctx.db.query("outreachLists").first())!.title);
+    expect(await t.mutation(internal.outreach.researchMissingPeople, { title: "No such list" })).toMatchObject({ asked: 0, error: "No list starts with that" });
+    const toAsk = (await t.mutation(internal.outreach.researchMissingPeople, { title, dryRun: true })).asked;
+    expect(toAsk).toBeGreaterThan(0);
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+    expect(await t.mutation(internal.outreach.researchMissingPeople, { title })).toEqual({ asked: toAsk, dryRun: false });
+    const inLine = await t.run(async (ctx) => await ctx.db.query("outreachQueue").collect());
+    const ids = inLine.map((q) => q.contactId as string);
+    expect(ids).toContain(madeUp.id);
+    expect(ids).not.toContain(real.id);
+    expect(inLine.every((q) => q.free === true && q.fields.length === 1 && q.fields[0] === "research")).toBe(true);
+    const research = await t.run(async (ctx) => (await ctx.db.get(madeUp.id as Id<"outreachContacts">))!);
+    expect(research.researchQuestion).toBe(WHO_RUNS_IT);
+    expect(research.enrichment?.research?.status).toBe("running");
+    expect((await t.mutation(internal.outreach.researchMissingPeople, { title, dryRun: true })).asked).toBe(0);
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {

@@ -3236,6 +3236,46 @@ export const askSourceAgain = internalMutation({
   },
 });
 
+/** The question asked about a company the state records name no one for. */
+export const WHO_RUNS_IT =
+  "Who owns or runs this company? Name the owner, managing member, officer or registered agent only if a public record or the company's own site says so, and give the source.";
+
+/**
+ * Asks Claude (the Research column) who runs each company on a list that the state records and the roll named no one for.
+ * Free to the company, like the other runs started by hand. Writes the answer to the Research cell only; it never fills
+ * the decision maker. Run by hand: `npx convex run outreach:researchMissingPeople '{"title":"Company investors with 5+"}'`.
+ */
+export const researchMissingPeople = internalMutation({
+  args: { title: v.string(), question: v.optional(v.string()), dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { title, question, dryRun = false }) => {
+    const want = title.trim().toLowerCase();
+    const lists = (await ctx.db.query("outreachLists").take(2000)).filter((l) => l.title.toLowerCase().startsWith(want));
+    if (lists.length !== 1) return { error: lists.length ? "More than one list starts with that" : "No list starts with that", asked: 0, dryRun };
+    const asked = question?.trim().slice(0, 300) || WHO_RUNS_IT;
+    const now = nowIso();
+    let count = 0;
+    const members = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", lists[0]._id)).take(3000);
+    for (const m of members) {
+      const c = await ctx.db.get(m.contactId);
+      if (!c || !isCompany(c) || isSampleRun(c)) continue;
+      const cells = cellsOf(c);
+      const person = cellFor(cells, "person");
+      const named = person.status === "found" && !person.simulated && Boolean(c.person?.name) && !isCompanyName(c.person!.name);
+      if (named) continue;
+      const research = cellFor(cells, "research");
+      if ((research.status === "found" && !research.simulated) || research.status === "running") continue;
+      if ((await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).length) continue;
+      count++;
+      if (dryRun) continue;
+      await ctx.db.patch(c._id, { enrichment: { ...cells, research: { status: "running", at: now } }, researchQuestion: asked, updatedAt: now });
+      await clearProgress(ctx, c._id, ["research"]);
+      await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: ["research"], at: now, notBefore: Date.now(), state: "queued", free: true });
+    }
+    if (count && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { asked: count, dryRun };
+  },
+});
+
 async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean) {
     const now = nowIso();
     const connected = new Set(vendors(process.env).filter((s) => s.connected).map((s) => s.name));
