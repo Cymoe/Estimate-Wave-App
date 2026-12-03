@@ -3181,6 +3181,57 @@ export const tryNewSources = internalMutation({
   },
 });
 
+/**
+ * Asks one source again about the owners it missed, after a change to how it searches (EnformionGO looking for a
+ * decision maker at their own filed address, Dec 2026). Only that source is asked: the others that missed them aren't
+ * asked or paid again. Only owners with a name to look for. Counts only (no names), so the output can land in a public
+ * log; `dryRun` only counts. Charged to nobody's Outreach balance. `npx convex run outreach:askSourceAgain '{"source":"enformion","dryRun":true}'`.
+ */
+export const askSourceAgain = internalMutation({
+  args: { source: v.string(), dryRun: v.optional(v.boolean()), limit: v.optional(v.number()) },
+  handler: async (ctx, { source, dryRun = false, limit = 500 }) => {
+    const now = nowIso();
+    let asked = 0;
+    for (const org of await ctx.db.query("organizations").take(50)) {
+      const rows = await ctx.db
+        .query("outreachContacts")
+        .withIndex("by_organization_and_updated", (q) => q.eq("organizationId", org._id))
+        .order("desc")
+        .take(2000);
+      for (const c of rows) {
+        if (asked >= limit) break;
+        if (isSampleRun(c)) continue;
+        const cells = cellsOf(c);
+        const person = cellFor(cells, "person");
+        if (isCompany(c) && (person.status !== "found" || person.simulated || !c.person?.name || isCompanyName(c.person.name))) continue;
+        const triesOf = (f: "phone" | "email") => {
+          const cell = cellFor(cells, f);
+          return "tries" in cell ? (cell.tries ?? []) : [];
+        };
+        const fields = (["phone", "email"] as const).filter((f) => {
+          const cell = cellFor(cells, f);
+          return cell.status === "none" && !cell.simulated && triesOf(f).some((t) => t.source === source && t.outcome === "miss");
+        });
+        if (!fields.length) continue;
+        const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)));
+        if (covered) continue;
+        asked++;
+        if (dryRun) continue;
+        // Every other source that was asked, and missed, for each field being asked again.
+        const missed = (f: "phone" | "email") => new Set(triesOf(f).filter((t) => t.outcome === "miss" && t.source !== source).map((t) => t.source));
+        const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
+        const next = { ...cells };
+        for (const f of fields) next[f] = { status: "running", at: now };
+        await ctx.db.patch(c._id, { enrichment: next, updatedAt: now });
+        await clearProgress(ctx, c._id, [...fields]);
+        await ctx.db.insert("outreachQueue", { organizationId: org._id, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", free: true, ...(skip.length ? { skip } : {}) });
+      }
+    }
+    if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { asked, dryRun, more: asked >= limit };
+  },
+});
+
 async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean) {
     const now = nowIso();
     const connected = new Set(vendors(process.env).filter((s) => s.connected).map((s) => s.name));

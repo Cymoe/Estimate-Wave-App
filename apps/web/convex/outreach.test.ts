@@ -2851,6 +2851,22 @@ describe("a company's lists", () => {
     expect((await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).asked).toBe(0);
     // The same across every company, run by hand: nothing left to ask.
     expect(await t.mutation(internal.outreach.tryNewSources, { dryRun: true })).toEqual({ asked: 0, dryRun: true, more: false, sources: [] });
+
+    // Asking EnformionGO again about the owners it missed (after it learned to look at the decision maker's own address):
+    // only EnformionGO; Tracerfy, which missed them too, isn't asked or paid again.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    const bothMissed = [
+      { source: "tracerfy", outcome: "miss", note: "No match" },
+      { source: "enformion", outcome: "miss", note: "No match" },
+    ];
+    await set(madeUp.id, { phone: { status: "none", at: earlier, tries: bothMissed }, email: { status: "none", at: earlier, tries: bothMissed } });
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false });
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "hunter", dryRun: true })).toMatchObject({ asked: 0 });
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion" })).toMatchObject({ asked: 1, dryRun: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone", "email"], true, ["tracerfy"]]]);
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", dryRun: true })).toMatchObject({ asked: 0 });
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {
@@ -4476,6 +4492,12 @@ describe("the wider stack", () => {
       ],
       emails: [{ email: "Dana@Reyes.example", source: "enformion" }],
     });
+    expect(sent).toEqual({ FirstName: "Dana", LastName: "Reyes", Address: { addressLine1: "1 MAIN ST", addressLine2: "DALLAS, TX 75201" } });
+    // A decision maker whose filing gives their own street address is looked for there, as Tracerfy does, not at the company's office.
+    await source.trace({ ...named, person: { ...named.person, address: "4405 Shell Ave, Midland, TX, 79707" } });
+    expect(sent).toEqual({ FirstName: "Dana", LastName: "Reyes", Address: { addressLine1: "4405 Shell Ave", addressLine2: "Midland, TX 79707" } });
+    // A PO box isn't somewhere a person lives: the company's mailing address, as before.
+    await source.trace({ ...named, person: { ...named.person, address: "PO Box 12, Midland, TX 79702" } });
     expect(sent).toEqual({ FirstName: "Dana", LastName: "Reyes", Address: { addressLine1: "1 MAIN ST", addressLine2: "DALLAS, TX 75201" } });
     // A person from the roll ("VANCE ROBERT & LINDA") is traced at the property when the roll has no mailing address.
     const vance: TraceInput = { name: "VANCE ROBERT & LINDA", property: { address: "1 Spruce Av", city: "Midland", state: "TX" }, mailing: {} };

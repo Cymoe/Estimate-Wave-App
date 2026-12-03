@@ -908,8 +908,11 @@ export function enformion(apName: string | undefined, apPassword: string | undef
     trace: async (input) => {
       const name = who(input);
       if (!name.first || !name.last) return {};
-      // Where they are: the mailing address when whole, else the property, else the town alone.
-      const at = input.mailing.address && input.mailing.city && input.mailing.state ? input.mailing : (input.property ?? { address: undefined, city: input.mailing.city, state: input.mailing.state ?? "TX", zip: input.mailing.zip });
+      // Where they are: a decision maker where the state's filings put them (their own street address, usually home), as
+      // Tracerfy does; else the mailing address when whole, else the property, else the town alone. A company's mailing
+      // address is its office or the building it owns, where a people search finds no one.
+      const own = input.person ? streetAddress(input.person.address) : undefined;
+      const at = own ?? (input.mailing.address && input.mailing.city && input.mailing.state ? input.mailing : (input.property ?? { address: undefined, city: input.mailing.city, state: input.mailing.state ?? "TX", zip: input.mailing.zip }));
       const response = await fetchFn(`${base}/Contact/Enrich`, {
         method: "POST",
         headers: {
