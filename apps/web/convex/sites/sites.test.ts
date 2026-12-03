@@ -55,9 +55,12 @@ describe("a company site", () => {
       await add("collage.jpg", ["cabinets", "cabinets-painted", "after"], "Collage of three kitchens.");
       await add("before.jpg", ["cabinets", "cabinets-painted", "before"], "Dated oak cabinets.", "p1");
       await add("after.jpg", ["cabinets", "cabinets-painted", "after"], "The same kitchen with white painted cabinets.", "p1");
+      await add("mistagged.jpg", ["exterior-repaint", "after"], "Finished white painted kitchen cabinets.");
+      await add("house.jpg", ["exterior-repaint", "after"], "Exterior of a house with gray siding.");
     });
     const site = await owner.as.query(api.sites.sites.bySlug, { slug: "goodfit-painting" });
     expect(site!.photos.byService["cabinet-painting"].map((p) => p.alt).sort()).toEqual(["A finished kitchen with sage painted cabinets; no people.", "The same kitchen with white painted cabinets."]);
+    expect(site!.photos.byService["exterior-painting"].map((p) => p.alt)).toEqual(["Exterior of a house with gray siding."]);
     expect(site!.photos.pairs).toHaveLength(1);
     expect(site!.photos.pairs[0].caption).toBe("The same kitchen with white painted cabinets.");
     expect(id).toBeTruthy();

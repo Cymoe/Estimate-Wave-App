@@ -184,7 +184,7 @@ export function EstimateForm({ site, service }: { site: SiteData; service?: stri
   );
 }
 
-/** Drag to compare a before and its after. */
+/** Drag to compare a before and its after. The caption is the Library's photo note: alt text only, never shown. */
 function BeforeAfter({ pair }: { pair: SiteData['photos']['pairs'][number] }) {
   const [pos, setPos] = useState(50);
   return (
@@ -199,7 +199,6 @@ function BeforeAfter({ pair }: { pair: SiteData['photos']['pairs'][number] }) {
         <span className="absolute right-2 top-2 rounded bg-[#000000]/60 px-2 py-0.5 text-[11px] font-semibold uppercase text-[#ffffff]">After</span>
         <input type="range" min={0} max={100} value={pos} onChange={(e) => setPos(Number(e.target.value))} aria-label="Compare before and after" className="absolute inset-0 h-full w-full cursor-ew-resize opacity-0" />
       </div>
-      {pair.caption && <figcaption className="text-sm text-[#4b5563]">{pair.caption}</figcaption>}
     </figure>
   );
 }
@@ -380,7 +379,7 @@ function Home({ site, base }: { site: SiteData; base: string }) {
             <h2 className="text-3xl md:text-4xl" style={display}>
               Real projects, <em className="text-[var(--accent)]">before and after</em>
             </h2>
-            <div className="grid gap-6 md:grid-cols-2 [&_figcaption]:text-[#ffffff]/70">
+            <div className="grid gap-6 md:grid-cols-2">
               {site.photos.pairs.map((p) => (
                 <BeforeAfter key={p.after} pair={p} />
               ))}

@@ -9,7 +9,7 @@
 export const SITE_SERVICES = [
   { slug: "cabinet-painting", name: "Cabinet painting", works: ["cabinets-painted"], blurb: "Kitchen and bathroom cabinets sprayed smooth, so you keep the cabinets you have and lose the dated look." },
   { slug: "interior-painting", name: "Interior painting", works: ["interior-walls"], blurb: "Walls, ceilings and trim, with furniture and floors protected and the house left clean every day." },
-  { slug: "exterior-painting", name: "Exterior painting", works: ["exterior-repaint", "brick"], blurb: "Siding, trim, doors and brick, prepped properly so the finish holds up to West Texas sun." },
+  { slug: "exterior-painting", name: "Exterior painting", works: ["exterior-repaint", "brick"], notIf: /\b(kitchen|cabinet|vanity|bathroom|bedroom|living room|hallway)/i, blurb: "Siding, trim, doors and brick, prepped properly so the finish holds up to West Texas sun." },
   { slug: "fence-staining", name: "Fence staining", works: ["fence-stain"], blurb: "Fences cleaned, repaired where needed and stained to protect the wood and bring the color back." },
 ] as const;
 export type SiteServiceSlug = (typeof SITE_SERVICES)[number]["slug"];

@@ -44,6 +44,7 @@ async function photosFor(ctx: QueryCtx, site: Doc<"companySites">) {
     if (!service) continue;
     const picks = all
       .filter((a) => finished(a) && a.tags.some((t) => (service.works as readonly string[]).includes(t)))
+      .filter((a) => !("notIf" in service) || !service.notIf.test(a.description!))
       .sort((a, b) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (b.uses ?? 0) - (a.uses ?? 0))
       .slice(0, PHOTOS_PER_SERVICE);
     byService[slug] = (await Promise.all(picks.map(async (a) => ({ url: (await urlOf(ctx, a)) ?? "", alt: a.description ?? service.name })))).filter((p) => p.url);
