@@ -381,7 +381,7 @@ export const LeadAssistantPanel: React.FC = () => {
     if (on) {
       const ways = [settings.smsEnabled ? 'text' : null, settings.emailEnabled ? 'email' : null].filter(Boolean).join(' and ');
       const yes = await confirm({
-        title: 'Turn the lead assistant on?',
+        title: 'Turn the Dispatcher on?',
         message: `It will start messaging new leads${ways ? ` by ${ways}` : ''}, a minute or two after each one comes in. Leads already here are left alone.`,
         confirmLabel: 'Turn it on',
         cancelLabel: 'Keep it off',
@@ -428,7 +428,7 @@ export const LeadAssistantPanel: React.FC = () => {
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h3 className="text-sm font-medium text-white">
-            Lead assistant <span className={`ml-1 text-xs ${settings.enabled ? 'text-emerald-300' : 'text-gray-500'}`}>{settings.enabled ? 'On' : 'Off'}</span>
+            Dispatcher <span className={`ml-1 text-xs ${settings.enabled ? 'text-emerald-300' : 'text-gray-500'}`}>{settings.enabled ? 'On' : 'Off'}</span>
           </h3>
           <p className="text-xs text-gray-500">
             {settings.enabled

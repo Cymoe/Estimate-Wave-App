@@ -95,7 +95,7 @@ export const OfficeLineSetting: React.FC<{ organizationId: string }> = ({
     <div className="bg-[#1A1A1A] rounded-lg p-6" data-testid="office-line">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-white mb-1">Office line</h2>
+          <h2 className="text-lg font-semibold text-white mb-1">Foreman</h2>
           <p className="text-sm text-gray-400">
             Text Webb Leads like you&rsquo;d text your office manager:
             &ldquo;what needs me today?&rdquo;, &ldquo;draft an estimate for

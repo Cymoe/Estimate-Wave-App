@@ -117,12 +117,12 @@ describe('LeadAssistantPanel', () => {
     expect(container.textContent).toContain('Nothing is sent while it is off.');
     await click(toggle('Lead assistant'));
     const dialog = document.body.querySelector('[role="alertdialog"], [role="dialog"]')!;
-    expect(dialog.textContent).toContain('Turn the lead assistant on?');
+    expect(dialog.textContent).toContain('Turn the Dispatcher on?');
     expect(dialog.textContent).toContain('It will start messaging new leads by email');
     expect(saveSettings).not.toHaveBeenCalled();
     await click(button('Keep it off'));
     expect(saveSettings).not.toHaveBeenCalled();
-    expect(document.body.textContent).not.toContain('Turn the lead assistant on?');
+    expect(document.body.textContent).not.toContain('Turn the Dispatcher on?');
 
     await click(toggle('Lead assistant'));
     await click(button('Turn it on'));
@@ -136,7 +136,7 @@ describe('LeadAssistantPanel', () => {
     expect(toggle('Lead assistant')!.getAttribute('aria-checked')).toBe('true');
     await click(toggle('Lead assistant'));
     expect(saveSettings).toHaveBeenCalledWith({ enabled: false });
-    expect(document.body.textContent).not.toContain('Turn the lead assistant on?');
+    expect(document.body.textContent).not.toContain('Turn the Dispatcher on?');
   });
 
   it('has texting and email switches, with the note about registering the number, and saves the open hours', async () => {

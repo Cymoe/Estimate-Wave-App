@@ -71,7 +71,7 @@ export const LeadConversation: React.FC<{ intakeLeadId: string; name?: string }>
 
   return (
     <section data-testid="lead-conversation">
-      <h3 className="text-sm font-medium text-white mb-1">Lead assistant</h3>
+      <h3 className="text-sm font-medium text-white mb-1">Dispatcher</h3>
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
         <p className="text-sm text-gray-300" data-testid="lead-conversation-state">
           {data.state}

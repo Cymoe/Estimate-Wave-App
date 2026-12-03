@@ -441,7 +441,7 @@ export const IntakePanel: React.FC<{
                   </button>
                 </>
               ) : (
-                <p className="text-xs text-amber-200/80">Choose your own company in the Lead assistant panel first. Then a lead can be kept for it.</p>
+                <p className="text-xs text-amber-200/80">Choose your own company in the Dispatcher panel first. Then a lead can be kept for it.</p>
               )}
             </section>
           )}

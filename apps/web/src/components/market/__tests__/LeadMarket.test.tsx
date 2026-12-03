@@ -1563,7 +1563,7 @@ describe('standing bids in Admin', () => {
       intakeAPI.get = async () => ({ ...row, ownCompany: null });
       await render(<IntakePanel id="i7" trades={[]} onClose={() => {}} onChanged={() => {}} onListed={() => {}} />);
       let keepBox = document.body.querySelector('[aria-label="Keep this lead"]')!;
-      expect(keepBox.textContent).toContain('Choose your own company in the Lead assistant panel first');
+      expect(keepBox.textContent).toContain('Choose your own company in the Dispatcher panel first');
       expect(keepBox.querySelector('button')).toBeNull();
       // The hand-typed estimate and job boxes are gone.
       expect(document.body.querySelector('[aria-label="Estimate and job"]')).toBeNull();
