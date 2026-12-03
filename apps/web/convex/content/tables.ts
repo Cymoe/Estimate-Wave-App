@@ -30,8 +30,27 @@ export const contentTables = {
     instagram: v.optional(v.string()),
     tiktok: v.optional(v.string()),
     showNumbers: v.boolean(),
+    // Keys for "Find what's working" (content/trends.ts), sealed (lib/secretBox.ts); only the last four are shown.
+    youtubeKeyEnc: v.optional(v.string()),
+    youtubeKeyHint: v.optional(v.string()),
+    apifyKeyEnc: v.optional(v.string()),
+    apifyKeyHint: v.optional(v.string()),
     updatedAt: v.string(),
   }),
+  // A video doing well on a topic, found by "Find what's working" (content/trends.ts): kept so a search isn't paid twice.
+  contentTrends: defineTable({
+    topic: v.string(),
+    platform: v.union(v.literal("youtube"), v.literal("tiktok"), v.literal("instagram")),
+    url: v.string(),
+    creator: v.optional(v.string()),
+    views: v.number(),
+    likes: v.optional(v.number()),
+    postedAt: v.optional(v.string()),
+    hook: v.string(),
+    foundAt: v.string(),
+  })
+    .index("by_topic", ["topic"])
+    .index("by_url", ["url"]),
   // A video someone else made that is worth copying the shape of: pasted in by hand (no platform lets us search them).
   contentExamples: defineTable({
     url: v.string(),

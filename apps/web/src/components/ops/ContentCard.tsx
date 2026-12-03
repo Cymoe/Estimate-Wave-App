@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useConfirm } from '../common/ConfirmDialog';
-import { contentAPI, growthAPI, type ContentStatus, type GrowthStatus } from '../../lib/api';
-import { useContent, useGrowthAdmin } from '../../lib/live';
+import { contentAPI, growthAPI, trendsAPI, type ContentStatus, type GrowthStatus, type TrendPlatform } from '../../lib/api';
+import { useContent, useContentTrends, useGrowthAdmin } from '../../lib/live';
 import { ErrorLine, describeError, input, primary, secondary } from './ui';
 
 export interface ContentExample {
@@ -231,6 +231,141 @@ const IdeaRow: React.FC<{ idea: ContentIdea; examples: ContentExample[] }> = ({ 
   );
 };
 
+export interface TrendsData {
+  keys: { youtube: { hint?: string; fromServer: boolean } | null; apify: { hint?: string; fromServer: boolean } | null };
+  topics: string[];
+  topic: string | null;
+  videos: Array<{ id: string; platform: TrendPlatform; url: string; creator: string | null; views: number; likes: number | null; postedAt: string | null; hook: string; perDay: number }>;
+}
+
+const PLATFORM_NAMES: Record<TrendPlatform, string> = { tiktok: 'TikTok', instagram: 'Instagram', youtube: 'YouTube' };
+const count = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 100) / 10}K` : String(n));
+
+/** One key for Find what's working: pasted once, checked with its service, then only its last four show. */
+const TrendKey: React.FC<{ which: 'youtube' | 'apify'; label: string; hint: string; saved: TrendsData['keys']['youtube'] }> = ({ which, label, hint, saved }) => {
+  const { busy, error, setError, attempt } = useAttempt();
+  const [key, setKey] = useState('');
+  if (saved?.fromServer) return <p className="text-xs text-emerald-300">{label}: set on the server.</p>;
+  if (saved)
+    return (
+      <p className="text-xs text-gray-400" aria-label={`${label} saved`}>
+        <span className="text-emerald-300">{label} saved</span> · ends …{saved.hint}{' '}
+        <button type="button" className="underline" disabled={busy} onClick={() => void attempt(() => trendsAPI.removeKey(which))}>
+          Remove
+        </button>
+      </p>
+    );
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap gap-2">
+        <input type="password" autoComplete="off" className={`${input} !w-auto flex-1 min-w-[12rem]`} aria-label={label} placeholder={label} value={key} disabled={busy} onChange={(e) => setKey(e.target.value)} />
+        <button
+          type="button"
+          className={secondary}
+          disabled={busy || !key.trim()}
+          onClick={async () => {
+            if (await attempt(() => trendsAPI.saveKey(which, key), 'That key wasn’t saved.')) setKey('');
+          }}
+        >
+          {busy ? 'Checking…' : `Save ${label.toLowerCase()}`}
+        </button>
+      </div>
+      <p className="text-xs text-gray-500">{hint}</p>
+      <ErrorLine error={error} onDismiss={() => setError(null)} />
+    </div>
+  );
+};
+
+/** Find what's working: the most-viewed recent videos on a topic, to learn from and save as videos worth copying. */
+const Trends: React.FC = () => {
+  const [topic, setTopic] = useState('');
+  const [shown, setShown] = useState<string | undefined>(undefined);
+  const data = useContentTrends<TrendsData>(shown);
+  const { busy, error, setError, attempt } = useAttempt();
+  const [platforms, setPlatforms] = useState<TrendPlatform[]>(['tiktok', 'instagram', 'youtube']);
+  const [note, setNote] = useState<string | null>(null);
+  const [byDay, setByDay] = useState(false);
+  if (!data) return null;
+  const toggle = (p: TrendPlatform) => setPlatforms(platforms.includes(p) ? platforms.filter((x) => x !== p) : [...platforms, p]);
+  const videos = [...data.videos].sort((a, b) => (byDay ? b.perDay - a.perDay : b.views - a.views));
+  return (
+    <section className="space-y-3" aria-label="Find what's working">
+      <div>
+        <h3 className="text-sm text-gray-200">Find what’s working</h3>
+        <p className="text-xs text-gray-500">The most-viewed videos of the last 30 days on a topic. Save the good ones as videos worth copying.</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input className={`${input} !w-auto flex-1 min-w-[12rem]`} aria-label="Topic" placeholder="e.g. AI for contractors" value={topic} disabled={busy} onChange={(e) => setTopic(e.target.value)} />
+        {(['tiktok', 'instagram', 'youtube'] as TrendPlatform[]).map((p) => (
+          <label key={p} className="flex items-center gap-1 text-xs text-gray-300">
+            <input type="checkbox" checked={platforms.includes(p)} disabled={busy} onChange={() => toggle(p)} aria-label={PLATFORM_NAMES[p]} />
+            {PLATFORM_NAMES[p]}
+          </label>
+        ))}
+        <button
+          type="button"
+          className={primary}
+          disabled={busy || !topic.trim() || platforms.length === 0}
+          onClick={() =>
+            void attempt(async () => {
+              setNote(null);
+              const r = await trendsAPI.search(topic, platforms);
+              setShown(topic.trim().toLowerCase());
+              setNote(`${r.found} video${r.found === 1 ? '' : 's'} found.${r.problems.length ? ` ${r.problems.join(' ')}` : ''}`);
+            }, 'The search didn’t go through. Try again.')
+          }
+        >
+          {busy ? 'Searching…' : 'Search'}
+        </button>
+      </div>
+      {note && (
+        <p role="status" className="text-xs text-gray-300">
+          {note}
+        </p>
+      )}
+      <ErrorLine error={error} onDismiss={() => setError(null)} />
+      {data.topics.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-gray-500">Searched:</span>
+          {data.topics.map((t) => (
+            <button key={t} type="button" className={`rounded-full border px-3 py-1 ${t === data.topic ? 'border-[#336699] text-white' : 'border-[#333] text-gray-400'}`} onClick={() => setShown(t)}>
+              {t}
+            </button>
+          ))}
+          <label className="ml-auto flex items-center gap-1 text-gray-400">
+            <input type="checkbox" checked={byDay} onChange={(e) => setByDay(e.target.checked)} aria-label="Sort by views a day" /> Sort by views a day
+          </label>
+        </div>
+      )}
+      {videos.length > 0 && (
+        <ul className="divide-y divide-[#2A2A2A] border border-[#2A2A2A] rounded" aria-label="Videos found">
+          {videos.map((x) => (
+            <li key={x.id} className="p-3 flex flex-wrap items-start gap-3">
+              <div className="flex-1 min-w-[14rem]">
+                <p className="text-sm text-gray-200">“{x.hook || 'No caption'}”</p>
+                <p className="text-xs text-gray-400">
+                  {PLATFORM_NAMES[x.platform]} · {count(x.views)} views{x.perDay ? ` · ${count(x.perDay)} a day` : ''}
+                  {x.creator ? ` · @${x.creator}` : ''}{' '}
+                  <a href={x.url} target="_blank" rel="noreferrer" className="text-[#6FA8DC] underline">
+                    Watch
+                  </a>
+                </p>
+              </div>
+              <button type="button" className={secondary} disabled={busy} onClick={() => void attempt(() => trendsAPI.saveAsExample(x.id))}>
+                Save
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="space-y-2 border-t border-[#2A2A2A] pt-3">
+        <TrendKey which="apify" label="Apify token" hint="For TikTok and Instagram: apify.com → Settings → API & Integrations. A search costs a few cents." saved={data.keys.apify} />
+        <TrendKey which="youtube" label="YouTube key" hint="For YouTube: Google Cloud console → enable YouTube Data API v3 → Credentials → API key. Free." saved={data.keys.youtube} />
+      </div>
+    </section>
+  );
+};
+
 export interface GrowthAdmin {
   settings: { instagram: string; tiktok: string; showNumbers: boolean };
   applications: Array<{
@@ -391,6 +526,7 @@ export const ContentCard: React.FC = () => {
         </div>
         <ErrorLine error={error} onDismiss={() => setError(null)} />
       </section>
+      <Trends />
       <Examples examples={data.examples} />
       <GrowthSection />
     </div>
