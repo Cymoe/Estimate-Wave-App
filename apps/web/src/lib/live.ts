@@ -112,6 +112,8 @@ export const useIntakeLog = <T>() => useLive<T>(q('intake:recentLog'), {});
 export const useLeadAssistantSettings = <T>() => useLive<T>(q('leadAgent/settings:get'), {});
 /** The public growth page: handles, latest videos, and GoodFit's ad totals when switched on. Works signed out. */
 export const useGrowthPage = <T>() => useLive<T>(q('content/growth:page'), {});
+/** Ops → Content → Find what's working: kept results for a topic (the newest search's when none), and which keys are set. */
+export const useContentTrends = <T>(topic?: string) => useLive<T>(q('content/trends:list'), topic ? { topic } : {});
 /** Ops: growth applications and the page's settings. */
 export const useGrowthAdmin = <T>() => useLive<T>(q('content/growth:admin'), {});
 /** The Content tab: saved examples, video ideas with their scripts, and whether the starter ideas can be added. */

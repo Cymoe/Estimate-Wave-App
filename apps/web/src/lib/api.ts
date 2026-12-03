@@ -1098,6 +1098,15 @@ export interface GrowthApplicationForm {
   instagram?: string;
   notes?: string;
 }
+export type TrendPlatform = 'youtube' | 'tiktok' | 'instagram';
+/** Find what's working: searches YouTube (its API) and TikTok and Instagram (Apify), keeps the results. */
+export const trendsAPI = {
+  search: (topic: string, platforms: TrendPlatform[], days?: number): Promise<{ found: number; problems: string[] }> => run('action', api.content.trends.search, defined({ topic, platforms, days })),
+  saveKey: (which: 'youtube' | 'apify', key: string) => run('action', api.content.trends.saveKey, { which, key }),
+  removeKey: (which: 'youtube' | 'apify') => run('mutation', api.content.trends.removeKey, { which }),
+  saveAsExample: (id: string) => run('mutation', api.content.trends.saveAsExample, { id }),
+};
+
 /** The public growth page's form, and its settings and applications in Ops → Content. */
 export const growthAPI = {
   apply: (form: GrowthApplicationForm): Promise<{ duplicate: boolean }> => run('mutation', api.content.growth.apply, defined({ ...form })),

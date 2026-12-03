@@ -20,9 +20,17 @@ const growthCalls = {
   setStatus: jest.fn(async (..._args: unknown[]) => null),
   remove: jest.fn(async (..._args: unknown[]) => null),
 };
-jest.mock('../../../lib/live', () => ({ useContent: () => data, useGrowthAdmin: () => growth }));
+let trends: unknown;
+const trendCalls = {
+  search: jest.fn(async (..._args: unknown[]) => ({ found: 2, problems: ['Instagram: No Apify key: add it below'] })),
+  saveKey: jest.fn(async (..._args: unknown[]) => null),
+  removeKey: jest.fn(async (..._args: unknown[]) => null),
+  saveAsExample: jest.fn(async (..._args: unknown[]) => 'e9'),
+};
+jest.mock('../../../lib/live', () => ({ useContent: () => data, useGrowthAdmin: () => growth, useContentTrends: () => trends }));
 jest.mock('../../../lib/api', () => ({
   contentAPI: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => (calls as Record<string, (...a: unknown[]) => unknown>)[name](...args) }),
+  trendsAPI: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => (trendCalls as Record<string, (...a: unknown[]) => unknown>)[name](...args) }),
   growthAPI: new Proxy({}, { get: (_t, name: string) => (...args: unknown[]) => (growthCalls as Record<string, (...a: unknown[]) => unknown>)[name](...args) }),
 }));
 
@@ -72,6 +80,8 @@ const pick = async (el: Element | null, value: string) => {
 };
 
 beforeEach(() => {
+  trends = undefined;
+  for (const fn of Object.values(trendCalls)) fn.mockClear();
   growth = undefined;
   for (const fn of Object.values(growthCalls)) fn.mockClear();
   data = { examples: [], ideas: [], canSeed: true };
@@ -148,5 +158,33 @@ describe('ContentCard', () => {
     expect(growthCalls.saveSettings).toHaveBeenLastCalledWith({ showNumbers: true });
     await pick(labelled('Where Reyes Painting stands'), 'talking');
     expect(growthCalls.setStatus).toHaveBeenCalledWith('g1', 'talking');
+  });
+
+  it("find what's working: searches the chosen platforms, says what came back, lists the videos most viewed first, saves one; keys are pasted once", async () => {
+    trends = {
+      keys: { youtube: null, apify: { hint: 'oken', fromServer: false } },
+      topics: ['ai for contractors'],
+      topic: 'ai for contractors',
+      videos: [
+        { id: 't2', platform: 'youtube', url: 'https://youtu.be/x', creator: 'Chan', views: 5000, likes: null, postedAt: null, hook: 'AI books my estimates', perDay: 2500 },
+        { id: 't1', platform: 'tiktok', url: 'https://www.tiktok.com/@a/video/1', creator: 'a', views: 90000, likes: 9000, postedAt: null, hook: 'My AI dispatcher', perDay: 30000 },
+      ],
+    };
+    await render();
+    const box = labelled("Find what's working")!;
+    const rows = Array.from(labelled('Videos found')!.querySelectorAll('li')).map((li) => li.textContent);
+    expect(rows[0]).toContain('My AI dispatcher');
+    expect(rows[0]).toContain('TikTok · 90K views · 30K a day · @a');
+    await click(labelled('YouTube'));
+    await type(labelled('Topic'), 'AI for contractors');
+    await click(button('Search'));
+    expect(trendCalls.search).toHaveBeenCalledWith('AI for contractors', ['tiktok', 'instagram']);
+    expect(box.textContent).toContain('2 videos found. Instagram: No Apify key: add it below');
+    await click(Array.from(labelled('Videos found')!.querySelectorAll('button')).find((b) => b.textContent === 'Save'));
+    expect(trendCalls.saveAsExample).toHaveBeenCalledWith('t1');
+    expect(labelled('Apify token saved')!.textContent).toContain('ends …oken');
+    await type(labelled('YouTube key'), 'AIzaSy-test-key-123');
+    await click(button('Save youtube key'));
+    expect(trendCalls.saveKey).toHaveBeenCalledWith('youtube', 'AIzaSy-test-key-123');
   });
 });
