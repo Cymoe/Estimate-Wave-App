@@ -182,7 +182,15 @@ export const PACED_HOSTS: Record<string, { source: string; gapMs: (env: Record<s
   // OpenSOSData allows 10 a minute on its plan: one every 6 seconds, everywhere.
   "api.opensosdata.com": { source: "opensosdata", gapMs: () => 6000 },
   "data.texas.gov": { source: "tx-open-data", gapMs: (env) => (env.TX_COMPTROLLER_GAP_MS ? Math.max(0, Number(env.TX_COMPTROLLER_GAP_MS) || 0) : 1000) },
+  // EnformionGO turned away a third of a 216-owner run at full speed ("HTTP 429") and publishes no rate: one search a
+  // second, everywhere.
+  "devapi.enformion.com": { source: "enformion", gapMs: (env) => enformionGap(env) },
+  "api.enformion.com": { source: "enformion", gapMs: (env) => enformionGap(env) },
 };
+
+function enformionGap(env: Record<string, string | undefined>) {
+  return env.ENFORMION_GAP_MS ? Math.max(0, Number(env.ENFORMION_GAP_MS) || 0) : 1000;
+}
 
 /**
  * A fetch whose calls to a paced host each wait for their own moment: `reserve` hands out the next free one (a Convex

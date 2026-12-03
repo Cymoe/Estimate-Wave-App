@@ -76,7 +76,7 @@ import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { planIsActive } from "./lib/plan";
-import { BUSY_RETRY_MS, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
+import { BUSY_RETRY_MS, MISSED_BEFORE, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
@@ -3188,10 +3188,12 @@ export const tryNewSources = internalMutation({
  * log; `dryRun` only counts. Charged to nobody's Outreach balance. `npx convex run outreach:askSourceAgain '{"source":"enformion","dryRun":true}'`.
  */
 export const askSourceAgain = internalMutation({
-  args: { source: v.string(), dryRun: v.optional(v.boolean()), limit: v.optional(v.number()) },
-  handler: async (ctx, { source, dryRun = false, limit = 500 }) => {
+  /** busy: ask again the owners this source turned away ("HTTP 429", the field failed) instead of those it missed. */
+  args: { source: v.string(), dryRun: v.optional(v.boolean()), limit: v.optional(v.number()), busy: v.optional(v.boolean()) },
+  handler: async (ctx, { source, dryRun = false, limit = 500, busy = false }) => {
     const now = nowIso();
     let asked = 0;
+    const turnedAway = (t: { source: string; outcome: string; note?: string }) => t.source === source && t.outcome === "error" && /HTTP 429\b/.test(t.note ?? "");
     for (const org of await ctx.db.query("organizations").take(50)) {
       const rows = await ctx.db
         .query("outreachContacts")
@@ -3210,7 +3212,8 @@ export const askSourceAgain = internalMutation({
         };
         const fields = (["phone", "email"] as const).filter((f) => {
           const cell = cellFor(cells, f);
-          return cell.status === "none" && !cell.simulated && triesOf(f).some((t) => t.source === source && t.outcome === "miss");
+          if (cell.simulated) return false;
+          return busy ? cell.status === "failed" && triesOf(f).some(turnedAway) : cell.status === "none" && triesOf(f).some((t) => t.source === source && t.outcome === "miss");
         });
         if (!fields.length) continue;
         const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)));
@@ -3218,7 +3221,8 @@ export const askSourceAgain = internalMutation({
         asked++;
         if (dryRun) continue;
         // Every other source that was asked, and missed, for each field being asked again.
-        const missed = (f: "phone" | "email") => new Set(triesOf(f).filter((t) => t.outcome === "miss" && t.source !== source).map((t) => t.source));
+        // A source left out last time because it had missed before counts as missed.
+        const missed = (f: "phone" | "email") => new Set(triesOf(f).filter((t) => t.source !== source && (t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE))).map((t) => t.source));
         const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
         const next = { ...cells };
         for (const f of fields) next[f] = { status: "running", at: now };

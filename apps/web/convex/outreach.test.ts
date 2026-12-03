@@ -8,7 +8,7 @@ import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
-import { applyEmailCheck, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
+import { applyEmailCheck, MISSED_BEFORE, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR } from "./outreach";
 
 afterEach(() => {
@@ -2651,6 +2651,13 @@ describe("a company's lists", () => {
     expect(gaps).toEqual([1500]);
   });
 
+  test("EnformionGO searches wait their turn in one line: one a second", async () => {
+    const inner = vi.fn(async () => new Response("{}", { status: 200 }));
+    const reserved: Array<[string, number]> = [];
+    await paced(inner as unknown as typeof fetch, async (s, gap) => (reserved.push([s, gap]), 0))("https://devapi.enformion.com/Contact/Enrich");
+    expect(reserved).toEqual([["enformion", 1000]]);
+  });
+
   test("the wait in line doesn't count against a call's time limit: a search far back in the line still goes out", async () => {
     const inner = vi.fn(async () => new Response("{}", { status: 200 }));
     // In line for 80ms, with 30ms allowed for the call itself.
@@ -2867,6 +2874,20 @@ describe("a company's lists", () => {
     expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion" })).toMatchObject({ asked: 1, dryRun: false });
     expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone", "email"], true, ["tracerfy"]]]);
     expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", dryRun: true })).toMatchObject({ asked: 0 });
+
+    // An owner EnformionGO turned away ("HTTP 429") on that run is asked again with busy; the sources left out because
+    // they had missed before stay left out. An owner it merely missed isn't.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    const turnedAway = [
+      { source: "tracerfy", outcome: "skipped", note: MISSED_BEFORE },
+      { source: "enformion", outcome: "error", note: "EnformionGO: HTTP 429" },
+    ];
+    await set(madeUp.id, { phone: { status: "failed", at: earlier, tries: turnedAway, error: "enformion: EnformionGO: HTTP 429" }, email: { status: "none", at: earlier, tries: [bothMissed[0]] } });
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", dryRun: true })).toMatchObject({ asked: 0 });
+    expect(await t.mutation(internal.outreach.askSourceAgain, { source: "enformion", busy: true })).toMatchObject({ asked: 1, dryRun: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone"], true, ["tracerfy"]]]);
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {
