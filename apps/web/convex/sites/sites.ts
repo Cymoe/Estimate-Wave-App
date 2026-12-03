@@ -5,7 +5,7 @@
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalMutation, mutation, query, type QueryCtx } from "../_generated/server";
+import { internalMutation, internalQuery, mutation, query, type QueryCtx } from "../_generated/server";
 import { fail, nowIso, requireStaff } from "../lib/access";
 import { isCollage, isDetailShot } from "../lib/ads";
 import { ownCompany } from "../lib/keep";
@@ -263,5 +263,14 @@ export const startSampleOutside = internalMutation({
     const now = nowIso();
     const id = await ctx.db.insert("companySites", { ...GOODFIT_SAMPLE, organizationId: own?._id, slug, domains: ["goodfitpainting.com"], published: false, sample: true, createdAt: now, updatedAt: now });
     return { id, made: true };
+  },
+});
+
+/** Run from the deploy workflow: a site as its pages show it, published or not, to check a preview. */
+export const previewOutside = internalQuery({
+  args: { slug: v.string() },
+  handler: async (ctx, { slug }) => {
+    const site = await ctx.db.query("companySites").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
+    return site ? await publicView(ctx, site) : null;
   },
 });
