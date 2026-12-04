@@ -2344,7 +2344,7 @@ export const CANCELLED_ERROR = "Cancelled: its list was deleted before its turn 
  * land): their cells read cancelled, with a Try again. Ones already running are left to finish. Returns the owner as it
  * now is, and how many lookups were cancelled.
  */
-async function cancelWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">): Promise<{ contact: Doc<"outreachContacts">; cancelled: number }> {
+async function cancelWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, error: string = CANCELLED_ERROR): Promise<{ contact: Doc<"outreachContacts">; cancelled: number }> {
   const waiting = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).filter((r) => r.state === "queued");
   if (!waiting.length) return { contact: c, cancelled: 0 };
   const fields = [...new Set(waiting.flatMap((r) => r.fields))];
@@ -2353,13 +2353,70 @@ async function cancelWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">): Prom
   const now = nowIso();
   for (const f of fields) {
     const cell = cellFor(cells, f);
-    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, error: CANCELLED_ERROR };
+    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, error };
   }
   const patch = { enrichment: cells, ...(fields.includes("research") ? { researchQuestion: undefined } : {}), updatedAt: now };
   await ctx.db.patch(c._id, patch);
   await clearProgress(ctx, c._id, fields);
   return { contact: { ...c, ...patch }, cancelled: waiting.length };
 }
+
+export const STOPPED_ERROR = "Stopped before its turn. Nothing was charged; Try again to look it up.";
+/** How many waiting lookups one step of a stop takes out of the queue; the rest follow in the next step. */
+const STOP_PAGE = 200;
+
+/** One step of a stop: the waiting lookups (of one company, or all) out of the queue, their cells marked stopped. */
+async function stopWaiting(ctx: MutationCtx, organizationId?: Id<"organizations">) {
+  const rows = await ctx.db
+    .query("outreachQueue")
+    .withIndex("by_state_and_organization", (q) => (organizationId ? q.eq("state", "queued").eq("organizationId", organizationId) : q.eq("state", "queued")))
+    .take(STOP_PAGE);
+  let stopped = 0;
+  const seen = new Set<string>();
+  for (const r of rows) {
+    if (seen.has(r.contactId)) continue;
+    seen.add(r.contactId);
+    const c = await ctx.db.get(r.contactId);
+    if (!c) {
+      await ctx.db.delete(r._id);
+      stopped++;
+      continue;
+    }
+    stopped += (await cancelWaiting(ctx, c, STOPPED_ERROR)).cancelled;
+  }
+  return { stopped, more: rows.length === STOP_PAGE };
+}
+
+/**
+ * Stops lookups waiting their turn: they leave the queue uncharged, their cells read "Stopped" with a Try again. The few
+ * already running finish. One company, or every company when none is given; keeps going on its own until none wait.
+ * `npx convex run outreach:stopLookups '{}'`.
+ */
+export const stopLookups = internalMutation({
+  args: { organizationId: v.optional(v.id("organizations")) },
+  handler: async (ctx, { organizationId }) => {
+    const step = await stopWaiting(ctx, organizationId);
+    if (step.more) await ctx.scheduler.runAfter(0, internal.outreach.stopLookups, organizationId ? { organizationId } : {});
+    return step;
+  },
+});
+
+/** The Stop button on the Outreach page: an admin stops their company's lookups still waiting their turn. */
+export const stopMyLookups = mutation({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    await requireMember(ctx, organizationId, "admin");
+    const step = await stopWaiting(ctx, organizationId);
+    if (step.more) await ctx.scheduler.runAfter(0, internal.outreach.stopLookups, { organizationId });
+    return step;
+  },
+});
+
+/** How many lookups are waiting their turn (all companies), for a check from the command line. */
+export const waitingLookups = internalQuery({
+  args: {},
+  handler: async (ctx) => ({ waiting: (await ctx.db.query("outreachQueue").withIndex("by_state_and_organization", (q) => q.eq("state", "queued")).take(5000)).length, running: (await ctx.db.query("outreachQueue").withIndex("by_state_and_organization", (q) => q.eq("state", "active")).take(500)).length }),
+});
 
 /**
  * An owner whose last list was deleted while a lookup of its ran: once nothing is running any more, the delete is
