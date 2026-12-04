@@ -18,11 +18,11 @@ import {
   useAdsSettings,
   useAdsSwipes,
 } from '../../lib/live';
-import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, familyOfAngle, mergeSwipeCsvs, tradeOf } from '../../../convex/lib/ads';
+import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, IMAGE_MIX, familyOfAngle, mergeSwipeCsvs, tradeOf } from '../../../convex/lib/ads';
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, ChoiceRow, KindCard, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, KindCard, PickCard, PostCard, SERVICE_SAMPLES, TheirPost, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1441,9 +1441,19 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           }
         >
           {at === 0 && (
-            <div role="radiogroup" aria-label="What it is about">
-              {services.map((s, i) => (
-                <ChoiceRow key={s.key} n={i + 1} label={s.label} blurb={SERVICE_SAMPLES[s.key]?.blurb} checked={service === s.key} onPick={() => {
+            <div role="radiogroup" aria-label="What it is about" className={kindGrid}>
+              {services.map((s) => (
+                <KindCard
+                  key={s.key}
+                  brand={brand}
+                  service={s}
+                  medium="image"
+                  layout="single"
+                  picks={previewPicks(library, s, turn)}
+                  label={s.label}
+                  blurb={SERVICE_SAMPLES[s.key]?.blurb}
+                  checked={service === s.key}
+                  onPick={() => {
                     setService(s.key);
                     pickAndGo(0);
                   }}
@@ -1583,40 +1593,46 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           {at === 2 && !isClip && (
             <>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
-              <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
-                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => {
+              <div role="radiogroup" aria-label="Competitor ad to model" className={kindGrid}>
+                <KindCard
+                  {...post}
+                  medium={medium}
+                  videoKind={videoType}
+                  {...(medium === 'image' ? imageLook(type) : {})}
+                  picks={picks}
+                  label="Best match (recommended)"
+                  blurb="The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad."
+                  checked={model === 'auto'}
+                  onPick={() => {
                     setModel('auto');
                     pickAndGo(2);
                   }}
-                  className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
-                  <span className="block text-base font-medium text-white">Best match (recommended)</span>
-                  <span className="block text-sm text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
-                </button>
-                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => {
+                />
+                <KindCard
+                  {...post}
+                  medium={medium}
+                  videoKind={videoType}
+                  {...(medium === 'image' ? imageLook(type) : {})}
+                  picks={picks}
+                  label="None: write it fresh, without competitor ads"
+                  checked={model === 'none'}
+                  onPick={() => {
                     setModel('none');
                     pickAndGo(2);
                   }}
-                  className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
-                  None: write it fresh, without competitor ads
-                </button>
+                />
                 {choices.map((x) => (
-                  <button
+                  <PickCard
                     key={x.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={model === x.id}
-                    onClick={() => {
+                    label={x.hook}
+                    meta={`${x.company} · ${x.paintingType}${x.endedAt ? ` · ${stoppedLine(x.endedAt, x.daysRunning)}` : x.daysRunning ? ` · running ${x.daysRunning} days` : ''}`}
+                    picture={<TheirPost company={x.company} text={x.adCopy || x.title} image={x.imageUrl || x.posterUrl} video={x.mediaType === 'video'} />}
+                    checked={model === x.id}
+                    onPick={() => {
                       setModel(x.id);
                       pickAndGo(2);
                     }}
-                    className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
-                  >
-                    <span className="block text-[15px] text-white">{x.hook}</span>
-                    <span className="block text-sm text-gray-400">
-                      {x.company} · {x.paintingType}
-                      {x.endedAt ? ` · ${stoppedLine(x.endedAt, x.daysRunning)}` : x.daysRunning ? ` · running ${x.daysRunning} days` : ''}
-                    </span>
-                  </button>
+                  />
                 ))}
               </div>
             </>
@@ -1640,6 +1656,23 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   ))}
                 </div>
                 <p className="text-sm text-gray-400">{medium === 'video' ? 'Each is built on a different competitor ad. A video costs a voice-over and a render, so three at most.' : 'Each one gets different photos and a different angle.'}</p>
+              </div>
+              <div className="space-y-2">
+                <span className="block text-sm font-medium text-gray-300">What you'll get</span>
+                <div aria-label="The ads it will make" className="grid grid-cols-3 lg:grid-cols-6 gap-2">
+                  {Array.from({ length: count }, (_, i) => {
+                    // A mix takes the kinds in turn, as the app makes them (IMAGE_MIX).
+                    const key = medium === 'image' && type === 'mix' ? IMAGE_MIX[i % IMAGE_MIX.length] : type;
+                    return (
+                      <div key={i} aria-hidden="true" className="flex justify-center rounded-lg bg-[#0d0d0d] border border-[#2A2A2A] py-2 overflow-hidden">
+                        <div style={{ zoom: 0.4 }}>
+                          <PostCard {...post} medium={medium} videoKind={videoType} {...(medium === 'image' ? imageLook(key) : {})} picks={previewPicks(library, picked, turn + i)} mini />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="text-xs text-gray-500">Each from different photos in your Library. The app picks the real ones, and writes the words, when you create them.</p>
               </div>
               <details className="rounded-lg border border-[#2A2A2A] px-4 py-3">
                 <summary className="text-sm text-white cursor-pointer">Brand guide ({BRAND_GUIDE.length} rules every ad is checked against)</summary>

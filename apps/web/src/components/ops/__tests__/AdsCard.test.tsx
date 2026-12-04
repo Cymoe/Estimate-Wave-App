@@ -491,10 +491,14 @@ describe('Ops → Ads', () => {
     // The app's own pick of the best long-running image ads is the usual; none, or one by hand, can be chosen.
     expect(models()[0].textContent).toContain('Best match (recommended)');
     expect(models()[0].getAttribute('aria-checked')).toBe('true');
-    expect(models()[1].textContent).toBe('None: write it fresh, without competitor ads');
+    expect(models()[1].querySelector('span')!.textContent).toBe('None: write it fresh, without competitor ads');
+    // Each choice is a card with a small post: theirs shows their name over their ad, as it ran.
+    expect(models()[2].textContent).toContain('Carolina Cabinet ProsSponsored');
     expect(models()[2].textContent).toContain('Carolina Cabinet Pros · Cabinets · running 751 days');
     await act(async () => (models()[2] as HTMLButtonElement).click());
     await next();
+    // What you'll get: a small post for each ad it will make, three by default.
+    expect(dialog().querySelectorAll('[aria-label="The ads it will make"] > div')).toHaveLength(3);
     // Three at once is the usual; one or six can be picked.
     expect(Array.from(dialog().querySelectorAll('[aria-label="How many"] [role="radio"]')).map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['1', 'false'], ['3', 'true'], ['6', 'false']]);
     // The brand guide every ad is checked against is there to read before making one.

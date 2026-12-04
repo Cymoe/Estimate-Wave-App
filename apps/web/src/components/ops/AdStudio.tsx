@@ -665,16 +665,22 @@ export const AdPreview: React.FC<
  * One kind of ad as a card: a small copy of the post it makes, from the Library's own photos of the work, then its
  * name and what it is. The name is the card's first span (tests read it); the picture shows above it.
  */
-export const KindCard: React.FC<
-  PostProps & {
-    label: string;
-    blurb?: string;
-    note?: string;
-    checked: boolean;
-    disabled?: boolean;
-    onPick: () => void;
-  }
-> = ({ label, blurb, note, checked, disabled, onPick, ...post }) => (
+type PickProps = {
+  label: string;
+  blurb?: string;
+  /** A small line under the blurb, such as how long a competitor ad has run. */
+  meta?: string;
+  note?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onPick: () => void;
+};
+
+/**
+ * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
+ * span (tests read it); the picture shows above it.
+ */
+export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({ label, blurb, meta, note, checked, disabled, onPick, picture }) => (
   <button
     type="button"
     role="radio"
@@ -683,28 +689,14 @@ export const KindCard: React.FC<
     onClick={onPick}
     className={`relative flex flex-col text-left rounded-lg border overflow-hidden disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350] ring-1 ring-[#e2b350]" : "border-[#2A2A2A] bg-[#161616] enabled:hover:border-[#444]"}`}
   >
-    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug">
-      {label}
-    </span>
-    <div
-      aria-hidden="true"
-      className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
-    >
-      <div style={{ zoom: 0.62 }}>
-        <PostCard {...post} mini />
-      </div>
+    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">{label}</span>
+    <div aria-hidden="true" className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden">
+      <div style={{ zoom: 0.62 }}>{picture}</div>
     </div>
-    {blurb && (
-      <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
-        {blurb}
-      </span>
-    )}
-    {note && (
-      <span className="order-4 px-3 pt-1 text-xs text-amber-200/80">
-        {note}
-      </span>
-    )}
-    <span className="order-5 pb-3" />
+    {blurb && <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">{blurb}</span>}
+    {meta && <span className="order-4 px-3 pt-1 text-xs text-gray-500">{meta}</span>}
+    {note && <span className="order-5 px-3 pt-1 text-xs text-amber-200/80">{note}</span>}
+    <span className="order-6 pb-3" />
     <i
       aria-hidden="true"
       className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center border-2 ${checked ? "bg-[#e2b350] border-[#e2b350] text-black" : "border-[#555] bg-black/40"}`}
@@ -712,4 +704,31 @@ export const KindCard: React.FC<
       {checked && <Check className="w-4 h-4" strokeWidth={3} />}
     </i>
   </button>
+);
+
+/** A kind of ad (or what it is about) as a card: a small copy of the post it makes, from the Library's own photos. */
+export const KindCard: React.FC<PostProps & PickProps> = ({ label, blurb, meta, note, checked, disabled, onPick, ...post }) => (
+  <PickCard label={label} blurb={blurb} meta={meta} note={note} checked={checked} disabled={disabled} onPick={onPick} picture={<PostCard {...post} mini />} />
+);
+
+/** A competitor's ad as it ran, drawn small as a post: their name, their words, their picture (when one was saved). */
+export const TheirPost: React.FC<{ company: string; text?: string; image?: string; video?: boolean }> = ({ company, text, image, video }) => (
+  <div className="bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 w-[270px] pointer-events-none">
+    <div className="flex items-center gap-2.5 px-4 py-3">
+      <span className="w-10 h-10 rounded-full bg-[#e4e6eb] flex items-center justify-center text-lg font-bold text-[#65676b]">{company.trim()[0]?.toUpperCase() ?? "?"}</span>
+      <span className="flex flex-col min-w-0">
+        <b className="text-[15px] truncate">{company}</b>
+        <span className="text-[13px] text-[#65676b]">Sponsored</span>
+      </span>
+    </div>
+    {text && <p className="px-4 pb-3 text-[15px] leading-snug line-clamp-3">{text}</p>}
+    <div className="relative aspect-[4/5] overflow-hidden">
+      {image ? <img src={image} alt="" className="w-full h-full object-cover" loading="lazy" /> : <Stripes label="[ NO PICTURE SAVED ]" className="w-full h-full" />}
+      {video && image && (
+        <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center">
+          <Play className="w-6 h-6 text-white fill-white" />
+        </span>
+      )}
+    </div>
+  </div>
 );
