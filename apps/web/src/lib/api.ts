@@ -1773,6 +1773,8 @@ export const outreachAPI = {
   /** Queues the stack for each contact and field (all three unless given); $1 a phone from the balance, charged only when found. */
   enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string): Promise<{ queued: number; costCents: number; at?: string }> =>
     run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question })),
+  /** Takes the company's lookups still waiting their turn out of line (nothing charged); the ones running finish. */
+  stopLookups: (organizationId: string): Promise<{ stopped: number; more: boolean }> => run('mutation', api.outreach.stopMyLookups, { organizationId }),
   /** Staff: the stack in order, with this company's hit rates and spend. */
   retryFailed: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
     run('mutation', api.outreach.retryFailed, { organizationId, dryRun }),

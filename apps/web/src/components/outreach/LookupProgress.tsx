@@ -20,7 +20,8 @@ const FADE_MS = 300;
  * carries on, and each owner's row shows its own progress), and the finished summary goes by itself after a few
  * seconds. `onDismiss` is told whether the lookup was still running.
  */
-export const LookupProgress: React.FC<{ rows: OutreachContact[]; since?: string; onDismiss: (running: boolean) => void; className?: string }> = ({ rows, since, onDismiss, className = '' }) => {
+/** onStop: shown while lookups run, to take the ones still waiting out of line (the page asks first). */
+export const LookupProgress: React.FC<{ rows: OutreachContact[]; since?: string; onDismiss: (running: boolean) => void; onStop?: () => void; className?: string }> = ({ rows, since, onDismiss, onStop, className = '' }) => {
   const running = (r: OutreachContact) => Object.values(r.enrichment).some((c) => c?.status === 'running');
   const asked = (c?: OutreachCell) => Boolean(since && c?.at && c.at >= since && c.status !== 'locked');
   const found = (c?: OutreachCell) => (since ? asked(c) : Boolean(c?.at)) && c!.status === 'found';
@@ -64,13 +65,18 @@ export const LookupProgress: React.FC<{ rows: OutreachContact[]; since?: string;
         {finished ? <CheckCircle2 className="w-4 h-4 shrink-0 text-[#7fb0e0]" aria-hidden /> : <span className="live-dot" aria-hidden />}
         <span>{finished ? `Done: ${owners} ${research ? 'researched' : 'looked up'}` : since ? `${research ? 'Researching' : 'Looking up'} ${owners} · ${done} done` : `Looking up ${owners}…`}</span>
         {parts.length > 0 && <span className="text-gray-300 tabular-nums">{parts.join(' · ')}</span>}
+        {!finished && onStop && (
+          <button type="button" onClick={onStop} data-testid="stop-lookups" className="ml-auto text-[#f0a3a3] hover:text-white">
+            Stop
+          </button>
+        )}
         {/* Always there: while a lookup runs it closes the toast, not the lookup. */}
         <button
           type="button"
           onClick={() => onDismiss(!finished)}
           aria-label="Dismiss"
           title={finished ? 'Dismiss' : 'Hide this; the lookup carries on'}
-          className="relative -my-1.5 -mr-2 ml-auto inline-flex items-center justify-center w-8 h-8 text-gray-400 hover:text-white after:absolute after:-inset-1.5 after:content-['']"
+          className={`relative -my-1.5 -mr-2 ${!finished && onStop ? '' : 'ml-auto'} inline-flex items-center justify-center w-8 h-8 text-gray-400 hover:text-white after:absolute after:-inset-1.5 after:content-['']`}
         >
           <X className="w-4 h-4" />
         </button>

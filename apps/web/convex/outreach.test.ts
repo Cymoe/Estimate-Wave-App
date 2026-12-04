@@ -10,7 +10,7 @@ import { syncContactSignals } from "./lib/contactSignals";
 import { personFromResearch, readResearch } from "./lib/research";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
-import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS } from "./outreach";
+import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -3705,6 +3705,43 @@ describe("a company's lists", () => {
     expect(after.email.error).toBe(STUCK_ERROR);
     expect(await t.action(internal.outreach.repairStuck, {})).toMatchObject({ fixed: 0, owners: [] });
     vi.useRealTimers();
+  });
+
+  test("Stop: the lookups still waiting leave the line uncharged, the running one finishes, another company's are untouched", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("OUTREACH_MAX_ACTIVE", "1");
+    const t = setup();
+    const names = ["ALDER PARTNERS LLC", "BIRCHWOOD HOLDINGS LP", "CEDARLINE INC"];
+    await addParcels(t, names.map((owner, i) => parcel(`p${i}`, { owner, companyOwned: true, ownerOccupied: false, siteAddress: `${i + 1} ELM ST` })));
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 10_000 }));
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
+    const owners = (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: owners.map((r) => r.id), fields: ["phone"] });
+    // One starts; the rest wait in line. Another company has one waiting too.
+    await t.mutation(internal.outreach.pump, {});
+    const otherCo = await signUp(t, "other@co.example");
+    const other = await t.run(async (ctx) => {
+      return await ctx.db.insert("outreachQueue", { organizationId: otherCo.organizationId, contactId: owners[0].id as Id<"outreachContacts">, fields: ["phone"], at: new Date(NOW).toISOString(), notBefore: NOW, state: "queued" });
+    });
+    const states = async () => (await t.run(async (ctx) => ctx.db.query("outreachQueue").collect())).filter((r) => r._id !== other).map((r) => r.state).sort();
+    expect(await states()).toEqual(["active", "queued", "queued"]);
+    // Only the company's admin can stop it.
+    const stranger = await signUp(t, "stranger@else.example");
+    await expect(stranger.as.mutation(api.outreach.stopMyLookups, { organizationId: org })).rejects.toThrow();
+    expect(await co.as.mutation(api.outreach.stopMyLookups, { organizationId: org })).toEqual({ stopped: 2, more: false });
+    expect(await states()).toEqual(["active"]);
+    expect(await t.run(async (ctx) => ctx.db.get(other))).not.toBeNull();
+    const after = (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    expect(after.filter((r) => r.enrichment.phone.status === "failed").map((r) => r.enrichment.phone.error)).toEqual([STOPPED_ERROR, STOPPED_ERROR]);
+    expect(after.filter((r) => r.enrichment.phone.status === "running")).toHaveLength(1);
+    // Nothing waiting is held against the balance any more, and nothing was charged.
+    expect((await co.as.query(api.outreach.contacts, { organizationId: org })).balanceCents).toBe(10_000);
+    // The all-company stop takes the other company's too.
+    expect(await t.mutation(internal.outreach.stopLookups, {})).toMatchObject({ stopped: 1 });
+    expect(await t.query(internal.outreach.waitingLookups, {})).toEqual({ waiting: 0, running: 1 });
   });
 
   test("deleting a list mid-lookup: waiting lookups are cancelled (nothing held or charged), running ones finish and then the delete is finished as asked", async () => {

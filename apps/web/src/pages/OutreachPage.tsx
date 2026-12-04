@@ -1029,6 +1029,24 @@ const OutreachPage: React.FC = () => {
     }
   };
 
+  /** The Stop on the lookup toast: the lookups still waiting leave the line, uncharged; the few running finish. */
+  const stopLookups = async () => {
+    if (!organizationId) return;
+    const ok = await confirm({
+      title: 'Stop the lookups still waiting?',
+      message: "They're taken out of line and nothing is charged for them; each can be looked up again later. The few already running finish.",
+      confirmLabel: 'Stop them',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await outreachAPI.stopLookups(organizationId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't stop the lookups");
+    }
+    void load();
+  };
+
   const enrich = async (ids: string[], fields?: OutreachField[], question?: string) => {
     if (!organizationId || ids.length === 0) return;
     setBusy(true);
@@ -1860,6 +1878,7 @@ const OutreachPage: React.FC = () => {
             <LookupProgress
               rows={data.rows}
               since={batch?.at}
+              onStop={stopLookups}
               onDismiss={(running) => {
                 keepBatch(null);
                 setToastHidden(running);

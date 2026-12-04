@@ -69,6 +69,7 @@ const remove = jest.fn(async () => null);
 const removeUnlisted = jest.fn(async () => ({ removed: 2, kept: 0 }));
 const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, total: 2340, truncated: false }));
 const enrich = jest.fn(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
+const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
 const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
 const getContacts = jest.fn(async () => contacts);
@@ -161,6 +162,7 @@ jest.mock('../../lib/api', () => ({
     organizeList: (...args: unknown[]) => organizeList(...(args as [])),
     extend: (...args: unknown[]) => extend(...(args as [])),
     enrich: (...args: unknown[]) => enrich(...(args as [])),
+    stopLookups: (...args: unknown[]) => stopLookups(...(args as [])),
     watchChanges: (...args: unknown[]) => watchChanges(...(args as [string, string, (c: Feed) => void])),
     watchLists: (...args: unknown[]) => watchLists(...(args as [string, (l: unknown[]) => void])),
     tally: (...args: unknown[]) => tally(...(args as [])),
@@ -328,6 +330,11 @@ describe('the Outreach page', () => {
     const first = document.body.querySelectorAll('[data-testid="contact-row"]')[0];
     expect(first.querySelectorAll('[data-testid="live"]').length).toBeGreaterThan(0);
     expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toContain('Looking up 2 owners · 0 done');
+    // Stop, while it runs: asked first, then the waiting ones leave the line.
+    await click('Stop');
+    expect(document.body.textContent).toContain('Stop the lookups still waiting?');
+    await click('Stop them');
+    expect(stopLookups).toHaveBeenCalledWith('o1');
     await act(async () => accept({ queued: 2, costCents: 200, at: new Date().toISOString() }));
     await flush();
 
@@ -376,7 +383,7 @@ describe('the Outreach page', () => {
       ],
     };
     await render('/outreach/l1');
-    expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Researching 2 owners · 1 done1 answer · $0.25 so far');
+    expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Researching 2 owners · 1 done1 answer · $0.25 so farStop');
     await act(async () => pushContacts({ ...contacts, rows: [(contacts.rows as unknown[])[0], contact('r2', { name: 'City Of Midland', enrichment: { ...before, research: { status: 'none', at } } })] }));
     expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Done: 2 owners researched1 answer · $0.25 charged');
   });
@@ -1317,7 +1324,7 @@ describe('the Outreach page', () => {
     await click('Find them');
     expect(enrich).toHaveBeenCalledWith('o1', ['r1', 'r2'], undefined, undefined);
     // The bar along the bottom: the lookup started here, owners done, what's been found, what it has cost.
-    expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Looking up 2 owners · 1 done1 phone · 1 email · 1 person · $1 so far');
+    expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Looking up 2 owners · 1 done1 phone · 1 email · 1 person · $1 so farStop');
     expect(localStorage.getItem('outreach.batch')).toBe('{"at":"2026-11-05T15:00:00Z"}');
     const rows = document.body.querySelectorAll('[data-testid="contact-row"]');
     const cells = (i: number) => Array.from(rows[i].querySelectorAll('td')).map((c) => c.textContent?.replace(/\s+/g, ' ').trim());
