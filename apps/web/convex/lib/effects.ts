@@ -41,7 +41,9 @@ export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "
  * but it has to be something catchy that will catch attention"). Each is a bold effect on a finished photo of ours that
  * ends exactly on that photo; the calm scenes after it show the real result plainly.
  */
-export const OPENERS: readonly EffectKind[] = ["splash", "wave", "ribbons", "sheen"];
+// The pour ("wave") and the sheen are no longer opened on (Dec 2026): in the first live ad the pour ran down the island
+// like mud, and the sheen, tried on its own, left the cabinets a glittery olive instead of their real colour.
+export const OPENERS: readonly EffectKind[] = ["splash", "ribbons"];
 /** The colours the paint passes through before it settles back on the real one, also taken in turn. */
 export const PALETTES: ReadonlyArray<readonly [string, string]> = [
   ["deep navy blue", "crisp bright white"],
@@ -75,7 +77,7 @@ export function effectPrompt(kind: EffectKind, service?: string, variant = 0): s
   ribbons: `Locked-off camera on this exact room. Long, silky ribbons of liquid paint in ${first} and ${second} swirl through the air in slow motion and wrap around the ${thing}, then melt away into a smooth finish in exactly the colour in the photo. The ribbons touch only the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
   sheen: `Locked-off camera on this exact room. The ${thing} start dull and flat, then a bright, glossy sheen of light sweeps slowly across them from one side to the other, and behind it they gleam with a fresh, smooth, freshly painted finish in exactly the colour in the photo, with small sparkles of light on the edges. ${around} stay exactly the same. End exactly on the photo. Satisfying, high-end commercial look. ${NOBODY}`,
   reveal: `A smooth before-and-after reveal in one room: the camera holds steady and the dated room transforms into the finished room, as a clean soft wipe of light passes across it. Start exactly on the first photo and end exactly on the second photo. ${NOBODY} Realistic, photographic, natural light.`,
-  glide: `A gentle, short, steady camera push-in toward the ${thing}, as if on a gimbal, moving only slightly closer over the whole shot. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. End exactly on the photo. ${NOBODY} Realistic, photographic, natural light.`,
+  glide: `A smooth, slow cinematic dolly-in toward the ${thing}, steady and clearly moving the whole time, like a high-end home showcase video; the ${thing} stay centred and slowly fill more of the frame. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. ${NOBODY} Realistic, photographic, natural light.`,
   daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room and settles into the light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
   dusk: `Locked-off camera at dusk: the room starts in soft evening shade, then the lights come on one by one and the room settles into the warm, bright light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
   };
@@ -152,10 +154,17 @@ export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0):
 }
 
 /** The body of one scene's request: start and end on the real photos, silent, five seconds, full HD. */
+/**
+ * Whether a scene is pinned to an end photo. A push-in is not: asked to end on the very photo it starts on, the
+ * camera has nowhere to go, and the first live ad's two push-ins came out as ten seconds of still photo (Dec 2026).
+ * It starts on our real photo and only moves closer to it, so nothing in it is made up.
+ */
+export const pinsEnd = (kind: EffectKind) => kind !== "glide";
+
 export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string, variant = 0) {
   return {
     image_url: fromUrl,
-    end_image_url: toUrl,
+    ...(pinsEnd(scene.kind) ? { end_image_url: toUrl } : {}),
     prompt: effectPrompt(scene.kind, service, variant),
     duration: EFFECT_SCENE_SEC,
     resolution: EFFECT_RESOLUTION,
@@ -167,7 +176,7 @@ export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUr
 export function magiRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string, variant = 0) {
   return {
     image_url: fromUrl,
-    end_image_url: toUrl,
+    ...(pinsEnd(scene.kind) ? { end_image_url: toUrl } : {}),
     prompt: effectPrompt(scene.kind, service, variant),
     duration: EFFECT_SCENE_SEC,
     aspect_ratio: "9:16",

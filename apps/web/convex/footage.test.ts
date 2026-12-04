@@ -92,6 +92,9 @@ describe("the pure parts", () => {
     expect(showcaseProblems({ ...good, lines: ["Same kitchen."] }, { scenes: 2 })).toEqual(["2 on-screen lines, one per scene (there were 1)"]);
     expect(showcaseProblems({ ...good, lines: ["Same kitchen.", "Watch us paint it live today"] }, { scenes: 2 })).toEqual(["line 2 is over 5 words", "an on-screen line passes the clip off as footage of the work happening"]);
     expect(showcaseProblems({ ...good, lines: ["Same kitchen.", "Only $999"] }, { scenes: 2 })).toEqual(["on screen: mentions a price or discount"]);
+    // No before in the ad: "Same kitchen." means nothing over finished photos.
+    expect(showcaseProblems(good, { scenes: 2, beforeAfter: false })).toEqual(["a before-and-after line, but no scene shows a before"]);
+    expect(showcaseProblems(good, { scenes: 2, beforeAfter: true })).toEqual([]);
     const timed = sceneLines(["Same kitchen.", "Painted, not replaced."], 10);
     expect(timed.map((l) => [l.start, l.end])).toEqual([[0.3, 4.4], [5.3, 9.4]]);
     // Whole, never split at its comma.

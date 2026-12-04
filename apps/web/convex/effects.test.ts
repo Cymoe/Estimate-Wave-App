@@ -23,7 +23,7 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 describe("the rules", () => {
   test("each ad opens on a different eye-catcher, taken in turn, in different colours, always ending on our photo", () => {
     const finished = ["f1", "f2", "f3"].map((id) => photo(id, ["cabinets", "cabinets-painted", "after"]));
-    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "wave", "ribbons", "sheen", "splash"]);
+    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "ribbons", "splash", "ribbons", "splash"]);
     // The calm scenes after it don't change.
     expect(pickScenes(cabinets, finished, 2)!.slice(1).map((s) => s.kind)).toEqual(["glide", "glide"]);
     for (const kind of OPENERS) {
@@ -85,7 +85,13 @@ describe("the rules", () => {
 
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
     expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
-    expect(effectRequest({ kind: "glide" }, "u", "u").prompt).toContain("End exactly on the photo");
+    expect(effectRequest({ kind: "splash" }, "u", "u").prompt).toContain("End exactly on the photo");
+    // A push-in starts on our photo and is free to move: pinned to end on the same photo, the first live ad's two
+    // push-ins came out as still pictures (Dec 2026).
+    const glide = effectRequest({ kind: "glide" }, "u", "u");
+    expect(glide).not.toHaveProperty("end_image_url");
+    expect(glide.prompt).toMatch(/clearly moving the whole time/);
+    expect(glide.prompt).not.toMatch(/End exactly on the photo|only slightly/);
     // The owner's own Higgsfield prompts (Dec 2026): the splash changes only the colour of the work and ends on our
     // real photo; nobody in it; the thing painted is named for the kind of work.
     const splash = effectRequest({ kind: "splash" }, "u", "u", "cabinets").prompt;
