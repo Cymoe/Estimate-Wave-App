@@ -218,6 +218,8 @@ export interface PreviewPicks {
   before?: string;
   after?: string;
   trio: string[];
+  /** Up to four finished photos of the work, for a video card to move through. */
+  reel?: string[];
   clip?: { url?: string; poster?: string };
   /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
   aiClip?: { url?: string; poster?: string };
@@ -295,6 +297,7 @@ export function previewPicks(
     before: pair && still(pair[0]),
     after: pair && still(pair[1]),
     trio,
+    reel: [...new Set([...afters.slice(turn % Math.max(1, afters.length)), ...afters].map((a) => still(a)!))].slice(0, 4),
     clip: clip
       ? { url: clip.url, poster: clip.posterUrl ?? clip.thumbUrl }
       : undefined,
@@ -333,7 +336,7 @@ const Pic: React.FC<{
       <img
         src={src}
         alt=""
-        className={`w-full h-full object-cover ${move ? "animate-[studioDrift_9s_ease-in-out_infinite_alternate]" : ""}`}
+        className={`w-full h-full object-cover ${move ? "animate-[studioDrift_5s_ease-in-out_infinite_alternate]" : ""}`}
       />
       {children}
     </div>
@@ -450,7 +453,7 @@ export const PostCard: React.FC<
               <img
                 src={after}
                 alt=""
-                className="absolute inset-0 w-full h-full object-cover animate-[studioDrift_9s_ease-in-out_infinite_alternate]"
+                className="absolute inset-0 w-full h-full object-cover animate-[studioDrift_5s_ease-in-out_infinite_alternate]"
               />
               <img
                 src={before}
@@ -458,17 +461,17 @@ export const PostCard: React.FC<
                 className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]"
               />
             </>
-          ) : videoKind === "lesson" && picks.trio.length === 3 ? (
-            // A checklist over the photos, one after another.
-            picks.trio.map((src, i) => (
+          ) : (picks.reel?.length ?? 0) > 1 ? (
+            // The real photos of the work, one after another, each zooming in: as these videos move.
+            picks.reel!.map((src, i, all) => (
               <img
                 key={src + i}
                 src={src}
                 alt=""
                 className="absolute inset-0 w-full h-full object-cover"
                 style={{
-                  animation: `studioShow ${picks.trio.length * 3}s linear infinite both`,
-                  animationDelay: `${-i * 3}s`,
+                  animation: `studioShow${all.length} ${all.length * 2.5}s linear infinite both`,
+                  animationDelay: `${-i * 2.5}s`,
                 }}
               />
             ))
@@ -592,7 +595,7 @@ export const PostCard: React.FC<
       </div>
       <style>
         {
-          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow{0%{opacity:0}4%,30%{opacity:1}36%,100%{opacity:0}}"
+          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.15) translate(-3%,-2%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow2{0%{opacity:0;transform:scale(1)}6.0%{opacity:1}50.0%{opacity:1;transform:scale(1.12)}56.0%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow3{0%{opacity:0;transform:scale(1)}4.0%{opacity:1}33.3%{opacity:1;transform:scale(1.12)}37.3%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow4{0%{opacity:0;transform:scale(1)}3.0%{opacity:1}25.0%{opacity:1;transform:scale(1.12)}28.0%,100%{opacity:0;transform:scale(1.12)}}"
         }
       </style>
     </>
