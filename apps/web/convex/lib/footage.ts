@@ -241,7 +241,7 @@ export interface ShowcaseCopy {
 
 export function showcasePrompt(opts: { brand: string; trade: string; scenes: number; seen?: string; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string {
   return [
-    `${SHOWCASE_MARK} for ${opts.brand}, a ${opts.trade.toLowerCase()} company. The video is ${opts.scenes} scene${opts.scenes === 1 ? "" : "s"} of ${SHOWCASE_SCENE_SEC} seconds, each made from a real photo of a finished job of ours (the first may turn a real "before" photo into its real "after"): the work in them is real; only the camera movement was added.`,
+    `${SHOWCASE_MARK} for ${opts.brand}, a ${opts.trade.toLowerCase()} company. The video is ${opts.scenes} scene${opts.scenes === 1 ? "" : "s"} of ${SHOWCASE_SCENE_SEC} seconds, each made from a real photo of a finished job of ours (one may turn a real "before" photo into its real "after"): the work in them is real; the camera moves and the paint splashes are effects added to it. Never say the splashes are how we paint.`,
     "It plays silent under music. Most people watch muted, so the words on screen do the talking.",
     ...(opts.seen ? ["", `What the clip shows: ${opts.seen}`] : []),
     "",

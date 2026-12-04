@@ -183,7 +183,7 @@ export const submit = internalAction({
         const { from, to } = run.urls[index];
         if (!from || !to) throw new Error("A photo a scene starts or ends on is gone from the library");
         const body = await higgsfield(
-          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" ? scene.kind : "glide" }, from, to)) }),
+          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" || scene.kind === "splash" ? scene.kind : "glide" }, from, to, run.service)) }),
         );
         if (typeof body.request_id !== "string" || typeof body.status_url !== "string") throw new Error("Higgsfield took a scene but gave no way to follow it");
         started.push({ index, requestId: body.request_id, statusUrl: body.status_url });

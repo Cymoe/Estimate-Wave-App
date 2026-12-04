@@ -417,7 +417,8 @@ no listing, no auction, no charge.
 
 - **AI effects** (Create ads → Video → AI effects, `apps/web/convex/effects.ts`, `convex/lib/effects.ts`): the app
   picks real photos of the chosen work (a before and its own after when there is a pair, else finished photos) and
-  asks Higgsfield's developer API (Seedance 2.5 at 720p, $0.26 a second; MAGI-2 answers 403 model_unavailable on the owner's account) for three 5-second scenes: light and camera only (a glide, daylight, dusk; a wipe of light from a before to its after). The owner, Dec 2026: no paint thrown, splashed or poured, "that is cheesy".
+  asks Higgsfield's developer API (Seedance 2.5 at 1080p, $0.65 a second, about $10 an ad; MAGI-2 answers 403 model_unavailable on the owner's account) for three 5-second scenes, in the owner's own prompt style from the Higgsfield videos he made by hand and called "so perfect" (Dec 2026, replacing his earlier "no paint thrown, that is cheesy"): a slow-motion paint splash that turns the work navy, then white, then back to its real colour (opens, on a finished photo, never a before); a before washed into its own after; a steady push-in (closes). One clear action per scene, the thing painted named for the kind of work, what stays the same said plainly.
+  The API's image-to-video takes no aspect ratio: the frame follows the photo, and `joinScenes` crops the middle to fill the tall frame. A wide photo therefore loses its sides and is enlarged; sending a tall crop of the photo needs an image library on the deployment (not yet added).
   Every scene starts and ends on a real photo of our own work; the effect between is plainly an effect. It polls,
   keeps the clips, writes the words as an AI showcase, and the renderer joins the scenes (`joinScenes` in
   `ads-video/scripts/render-queue.mjs`). Needs the Higgsfield key in Ads → Settings ("KEY_ID:KEY_SECRET", a

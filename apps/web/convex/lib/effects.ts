@@ -10,34 +10,47 @@ import { isCollage, isDetailShot, photoOfService } from "./ads";
 
 /** Higgsfield's developer API (docs.higgsfield.ai): one image-to-video request per scene. */
 export const HIGGSFIELD_API = "https://api.higgsfield.ai";
-// Seedance 2.5 at 720p: $0.2647 a second (open.higgsfield.ai, Dec 2026), so a 15-second ad is about $4. MAGI-2
-// was the owner's pick ($0.08 a second at 1080p, `sand/magi-2/image-to-video` with aspect_ratio "9:16"), but
-// Higgsfield answered "403 model_unavailable" for his account: it is a contact-sales model on the API. 1080p
-// Seedance is $0.6518 a second. Seedance takes no aspect_ratio: the frame follows the photo, and the renderer fills
-// the tall frame from it.
+// Seedance 2.5 at 1080p: $0.6518 a second (open.higgsfield.ai, Dec 2026), so a 15-second ad is about $10. The owner's
+// own Higgsfield videos, which he called "so perfect" (Dec 2026), were 1080p; the app's 720p ones were blown up about
+// 2.7 times to fill the tall frame and came out soft. MAGI-2 answers "403 model_unavailable" on his API account.
+// Seedance's image-to-video takes no aspect_ratio: the frame follows the photo, and the renderer fills the tall frame.
 export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video`;
 /** Each scene's length and size. Billed per second of output on the owner's Higgsfield balance. */
 export const EFFECT_SCENE_SEC = 5;
-export const EFFECT_RESOLUTION = "720p";
+export const EFFECT_RESOLUTION = "1080p";
 /** How many scenes an effects ad is made of. */
 export const EFFECT_SCENES = 3;
 /** How often the app asks Higgsfield whether the scenes are done, and for how long before it gives up. */
 export const EFFECT_POLL_SEC = 20;
 export const EFFECT_POLL_TRIES = 60;
 
-export type EffectKind = "reveal" | "daylight" | "glide" | "dusk";
+export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash";
 
 /**
- * What each effect does. Light and camera only: the owner, Dec 2026, of paint splashes and waves: "don't throw
- * paint on it. That is cheesy." Every scene starts and ends on our real photo; nothing in the room moves or changes.
+ * What each effect does, in the owner's own words from the Higgsfield videos he made by hand and called "so perfect"
+ * (Dec 2026; this replaces his earlier "don't throw paint on it, that is cheesy"). One clear, specific action per
+ * scene, the room named as it is, what must stay the same said plainly. Every scene starts and ends on our real photo.
  */
-const STILL = "Nothing in the room moves, warps or changes shape: same cabinets, counters, appliances and objects as in the photo. No people, no hands, no text. Photographic, natural, high-end real-estate film look.";
-export const EFFECT_PROMPTS: Record<EffectKind, string> = {
-  reveal: `Locked-off camera. A soft wipe of warm light passes slowly across the room, and where it passes the room becomes exactly the final photo. Start exactly on the first photo and end exactly on the final photo. No people, no hands, no text. Photographic, natural.`,
-  daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room, shadows sliding gently over the cabinets and counters, and settles into the light of the photo. End exactly on the photo. ${STILL}`,
-  glide: `A slow, smooth cinematic dolly glide along the cabinets, as if on a slider, with gentle parallax. End exactly on the photo. ${STILL}`,
-  dusk: `Locked-off camera at dusk: the room starts in soft evening shade, then the ceiling lights and under-cabinet lights come on one by one and the room settles into the warm, bright light of the photo. End exactly on the photo. ${STILL}`,
+/** What the paint is on, and what stays put around it, for each kind of work. */
+const SUBJECT: Record<string, { thing: string; around: string }> = {
+  cabinets: { thing: "cabinet doors", around: "the room, counters, window, appliances, hardware and objects" },
+  exterior: { thing: "house siding and trim", around: "the roof, windows, yard, driveway, sky and everything else" },
+  interior: { thing: "painted walls", around: "the floor, furniture, windows, doors and objects" },
 };
+const subjectOf = (service?: string) => SUBJECT[service ?? ""] ?? { thing: "painted surfaces", around: "everything else in the picture" };
+const SAME = (around: string) => `Everything stays exactly as in the photo: ${around}, and the lighting.`;
+const NOBODY = "No people, no hands, no brushes, no text.";
+export function effectPrompt(kind: EffectKind, service?: string): string {
+  const { thing, around } = subjectOf(service);
+  const prompts: Record<EffectKind, string> = {
+  splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash across the ${thing} in slow motion, and each splash leaves them a new solid colour: first deep navy blue, then crisp bright white, then back to exactly the colour in the photo, glossy and clean. Only their colour changes; ${around} stay exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  reveal: `A smooth before-and-after reveal in one room: the camera holds steady and the dated room transforms into the finished room, as a clean soft wipe of light passes across it. Start exactly on the first photo and end exactly on the second photo. ${NOBODY} Realistic, photographic, natural light.`,
+  glide: `A slow, smooth, steady camera push-in toward the ${thing}, as if on a gimbal. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. End exactly on the photo. ${NOBODY} Realistic, photographic, natural light.`,
+  daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room and settles into the light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
+  dusk: `Locked-off camera at dusk: the room starts in soft evening shade, then the lights come on one by one and the room settles into the warm, bright light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
+  };
+  return prompts[kind];
+}
 
 export interface EffectPhoto {
   id: string;
@@ -79,13 +92,12 @@ const usable = (service: AdService, p: EffectPhoto) => {
 
 /**
  * The scenes of one effects ad, from the library: a before washed into its own after when the service has a pair,
- * then the starred and least used finished photos with a camera glide, daylight and dusk. Null when there are too few photos.
+ * and the starred and least used finished photos: a splash of colour first, a push-in last. Null when there are too few photos.
  */
 export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectScene[] | null {
   // The owner's starred best shots first, then the least used.
   const byUse = (a: EffectPhoto, b: EffectPhoto) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (a.uses ?? 0) - (b.uses ?? 0);
   const scenes: EffectScene[] = [];
-  const used = new Set<string>();
   // A before and its after of one job: a wipe of light runs from one to the other.
   const pairs = new Map<string, EffectPhoto[]>();
   for (const p of photos) if (p.pairKey) pairs.set(p.pairKey, [...(pairs.get(p.pairKey) ?? []), p]);
@@ -96,25 +108,25 @@ export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectSce
     // sure every such job was ours (Dec 2026), so those pairs aren't used. Finished photos alone claim nothing extra.
     .filter((x) => !otherWork(service, x.after))
     .sort((a, b) => byUse(a.after, b.after))[0];
-  if (pair) {
-    scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
-    used.add(pair.before.id).add(pair.after.id);
-  }
-  const finished = photos.filter((p) => usable(service, p) && !used.has(p.id)).sort(byUse);
-  const kinds: EffectKind[] = ["glide", "daylight", "dusk"];
-  for (const p of finished) {
-    if (scenes.length >= EFFECT_SCENES) break;
-    scenes.push({ kind: kinds[scenes.length - (pair ? 1 : 0)] ?? "glide", from: p.id, to: p.id });
-  }
+  const finished = photos.filter((p) => usable(service, p) && !(pair && (p.id === pair.before.id || p.id === pair.after.id))).sort(byUse);
+  // A splash of colour on a finished photo opens (never a before: the ad rules), the before washed into its after
+  // comes next, and a calm push-in on a finished photo closes. With no pair, a second finished photo takes its place.
+  const [first, second, third] = finished;
+  if (!first) return null;
+  scenes.push({ kind: "splash", from: first.id, to: first.id });
+  if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
+  else if (second) scenes.push({ kind: "glide", from: second.id, to: second.id });
+  const last = pair ? second : third;
+  if (last) scenes.push({ kind: "glide", from: last.id, to: last.id });
   return scenes.length === EFFECT_SCENES ? scenes : null;
 }
 
-/** The body of one scene's request: start and end on the real photos, silent, five seconds. */
-export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string) {
+/** The body of one scene's request: start and end on the real photos, silent, five seconds, full HD. */
+export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string) {
   return {
     image_url: fromUrl,
     end_image_url: toUrl,
-    prompt: EFFECT_PROMPTS[scene.kind],
+    prompt: effectPrompt(scene.kind, service),
     duration: EFFECT_SCENE_SEC,
     resolution: EFFECT_RESOLUTION,
     generate_audio: false,
