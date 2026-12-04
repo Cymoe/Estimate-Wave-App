@@ -1700,7 +1700,7 @@ export function photoOfService(service: AdService, photo: { tags: readonly strin
   return !service.not?.test(photo.description ?? "");
 }
 
-/** What ads may be about, by trade (the owner, Nov 2026: cabinet painting and exterior painting for now). One line adds another. */
+/** What ads may be about, by trade (the owner, Nov 2026: cabinet painting and exterior painting for now; Dec 2026: interior painting too). One line adds another. */
 export const AD_SERVICES: Record<string, AdService[]> = {
   painting: [
     { key: "cabinets", label: "Cabinet painting", scope: "cabinets", works: ["cabinets-painted"] },
@@ -1714,6 +1714,15 @@ export const AD_SERVICES: Record<string, AdService[]> = {
       notTag: "interior",
       not: /\b(commercial|storage|warehouse|shop|office|store ?front|business|industrial|roll[- ]up|indoors?|inside|interior|fireplace|living room|stain(?:ed|ing)?|scaffold\w*|ladders?|in progress|unfinished|mask(?:ed|ing)|tarps?|drop cloths?)\b/i,
       eye: "Only the finished outside of a home, painted: the house itself fills the picture. Pass over a commercial or storage building, anything indoors, a stained (not painted) door, and any photo with a ladder, scaffolding, masking or an open garage full of things.",
+    },
+    {
+      // The owner (Dec 2026): clips of closets, built-ins and doors had no service, so Create ads never offered them.
+      key: "interior",
+      label: "Interior painting",
+      scope: "interior",
+      works: ["interior-walls", "doors", "closets-built-ins", "stairs-balusters"],
+      not: /\b(commercial|storage|warehouse|office|store ?front|industrial|flooring|lvp|vinyl plank|epoxy|scaffold\w*|in progress|unfinished|mask(?:ed|ing)|tarps?|drop cloths?)\b/i,
+      eye: "Finished painted work inside a home: a painted room, doors, trim, a closet or built-in shelving, a staircase. Pass over flooring, commercial spaces, and anything in progress, with masking or tools in it.",
     },
     {
       // The owner's own draft (Nov 2026) put a house, a fence and a kitchen in one picture: the range of the work.
