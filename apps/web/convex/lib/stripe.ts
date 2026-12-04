@@ -20,8 +20,13 @@ export async function createCheckoutSession(
   secretKey: string,
   input: CheckoutInput,
   fetchImpl: typeof fetch = fetch,
+  bank = true,
 ): Promise<{ id: string; url: string }> {
   const params = new URLSearchParams();
+  // Card, or a US bank account (ACH): 0.8% capped at $5, against 2.9% + 30c by card. A bank payment clears in a few
+  // business days (checkout.session.async_payment_succeeded), then lands like any other.
+  params.append("payment_method_types[]", "card");
+  if (bank) params.append("payment_method_types[]", "us_bank_account");
   params.set("mode", "payment");
   params.set("line_items[0][quantity]", "1");
   params.set("line_items[0][price_data][currency]", "usd");
@@ -45,6 +50,8 @@ export async function createCheckoutSession(
     body: params.toString(),
   });
   const body = (await res.json().catch(() => ({}))) as { id?: string; url?: string; error?: { message?: string } };
+  // ACH not switched on for this Stripe account: card only, rather than no checkout at all.
+  if (!res.ok && bank && /us_bank_account/i.test(body.error?.message ?? "")) return createCheckoutSession(secretKey, input, fetchImpl, false);
   if (!res.ok || !body.id || !body.url) throw new Error(body.error?.message ?? `Stripe answered ${res.status}`);
   return { id: body.id, url: body.url };
 }

@@ -1871,6 +1871,8 @@ export default defineSchema({
     createdAt: v.string(),
     submittedAt: v.optional(v.string()),
     confirmedAt: v.optional(v.string()),
+    // A bank (ACH) payment Stripe has started: it clears in a few business days, then lands like a card payment.
+    bankProcessingAt: v.optional(v.string()),
   })
     .index("by_token", ["token"])
     .index("by_organization", ["organizationId"])

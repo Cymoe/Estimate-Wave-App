@@ -113,6 +113,16 @@ describe('funding page', () => {
     expect(done().getAttribute('data-paid')).toBe('true');
   });
 
+  it('a bank payment on its way says it clears in a few business days, even opened again later', async () => {
+    page = { ...open, status: 'submitted', amountCents: 1000000, bonusCents: 100000, bankProcessing: true };
+    await render('/fund/tok');
+    const done = document.body.querySelector('[data-testid="funding-done"]')!;
+    expect(done.textContent).toContain('Bank payment on its way');
+    expect(done.textContent).toContain('3–5 business days');
+    expect(done.textContent).toContain("$10,000 + $1,000 bonus lands on Peak Roofing's lead balance and we'll email you");
+    expect(byText('Continue')).toBeUndefined();
+  });
+
   it('with no Stripe key, says it is play money and adds it on the spot', async () => {
     page = { ...open, playMoney: true };
     checkout.mockResolvedValueOnce({ url: '/fund/tok?paid=1' });

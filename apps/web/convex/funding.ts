@@ -119,6 +119,8 @@ export const get = query({
         await Promise.all((organization?.leadTrades?.length ? organization.leadTrades : [undefined]).map((t) => pricingFor(ctx, t))),
       ),
       paid: request.status === "confirmed",
+      // A bank payment started and clearing (a few business days).
+      bankProcessing: request.status === "submitted" && Boolean(request.bankProcessingAt),
       playMoney: await playMoney(ctx, organization),
       // Stripe isn't connected and this isn't a sample company: nothing can be paid yet.
       paymentsOff: !(await stripeOn(ctx)) && !(await playMoney(ctx, organization)),
@@ -275,8 +277,10 @@ export const fulfill = internalMutation({
     paymentIntentId: v.optional(v.string()),
     payerName: v.optional(v.string()),
     payerEmail: v.optional(v.string()),
+    // "Bank (ACH)" when a bank payment cleared; card otherwise.
+    method: v.optional(v.string()),
   },
-  handler: async (ctx, { sessionId, amountTotal, requestId, clientReference, paymentIntentId, payerName, payerEmail }) => {
+  handler: async (ctx, { sessionId, amountTotal, requestId, clientReference, paymentIntentId, payerName, payerEmail, method }) => {
     const byId = requestId ? ctx.db.normalizeId("fundingRequests", requestId) : null;
     const request =
       (byId ? await ctx.db.get(byId) : null) ??
@@ -299,7 +303,32 @@ export const fulfill = internalMutation({
     }
     // Stripe always sends amount_total; the stored amount is only a last resort.
     const amountCents = amountTotal ?? request.amountCents ?? 0;
-    return await credit(ctx, request, { sessionId, amountCents, method: "Stripe", paymentIntentId, payerName, payerEmail });
+    const result = await credit(ctx, request, { sessionId, amountCents, method: method ?? "Stripe", paymentIntentId, payerName, payerEmail });
+    // A bank payment cleared days after it was made: the company hears it landed.
+    if (result.credited && request.bankProcessingAt) {
+      await ctx.scheduler.runAfter(0, internal.notify.company, {
+        organizationId: request.organizationId,
+        subject: "Your bank payment landed on your lead balance",
+        lines: [`${dollars(result.amountCents)}${result.bonusCents ? ` plus a ${dollars(result.bonusCents)} bonus` : ""} is now on your lead balance.`, "Set your bids, and new leads in your county come straight to you."],
+        path: "/bids",
+        button: "Set your bids",
+      });
+    }
+    return result;
+  },
+});
+
+/** Stripe started a bank (ACH) payment: the link waits for it to clear instead of reading as unpaid. */
+export const bankStarted = internalMutation({
+  args: { sessionId: v.string() },
+  handler: async (ctx, { sessionId }) => {
+    const request = await ctx.db
+      .query("fundingRequests")
+      .withIndex("by_stripe_session", (q) => q.eq("stripeSessionId", sessionId))
+      .first();
+    if (request === null || request.status !== "submitted") return { marked: false };
+    await ctx.db.patch(request._id, { bankProcessingAt: nowIso() });
+    return { marked: true };
   },
 });
 
@@ -323,7 +352,18 @@ export const expire = internalMutation({
       .withIndex("by_stripe_session", (q) => q.eq("stripeSessionId", sessionId))
       .first();
     if (request === null || request.status !== "submitted") return { reopened: false };
-    await ctx.db.patch(request._id, { status: "open", stripeSessionId: undefined, submittedAt: undefined });
+    await ctx.db.patch(request._id, { status: "open", stripeSessionId: undefined, submittedAt: undefined, bankProcessingAt: undefined });
+    // A bank payment that bounced: the company and staff hear it, and the link opens again.
+    if (request.bankProcessingAt) {
+      await ctx.scheduler.runAfter(0, internal.notify.company, {
+        organizationId: request.organizationId,
+        subject: "Your bank payment didn't go through",
+        lines: ["Your bank turned the payment down, so nothing was added to your lead balance.", "Try again with the same link: by card, or with another bank account."],
+        path: `/fund/${request.token}`,
+        button: "Try again",
+      });
+      await tellStaff(ctx, "A bank payment for a lead balance failed", ["A company's bank (ACH) payment was turned down by its bank. Its payment link is open again and they've been emailed."], "/ops?tab=companies");
+    }
     return { reopened: true };
   },
 });
