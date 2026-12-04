@@ -104,4 +104,8 @@ crons.weekly("recruiting: ad batch", { dayOfWeek: "monday", hourUTC: 14, minuteU
 // The lead assistant (leadAgent/): follow-ups to homeowners who went quiet, then closed as no reply. Does nothing while it is off.
 crons.hourly("lead assistant: follow up on silence", { minuteUTC: 47 }, internal.leadAgent.followups.sweep, {});
 
+// Lead buyers stuck at a step (funnel.ts): approved but not signed in, signed in but not funded, funded but no bids.
+// Each hears its next step at day 2 and day 5 of being stuck, mid-morning Central.
+crons.daily("lead buyers: remind the stuck", { hourUTC: 15, minuteUTC: 23 }, internal.funnel.remind, {});
+
 export default crons;

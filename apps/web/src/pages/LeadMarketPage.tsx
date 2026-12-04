@@ -29,6 +29,7 @@ import { CallsCard } from '../components/ops/CallsCard';
 import { AdsCard } from '../components/ops/AdsCard';
 import { ContentCard } from '../components/ops/ContentCard';
 import { WebsiteCard } from '../components/ops/WebsiteCard';
+import { FunnelPanel } from '../components/ops/FunnelPanel';
 import CallsPage from './CallsPage';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { leadRoute } from '../components/market/leadRoute';
@@ -57,6 +58,8 @@ interface Application {
   createdAt: string;
   /** An owner adding another company: the ones they already run. */
   existingCompanies?: string[];
+  /** Each applied trade's supply in the county: sold lately, unsold now, who bids. */
+  supply?: Array<{ trade: string; tradeName: string; sold30: number; forSale: number; fundedBidders: number; topBidCents: number | null }>;
 }
 
 /** The plan mix in the totals row, in the order it reads best. */
@@ -1359,16 +1362,19 @@ const LeadMarketPage: React.FC = () => {
 
   /** Approve sets the company up and opens its panel, so the payment link can go out next. */
   const [deciding, setDeciding] = useState<string | null>(null);
-  const [confirmAction, confirmActionDialog] = useConfirm();
+  const [confirmAction, confirmActionDialog, chooseAction] = useConfirm();
   const decideApplication = async (application: { id: string; companyName: string }, approve: boolean) => {
+    let tell = true;
     if (!approve) {
-      const yes = await confirmAction({
+      const choice = await chooseAction({
         title: `Decline ${application.companyName}?`,
-        message: 'They come off the list. Nothing is emailed to them: call them if they should hear why.',
-        confirmLabel: 'Decline',
+        message: 'They come off the list and can’t apply again for 90 days. The email is a short, polite no: we can’t take them on in their county right now.',
+        confirmLabel: 'Decline and email them',
+        altLabel: 'Decline without emailing',
         cancelLabel: 'Keep it',
       });
-      if (!yes) return;
+      if (choice === null) return;
+      tell = choice === 'confirm';
     }
     setDeciding(application.id);
     try {
@@ -1376,9 +1382,9 @@ const LeadMarketPage: React.FC = () => {
         if (approve) {
           const { organizationId } = await applicationsAPI.approve(application.id);
           setOpenCompanyId(organizationId);
-          setNotice('Company set up. Send the payment link when you have spoken to them.');
+          setNotice('Company set up. They’ve been emailed how to sign in and load their balance.');
         } else {
-          await applicationsAPI.decline(application.id);
+          await applicationsAPI.decline(application.id, tell);
           setNotice(`${application.companyName} declined.`);
         }
       });
@@ -1697,6 +1703,7 @@ const LeadMarketPage: React.FC = () => {
           </div>
         ) : tab === 'companies' ? (
           <div className="space-y-3">
+            <FunnelPanel owner={owner} />
             {owner && (
               <div className="flex justify-end">
                 <button type="button" onClick={openNewCompany} className={secondary}>
@@ -1731,6 +1738,13 @@ const LeadMarketPage: React.FC = () => {
                           </a>
                         </p>
                         {a.notes && <p className="text-xs text-gray-500 mt-1">{a.notes}</p>}
+                        {a.supply?.map((x) => (
+                          <p key={x.trade} className="text-xs text-gray-300 mt-1" data-testid="application-supply">
+                            {x.tradeName} in {a.county}: {x.sold30} sold in 30 days · {x.forSale} unsold now · {x.fundedBidders} funded{' '}
+                            {x.fundedBidders === 1 ? 'bidder' : 'bidders'}
+                            {x.topBidCents !== null ? ` · top bid $${Math.round(x.topBidCents / 100)}` : ''}
+                          </p>
+                        ))}
                         {(a.existingCompanies?.length ?? 0) > 0 && (
                           <p className="text-xs text-sky-300 mt-1" data-testid="existing-customer">
                             Already a customer: runs {a.existingCompanies!.join(', ')}

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { SUPPORT_EMAIL } from '../../convex/lib/support';
 import { ArrowDown, ArrowRight, Check, PhoneCall, Megaphone, Smartphone } from 'lucide-react';
 import { applicationsAPI } from '../lib/api';
+import { useLeadChannels } from '../lib/live';
 import { AuthButtons } from '../components/auth/AuthButtons';
 import { Dialog } from '../components/ops/ui';
 import { DEFAULT_PLAN } from '../../convex/lib/plan';
@@ -61,6 +62,8 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
   const [searchParams] = useSearchParams();
   const next = searchParams.get('next');
   const [signIn, setSignIn] = useState(Boolean(next));
+  // Lead alerts are texted only once texting is set up; until then the page says email.
+  const texts = useLeadChannels<{ texts: boolean }>()?.texts ?? false;
   useEffect(() => {
     if (target) document.getElementById(target)?.scrollIntoView();
   }, [target]);
@@ -161,7 +164,7 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
               {[
                 { icon: Megaphone, title: 'We run the ads', text: 'Homeowners in your county see our ads and ask for a quote on the work they need done.' },
                 { icon: PhoneCall, title: 'Our team calls first', text: 'A real person confirms the homeowner, the job and the address before anything is sent. A bad lead reported within 3 days is credited back.' },
-                { icon: Smartphone, title: 'You get a text and an email', text: 'Name, phone, address and what they asked for, the moment it is yours. Tap "Got it" and go quote the job.' },
+                { icon: Smartphone, title: texts ? 'You get a text and an email' : 'You get an email', text: 'Name, phone, address and what they asked for, the moment it is yours. Tap "Got it" and go quote the job.' },
               ].map((step, i) => (
                 <li key={step.title} className="rounded-2xl border border-white/10 p-5">
                   <div className="flex items-center gap-3 mb-3">
@@ -188,7 +191,7 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
                 <p className="mt-3 text-white/70">{w.short}</p>
               </div>
               <div>
-                <p className="text-white/80 leading-relaxed">{w.long}</p>
+                <p className="text-white/80 leading-relaxed">{texts ? w.long : w.long.replace('texted and emailed', 'emailed')}</p>
                 {i === 0 && (
                   <ul className="mt-5 space-y-2 text-sm text-white/70">
                     {[

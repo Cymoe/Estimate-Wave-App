@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { stripeOn } from "./lib/keys";
 import type { Doc, Id } from "./_generated/dataModel";
 import { usMobile } from "./lib/phone";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -1103,7 +1104,7 @@ export const walletDef = queryDef({
       spentCents: bought.filter((l) => l.status === "assigned").reduce((sum, l) => sum + (l.priceCents ?? 0), 0),
       leadsBought: bought.length,
       // No Stripe key and a sample company: Add funds loads play money, and the button says so.
-      playMoney: !process.env.STRIPE_SECRET_KEY && Boolean(organization.isSample),
+      playMoney: !(await stripeOn(ctx)) && Boolean(organization.isSample),
       ...roi,
       plan: organization.plan ? planSummary(organization.plan, Date.now()) : null,
       // Older leads it could claim on the plan (all of them when it has no trades yet).

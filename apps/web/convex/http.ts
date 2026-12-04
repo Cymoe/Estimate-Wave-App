@@ -1,4 +1,5 @@
 import { httpRouter } from "convex/server";
+import { stripeSecrets } from "./lib/keys";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { auth } from "./auth";
@@ -105,8 +106,8 @@ http.route({
   path: "/stripe/webhook",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const secret = process.env.STRIPE_WEBHOOK_SECRET;
-    if (!secret) return json({ error: "Payments aren't set up yet (no STRIPE_WEBHOOK_SECRET)" }, 503);
+    const secret = (await stripeSecrets(ctx)).webhook;
+    if (!secret) return json({ error: "Payments aren't set up yet (no Stripe webhook secret)" }, 503);
     const raw = await request.text();
     if (!(await verifyStripeSignature(secret, request.headers.get("stripe-signature"), raw))) {
       return json({ error: "Bad signature" }, 400);

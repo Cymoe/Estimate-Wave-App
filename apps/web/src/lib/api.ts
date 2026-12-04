@@ -1820,7 +1820,15 @@ export const applicationsAPI = {
   }): Promise<{ duplicate: boolean; id?: string }> => run('mutation', api.applications.submit, defined(form)),
   list: () => run('query', api.applications.list, {}),
   approve: (id: string): Promise<{ organizationId: string }> => run('mutation', api.applications.approve, { id }),
-  decline: (id: string) => run('mutation', api.applications.decline, { id }),
+  decline: (id: string, tell = true) => run('mutation', api.applications.decline, { id, tell }),
+};
+
+/** Ops → Companies: the Stripe and Twilio keys payments and lead texts need (funnel.ts). Owner only. */
+export const funnelAPI = {
+  saveStripeKey: (key: string): Promise<{ live: boolean }> => run('action', api.funnel.saveStripeKey, { key }),
+  removeStripeKey: () => run('mutation', api.funnel.removeStripeKey, {}),
+  saveTwilio: (sid: string, token: string, from: string) => run('action', api.funnel.saveTwilio, { sid, token, from }),
+  removeTwilio: () => run('mutation', api.funnel.removeTwilio, {}),
 };
 
 export type AssistantRequest =

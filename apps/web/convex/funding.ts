@@ -15,6 +15,7 @@ import { siteUrl } from "./delivery";
 import { tellStaff } from "./notify";
 import { FUNDING_TIERS, MIN_FUNDING_CENTS, bonusFor } from "./lib/funding";
 import { createCheckoutSession } from "./lib/stripe";
+import { stripeOn, stripeSecrets } from "./lib/keys";
 import { dollars, pricingFor, postTransaction, typicalLeadCents } from "./lib/wallet";
 
 // Funding links: the page a company pays through to load its lead balance.
@@ -22,16 +23,15 @@ import { dollars, pricingFor, postTransaction, typicalLeadCents } from "./lib/wa
 // Stripe says the payment cleared (the webhook in http.ts), the amount and
 // its bonus land on the balance. Nobody confirms anything by hand.
 //
-//   STRIPE_SECRET_KEY       set on the deployment (test mode first)
-//   STRIPE_WEBHOOK_SECRET   from the Stripe endpoint pointing at /stripe/webhook
+//   STRIPE_SECRET_KEY       set on the deployment (test mode first), or pasted in Ops → Companies (funnel.ts),
+//   STRIPE_WEBHOOK_SECRET   which also makes the webhook to /stripe/webhook and keeps its secret (lib/keys.ts)
 //
-// With no STRIPE_SECRET_KEY, sample companies pay with play money: the amount
+// With no Stripe key, sample companies pay with play money: the amount
 // lands on the balance the moment Pay is tapped, marked as such, so the owner
 // can walk the whole flow before Stripe is connected. Real companies can't add
 // funds until the key is set. Setting the key turns play money off.
 
-const stripeOff = () => !process.env.STRIPE_SECRET_KEY;
-const playMoney = (organization: Doc<"organizations"> | null | undefined) => stripeOff() && Boolean(organization?.isSample);
+const playMoney = async (ctx: QueryCtx | MutationCtx, organization: Doc<"organizations"> | null | undefined) => !(await stripeOn(ctx)) && Boolean(organization?.isSample);
 
 async function byToken(
   ctx: QueryCtx | MutationCtx,
@@ -70,12 +70,30 @@ export const createLinkDef = mutationDef({
 });
 export const createLink = mutation(createLinkDef);
 
+/** The company's open funding link, made if needed: for the approval email and reminders (funnel.ts). */
+export const linkFor = internalMutation({
+  args: { organizationId: v.id("organizations"), createdBy: v.optional(v.id("users")) },
+  handler: async (ctx, { organizationId, createdBy }): Promise<string> => {
+    const open = await ctx.db
+      .query("fundingRequests")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .filter((q) => q.eq(q.field("status"), "open"))
+      .first();
+    if (open) return open.token;
+    const by = createdBy ?? (await ctx.db.query("users").take(5000)).find((u) => u.role === "super_admin")?._id;
+    if (!by) fail("INVALID", "Nobody to make the payment link as");
+    const token = crypto.randomUUID().replace(/-/g, "");
+    await ctx.db.insert("fundingRequests", { organizationId, token, status: "open", createdBy: by!, createdAt: nowIso() });
+    return token;
+  },
+});
+
 /** Whether payments are in test mode (no Stripe key: balances are play money). Staff. */
 export const mode = query({
   args: {},
   handler: async (ctx) => {
     await requireStaff(ctx);
-    return { playMoney: stripeOff() };
+    return { playMoney: !(await stripeOn(ctx)) };
   },
 });
 
@@ -101,9 +119,9 @@ export const get = query({
         await Promise.all((organization?.leadTrades?.length ? organization.leadTrades : [undefined]).map((t) => pricingFor(ctx, t))),
       ),
       paid: request.status === "confirmed",
-      playMoney: playMoney(organization),
+      playMoney: await playMoney(ctx, organization),
       // Stripe isn't connected and this isn't a sample company: nothing can be paid yet.
-      paymentsOff: stripeOff() && !playMoney(organization),
+      paymentsOff: !(await stripeOn(ctx)) && !(await playMoney(ctx, organization)),
     };
   },
 });
@@ -127,7 +145,7 @@ export const prepare = internalMutation({
       organizationId: request.organizationId,
       companyName: organization?.name ?? "Your company",
       bonusCents,
-      playMoney: playMoney(organization),
+      playMoney: await playMoney(ctx, organization),
     };
   },
 });
@@ -149,7 +167,7 @@ export const checkout = action({
   args: { token: v.string(), amountCents: v.number() },
   handler: async (ctx, { token, amountCents }): Promise<{ url: string }> => {
     const prepared = await ctx.runMutation(internal.funding.prepare, { token, amountCents });
-    const secretKey = process.env.STRIPE_SECRET_KEY;
+    const secretKey = (await stripeSecrets(ctx)).key;
     if (!secretKey) {
       // No Stripe yet. A sample company gets play money on the spot; anyone else waits.
       if (!prepared.playMoney) fail("INVALID", "Payments aren't set up yet. Webb Leads can add funds to your account for you.");
@@ -291,7 +309,7 @@ export const playMoneyPay = internalMutation({
   handler: async (ctx, { requestId }) => {
     const request = await ctx.db.get(requestId);
     if (request === null) fail("NOT_FOUND", "This payment link isn't valid");
-    if (!playMoney(await ctx.db.get(request.organizationId))) fail("INVALID", "Play money is only for sample companies while Stripe is off");
+    if (!(await playMoney(ctx, await ctx.db.get(request.organizationId)))) fail("INVALID", "Play money is only for sample companies while Stripe is off");
     return await credit(ctx, request, { sessionId: `play-money:${requestId}`, amountCents: request.amountCents ?? 0, method: "Play money" });
   },
 });

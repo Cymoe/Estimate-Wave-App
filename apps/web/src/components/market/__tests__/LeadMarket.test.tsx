@@ -48,6 +48,9 @@ jest.mock('../../../lib/live', () => ({
   // The company panel's leads come from the one-shot read in these tests.
   useCompanyLeads: () => undefined,
   useDemandBoard: () => demand,
+  useFunnelCounts: () => undefined,
+  useFunnelNudges: () => undefined,
+  usePlatformKeys: () => undefined,
   useDemandSlot: (_county: string, jobType: string) =>
     jobType === 'flooring'
       ? { bidders: [], buyers: [], leads: [] }

@@ -8,6 +8,10 @@ import { COUNTY_CHOICES, WEST_TEXAS_COUNTIES, normalizeCounty } from "./lib/coun
 import { sendEmail, siteUrl } from "./delivery";
 import { knownTrades } from "./industries";
 import { createCompanyFor } from "./marketplace";
+import { computeSlots } from "./demand";
+import { stripeOn, textsOn } from "./lib/keys";
+import { FUNDING_TIERS, bonusFor } from "./lib/funding";
+import { signInLink } from "./funnel";
 
 // Applications from the landing page. A company that wants to buy leads
 // fills in a short form; the owner approves it from Ops, which sets the
@@ -15,6 +19,8 @@ import { createCompanyFor } from "./marketplace";
 // funding link can go out right away.
 
 const digits = (phone: string) => phone.replace(/\D/g, "");
+/** A declined company can't apply again for this long. */
+export const DECLINE_COOLDOWN_DAYS = 90;
 const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 async function activeTrades(ctx: QueryCtx) {
@@ -103,6 +109,13 @@ export const submit = mutation({
       .filter((q) => q.eq(q.field("status"), "new"))
       .first();
     if (byEmail || byPhone) return { duplicate: true as const };
+    // Declined in the last 90 days: not again yet.
+    const cutoff = new Date(Date.now() - DECLINE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const declined = [
+      ...(await ctx.db.query("companyApplications").withIndex("by_email", (q) => q.eq("email", email)).take(20)),
+      ...(await ctx.db.query("companyApplications").withIndex("by_phone", (q) => q.eq("phone", phone)).take(20)),
+    ].some((a) => a.status === "declined" && (a.decidedAt ?? a.createdAt) >= cutoff);
+    if (declined) fail("INVALID", "We already have an application from you on file. We'll reach out if a spot opens in your county.");
 
     const id = await ctx.db.insert("companyApplications", {
       companyName,
@@ -136,7 +149,15 @@ export const forNotice = internalQuery({
         .query("users")
         .withIndex("email", (q) => q.eq("email", row.email))
         .unique()) !== null;
-    return { application: shape(row), to: owner?.email ?? null, tradeNames: row.trades.map((t) => names.get(t) ?? t), hasAccount };
+    return {
+      application: shape(row),
+      decidedBy: row.decidedBy,
+      to: owner?.email ?? null,
+      tradeNames: row.trades.map((t) => names.get(t) ?? t),
+      hasAccount,
+      payments: await stripeOn(ctx),
+      texts: await textsOn(ctx),
+    };
   },
 });
 
@@ -164,28 +185,61 @@ export const notifyOwner = internalAction({
   },
 });
 
+const money = (cents: number) => `$${Math.round(cents / 100).toLocaleString()}`;
+const button = (href: string, label: string, color = "#336699") =>
+  `<a href="${href}" style="display:inline-block;margin:0 8px 8px 0;padding:10px 16px;background:${color};color:#fff;text-decoration:none;border-radius:4px">${label}</a>`;
+
 /**
- * The applicant hears they are in: sign in with the email they applied with
- * and the company is waiting. Skipped quietly without Resend keys.
+ * The applicant hears they are in, with the two links that get them buying: sign in (the lead buyers' page with
+ * sign-in open, then their leads) and, once Stripe is set up, their own page to load the balance. Skipped quietly
+ * without Resend keys.
  */
 export const notifyApplicant = internalAction({
   args: { id: v.id("companyApplications") },
   handler: async (ctx, { id }) => {
     const notice = await ctx.runQuery(internal.applications.forNotice, { id });
-    if (!notice || notice.application.status !== "approved") return { status: "skipped" as const };
+    if (!notice || notice.application.status !== "approved" || !notice.application.organizationId) return { status: "skipped" as const };
     const a = notice.application;
-    const site = siteUrl();
+    const signIn = signInLink();
+    const pay = notice.payments
+      ? `${siteUrl()}/fund/${await ctx.runMutation(internal.funding.linkFor, { organizationId: a.organizationId!, createdBy: notice.decidedBy })}`
+      : null;
+    const tiers = FUNDING_TIERS.map((t) => (t.bonusPercent > 0 ? `${money(t.amountCents)} (+${money(bonusFor(t.amountCents))} bonus)` : money(t.amountCents))).join(", ");
     const lines = [
       `${a.contactName.trim().split(/\s+/)[0]}, ${a.companyName} is approved to buy ${notice.tradeNames.join(" and ").toLowerCase()} leads in ${a.county} County.`,
       notice.hasAccount
-        ? `It's already in your Webb Leads account: sign in at ${site} as usual and pick ${a.companyName} in the company list.`
-        : `Go to ${site} and sign in with this address (${a.email}): Continue with Google, or Create an account with it and type the code we email you. Your company is set up and waiting.`,
-      "We'll call you about loading your lead balance, so the next confirmed lead in your county can be yours.",
+        ? `It's already in your Webb Leads account: sign in as usual and pick ${a.companyName} in the company list.`
+        : `Sign in with this address (${a.email}): Continue with Google, or have us email you a code. Your company is set up and waiting.`,
+      pay
+        ? `Then load your lead balance so the next confirmed lead in ${a.county} County can be yours: ${tiers}. It never expires.`
+        : "We'll call you about loading your lead balance, so the next confirmed lead in your county can be yours.",
+      `When a lead is yours it is ${notice.texts ? "texted and emailed" : "emailed"} to you right away.`,
     ];
+    const links = [`Sign in: ${signIn}`, ...(pay ? [`Load your balance: ${pay}`] : [])];
     return await sendEmail([a.email], {
       subject: `${a.companyName} is approved on Webb Leads`,
+      text: [...lines, ...links].join("\n\n"),
+      html: `<div style="font-family:sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p style="margin:0 0 10px">${l}</p>`).join("")}<p style="margin:14px 0">${button(signIn, "Sign in")}${pay ? button(pay, "Load your balance", "#059669") : ""}</p></div>`,
+    });
+  },
+});
+
+/** A short, polite no, when the owner leaves "Tell them" ticked. */
+export const notifyDeclined = internalAction({
+  args: { id: v.id("companyApplications") },
+  handler: async (ctx, { id }) => {
+    const notice = await ctx.runQuery(internal.applications.forNotice, { id });
+    if (!notice || notice.application.status !== "declined") return { status: "skipped" as const };
+    const a = notice.application;
+    const lines = [
+      `${a.contactName.trim().split(/\s+/)[0]}, thank you for applying to buy leads from Webb Leads.`,
+      `We can't take ${a.companyName} on in ${a.county} County right now. We keep each county to the companies our leads can keep busy.`,
+      "If that changes we'll reach out to you first.",
+    ];
+    return await sendEmail([a.email], {
+      subject: `Your Webb Leads application`,
       text: lines.join("\n\n"),
-      html: `<div style="font-family:sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p style="margin:0 0 10px">${l}</p>`).join("")}<p style="margin:12px 0"><a href="${site}" style="display:inline-block;padding:10px 16px;background:#336699;color:#fff;text-decoration:none;border-radius:4px">Sign in</a></p></div>`,
+      html: `<div style="font-family:sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p style="margin:0 0 10px">${l}</p>`).join("")}</div>`,
     });
   },
 });
@@ -199,11 +253,28 @@ export const list = query({
       .query("companyApplications")
       .withIndex("by_status", (q) => q.eq("status", "new"))
       .take(200);
+    // Each county and trade's supply beside it, so a decision is quick: leads sold lately, unsold now, who bids.
+    const slots = rows.length ? await computeSlots(ctx) : [];
+    const names = new Map((await activeTrades(ctx)).map((t) => [t.slug, t.name]));
     // An owner adding another company says so, with the companies they already run.
     return await Promise.all(
       rows
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map(async (row) => ({ ...shape(row), existingCompanies: await companiesOf(ctx, row.email) })),
+        .map(async (row) => ({
+          ...shape(row),
+          existingCompanies: await companiesOf(ctx, row.email),
+          supply: row.trades.map((trade) => {
+            const slot = slots.find((x) => x.county === row.county && x.jobType === trade);
+            return {
+              trade,
+              tradeName: names.get(trade) ?? trade,
+              sold30: slot?.sold30 ?? 0,
+              forSale: (slot?.inMarketplace ?? 0) + (slot?.inVault ?? 0),
+              fundedBidders: slot?.fundedBidders ?? 0,
+              topBidCents: slot?.topFundedCents ?? null,
+            };
+          }),
+        })),
     );
   },
 });
@@ -232,13 +303,15 @@ export const approve = mutation({
 });
 
 export const decline = mutation({
-  args: { id: v.id("companyApplications") },
-  handler: async (ctx, { id }) => {
+  // tell: send the applicant a short, polite no (the dialog's "Tell them", on unless unticked).
+  args: { id: v.id("companyApplications"), tell: v.optional(v.boolean()) },
+  handler: async (ctx, { id, tell }) => {
     const user = await requireSuperAdmin(ctx);
     const row = await ctx.db.get(id);
     if (row === null) fail("NOT_FOUND", "Application not found");
     if (row.status !== "new") fail("INVALID", "This application was already decided");
     await ctx.db.patch(id, { status: "declined", decidedAt: nowIso(), decidedBy: user._id });
+    if (tell !== false) await ctx.scheduler.runAfter(0, internal.applications.notifyDeclined, { id });
     return null;
   },
 });

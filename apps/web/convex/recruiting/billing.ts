@@ -8,6 +8,7 @@
 // The webhook (http.ts, /stripe/webhook) hands recruiting events here first:
 // the link paid, each invoice paid or failed, the subscription ended.
 
+import { stripeSecrets } from "../lib/keys";
 import { v } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -20,7 +21,6 @@ import { tellStaff } from "../notify";
 
 const nowIso = () => new Date().toISOString();
 const money = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-const stripeKey = () => process.env.STRIPE_SECRET_KEY;
 
 type Billing = NonNullable<Doc<"recruitClients">["billing"]>;
 
@@ -70,8 +70,8 @@ export const sendPaymentLink = action({
   args: { clientId: v.id("recruitClients") },
   handler: async (ctx, { clientId }): Promise<{ link: string; emailed: boolean }> => {
     await ctx.runQuery(internal.recruiting.people.whoIsSending, {});
-    const key = stripeKey();
-    if (!key) fail("INVALID", "Connect Stripe first: STRIPE_SECRET_KEY on the Convex deployment.");
+    const key = (await stripeSecrets(ctx)).key;
+    if (!key) fail("INVALID", "Connect Stripe first: its secret key in Ops → Companies → Payments & texts.");
     const c = await ctx.runQuery(internal.recruiting.billing.clientForBilling, { clientId });
     if (!c) fail("NOT_FOUND", "No such client");
     if (c.demo) fail("INVALID", "The demo client can't be billed.");
@@ -171,7 +171,7 @@ export const hireCharged = internalMutation({
 export const chargeHire = internalAction({
   args: { applicantId: v.id("recruitApplicants") },
   handler: async (ctx, { applicantId }) => {
-    const key = stripeKey();
+    const key = (await stripeSecrets(ctx)).key;
     if (!key) return;
     const charge = await ctx.runMutation(internal.recruiting.billing.claimHire, { applicantId });
     if (!charge) return;
@@ -198,7 +198,7 @@ export const releaseHire = internalMutation({
 export const unchargeHire = internalAction({
   args: { applicantId: v.id("recruitApplicants") },
   handler: async (ctx, { applicantId }) => {
-    const key = stripeKey();
+    const key = (await stripeSecrets(ctx)).key;
     if (!key) return;
     const itemId = await ctx.runMutation(internal.recruiting.billing.releaseHire, { applicantId });
     if (!itemId) return;

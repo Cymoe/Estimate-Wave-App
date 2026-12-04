@@ -7,6 +7,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { mutation, query, type MutationCtx } from "../_generated/server";
 import { fail, requireStaff } from "../lib/access";
+import { keysRow } from "../lib/keys";
 import { approvedOf, decideIn, retireIn, reviewOf, setSpendIn } from "./ads";
 import { applyIn, cancelJobs, inboundIn, setOutcome } from "./applicants";
 import { checkTimezone, ensureLinks, slugOf } from "./clients";
@@ -318,7 +319,7 @@ export const setup = query({
         applySecret: Boolean(process.env.RECRUIT_APPLY_SECRET),
         cal: Boolean(process.env.CAL_API_KEY),
         flags: Boolean(process.env.RECRUIT_FLAG_PHONES ?? process.env.RECRUIT_MYLES_PHONE),
-        stripe: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET),
+        stripe: Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET) || Boolean((await keysRow(ctx))?.stripeWebhookEnc),
       },
     };
   },
