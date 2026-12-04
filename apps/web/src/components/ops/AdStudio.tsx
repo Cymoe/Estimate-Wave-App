@@ -135,10 +135,100 @@ const Stripes: React.FC<{ label: string; className?: string; children?: React.Re
   </div>
 );
 
+/** A Library file as the preview needs it. */
+export interface PreviewAsset {
+  id: string;
+  kind: 'photo' | 'video';
+  tags: string[];
+  description?: string;
+  url?: string;
+  posterUrl?: string;
+  thumbUrl?: string;
+  pairKey?: string;
+  jobId?: string;
+  best?: boolean;
+  animated?: boolean;
+  createdAt: string;
+}
+interface PreviewService {
+  works: string[];
+  notTag?: string;
+  not?: RegExp;
+}
+/** What the preview shows, all from the Library: one finished photo, a real before and its after, three jobs, a clip. */
+export interface PreviewPicks {
+  photo?: string;
+  before?: string;
+  after?: string;
+  trio: string[];
+  clip?: { url?: string; poster?: string };
+  /** How many different examples there are to step through with "Show another". */
+  choices: number;
+}
+
+const still = (a: PreviewAsset) => a.posterUrl ?? (a.kind === 'photo' ? a.url : undefined) ?? a.thumbUrl;
+const finished = (a: PreviewAsset) => !a.tags.includes('before') && !a.tags.includes('process');
+
+/**
+ * The service's own real photos and clips for the preview, picked as the ad maker picks them (its type of work, and
+ * nothing its rules turn away), the starred ones first, then the newest. `turn` steps to another example of each.
+ */
+export function previewPicks(assets: PreviewAsset[] | undefined, service: PreviewService | undefined, turn = 0, clipId?: string): PreviewPicks {
+  if (!assets || !service) return { trio: [], choices: 0 };
+  const fits = (a: PreviewAsset) =>
+    !a.animated && a.tags.some((t) => service.works.includes(t)) && !(service.notTag && a.tags.includes(service.notTag)) && !service.not?.test(a.description ?? '');
+  const order = (a: PreviewAsset, b: PreviewAsset) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || b.createdAt.localeCompare(a.createdAt);
+  const photos = assets.filter((a) => a.kind === 'photo' && still(a) && fits(a)).sort(order);
+  const afters = photos.filter(finished);
+  const pairs = photos
+    .filter((a) => a.tags.includes('before') && a.pairKey)
+    .map((b) => [b, afters.find((a) => a.pairKey === b.pairKey)] as const)
+    .filter((x): x is readonly [PreviewAsset, PreviewAsset] => Boolean(x[1]));
+  const pick = <T,>(list: readonly T[]): T | undefined => (list.length ? list[turn % list.length] : undefined);
+  const pair = pick(pairs);
+  // Three finished jobs: no two from the same job (or the same pair).
+  const trio: string[] = [];
+  const seen = new Set<string>();
+  for (const a of [...afters.slice(turn % Math.max(1, afters.length)), ...afters]) {
+    const job = a.jobId ?? a.pairKey ?? a.id;
+    if (seen.has(job)) continue;
+    seen.add(job);
+    trio.push(still(a)!);
+    if (trio.length === 3) break;
+  }
+  const clips = assets.filter((a) => a.kind === 'video' && !a.animated && a.url && fits(a)).sort(order);
+  const clip = (clipId && assets.find((a) => a.id === clipId)) || pick(clips);
+  const photo = pick(afters);
+  return {
+    photo: photo && still(photo),
+    before: pair && still(pair[0]),
+    after: pair && still(pair[1]),
+    trio,
+    clip: clip ? { url: clip.url, poster: clip.posterUrl ?? clip.thumbUrl } : undefined,
+    choices: Math.max(afters.length, pairs.length, clips.length),
+  };
+}
+
+const Pic: React.FC<{ src?: string; label: string; className?: string; move?: boolean; children?: React.ReactNode }> = ({ src, label, className = '', move, children }) =>
+  src ? (
+    <div className={`relative overflow-hidden bg-black ${className}`}>
+      <img src={src} alt="" className={`w-full h-full object-cover ${move ? 'animate-[studioDrift_9s_ease-in-out_infinite_alternate]' : ''}`} />
+      {children}
+    </div>
+  ) : (
+    <Stripes label={label} className={className}>
+      {children}
+    </Stripes>
+  );
+
+const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
+  <span className={`${mono} absolute bg-[#0f1c42] text-[#f2c043] text-[10px] px-1.5 py-1 ${className}`}>{children}</span>
+);
+
 /**
  * The post as it will show: the page's name, the text above the picture, the picture laid out as the chosen kind
- * draws it, and the headline and button under it. Feed is 4:5; Reels is 9:16 with the name over the top and the
- * button over the bottom, as Meta lays them.
+ * draws it from the Library's real photos and clips, and the headline and button under it. Feed is 4:5; Reels is
+ * 9:16 with the name over the top and the button over the bottom, as Meta lays them.
  */
 export const AdPreview: React.FC<{
   brand: string;
@@ -149,12 +239,14 @@ export const AdPreview: React.FC<{
   clean?: boolean;
   videoKind?: string;
   videoLabel?: string;
-  poster?: string;
+  picks?: PreviewPicks;
+  onAnother?: () => void;
   placement: Placement;
   onPlacement: (p: Placement) => void;
-}> = ({ brand, service, medium, layout = 'single', clean, videoKind, videoLabel, poster, placement, onPlacement }) => {
+}> = ({ brand, service, medium, layout = 'single', clean, videoKind, videoLabel, picks = { trio: [], choices: 0 }, onAnother, placement, onPlacement }) => {
   const sample = (service && SERVICE_SAMPLES[service.key]) ?? { text: service ? `${service.label}. Get a free quote.` : 'Choose what the ad is about.', head: service?.label ?? '' };
   const work = service ? service.label.replace(/ painting$/i, '').toUpperCase() : 'YOUR WORK';
+  const none = service ? `[ NO ${work} PHOTO YET ]` : '[ YOUR PHOTO ]';
   const mark = brand
     .split(/\s+/)
     .map((w) => w[0])
@@ -163,37 +255,51 @@ export const AdPreview: React.FC<{
     .toUpperCase();
   const isClip = medium === 'video' && videoKind === 'clip';
   const reels = placement === 'reels';
+  const before = picks.before;
+  const after = picks.after ?? picks.photo;
   const picture =
     medium === 'video' ? (
-      isClip && poster ? (
+      isClip ? (
+        picks.clip?.url ? (
+          <div className="relative w-full h-full bg-black">
+            <video key={picks.clip.url} src={picks.clip.url} poster={picks.clip.poster} autoPlay muted loop playsInline className="w-full h-full object-cover" />
+            <span className={`${display} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg pointer-events-none`}>{brand}</span>
+          </div>
+        ) : (
+          <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
+        )
+      ) : (videoKind === 'story' || videoKind === 'quick') && before && after ? (
+        // A story or quick offer opens on the before and turns to its after.
         <div className="relative w-full h-full bg-black">
-          <img src={poster} alt="" className="w-full h-full object-cover" />
-          <span className={`${display} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg`}>{brand}</span>
+          <img src={after} alt="" className="absolute inset-0 w-full h-full object-cover" />
+          <img src={before} alt="" className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]" />
+          <Chip className="top-14 left-3">{videoLabel}</Chip>
         </div>
       ) : (
-        <Stripes label={isClip ? '[ YOUR CLIP ]' : `[ ${(videoLabel ?? 'VIDEO').toUpperCase()} ]`} className="w-full h-full">
-          <span aria-hidden="true" className="absolute top-[calc(50%-72px)] w-14 h-14 rounded-full bg-black/60 flex items-center justify-center">
+        <Pic src={picks.photo} label={none} className="w-full h-full" move={videoKind === 'effects'}>
+          <Chip className="top-14 left-3">{videoKind === 'effects' ? 'AI effects' : videoKind === 'oncamera' ? 'Your creator on camera' : videoLabel}</Chip>
+          <span aria-hidden="true" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center">
             <Play className="w-6 h-6 text-white fill-white" />
           </span>
-          {videoKind === 'effects' && <span className={`${mono} absolute top-3 right-3 bg-black/70 text-white text-[10px] px-2 py-1`}>AI effects</span>}
-        </Stripes>
+        </Pic>
       )
     ) : layout === 'pair' ? (
       <div className="grid grid-cols-2 gap-0.5 w-full h-full bg-white">
-        {['Before', 'After'].map((s) => (
-          <Stripes key={s} label={`[ ${work} ]`} className="h-full">
-            {!clean && <span className={`${mono} absolute top-2 left-2 bg-[#0f1c42] text-[#f2c043] text-[10px] px-1.5 py-1`}>{s}</span>}
-          </Stripes>
-        ))}
+        <Pic src={before} label={`[ ${work} BEFORE ]`} className="h-full">
+          {!clean && <Chip className="top-2 left-2">Before</Chip>}
+        </Pic>
+        <Pic src={before && after} label={`[ ${work} AFTER ]`} className="h-full">
+          {!clean && <Chip className="top-2 left-2">After</Chip>}
+        </Pic>
       </div>
     ) : layout === 'grid' ? (
       <div className="grid grid-cols-2 grid-rows-2 gap-0.5 w-full h-full bg-white">
-        <Stripes label="[ JOB 1 ]" className="col-span-2" />
-        <Stripes label="[ JOB 2 ]" />
-        <Stripes label="[ JOB 3 ]" />
+        <Pic src={picks.trio[0]} label="[ JOB 1 ]" className="col-span-2" />
+        <Pic src={picks.trio[1]} label="[ JOB 2 ]" />
+        <Pic src={picks.trio[2]} label="[ JOB 3 ]" />
       </div>
     ) : (
-      <Stripes label={`[ ${work} PHOTO ]`} className="w-full h-full" />
+      <Pic src={picks.photo} label={none} className="w-full h-full" />
     );
   // A branded image carries the headline in the brand lettering; a plain one, a job site clip or a video doesn't here.
   const band = medium === 'image' && !clean && (
@@ -254,7 +360,7 @@ export const AdPreview: React.FC<{
                 </span>
                 <b className="text-white text-[13px]">{brand} · Sponsored</b>
               </div>
-              <div className="absolute inset-x-3 bottom-3 flex flex-col gap-2">
+              <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
                 <span className="text-white text-[13px] leading-snug [text-shadow:0_1px_2px_#000]">{sample.text}</span>
                 <span className="text-center font-bold text-sm py-2.5" style={{ background: GOLD, color: NAVY }}>
                   Get quote
@@ -270,7 +376,13 @@ export const AdPreview: React.FC<{
           </div>
         )}
       </div>
-      <p className="text-sm leading-relaxed text-[#a1a1aa]">A sample only. The app picks your real photos and writes the words when you create the ads.</p>
+      <style>{'@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}'}</style>
+      {picks.choices > 1 && onAnother && (
+        <button type="button" onClick={onAnother} className={`${mono} min-h-[40px] px-3 text-[11px] border border-[#3a3a40] text-[#f4f4f5]`}>
+          Show another
+        </button>
+      )}
+      <p className="text-sm leading-relaxed text-[#a1a1aa]">Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads.</p>
     </div>
   );
 };

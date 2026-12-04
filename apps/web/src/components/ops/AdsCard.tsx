@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, fam
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, display, mono, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, display, mono, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1257,6 +1257,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // Which step of the studio is showing, and where the preview shows the post.
   const [step, setStep] = useState(0);
   const [placement, setPlacement] = useState<Placement>('feed');
+  // The preview shows the Library's own photos and clips of the service; "Show another" steps through them.
+  const library = useAdsLibrary<AdAsset[]>(trade, open);
+  const [turn, setTurn] = useState(0);
+  const picks = previewPicks(library, picked, turn, isClip ? clip : undefined);
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
@@ -1364,7 +1368,8 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               clean={imageType?.clean}
               videoKind={videoType}
               videoLabel={VIDEO_TYPES.find(([k]) => k === videoType)?.[1]}
-              poster={clips?.find((c) => c.id === clip)?.posterUrl}
+              picks={picks}
+              onAnother={() => setTurn((n) => n + 1)}
               placement={placement}
               onPlacement={setPlacement}
             />
