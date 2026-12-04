@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, IMA
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, KindCard, PickCard, PostCard, SERVICE_SAMPLES, TheirPost, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, KindCard, PostCard, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1593,46 +1593,40 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           {at === 2 && !isClip && (
             <>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
-              <div role="radiogroup" aria-label="Competitor ad to model" className={kindGrid}>
-                <KindCard
-                  {...post}
-                  medium={medium}
-                  videoKind={videoType}
-                  {...(medium === 'image' ? imageLook(type) : {})}
-                  picks={picks}
-                  label="Best match (recommended)"
-                  blurb="The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad."
-                  checked={model === 'auto'}
-                  onPick={() => {
+              <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
+                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => {
                     setModel('auto');
                     pickAndGo(2);
                   }}
-                />
-                <KindCard
-                  {...post}
-                  medium={medium}
-                  videoKind={videoType}
-                  {...(medium === 'image' ? imageLook(type) : {})}
-                  picks={picks}
-                  label="None: write it fresh, without competitor ads"
-                  checked={model === 'none'}
-                  onPick={() => {
+                  className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
+                  <span className="block text-base font-medium text-white">Best match (recommended)</span>
+                  <span className="block text-sm text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
+                </button>
+                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => {
                     setModel('none');
                     pickAndGo(2);
                   }}
-                />
+                  className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
+                  None: write it fresh, without competitor ads
+                </button>
                 {choices.map((x) => (
-                  <PickCard
+                  <button
                     key={x.id}
-                    label={x.hook}
-                    meta={`${x.company} · ${x.paintingType}${x.endedAt ? ` · ${stoppedLine(x.endedAt, x.daysRunning)}` : x.daysRunning ? ` · running ${x.daysRunning} days` : ''}`}
-                    picture={<TheirPost company={x.company} text={x.adCopy || x.title} image={x.imageUrl || x.posterUrl} video={x.mediaType === 'video'} />}
-                    checked={model === x.id}
-                    onPick={() => {
+                    type="button"
+                    role="radio"
+                    aria-checked={model === x.id}
+                    onClick={() => {
                       setModel(x.id);
                       pickAndGo(2);
                     }}
-                  />
+                    className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
+                  >
+                    <span className="block text-[15px] text-white">{x.hook}</span>
+                    <span className="block text-sm text-gray-400">
+                      {x.company} · {x.paintingType}
+                      {x.endedAt ? ` · ${stoppedLine(x.endedAt, x.daysRunning)}` : x.daysRunning ? ` · running ${x.daysRunning} days` : ''}
+                    </span>
+                  </button>
                 ))}
               </div>
             </>

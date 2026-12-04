@@ -710,25 +710,3 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({ l
 export const KindCard: React.FC<PostProps & PickProps> = ({ label, blurb, meta, note, checked, disabled, onPick, ...post }) => (
   <PickCard label={label} blurb={blurb} meta={meta} note={note} checked={checked} disabled={disabled} onPick={onPick} picture={<PostCard {...post} mini />} />
 );
-
-/** A competitor's ad as it ran, drawn small as a post: their name, their words, their picture (when one was saved). */
-export const TheirPost: React.FC<{ company: string; text?: string; image?: string; video?: boolean }> = ({ company, text, image, video }) => (
-  <div className="bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 w-[270px] pointer-events-none">
-    <div className="flex items-center gap-2.5 px-4 py-3">
-      <span className="w-10 h-10 rounded-full bg-[#e4e6eb] flex items-center justify-center text-lg font-bold text-[#65676b]">{company.trim()[0]?.toUpperCase() ?? "?"}</span>
-      <span className="flex flex-col min-w-0">
-        <b className="text-[15px] truncate">{company}</b>
-        <span className="text-[13px] text-[#65676b]">Sponsored</span>
-      </span>
-    </div>
-    {text && <p className="px-4 pb-3 text-[15px] leading-snug line-clamp-3">{text}</p>}
-    <div className="relative aspect-[4/5] overflow-hidden">
-      {image ? <img src={image} alt="" className="w-full h-full object-cover" loading="lazy" /> : <Stripes label="[ NO PICTURE SAVED ]" className="w-full h-full" />}
-      {video && image && (
-        <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center">
-          <Play className="w-6 h-6 text-white fill-white" />
-        </span>
-      )}
-    </div>
-  </div>
-);

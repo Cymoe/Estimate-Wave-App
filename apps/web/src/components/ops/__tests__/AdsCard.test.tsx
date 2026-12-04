@@ -491,9 +491,7 @@ describe('Ops → Ads', () => {
     // The app's own pick of the best long-running image ads is the usual; none, or one by hand, can be chosen.
     expect(models()[0].textContent).toContain('Best match (recommended)');
     expect(models()[0].getAttribute('aria-checked')).toBe('true');
-    expect(models()[1].querySelector('span')!.textContent).toBe('None: write it fresh, without competitor ads');
-    // Each choice is a card with a small post: theirs shows their name over their ad, as it ran.
-    expect(models()[2].textContent).toContain('Carolina Cabinet ProsSponsored');
+    expect(models()[1].textContent).toBe('None: write it fresh, without competitor ads');
     expect(models()[2].textContent).toContain('Carolina Cabinet Pros · Cabinets · running 751 days');
     await act(async () => (models()[2] as HTMLButtonElement).click());
     await next();
