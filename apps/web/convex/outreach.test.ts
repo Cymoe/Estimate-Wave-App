@@ -3247,6 +3247,115 @@ describe("a company's lists", () => {
     expect(await queue()).toEqual([]);
   });
 
+  test("the waterfall's last decision-maker step: when the state records name nobody, Claude reads the web, and the phones go out for who it names", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("OUTREACH_SIMULATE", "");
+    for (const k of ["BATCHDATA_API_KEY", "ENFORMION_AP_NAME", "HUNTER_API_KEY", "LEADMAGIC_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "ZEROBOUNCE_API_KEY", "COBALT_API_KEY", "Sosdata", "SOSDATA_API_KEY", "OPENSOSDATA_API_KEY"]) vi.stubEnv(k, "");
+    vi.stubEnv("TX_COMPTROLLER_API_KEY", "cpa-key");
+    vi.stubEnv("TRACERFY_API_KEY", "tf-key");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-test");
+    const traced: Array<Record<string, unknown>> = [];
+    const claude: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
+        const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+        if (url.includes("comptroller") || url.includes("data.texas.gov")) return json(url.includes("franchise-tax-list") ? { data: [] } : []);
+        if (url.includes("api.anthropic.com")) {
+          // The web research, then the read of who it names.
+          if (Array.isArray(body.tools)) {
+            claude.push("research");
+            return json({ content: [{ type: "text", text: "Oak Plaza LLC's Texas SOS filing lists Dana Reyes as managing member.\nSources: https://sos.example/oak" }], stop_reason: "end_turn" });
+          }
+          claude.push("name");
+          return json({ content: [{ type: "text", text: JSON.stringify({ found: true, name: "Dana Reyes", title: "Managing member" }) }], stop_reason: "end_turn" });
+        }
+        if (url.endsWith("/dnc/lookup/")) {
+          const phones = (body as unknown as Array<{ phone: string }>).map((p) => p.phone);
+          return json({ results: phones.map((phone) => ({ phone, hit: false, national_dnc: false, state_dnc: false, state_dnc_list: [], litigator: false, is_clean: true })) });
+        }
+        if (url.includes("tracerfy")) {
+          traced.push(body);
+          return json({ hit: true, persons_count: 1, persons: [{ first_name: "Dana", last_name: "Reyes", phones: [{ number: "4326827711", type: "Mobile", rank: 1 }], emails: [] }] });
+        }
+        return json({});
+      }),
+    );
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 500 }));
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
+    const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
+    const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone"] });
+    await t.finishAllScheduledFunctions(() => {});
+    const row = (await read()).rows.find((r) => r.id === oak.id)!;
+    expect(claude).toEqual(["research", "name"]);
+    expect(row.person).toMatchObject({ name: "Dana Reyes", title: "Managing member", source: "claude" });
+    expect(row.enrichment.person).toMatchObject({ status: "found", source: "claude" });
+    expect(row.enrichment.person.tries?.find((x) => x.source === "tx-comptroller")).toMatchObject({ outcome: "miss" });
+    // The phone search in the same lookup went out for the person the web named, and found them.
+    expect(traced[0]).toMatchObject({ first_name: "Dana", last_name: "Reyes" });
+    expect(row.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy" });
+
+    // Only owners named by the web: the phones run on its own picks them alone.
+    expect(await t.mutation(internal.outreach.lookUpPhones, { personSource: "claude", dryRun: true })).toMatchObject({ asked: 0 });
+    await t.run(async (ctx) => {
+      const c = (await ctx.db.get(oak.id as Id<"outreachContacts">))!;
+      await ctx.db.patch(c._id, { enrichment: { ...c.enrichment, phone: { status: "none", at: c.updatedAt } }, phones: undefined } as never);
+    });
+    expect(await t.mutation(internal.outreach.lookUpPhones, { personSource: "claude", dryRun: true })).toMatchObject({ asked: 1, names: ["Oak Plaza LLC"] });
+    expect(await t.mutation(internal.outreach.lookUpPhones, { personSource: "tx-comptroller", dryRun: true })).toMatchObject({ asked: 0 });
+  });
+
+  test("a person owner never gets the web step, and without the assistant's key it isn't in the stack", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("OUTREACH_SIMULATE", "");
+    for (const k of ["BATCHDATA_API_KEY", "ENFORMION_AP_NAME", "HUNTER_API_KEY", "LEADMAGIC_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "ZEROBOUNCE_API_KEY", "COBALT_API_KEY", "Sosdata", "SOSDATA_API_KEY", "OPENSOSDATA_API_KEY", "ANTHROPIC_API_KEY"]) vi.stubEnv(k, "");
+    vi.stubEnv("TX_COMPTROLLER_API_KEY", "cpa-key");
+    vi.stubEnv("TRACERFY_API_KEY", "tf-key");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        asked.push(url);
+        const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        if (url.includes("comptroller") || url.includes("data.texas.gov")) return json(url.includes("franchise-tax-list") ? { data: [] } : []);
+        if (url.endsWith("/dnc/lookup/")) return json({ results: [] });
+        return json({ hit: false });
+      }),
+    );
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 500 }));
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
+    const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
+    const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person"] });
+    await t.finishAllScheduledFunctions(() => {});
+    const row = (await read()).rows.find((r) => r.id === oak.id)!;
+    expect(row.enrichment.person.status).toBe("none");
+    expect(row.enrichment.person.tries?.some((x) => x.source === "claude")).toBe(false);
+    expect(asked.some((u) => u.includes("anthropic"))).toBe(false);
+
+    // With the key, an owner who is a person is passed over with the reason, and Claude isn't asked.
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-test");
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "wealthy" } });
+    const vance = (await read()).rows.find((r) => r.name === "Vance Robert & Linda")!;
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(asked.some((u) => u.includes("anthropic"))).toBe(false);
+  });
+
   test("a source out of credit: its lookups wait instead of failing, and start again by themselves once it's topped up", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const t = setup();

@@ -10,7 +10,7 @@ import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField } from "./schema";
 import { KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
-import { researchOwner } from "./lib/research";
+import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
@@ -34,6 +34,22 @@ const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
     : field !== "research" && isBusy(o.errors)
       ? `Still turned away after ${BUSY_RETRY_MS.length} more tries a few minutes apart (no answer in time, too many searches at once, or the month's allowance used up). Try again later. (${o.errors.join("; ")})`
       : o.errors.join("; ");
+
+/** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
+function webPerson(): Vendor {
+  return {
+    name: "claude",
+    fields: ["person"],
+    connected: true,
+    applies: (input) => (input.company ? undefined : "Not a company"),
+    trace: async (input) => {
+      const r = await researchOwner(input, WHO_RUNS_IT);
+      if (!r.found) return {};
+      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources);
+      return person ? { person: { ...person, source: "claude" } } : {};
+    },
+  };
+}
 
 /**
  * What this lookup learned about the sources' credit: one that said it's out is held (its lookups wait); one that was
@@ -117,7 +133,9 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
       external.push({ ...s, skipNote: CREDIT_WAIT });
     } else external.push(s);
   }
-  const stack = [...own, ...external];
+  // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
+  // and the person it names on a record or the company's own site goes on to the phone and email searches below.
+  const stack = [...own, ...external, ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
   // A decision maker already found, with a phone, on a sister entity: copy it rather than pay for it again.

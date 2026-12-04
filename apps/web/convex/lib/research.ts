@@ -7,6 +7,10 @@ import { isCompanyName, type TraceInput } from "./skipTrace";
 
 export type Research = { answer: string; sources: Array<{ title: string; url: string }>; found: boolean };
 
+/** The question asked about a company the state records name no one for: the waterfall's last decision-maker step. */
+export const WHO_RUNS_IT =
+  "Who owns or runs this company? Name the owner, managing member, officer or registered agent only if a public record or the company's own site says so, and give the source.";
+
 /** What the answer starts with when the web had nothing specific; the cell is then free. */
 export const NOTHING = "NOTHING FOUND";
 

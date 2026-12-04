@@ -76,6 +76,7 @@ import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { planIsActive } from "./lib/plan";
+import { WHO_RUNS_IT } from "./lib/research";
 import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
@@ -3236,8 +3237,9 @@ export const retryNobody = internalMutation({
  */
 export const lookUpPhones = internalMutation({
   /** `names`: only these owners (their names exactly as on the list), to try a source on one owner. */
-  args: { limit: v.optional(v.number()), dryRun: v.optional(v.boolean()), onlyFailed: v.optional(v.boolean()), names: v.optional(v.array(v.string())) },
-  handler: async (ctx, { limit = 300, dryRun = false, onlyFailed = false, names }) => {
+  /** `personSource`: only owners whose decision maker came from that source ("claude": named by web research). */
+  args: { limit: v.optional(v.number()), dryRun: v.optional(v.boolean()), onlyFailed: v.optional(v.boolean()), names: v.optional(v.array(v.string())), personSource: v.optional(v.string()) },
+  handler: async (ctx, { limit = 300, dryRun = false, onlyFailed = false, names, personSource }) => {
     const now = nowIso();
     const asked: string[] = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
@@ -3253,6 +3255,7 @@ export const lookUpPhones = internalMutation({
         const cells = cellsOf(c);
         const person = cellFor(cells, "person");
         if (person.status !== "found" || person.simulated || !c.person?.name || isCompanyName(c.person.name)) continue;
+        if (personSource && c.person.source !== personSource) continue;
         const phone = cellFor(cells, "phone");
         // Numbers in the 555-01xx range are made up whatever the cell says (copied from a sister's practice run once).
         const madeUp = (c.phones ?? []).length > 0 && (c.phones ?? []).every((p) => FAKE_NUMBER(p.number));
@@ -3376,9 +3379,8 @@ export const askSourceAgain = internalMutation({
   },
 });
 
-/** The question asked about a company the state records name no one for. */
-export const WHO_RUNS_IT =
-  "Who owns or runs this company? Name the owner, managing member, officer or registered agent only if a public record or the company's own site says so, and give the source.";
+/** The question asked about a company the state records name no one for (lib/research.ts). */
+export { WHO_RUNS_IT };
 
 /**
  * Asks Claude (the Research column) who runs each company on a list that the state records and the roll named no one for.
