@@ -22,6 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, fam
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
+import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, display, mono, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1253,6 +1254,24 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const [busy, setBusy] = useState(false);
   const [count, setCount] = useState(3);
   const [made, setMade] = useState<string | null>(null);
+  // Which step of the studio is showing, and where the preview shows the post.
+  const [step, setStep] = useState(0);
+  const [placement, setPlacement] = useState<Placement>('feed');
+  const brand = adsSettings?.brand || 'Your page';
+  const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
+  // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
+  const steps = [{ label: 'Topic' }, { label: 'Kind' }, ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
+  const last = steps.length - 1;
+  const at = Math.min(step, last);
+  const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
+  const [question, help] = [
+    ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
+    ['What kind of ad?', 'A static image or a video, then the kind. The preview on the right shows the one you pick.'],
+    isClip
+      ? ['Which clip?', picked ? `Your Library clips of ${picked.label.toLowerCase()}, the most spraying and finish first. Then choose the parts to keep.` : '']
+      : ['Which competitor ad is it built on?', 'Every ad follows a real competitor ad that has run a long time.'],
+    ['Ready to make it?', picked ? `${picked.label} · ${kindLabel ?? ''}. Check the preview, then create.` : ''],
+  ][at];
   const swipes = useAdsSwipes<Swipe[]>(trade === DEFAULT_TRADE ? undefined : trade, open);
   const needle = search.trim().toLowerCase();
   // The best competitor ads first (they arrive sorted by star, then fit); the search narrows by company or angle.
@@ -1313,7 +1332,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             <p className="text-xs text-gray-400">Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
           </div>
         )}
-        <button type="button" className="min-h-[40px] px-4 rounded bg-[#e2b350] text-black text-sm font-medium inline-flex items-center gap-1.5" onClick={() => setOpen(true)}>
+        <button type="button" className="min-h-[40px] px-4 rounded bg-[#e2b350] text-black text-sm font-medium inline-flex items-center gap-1.5" onClick={() => {
+            setStep(0);
+            setOpen(true);
+          }}>
           <Plus className="w-4 h-4" /> Create ads
         </button>
         {made && (
@@ -1323,32 +1345,75 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
         )}
       </div>
       {open && (
-        <Dialog title="Create ads" onClose={() => !busy && setOpen(false)} wide>
-          <div className="space-y-5">
-            <fieldset>
-              <legend className="text-sm font-medium text-white mb-2">1. What is it about?</legend>
-              <div role="radiogroup" aria-label="What it is about" className="flex flex-wrap gap-2">
-                {services.map((s) => (
-                  <button
-                    key={s.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={service === s.key}
-                    onClick={() => setService(s.key)}
-                    className={`min-h-[44px] px-5 rounded border text-sm font-medium ${service === s.key ? 'border-[#e2b350] bg-[#2a2415] text-white' : 'border-[#2A2A2A] text-gray-300'}`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-              <p className="text-xs text-gray-500 mt-1">Every ad in the set shows and talks about this, and nothing else.</p>
-            </fieldset>
-            {/* What it is about comes first: nothing else can be chosen until it is (the owner, Nov 2026). */}
-            {picked && (
-              <>
-            <fieldset>
-              <legend className="text-sm font-medium text-white mb-2">2. Static image or video?</legend>
-              <div role="radiogroup" aria-label="Static image or video" className="flex flex-wrap gap-2">
+        <Studio
+          title="Create ads"
+          crumb={`Ads / ${brand}`}
+          steps={steps}
+          step={at}
+          onStep={setStep}
+          onClose={() => !busy && setOpen(false)}
+          kicker={`Step ${String(at + 1).padStart(2, '0')}`}
+          question={question}
+          help={help}
+          preview={
+            <AdPreview
+              brand={brand}
+              service={picked}
+              medium={medium}
+              layout={imageType?.layout}
+              clean={imageType?.clean}
+              videoKind={videoType}
+              videoLabel={VIDEO_TYPES.find(([k]) => k === videoType)?.[1]}
+              poster={clips?.find((c) => c.id === clip)?.posterUrl}
+              placement={placement}
+              onPlacement={setPlacement}
+            />
+          }
+          footer={
+            <>
+              <button type="button" className={studioBack} disabled={busy} onClick={() => (at === 0 ? setOpen(false) : setStep(at - 1))}>
+                {at === 0 ? 'Cancel' : 'Back'}
+              </button>
+              {at < last ? (
+                <button type="button" className={studioGo} disabled={!picked} onClick={() => setStep(at + 1)}>
+                  {picked ? 'Next →' : 'Choose what it is about first'}
+                </button>
+              ) : (
+                <button type="button" className={studioGo} disabled={busy || !picked || (isClip && (!clip || !clipReady)) || (isEffects && !effectsReady)} onClick={create}>
+                  {busy
+                    ? isClip || isEffects
+                      ? 'Starting…'
+                      : `Choosing photos and writing${count > 1 ? ` ${count} ads` : ''}…`
+                    : !picked
+                      ? 'Choose what it is about first'
+                      : isEffects
+                        ? 'Make the AI effects ad'
+                        : isClip
+                          ? clip
+                            ? clipReady
+                              ? 'Make a job site ad from these parts'
+                              : 'Choose the parts to keep first'
+                            : 'Choose a clip'
+                          : medium === 'video'
+                            ? `Create ${count} ${picked.label.toLowerCase()} ${VIDEO_TYPES.find(([k]) => k === videoType)![1].toLowerCase()} video${count === 1 ? '' : 's'}`
+                            : count === 1
+                              ? `Create 1 ${picked.label.toLowerCase()} ad`
+                              : `Create ${count} ${picked.label.toLowerCase()} ads`}
+                </button>
+              )}
+            </>
+          }
+        >
+          {at === 0 && (
+            <div role="radiogroup" aria-label="What it is about" className="border-t border-[#3a3a40]">
+              {services.map((s, i) => (
+                <ChoiceRow key={s.key} n={i + 1} label={s.label} blurb={SERVICE_SAMPLES[s.key]?.blurb} checked={service === s.key} onPick={() => setService(s.key)} />
+              ))}
+            </div>
+          )}
+          {at === 1 && (
+            <>
+              <div role="radiogroup" aria-label="Static image or video" className="grid grid-cols-2 gap-3 max-w-[620px]">
                 {(
                   [
                     ['image', 'Static image'],
@@ -1365,124 +1430,94 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       // Videos cost a voice-over and a render each: three at most.
                       if (key === 'video' && count > 3) setCount(3);
                     }}
-                    className={`min-h-[44px] px-5 rounded border text-sm font-medium ${medium === key ? 'border-[#e2b350] bg-[#2a2415] text-white' : 'border-[#2A2A2A] text-gray-300'}`}
+                    className={`${display} min-h-[56px] px-4 text-left text-[22px] border ${medium === key ? 'border-[#f2c043] bg-[#18181b]' : 'border-[#3a3a40]'}`}
                   >
                     {label}
                   </button>
                 ))}
               </div>
-            </fieldset>
-            {medium === 'video' && (
-              <fieldset>
-                <legend className="text-sm font-medium text-white mb-2">3. What kind of video?</legend>
-                <div role="radiogroup" aria-label="Kind of video" className="grid gap-2 sm:grid-cols-2">
-                  {VIDEO_TYPES.map(([key, label, blurb]) => (
+              {medium === 'video' ? (
+                <div role="radiogroup" aria-label="Kind of video" className="border-t border-[#3a3a40]">
+                  {VIDEO_TYPES.map(([key, label, blurb], i) => (
+                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={videoType === key} onPick={() => setVideoType(key)} />
+                  ))}
+                </div>
+              ) : (
+                <div role="radiogroup" aria-label="Type of ad" className="border-t border-[#3a3a40]">
+                  {IMAGE_TYPES.map(([key, label, blurb], i) => (
+                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={type === key} onPick={() => setType(key)} />
+                  ))}
+                </div>
+              )}
+              {isEffects && (
+                <p className={`text-sm ${effectsReady ? 'text-gray-300' : 'text-amber-200/80'}`} role="status">
+                  {effectsReady
+                    ? 'One ad of three effect scenes, 5 seconds each, from your real photos of this work. About $4 an ad from your Higgsfield API balance (15 seconds at 720p). It takes a few minutes.'
+                    : 'AI effects need the Higgsfield key: add it in Ads → Settings first.'}
+                </p>
+              )}
+            </>
+          )}
+          {at === 2 && isClip && (
+            <>
+              {!picked ? null : clips === undefined ? (
+                <p className="text-sm text-gray-400">Loading clips…</p>
+              ) : clips.length === 0 ? (
+                <p className="text-sm text-amber-200/80">No {picked.label.toLowerCase()} clip in the Library yet. Upload one in Library.</p>
+              ) : (
+                <div role="radiogroup" aria-label="Clip" className="grid gap-3 grid-cols-2 sm:grid-cols-3">
+                  {clips.map((c) => (
                     <button
-                      key={key}
+                      key={c.id}
                       type="button"
                       role="radio"
-                      aria-checked={videoType === key}
-                      onClick={() => setVideoType(key)}
-                      className={`text-left rounded border p-3 ${videoType === key ? 'border-[#e2b350] bg-[#2a2415]' : 'border-[#2A2A2A]'}`}
+                      aria-checked={clip === c.id}
+                      onClick={() => {
+                        setClip(c.id);
+                        setClipReady(false);
+                      }}
+                      className={`text-left border overflow-hidden ${clip === c.id ? 'border-[#f2c043] bg-[#18181b]' : 'border-[#2A2A2A] bg-[#141416]'}`}
                     >
-                      <span className="block text-sm font-medium text-white">{label}</span>
-                      <span className="block text-xs text-gray-400 mt-0.5">{blurb}</span>
+                      {c.posterUrl && <img src={c.posterUrl} alt="" className="w-full aspect-video object-cover" loading="lazy" />}
+                      <span className="block px-2.5 pt-2 text-sm text-white truncate">{c.fileName}</span>
+                      {c.rating && (
+                        <span className={`block px-2.5 text-xs ${CLIP_RATINGS[c.rating][1]}`}>
+                          {CLIP_RATINGS[c.rating][0]} · {foundLine(c)}
+                        </span>
+                      )}
+                      <span className="block px-2.5 pb-2 text-xs text-gray-400 line-clamp-2">
+                        {c.seconds ? `${c.seconds}s` : ''}
+                        {c.seconds && c.description ? ' · ' : ''}
+                        {c.description}
+                      </span>
                     </button>
                   ))}
                 </div>
-              </fieldset>
-            )}
-            {isClip && (
-              <fieldset>
-                <legend className="text-sm font-medium text-white mb-2">4. Which clip?</legend>
-                {!picked ? (
-                  <p className="text-xs text-gray-500">Choose what it is about first.</p>
-                ) : clips === undefined ? (
-                  <p className="text-xs text-gray-500">Loading clips…</p>
-                ) : clips.length === 0 ? (
-                  <p className="text-sm text-amber-200/80">No {picked.label.toLowerCase()} clip in the Library yet. Upload one in Library.</p>
-                ) : (
-                  <div role="radiogroup" aria-label="Clip" className="grid gap-2 grid-cols-2 sm:grid-cols-3">
-                    {clips.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={clip === c.id}
-                        onClick={() => {
-                          setClip(c.id);
-                          setClipReady(false);
-                        }}
-                        className={`text-left rounded border overflow-hidden ${clip === c.id ? 'border-[#e2b350] bg-[#2a2415]' : 'border-[#2A2A2A]'}`}
-                      >
-                        {c.posterUrl && <img src={c.posterUrl} alt="" className="w-full aspect-video object-cover" loading="lazy" />}
-                        <span className="block px-2 pt-1.5 text-xs text-white truncate">{c.fileName}</span>
-                        {c.rating && (
-                          <span className={`block px-2 text-xs ${CLIP_RATINGS[c.rating][1]}`}>
-                            {CLIP_RATINGS[c.rating][0]} · {foundLine(c)}
-                          </span>
-                        )}
-                        <span className="block px-2 pb-1.5 text-xs text-gray-400 line-clamp-2">
-                          {c.seconds ? `${c.seconds}s` : ''}
-                          {c.seconds && c.description ? ' · ' : ''}
-                          {c.description}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </fieldset>
-            )}
-            {isClip && clip && (
-              <fieldset>
-                <legend className="text-sm font-medium text-white mb-2">5. Which parts of it?</legend>
-                <ClipEditor
-                  assetId={clip}
-                  act={act}
-                  onReady={(ready, save) => {
-                    setClipReady(ready);
-                    saveClip.current = save;
-                  }}
-                />
-              </fieldset>
-            )}
-            {medium === 'image' && (
-            <fieldset>
-              <legend className="text-sm font-medium text-white mb-2">3. What type of image?</legend>
-              <div role="radiogroup" aria-label="Type of ad" className="grid gap-2 sm:grid-cols-2">
-                {IMAGE_TYPES.map(([key, label, blurb]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="radio"
-                    aria-checked={type === key}
-                    onClick={() => setType(key)}
-                    className={`text-left rounded border p-3 ${type === key ? 'border-[#e2b350] bg-[#2a2415]' : 'border-[#2A2A2A]'}`}
-                  >
-                    <span className="block text-sm font-medium text-white">{label}</span>
-                    <span className="block text-xs text-gray-400 mt-0.5">{blurb}</span>
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            )}
-            {!isClip && (
-            <fieldset>
-              <legend className="text-sm font-medium text-white mb-2">4. Which competitor ad is it built on?</legend>
-              <input
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search company or angle"
-                aria-label="Search competitor ads"
-                className={`${input} mb-2`}
-              />
-              <div role="radiogroup" aria-label="Competitor ad to model" className="max-h-64 overflow-y-auto rounded border border-[#2A2A2A] divide-y divide-[#1f1f1f]">
-                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => setModel('auto')} className={`block w-full text-left px-3 py-2 ${model === 'auto' ? 'bg-[#2a2415]' : ''}`}>
-                  <span className="block text-sm text-white">Best match (recommended)</span>
-                  <span className="block text-xs text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
+              )}
+              {clip && (
+                <fieldset>
+                  <legend className={`${mono} text-xs text-[#f2c043] mb-2`}>Which parts of it?</legend>
+                  <ClipEditor
+                    assetId={clip}
+                    act={act}
+                    onReady={(ready, save) => {
+                      setClipReady(ready);
+                      saveClip.current = save;
+                    }}
+                  />
+                </fieldset>
+              )}
+            </>
+          )}
+          {at === 2 && !isClip && (
+            <>
+              <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
+              <div role="radiogroup" aria-label="Competitor ad to model" className="border-t border-[#3a3a40] divide-y divide-[#26262a]">
+                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => setModel('auto')} className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#18181b] border-l-[#f2c043]' : 'border-l-transparent'}`}>
+                  <span className={`${display} block text-[22px] text-white`}>Best match (recommended)</span>
+                  <span className="block text-sm text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
                 </button>
-                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => setModel('none')} className={`block w-full text-left px-3 py-2 text-sm ${model === 'none' ? 'bg-[#2a2415] text-white' : 'text-gray-300'}`}>
+                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => setModel('none')} className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#18181b] border-l-[#f2c043] text-white' : 'border-l-transparent text-gray-300'}`}>
                   None: write it fresh, without competitor ads
                 </button>
                 {choices.map((x) => (
@@ -1492,100 +1527,65 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     role="radio"
                     aria-checked={model === x.id}
                     onClick={() => setModel(x.id)}
-                    className={`block w-full text-left px-3 py-2 ${model === x.id ? 'bg-[#2a2415]' : ''}`}
+                    className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#18181b] border-l-[#f2c043]' : 'border-l-transparent'}`}
                   >
-                    <span className="block text-sm text-white">{x.hook}</span>
-                    <span className="block text-xs text-gray-400">
+                    <span className="block text-[15px] text-white">{x.hook}</span>
+                    <span className="block text-sm text-gray-400">
                       {x.company} · {x.paintingType}
                       {x.endedAt ? ` · ${stoppedLine(x.endedAt, x.daysRunning)}` : x.daysRunning ? ` · running ${x.daysRunning} days` : ''}
                     </span>
                   </button>
                 ))}
               </div>
-            </fieldset>
-            )}
-            {isEffects && (
-              <p className={`text-sm ${effectsReady ? 'text-gray-300' : 'text-amber-200/80'}`} role="status">
-                {effectsReady
-                  ? 'One ad of three effect scenes, 5 seconds each, from your real photos of this work. About $4 an ad from your Higgsfield API balance (15 seconds at 720p). It takes a few minutes.'
-                  : 'AI effects need the Higgsfield key: add it in Ads → Settings first.'}
-              </p>
-            )}
-            {!isClip && !isEffects && (
-            <fieldset>
-              <legend className="text-sm font-medium text-white mb-2">5. How many?</legend>
-              <div role="radiogroup" aria-label="How many" className="flex gap-2">
-                {(medium === 'video' ? [1, 2, 3] : [1, 3, 6]).map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    role="radio"
-                    aria-checked={count === n}
-                    onClick={() => setCount(n)}
-                    className={`min-h-[40px] px-5 rounded border text-sm ${count === n ? 'border-[#e2b350] bg-[#2a2415] text-white' : 'border-[#2A2A2A] text-gray-300'}`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-              <p className="text-xs text-gray-500 mt-1">{medium === 'video' ? 'Each is built on a different competitor ad. A video costs a voice-over and a render, so three at most.' : 'Each one gets different photos and a different angle.'}</p>
-            </fieldset>
-            )}
-            <details className="rounded border border-[#2A2A2A] px-3 py-2">
-              <summary className="text-sm text-white cursor-pointer">Brand guide ({BRAND_GUIDE.length} rules every ad is checked against)</summary>
-              {(
-                [
-                  ['look', 'The look'],
-                  ['words', 'The words'],
-                  ['photos', 'The photos'],
-                ] as const
-              ).map(([where, label]) => (
-                <div key={where} className="mt-3">
-                  <p className="text-xs font-medium text-gray-300">{label}</p>
-                  <ul className="mt-1 space-y-1">
-                    {BRAND_GUIDE.filter((g) => g.where === where).map((g) => (
-                      <li key={g.id} className="text-xs text-gray-400 flex gap-2">
-                        <span className="text-[#e2b350]" aria-hidden="true">
-                          ✓
-                        </span>
-                        {g.rule}
-                      </li>
-                    ))}
-                  </ul>
+            </>
+          )}
+          {at === 3 && (
+            <>
+              <div className="space-y-2">
+                <span className={`${mono} block text-xs text-[#a1a1aa]`}>How many</span>
+                <div role="radiogroup" aria-label="How many" className="flex gap-2">
+                  {(medium === 'video' ? [1, 2, 3] : [1, 3, 6]).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      role="radio"
+                      aria-checked={count === n}
+                      onClick={() => setCount(n)}
+                      className={`min-h-[48px] min-w-[56px] px-4 border text-lg font-bold ${count === n ? 'bg-[#f2c043] border-[#f2c043] text-[#0f1c42]' : 'border-[#3a3a40] text-[#f4f4f5]'}`}
+                    >
+                      {n}
+                    </button>
+                  ))}
                 </div>
-              ))}
-            </details>
-              </>
-            )}
-            <div className="flex items-center gap-3">
-              <button type="button" className={`${primary} flex-1`} disabled={busy || !picked || (isClip && (!clip || !clipReady)) || (isEffects && !effectsReady)} onClick={create}>
-                {busy
-                  ? isClip || isEffects
-                    ? 'Starting…'
-                    : `Choosing photos and writing${count > 1 ? ` ${count} ads` : ''}…`
-                  : !picked
-                    ? 'Choose what it is about first'
-                    : isEffects
-                      ? 'Make the AI effects ad'
-                      : isClip
-                      ? clip
-                        ? clipReady
-                          ? 'Make a job site ad from these parts'
-                          : 'Choose the parts to keep first'
-                        : 'Choose a clip'
-                      : medium === 'video'
-                        ? `Create ${count} ${picked.label.toLowerCase()} ${VIDEO_TYPES.find(([k]) => k === videoType)![1].toLowerCase()} video${count === 1 ? '' : 's'}`
-                        : count === 1
-                          ? `Create 1 ${picked.label.toLowerCase()} ad`
-                          : `Create ${count} ${picked.label.toLowerCase()} ads`}
-              </button>
-              <button type="button" className={secondary} disabled={busy} onClick={() => setOpen(false)}>
-                Cancel
-              </button>
-            </div>
-            <p className="text-xs text-gray-500">It waits here once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.</p>
-          </div>
-        </Dialog>
+                <p className="text-sm text-gray-400">{medium === 'video' ? 'Each is built on a different competitor ad. A video costs a voice-over and a render, so three at most.' : 'Each one gets different photos and a different angle.'}</p>
+              </div>
+              <details className="border border-[#26262a] px-4 py-3">
+                <summary className="text-sm text-white cursor-pointer">Brand guide ({BRAND_GUIDE.length} rules every ad is checked against)</summary>
+                {(
+                  [
+                    ['look', 'The look'],
+                    ['words', 'The words'],
+                    ['photos', 'The photos'],
+                  ] as const
+                ).map(([where, label]) => (
+                  <div key={where} className="mt-3">
+                    <p className="text-xs font-medium text-gray-300">{label}</p>
+                    <ul className="mt-1 space-y-1">
+                      {BRAND_GUIDE.filter((g) => g.where === where).map((g) => (
+                        <li key={g.id} className="text-xs text-gray-400 flex gap-2">
+                          <span className="text-[#f2c043]" aria-hidden="true">
+                            ✓
+                          </span>
+                          {g.rule}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </details>
+            </>
+          )}
+        </Studio>
       )}
     </>
   );

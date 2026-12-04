@@ -258,6 +258,7 @@ function type(el: HTMLInputElement, value: string) {
 const openFile = (fileName: string) => act(async () => (document.body.querySelector(`[aria-label="Open ${fileName}"]`) as HTMLButtonElement).click());
 const openAdd = () => act(async () => (document.body.querySelector('[aria-label="Add photos or clips"]') as HTMLButtonElement).click());
 const dialog = () => document.body.querySelector('[role="dialog"]') as HTMLElement;
+const next = () => act(async () => byText('Next →')!.click());
 const closeDialog = () => act(async () => (dialog().querySelector('[aria-label="Close"]') as HTMLButtonElement).click());
 
 async function render(owner = true, { openAds = true } = {}) {
@@ -352,6 +353,7 @@ describe('Ops → Ads', () => {
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
     await open();
     await act(async () => radios('What it is about')[0].click());
+    await next();
     // A static image is the usual; video shows its kinds in place of the image types.
     expect(radios('Static image or video').map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['Static image', 'true'], ['Video', 'false']]);
     expect(dialog().querySelector('[aria-label="Kind of video"]')).toBeNull();
@@ -364,7 +366,9 @@ describe('Ops → Ads', () => {
     expect((byText('Make the AI effects ad') as HTMLButtonElement).disabled).toBe(true);
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
     await act(async () => radios('Kind of video')[1].click());
-    // A job site clip: the service's clips to pick from, no competitor ad or count to choose, and nothing made until one is picked.
+    // A job site clip: the steps end on its clip; no competitor ad or count to choose, and nothing made until one is picked.
+    expect(Array.from(dialog().querySelectorAll('[aria-label="Steps"] button')).map((b) => b.textContent)).toEqual(['01 Topic', '02 Kind', '03 Clip']);
+    await next();
     expect(dialog().querySelector('[aria-label="Competitor ad to model"]')).toBeNull();
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
     expect((byText('Choose a clip') as HTMLButtonElement).disabled).toBe(true);
@@ -394,8 +398,11 @@ describe('Ops → Ads', () => {
     // A quick offer: three at most, built on the app's pick of competitor ads.
     await open();
     await act(async () => radios('What it is about')[0].click());
+    await next();
     await act(async () => radios('Static image or video')[1].click());
     await act(async () => radios('Kind of video')[5].click());
+    await next();
+    await next();
     expect(radios('How many').map((b) => b.textContent)).toEqual(['1', '2', '3']);
     await act(async () => radios('How many')[1].click());
     await act(async () => byText('Create 2 cabinet painting quick offer videos')!.click());
@@ -405,8 +412,10 @@ describe('Ops → Ads', () => {
     // With no clip of the service on file, it says so.
     await open();
     await act(async () => radios('What it is about')[1].click());
+    await next();
     await act(async () => radios('Static image or video')[1].click());
     await act(async () => radios('Kind of video')[1].click());
+    await next();
     expect(dialog().textContent).toContain('No exterior painting clip in the Library yet. Upload one in Library.');
   });
 
@@ -418,17 +427,21 @@ describe('Ops → Ads', () => {
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
     // What it's about comes first, and nothing can be made until it's chosen.
     const about = Array.from(dialog().querySelectorAll('[aria-label="What it is about"] [role="radio"]'));
-    expect(about.map((b) => b.textContent)).toEqual(['Cabinet painting', 'Exterior painting', 'Interior painting', 'Everything we paint']);
+    expect(about.map((b) => b.querySelector('span')!.textContent)).toEqual(['Cabinet painting', 'Exterior painting', 'Interior painting', 'Everything we paint']);
     expect((byText('Choose what it is about first') as HTMLButtonElement).disabled).toBe(true);
     // Nothing else is on offer until it is: no image or video choice, no type, no competitor ad, no count.
     for (const label of ['Static image or video', 'Type of ad', 'Competitor ad to model', 'How many']) expect(dialog().querySelector(`[aria-label="${label}"]`)).toBeNull();
     await act(async () => (about[0] as HTMLButtonElement).click());
+    // The preview shows the post as it will look, with the brand's page name.
+    expect(dialog().querySelector('[aria-label="Preview"]')!.textContent).toContain('Permian Home Quotes');
+    await next();
     expect(dialog().querySelector('[aria-label="Static image or video"]')).not.toBeNull();
     const types = Array.from(dialog().querySelectorAll('[aria-label="Type of ad"] [role="radio"]'));
     expect(types.map((b) => b.querySelector('span')!.textContent)).toEqual(['Mix (recommended)', 'Plain photo', 'Plain before and after', 'Three photos', 'Finished photo', 'Before and after', 'Showcase', 'Offer', 'Seasonal offer']);
     // A mix of kinds is the usual; one kind can be picked.
     expect(types[0].getAttribute('aria-checked')).toBe('true');
     await act(async () => (types[6] as HTMLButtonElement).click());
+    await next();
     const models = () => Array.from(dialog().querySelectorAll('[aria-label="Competitor ad to model"] [role="radio"]'));
     // The app's own pick of the best long-running image ads is the usual; none, or one by hand, can be chosen.
     expect(models()[0].textContent).toContain('Best match (recommended)');
@@ -436,6 +449,7 @@ describe('Ops → Ads', () => {
     expect(models()[1].textContent).toBe('None: write it fresh, without competitor ads');
     expect(models()[2].textContent).toContain('Carolina Cabinet Pros · Cabinets · running 751 days');
     await act(async () => (models()[2] as HTMLButtonElement).click());
+    await next();
     // Three at once is the usual; one or six can be picked.
     expect(Array.from(dialog().querySelectorAll('[aria-label="How many"] [role="radio"]')).map((b) => [b.textContent, b.getAttribute('aria-checked')])).toEqual([['1', 'false'], ['3', 'true'], ['6', 'false']]);
     // The brand guide every ad is checked against is there to read before making one.
