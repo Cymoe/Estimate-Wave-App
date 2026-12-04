@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { connectionsPath } from './ConnectionsMap';
-import { AlertTriangle, CheckCircle2, ChevronRight, Circle, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Clock, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { fullAddress } from '../../lib/mapsLinks';
@@ -202,7 +202,18 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
         </span>
       );
     }
-    case 'failed':
+    case 'failed': {
+      // Waiting on a source's credit (convex/lib/skipTrace.ts creditWaitError): not a failure, and it restarts on its own.
+      const waitingOn = creditWaitOf(cell);
+      if (waitingOn)
+        return (
+          <span className="min-w-0" data-testid="credit-wait">
+            <span className="flex items-center gap-1 text-gray-300 whitespace-nowrap">
+              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Waiting for {waitingOn} credit</span>
+            </span>
+            <span className="block truncate text-[11px] text-gray-500">Starts again by itself once it's topped up</span>
+          </span>
+        );
       return (
         <span className="flex items-start gap-2 min-w-0">
           <span className="min-w-0 flex-1">
@@ -229,6 +240,7 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
           )}
         </span>
       );
+    }
     default:
       return (
         <span className="inline-flex items-center gap-1 text-gray-600">
@@ -1042,9 +1054,12 @@ const TRY_ICON: Record<OutreachTry['outcome'], React.ReactNode> = {
 };
 const STEP_TITLE: Record<OutreachField, string> = { person: 'Person behind the company', phone: 'Phone', email: 'Email', research: 'Research' };
 
+/** The source a cell is waiting on for credit ("Tracerfy"), from the error the lookup wrote; nothing for a real failure. */
+export const creditWaitOf = (c: OutreachCell) => (c.status === 'failed' ? /^(.+?) is out of credit\. This lookup waits/.exec(c.error ?? '')?.[1] : undefined);
+
 /** What a step came to, for the badge at its right. */
 const stepBadge = (c: OutreachCell) =>
-  c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
+  c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : creditWaitOf(c) ? 'Waiting for credit · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
 
 /**
  * How we found it: each step that has run, with every source's turn in

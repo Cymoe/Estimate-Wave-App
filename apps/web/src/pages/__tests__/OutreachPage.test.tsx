@@ -739,6 +739,20 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="list-total"]')).toBeNull();
   });
 
+  it("a lookup waiting on a source's credit says so, not \"Lookup failed\", and has no Retry", async () => {
+    lists = [list];
+    const wait = { status: 'failed', at: '2026-11-05T15:01:00Z', error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." };
+    contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: { phone: wait, email: wait, person: { status: 'none' } } })] };
+    await render('/outreach/l1');
+    const cells = document.body.querySelectorAll('[data-testid="contact-row"]')[0].querySelectorAll('[data-testid="credit-wait"]');
+    expect(Array.from(cells).map((c) => c.textContent?.trim())).toEqual([
+      "Waiting for Tracerfy creditStarts again by itself once it's topped up",
+      "Waiting for Tracerfy creditStarts again by itself once it's topped up",
+    ]);
+    expect(document.body.querySelector('[data-testid="contact-row"]')!.textContent).not.toContain('Lookup failed');
+    expect(Array.from(document.body.querySelectorAll('[data-testid="contact-row"] button')).some((b) => b.textContent === 'Retry')).toBe(false);
+  });
+
   it('search and the quick filters narrow the table: ready to call, has email, needs you', async () => {
     lists = [list];
     const found = { status: 'found', at: '2026-11-05T15:01:00Z', source: 'tracerfy' };
