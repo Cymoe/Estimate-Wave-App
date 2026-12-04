@@ -38,4 +38,13 @@ describe('the Create ads preview takes its pictures from the Library', () => {
     expect(previewPicks(undefined, exterior)).toEqual({ trio: [], choices: 0 });
     expect(previewPicks(assets, undefined)).toEqual({ trio: [], choices: 0 });
   });
+
+  it('a job site clip counts by its service tag alone, and spraying or masking in it is fine (unlike a photo)', () => {
+    const cabinets = { scope: 'cabinets', works: ['cabinets-painted'], notTag: 'exterior', not: /\b(spray\w*|mask\w*|in progress)\b/i };
+    const shot: PreviewAsset = { id: 'spray', kind: 'video', tags: ['cabinets'], url: 'https://files.example/spray.mp4', description: 'Spraying masked cabinet doors, in progress.', createdAt: at(5) };
+    const outside: PreviewAsset = { id: 'house', kind: 'video', tags: ['cabinets', 'exterior'], url: 'https://files.example/house.mp4', createdAt: at(6) };
+    expect(previewPicks([shot, outside], cabinets).clip?.url).toBe('https://files.example/spray.mp4');
+    // A photo of work in progress is still never shown.
+    expect(previewPicks([{ ...shot, id: 'p', kind: 'photo', tags: ['cabinets-painted'], posterUrl: 'https://files.example/p.jpg' }], cabinets).photo).toBeUndefined();
+  });
 });

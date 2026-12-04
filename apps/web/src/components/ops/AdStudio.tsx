@@ -258,6 +258,8 @@ export interface PreviewAsset {
   createdAt: string;
 }
 interface PreviewService {
+  /** The service's own tag (cabinets, exterior...): a clip tagged only with it still counts, as ads:serviceClips has it. */
+  scope?: string;
   works: string[];
   notTag?: string;
   not?: RegExp;
@@ -321,8 +323,13 @@ export function previewPicks(
     trio.push(still(a)!);
     if (trio.length === 3) break;
   }
+  // A job site clip is offered as ads:serviceClips offers it: its service's tag or a type of work, never the other
+  // side's tag. It isn't held to the photos' rule against work in progress: spraying and masking are what a clip shows.
+  const clipFits = (a: PreviewAsset) =>
+    a.tags.some((t) => t === service.scope || service.works.includes(t)) &&
+    !(service.notTag && a.tags.includes(service.notTag));
   const clips = assets
-    .filter((a) => a.kind === "video" && !a.animated && a.url && fits(a))
+    .filter((a) => a.kind === "video" && !a.animated && a.url && clipFits(a))
     .sort(order);
   const clip = (clipId && assets.find((a) => a.id === clipId)) || pick(clips);
   const photo = pick(afters);
