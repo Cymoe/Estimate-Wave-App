@@ -1383,11 +1383,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
         <Studio
           title="Create ads"
           crumb={`Ads / ${brand}`}
-          steps={steps}
-          step={at}
-          onStep={setStep}
           onClose={() => !busy && setOpen(false)}
-          kicker={`Step ${String(at + 1).padStart(2, '0')}`}
           question={question}
           help={help}
           preview={

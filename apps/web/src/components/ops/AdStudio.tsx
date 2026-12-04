@@ -4,50 +4,27 @@ import { Check, Play, X } from "lucide-react";
 import { usePanel } from "./ui";
 
 /**
- * The full-screen look of Create ads (the owner, Dec 2026, after Foreplay): a step bar across the top, the step's
- * choices as large rows on the left, and on the right the post as it will show on Facebook or in Reels, redrawn as
+ * The look of Create ads (the owner, Dec 2026, after Foreplay), a centred window: the step's question and its
+ * choices as cards on the left, and on the right the post as it will show on Facebook or in Reels, redrawn as
  * each choice is made. Only the look lives here; what is chosen and made stays in AdsCard's CreateAd.
  */
 
 const NAVY = "#0f1c42";
 const GOLD = "#f2c043";
-const APP_GOLD = "#e2b350";
 /** The ad's own lettering, used only inside the preview of the post: the screen around it is in the app's own type. */
 const adFont =
   "font-['Anton',_'Roboto_Condensed',_sans-serif] uppercase tracking-[0.01em] font-normal";
 
-export interface StudioStep {
-  label: string;
-}
-
 export const Studio: React.FC<{
   title: string;
   crumb: string;
-  steps: StudioStep[];
-  step: number;
-  /** Jump back to an earlier step (later ones open with Next). */
-  onStep: (i: number) => void;
   onClose: () => void;
-  kicker: string;
   question: string;
   help?: string;
   preview: React.ReactNode;
   footer: React.ReactNode;
   children: React.ReactNode;
-}> = ({
-  title,
-  crumb,
-  steps,
-  step,
-  onStep,
-  onClose,
-  kicker,
-  question,
-  help,
-  preview,
-  footer,
-  children,
-}) => {
+}> = ({ title, crumb, onClose, question, help, preview, footer, children }) => {
   const panel = usePanel<HTMLDivElement>(onClose);
   return createPortal(
     <div
@@ -63,7 +40,7 @@ export const Studio: React.FC<{
         onClick={(e) => e.stopPropagation()}
         className="w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
       >
-        <header className="px-5 pt-4 pb-3 border-b border-[#2A2A2A] space-y-3">
+        <header className="px-5 pt-4 pb-3 border-b border-[#2A2A2A]">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
               <h2 className="text-base font-semibold text-white leading-tight">
@@ -82,38 +59,9 @@ export const Studio: React.FC<{
               <X className="w-5 h-5" />
             </button>
           </div>
-          <nav
-            aria-label="Steps"
-            className="grid gap-2.5"
-            style={{
-              gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))`,
-            }}
-          >
-            {steps.map((s, i) => (
-              <button
-                key={s.label}
-                type="button"
-                disabled={i > step}
-                aria-current={i === step ? "step" : undefined}
-                onClick={() => onStep(i)}
-                className={`text-left disabled:cursor-default ${i === step ? "text-gray-100" : "text-gray-500"}`}
-              >
-                <span
-                  className="block h-1 mb-1.5 rounded-full"
-                  style={{ background: i <= step ? APP_GOLD : "#2A2A2A" }}
-                />
-                <span className="text-xs font-medium">
-                  {String(i + 1).padStart(2, "0")} {s.label}
-                </span>
-              </button>
-            ))}
-          </nav>
         </header>
         <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
           <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
-            <span className="block text-xs font-medium text-[#e2b350]">
-              {kicker}
-            </span>
             <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0">
               {question}
             </h3>
@@ -680,7 +628,16 @@ type PickProps = {
  * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
  * span (tests read it); the picture shows above it.
  */
-export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({ label, blurb, meta, note, checked, disabled, onPick, picture }) => (
+export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
+  label,
+  blurb,
+  meta,
+  note,
+  checked,
+  disabled,
+  onPick,
+  picture,
+}) => (
   <button
     type="button"
     role="radio"
@@ -689,13 +646,28 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({ l
     onClick={onPick}
     className={`relative flex flex-col text-left rounded-lg border overflow-hidden disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350] ring-1 ring-[#e2b350]" : "border-[#2A2A2A] bg-[#161616] enabled:hover:border-[#444]"}`}
   >
-    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">{label}</span>
-    <div aria-hidden="true" className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden">
+    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">
+      {label}
+    </span>
+    <div
+      aria-hidden="true"
+      className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
+    >
       <div style={{ zoom: 0.62 }}>{picture}</div>
     </div>
-    {blurb && <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">{blurb}</span>}
-    {meta && <span className="order-4 px-3 pt-1 text-xs text-gray-500">{meta}</span>}
-    {note && <span className="order-5 px-3 pt-1 text-xs text-amber-200/80">{note}</span>}
+    {blurb && (
+      <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
+        {blurb}
+      </span>
+    )}
+    {meta && (
+      <span className="order-4 px-3 pt-1 text-xs text-gray-500">{meta}</span>
+    )}
+    {note && (
+      <span className="order-5 px-3 pt-1 text-xs text-amber-200/80">
+        {note}
+      </span>
+    )}
     <span className="order-6 pb-3" />
     <i
       aria-hidden="true"
@@ -707,6 +679,24 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({ l
 );
 
 /** A kind of ad (or what it is about) as a card: a small copy of the post it makes, from the Library's own photos. */
-export const KindCard: React.FC<PostProps & PickProps> = ({ label, blurb, meta, note, checked, disabled, onPick, ...post }) => (
-  <PickCard label={label} blurb={blurb} meta={meta} note={note} checked={checked} disabled={disabled} onPick={onPick} picture={<PostCard {...post} mini />} />
+export const KindCard: React.FC<PostProps & PickProps> = ({
+  label,
+  blurb,
+  meta,
+  note,
+  checked,
+  disabled,
+  onPick,
+  ...post
+}) => (
+  <PickCard
+    label={label}
+    blurb={blurb}
+    meta={meta}
+    note={note}
+    checked={checked}
+    disabled={disabled}
+    onPick={onPick}
+    picture={<PostCard {...post} mini />}
+  />
 );

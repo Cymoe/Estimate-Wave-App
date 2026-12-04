@@ -365,7 +365,8 @@ describe('Ops → Ads', () => {
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
-    const current = () => dialog().querySelector('[aria-label="Steps"] [aria-current="step"]')?.textContent;
+    // No step bar (the owner, Dec 2026): each step is known by its question.
+    const current = () => ({ 'What are we selling?': '01 Topic', 'What kind of ad?': '02 Kind', 'Which competitor ad is it built on?': '03 Model', 'Ready to make it?': '04 Create' })[dialog().querySelector('h3')!.textContent!];
     const wait = () => act(async () => new Promise((r) => setTimeout(r, 350)));
     await act(async () => radios('What it is about')[0].click());
     expect(current()).toBe('01 Topic');
@@ -410,8 +411,11 @@ describe('Ops → Ads', () => {
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
     await act(async () => radios('Kind of video')[1].click());
     // A job site clip: the steps end on its clip; no competitor ad or count to choose, and nothing made until one is picked.
-    expect(Array.from(dialog().querySelectorAll('[aria-label="Steps"] button')).map((b) => b.textContent)).toEqual(['01 Topic', '02 Kind', '03 Clip']);
+    expect(dialog().querySelector('[aria-label="Steps"]')).toBeNull();
     await next();
+    expect(dialog().querySelector('h3')!.textContent).toBe('Which clip?');
+    // The clip is the last step: it ends on making the ad, not Next.
+    expect(byText('Next →')).toBeFalsy();
     expect(dialog().querySelector('[aria-label="Competitor ad to model"]')).toBeNull();
     expect(dialog().querySelector('[aria-label="How many"]')).toBeNull();
     expect((byText('Choose a clip') as HTMLButtonElement).disabled).toBe(true);
