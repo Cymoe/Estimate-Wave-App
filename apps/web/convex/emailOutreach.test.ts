@@ -399,3 +399,23 @@ describe("emailing owners from the company's Gmail", () => {
     await t.run(async (ctx) => { expect((await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", a)).first())!.status).toBe("scheduled"); });
   });
 });
+
+describe("where email stands", () => {
+  test("readiness counts who can be emailed and what setup is missing, without names", async () => {
+    vi.stubEnv("AUTH_GOOGLE_ID", "");
+    vi.stubEnv("REPLY_DOMAIN", "replies.example.org");
+    const t = setup();
+    const co = await company(t);
+    await owner(t, co.organizationId, "ready");
+    await owner(t, co.organizationId, "unverified", { emails: [{ email: "x@oakplaza.com", source: "tracerfy" }] });
+    await owner(t, co.organizationId, "noemail", { emails: [] });
+    await owner(t, co.organizationId, "bad", { emails: [{ email: "y@oakplaza.com", source: "tracerfy", nameMatch: false }] });
+    await owner(t, co.organizationId, "done", { email: { state: "emailed", at: "2026-11-06T00:00:00.000Z" } });
+    const r = await t.action(internal.emailOutreach.readiness, { organizationId: co.organizationId });
+    expect(r.setupMissing.join(" ")).toContain("AUTH_GOOGLE_ID");
+    expect(r.replies).toBe(true);
+    expect(r.companies[0]).toMatchObject({ gmailConnected: false });
+    expect(r.companies[0].owners).toEqual({ withEmail: 4, ready: 2, readyVerified: 1, readyWithPerson: 2, bad_email: 1, emailed: 1 });
+    expect(JSON.stringify(r)).not.toContain("Oak Plaza");
+  });
+});

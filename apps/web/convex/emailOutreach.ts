@@ -765,3 +765,86 @@ export const ofOwner = query({
     };
   },
 });
+
+// ---- Where email stands (from a cloud session: counts only) ----
+
+const READY_PAGE = 300;
+
+/** One page of a company's owners: how many can be emailed now, and why the others can't. */
+export const readinessPage = internalQuery({
+  args: { organizationId: v.id("organizations"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { organizationId, cursor }) => {
+    const page = await ctx.db.query("outreachContacts").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).paginate({ cursor, numItems: READY_PAGE });
+    const counts: Record<string, number> = {};
+    const add = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
+    for (const c of page.page) {
+      if ((c.emails ?? []).length === 0) continue;
+      add("withEmail");
+      const to = addressFor(c.emails);
+      const state = c.email?.state;
+      if (state === "opted_out") add("opted_out");
+      else if (state === "emailed" || state === "replied") add("emailed");
+      else if (state === "scheduled" || state === "drafted") add("in_progress");
+      else if (!to) add("bad_email");
+      else if (isSampleRun(c) || isSampleAddress(to)) add("sample");
+      else if (await optedOut(ctx, organizationId, to)) add("opted_out");
+      else {
+        add("ready");
+        if ((c.emails ?? []).some((e) => e.email === to && e.verified === true)) add("readyVerified");
+        if (c.person) add("readyWithPerson");
+      }
+    }
+    return { counts, cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+/** The company's mailbox and the server's email setup: what's missing before sending. */
+export const readinessSetup = internalQuery({
+  args: { organizationId: v.optional(v.id("organizations")) },
+  handler: async (ctx, { organizationId }) => {
+    const orgs = organizationId ? [organizationId] : (await ctx.db.query("organizations").take(50)).map((o) => o._id);
+    const companies = [];
+    for (const id of orgs) {
+      const has = await ctx.db.query("outreachContacts").withIndex("by_organization", (q) => q.eq("organizationId", id)).first();
+      if (!has && !organizationId) continue;
+      const org = await ctx.db.get(id);
+      const live = await liveMailbox(ctx, id);
+      const last = live ?? (await lastMailbox(ctx, id));
+      companies.push({
+        organizationId: id,
+        gmailConnected: Boolean(live),
+        gmailLost: !live && Boolean(last?.revokedAt),
+        dailyCap: live?.dailyCap ?? null,
+        postalAddress: Boolean(org && postalOf(org)),
+      });
+    }
+    return {
+      setupMissing: setupMissing(),
+      replies: Boolean(process.env.REPLY_DOMAIN),
+      replyWebhook: Boolean(process.env.RESEND_WEBHOOK_SECRET),
+      addressCheck: Boolean(process.env.ZEROBOUNCE_API_KEY),
+      companies,
+    };
+  },
+});
+
+/** Where email outreach stands for each company with owners: setup, mailbox, and owners ready to email. Counts only. */
+export const readiness = internalAction({
+  args: { organizationId: v.optional(v.id("organizations")) },
+  handler: async (ctx, { organizationId }) => {
+    const setup = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
+    const companies = [];
+    for (const co of setup.companies) {
+      const owners: Record<string, number> = {};
+      let cursor: string | null = null;
+      for (let i = 0; i < 1000; i++) {
+        const page: { counts: Record<string, number>; cursor: string; done: boolean } = await ctx.runQuery(internal.emailOutreach.readinessPage, { organizationId: co.organizationId, cursor });
+        for (const [k, n] of Object.entries(page.counts)) owners[k] = (owners[k] ?? 0) + n;
+        if (page.done) break;
+        cursor = page.cursor;
+      }
+      companies.push({ ...co, owners });
+    }
+    return { ...setup, companies };
+  },
+});
