@@ -7,6 +7,7 @@ import { findTool } from "./lib/mcpTools";
 import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
+import { personFromResearch } from "./lib/research";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS } from "./outreach";
@@ -2914,6 +2915,49 @@ describe("a company's lists", () => {
     expect(research.researchQuestion).toBe(WHO_RUNS_IT);
     expect(research.enrichment?.research?.status).toBe("running");
     expect((await t.mutation(internal.outreach.researchMissingPeople, { title, dryRun: true })).asked).toBe(0);
+
+    // The answer comes back naming who runs it, with its pages: Claude reads the person out of it, and they become the
+    // decision maker ("the web"), free. Without ANTHROPIC_API_KEY nothing is read.
+    await t.run(async (ctx) => {
+      for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+    });
+    const answer = "Texas SOS filings list Dana K. Reyes as managing member of the company.";
+    await set(madeUp.id, { research: { status: "found", at: earlier, source: "claude" } }, { research: { question: WHO_RUNS_IT, answer, sources: [{ title: "SOS", url: "https://sos.example/filing" }], at: earlier } });
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    expect(await t.action(internal.researchPeople.namePeopleFromResearch, { title })).toMatchObject({ error: "ANTHROPIC_API_KEY isn't set", named: 0 });
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-test");
+    const asks: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        asks.push(JSON.parse(init!.body as string).messages[0].content);
+        return new Response(JSON.stringify({ content: [{ type: "text", text: JSON.stringify({ found: true, name: "Dana K. Reyes", title: "Managing member" }) }], stop_reason: "end_turn" }), { status: 200 });
+      }),
+    );
+    expect(await t.action(internal.researchPeople.namePeopleFromResearch, { title, dryRun: true })).toEqual({ checked: 1, named: 1, notNamed: 0, failed: 0, dryRun: true });
+    expect((await t.run(async (ctx) => (await ctx.db.get(madeUp.id as Id<"outreachContacts">))!)).person).toBeUndefined();
+    expect(await t.action(internal.researchPeople.namePeopleFromResearch, { title })).toEqual({ checked: 1, named: 1, notNamed: 0, failed: 0, dryRun: false });
+    expect(asks[0]).toContain(answer);
+    const named = await t.run(async (ctx) => (await ctx.db.get(madeUp.id as Id<"outreachContacts">))!);
+    expect(named.person).toEqual({ name: "Dana K. Reyes", title: "Managing member", source: "claude" });
+    expect(named.enrichment?.person).toMatchObject({ status: "found", source: "claude" });
+    // Named once: not read again.
+    expect(await t.action(internal.researchPeople.namePeopleFromResearch, { title })).toMatchObject({ checked: 0 });
+  });
+
+  test("a research answer becomes a decision maker only with its pages, a person (not a company) and no guessing", async () => {
+    const reply = (out: unknown) => async () => ({ content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn" });
+    const pages = [{ url: "https://sos.example/filing" }];
+    expect(await personFromResearch("Oak Plaza LLC", "Filed by Dana Reyes, manager.", pages, reply({ found: true, name: "Dana Reyes", title: "Manager" }))).toEqual({ name: "Dana Reyes", title: "Manager" });
+    // No pages cited: Claude isn't even asked.
+    const ask = vi.fn(reply({ found: true, name: "Dana Reyes", title: "Manager" }));
+    expect(await personFromResearch("Oak Plaza LLC", "Dana Reyes runs it.", [], ask)).toBeUndefined();
+    expect(ask).not.toHaveBeenCalled();
+    // A registered-agent firm, one word, nobody found, or a garbled reply: no decision maker.
+    expect(await personFromResearch("Oak Plaza LLC", "Agent: CT Corporation System.", pages, reply({ found: true, name: "CT Corporation System", title: "Registered agent" }))).toBeUndefined();
+    expect(await personFromResearch("Oak Plaza LLC", "Run by Dana.", pages, reply({ found: true, name: "Dana", title: "" }))).toBeUndefined();
+    expect(await personFromResearch("Oak Plaza LLC", "May be owned by the Reyes family.", pages, reply({ found: false, name: "", title: "" }))).toBeUndefined();
+    expect(await personFromResearch("Oak Plaza LLC", "x", pages, async () => ({ content: [{ type: "text", text: "not json" }], stop_reason: "end_turn" }))).toBeUndefined();
   });
 
   test("what practice mode made up is cleared; real results on the same owner stay", async () => {

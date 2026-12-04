@@ -3,7 +3,7 @@
 // here touches the database or the wallet; the Node action runs it and
 // outreach.ts charges an answer.
 import { callClaude, type Block } from "./claude";
-import type { TraceInput } from "./skipTrace";
+import { isCompanyName, type TraceInput } from "./skipTrace";
 
 export type Research = { answer: string; sources: Array<{ title: string; url: string }>; found: boolean };
 
@@ -57,4 +57,39 @@ export function readResearch(content: Block[]): Research {
   }
   const answer = parts.join(" ").replace(/\s+/g, " ").trim();
   return { answer, sources: [...sources.values()], found: answer.length > 0 && !answer.toUpperCase().startsWith(NOTHING) };
+}
+
+const NAME_SCHEMA = {
+  type: "object",
+  properties: { found: { type: "boolean" }, name: { type: "string" }, title: { type: "string" } },
+  required: ["found", "name", "title"],
+  additionalProperties: false,
+};
+
+const NAME_SYSTEM = `You read one research note about a company that owns property in Texas, and say who runs it. Return the one living person the note names as the company's owner, managing member, member, manager, officer, director or registered agent, but only when the note says a public record (a state filing, the appraisal district, a court or permit record) or the company's own website says so. If it names more than one, pick the most senior: an owner or managing member before an officer, an officer before a registered agent. If the note names nobody, names only a company or a registered-agent firm, only guesses ("may be", "likely", "possibly"), or names a person with no record or site behind it, answer found false with empty strings. Write the name the way a person writes it (First Last, with a middle initial if given) and the title in a few words.`;
+
+/**
+ * The person a "who runs this company" research answer names, for the Decision maker column: only when the answer
+ * cites at least one page and says a record or the company's own site names them; never a company, never a guess.
+ */
+export async function personFromResearch(company: string, answer: string, sources: Array<{ url: string }>, ask: typeof callClaude = callClaude): Promise<{ name: string; title?: string } | undefined> {
+  if (!sources.length || !answer.trim()) return undefined;
+  const { content } = await ask({
+    max_tokens: 300,
+    output_config: { effort: "low", format: { type: "json_schema", schema: NAME_SCHEMA } },
+    system: NAME_SYSTEM,
+    messages: [{ role: "user", content: `Company: ${company}\n\nResearch note: ${answer}\n\nPages the note cited: ${sources.map((s) => s.url).join(", ")}` }],
+  });
+  const text = content.find((b) => b.type === "text")?.text;
+  let out: { found?: unknown; name?: unknown; title?: unknown };
+  try {
+    out = JSON.parse(typeof text === "string" ? text : "{}");
+  } catch {
+    return undefined;
+  }
+  const name = str(out.name)?.replace(/\s+/g, " ");
+  // A person: two words at least, and not a company's name ("CT Corporation System", "Smith Holdings LLC").
+  if (out.found !== true || !name || name.split(" ").length < 2 || isCompanyName(name)) return undefined;
+  const title = str(out.title);
+  return { name, ...(title ? { title } : {}) };
 }

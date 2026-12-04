@@ -3416,6 +3416,51 @@ export const researchMissingPeople = internalMutation({
   },
 });
 
+/** A company with no real decision maker yet: none found, a made-up one, or a company's name in its place. */
+const noDecisionMaker = (c: Doc<"outreachContacts">) => {
+  const person = cellFor(cellsOf(c), "person");
+  return !(person.status === "found" && !person.simulated && Boolean(c.person?.name) && !isCompanyName(c.person!.name));
+};
+
+/**
+ * The companies on a list that the research column was asked "who runs it" (researchMissingPeople) and answered, with
+ * pages cited, and that still have no decision maker: the answers namePeopleFromResearch reads a person from.
+ */
+export const researchedWithoutPerson = internalQuery({
+  args: { title: v.string() },
+  handler: async (ctx, { title }) => {
+    const want = title.trim().toLowerCase();
+    const lists = (await ctx.db.query("outreachLists").take(2000)).filter((l) => l.title.toLowerCase().startsWith(want));
+    if (lists.length !== 1) return null;
+    const out: Array<{ contactId: Id<"outreachContacts">; company: string; answer: string; sources: Array<{ url: string }> }> = [];
+    for (const m of await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", lists[0]._id)).take(3000)) {
+      const c = await ctx.db.get(m.contactId);
+      if (!c || !isCompany(c) || isSampleRun(c) || !noDecisionMaker(c)) continue;
+      const research = cellFor(cellsOf(c), "research");
+      if (research.status !== "found" || research.simulated || c.research?.question !== WHO_RUNS_IT || !c.research.answer) continue;
+      out.push({ contactId: c._id, company: c.company ?? c.name, answer: c.research.answer, sources: (c.research.sources ?? []).map((s) => ({ url: s.url })) });
+    }
+    return out;
+  },
+});
+
+/**
+ * Writes the person a research answer named as the company's decision maker (source "claude", shown as "the web"),
+ * unless one was found for real meanwhile. Free: no lookup was run.
+ */
+export const setPersonFromResearch = internalMutation({
+  args: { contactId: v.id("outreachContacts"), name: v.string(), title: v.optional(v.string()) },
+  handler: async (ctx, { contactId, name, title }) => {
+    const c = await ctx.db.get(contactId);
+    if (!c || !noDecisionMaker(c)) return false;
+    const now = nowIso();
+    const person = { name, ...(title ? { title } : {}), source: "claude" };
+    const cells = { ...cellsOf(c), person: { status: "found" as const, at: now, source: "claude", tries: [{ source: "claude", outcome: "hit" as const, note: "Named in the research answer, with its sources" }] } };
+    await ctx.db.patch(contactId, { person, home: undefined, enrichment: cells, updatedAt: now });
+    return true;
+  },
+});
+
 async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean) {
     const now = nowIso();
     const connected = new Set(vendors(process.env).filter((s) => s.connected).map((s) => s.name));
