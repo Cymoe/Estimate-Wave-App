@@ -9,8 +9,8 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField } from "./schema";
-import { KEY_FOR, MISSED_BEFORE, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
-import { researchOwner } from "./lib/research";
+import { KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
@@ -31,14 +31,48 @@ const slowSourcesFetch = (ctx: ActionCtx) => sourceFetch(reserveSlot(ctx), proce
 const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
   o.source || o.errors.length === 0
     ? undefined
-    : field === "person" && isBusy(o.errors)
+    : field !== "research" && isBusy(o.errors)
       ? `Still turned away after ${BUSY_RETRY_MS.length} more tries a few minutes apart (no answer in time, too many searches at once, or the month's allowance used up). Try again later. (${o.errors.join("; ")})`
       : o.errors.join("; ");
 
-async function retryWhenBusy(ctx: ActionCtx, contactId: TraceArgs["contactId"], attempt: number, o: { source?: string; errors: string[]; tries: Try[] }) {
+/** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
+function webPerson(): Vendor {
+  return {
+    name: "claude",
+    fields: ["person"],
+    connected: true,
+    applies: (input) => (input.company ? undefined : "Not a company"),
+    trace: async (input) => {
+      const r = await researchOwner(input, WHO_RUNS_IT);
+      if (!r.found) return {};
+      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources);
+      return person ? { person: { ...person, source: "claude" } } : {};
+    },
+  };
+}
+
+/**
+ * What this lookup learned about the sources' credit: one that said it's out is held (its lookups wait); one that was
+ * held and answered properly is topped up, and every lookup waiting on it starts again.
+ */
+async function creditNews(ctx: ActionCtx, tries: Try[], held: Set<string>) {
+  const ranOut = new Map<string, string>();
+  for (const t of tries) if (t.outcome === "error" && isOutOfCredit(t.note)) ranOut.set(t.source, t.note ?? "Out of credit");
+  for (const [source, note] of ranOut) await ctx.runMutation(internal.outreach.creditRanOut, { source, note });
+  const answered = new Set(tries.filter((t) => t.outcome === "hit" || t.outcome === "miss").map((t) => t.source));
+  for (const source of held) if (answered.has(source) && !ranOut.has(source)) await ctx.runMutation(internal.outreach.creditBack, { source });
+}
+
+/**
+ * A field nobody found because a source said "slow down" (or didn't answer in time) goes back in the queue to be asked
+ * again in a few minutes (true), rather than failing for good. The sources that answered "no match" this time aren't
+ * asked, or paid, again: only the ones that were turned away, and those not reached. False once tried enough.
+ */
+async function retryWhenBusy(ctx: ActionCtx, contactId: TraceArgs["contactId"], attempt: number, o: { source?: string; errors: string[]; tries: Try[] }, field: Field = "person", skip: string[] = []) {
   if (o.source || !isBusy(o.errors)) return false;
   const busy = o.tries.find((t) => t.outcome === "error" && /HTTP 429\b|No answer after/.test(t.note ?? ""))?.source ?? "A source";
-  return await ctx.runMutation(internal.outreach.tryAgainLater, { contactId, field: "person", attempt, source: busy, tries: o.tries });
+  const missed = [...new Set([...skip, ...o.tries.filter((t) => t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE)).map((t) => t.source)])];
+  return await ctx.runMutation(internal.outreach.tryAgainLater, { contactId, field, attempt, source: busy, tries: o.tries, ...(missed.length ? { skip: missed } : {}) });
 }
 
 export const trace = internalAction({
@@ -89,8 +123,19 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
   if (simulate) return await runPractice(ctx, contactId, input, wanted, own, attempt);
-  const external = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx)).map((s) => (skip?.includes(s.name) ? { ...s, skipNote: MISSED_BEFORE } : s));
-  const stack = [...own, ...external];
+  // A source out of credit is passed over (the field waits on it) until it's topped up; one lookup every few minutes
+  // asks it anyway, to find out whether it has been.
+  const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
+  const external: Vendor[] = [];
+  for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx))) {
+    if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
+    else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f)) && !(await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name }))) {
+      external.push({ ...s, skipNote: CREDIT_WAIT });
+    } else external.push(s);
+  }
+  // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
+  // and the person it names on a record or the company's own site goes on to the phone and email searches below.
+  const stack = [...own, ...external, ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
   // A decision maker already found, with a phone, on a sister entity: copy it rather than pay for it again.
@@ -106,6 +151,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   };
   const say = (field: Field, tries: Try[], asking: string) => progress(field, tries, asking).catch(() => {});
   const outcomes = await waterfall(input, stack, wanted.filter((f) => f !== "research"), reuse, progress);
+  await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
   const emailOutcome = outcomes.find((x) => x.field === "email");
@@ -127,8 +173,15 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research") continue;
     const o = outcomes.find((x) => x.field === field)!;
-    // The person turned away for now ("slow down"): asked again in a few minutes instead of failed.
-    if (field === "person" && (await retryWhenBusy(ctx, contactId, attempt, o))) continue;
+    // Nobody found it and a source that might have is out of credit: the field waits on it, and starts again by itself
+    // once it's topped up, rather than counting as a miss or a failure that needs a hand.
+    const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
+    if (waitsOn) {
+      await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, error: creditWaitError(waitsOn), tries: o.tries });
+      continue;
+    }
+    // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
+    if (await retryWhenBusy(ctx, contactId, attempt, o, field, skip)) continue;
     if (!o.source && none(field)) {
       await ctx.runMutation(internal.outreach.recordEnrichment, {
         contactId,

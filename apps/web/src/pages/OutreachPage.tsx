@@ -164,7 +164,13 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
                   {st.chargedCents ? ` · ${dollars(st.chargedCents)}` : ''}
                 </span>
               ))}
-              {s.stats.some((st) => st.problem) && (
+              {s.outOfCredit && (
+                <span className="basis-full text-amber-300" data-testid="source-credit">
+                  Out of credit since {new Date(s.outOfCredit).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Its lookups are
+                  waiting and start again by themselves once it's topped up.
+                </span>
+              )}
+              {!s.outOfCredit && s.stats.some((st) => st.problem) && (
                 <span className="basis-full text-amber-300" data-testid="source-problem">
                   Needs attention: {s.stats.find((st) => st.problem)!.problem}
                 </span>

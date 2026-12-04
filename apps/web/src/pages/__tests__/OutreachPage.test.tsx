@@ -69,7 +69,7 @@ const remove = jest.fn(async () => null);
 const removeUnlisted = jest.fn(async () => ({ removed: 2, kept: 0 }));
 const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, total: 2340, truncated: false }));
 const enrich = jest.fn(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
-const sources = jest.fn(async () => []);
+const sources = jest.fn(async (): Promise<unknown[]> => []);
 const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
 const getContacts = jest.fn(async () => contacts);
 // The live feed: a test can push what the server would send. The page reads its view once, then hears only of owners
@@ -289,6 +289,21 @@ describe('the Outreach page', () => {
     await click('Yes, ask them');
     expect(retryNewSources).toHaveBeenLastCalledWith('o1', false);
     expect(panel.textContent).toContain('3 owners are being asked.');
+  });
+
+  it('a source out of credit says so on Data sources: its lookups wait and start again by themselves', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    sources.mockImplementationOnce(async () => [
+      { name: 'tracerfy', fields: ['phone', 'email'], connected: true, outOfCredit: '2026-11-05T14:00:00.000Z', stats: [{ field: 'phone', attempts: 4, hits: 2, chargedCents: 200, problem: 'Tracerfy: HTTP 402 (Insufficient credits.)' }] },
+    ]);
+    await render('/outreach/l1');
+    await click('Data sources');
+    const line = document.body.querySelector('[data-testid="source-credit"]')!;
+    expect(line.textContent).toMatch(/^Out of credit since Nov 5, .*\. Its lookups are waiting and start again by themselves once it's topped up\.$/);
+    // The raw 402 isn't repeated under it.
+    expect(document.body.querySelector('[data-testid="source-problem"]')).toBeNull();
   });
 
   it('answers at once: a change the server sends shows without a re-read, a lookup shows running before the server replies, and a refused status goes back', async () => {

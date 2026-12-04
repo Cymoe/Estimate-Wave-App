@@ -6338,7 +6338,7 @@ async function makeImageAds(ctx: ActionCtx, args: { service: string; type: strin
 }
 
 /** Why an idea can't be made as an image ad yet. */
-const NO_IMAGE_SERVICE = "Image ads are only set up for cabinet and exterior painting so far.";
+const NO_IMAGE_SERVICE = "Image ads are only set up for cabinet, exterior and interior painting so far.";
 
 /**
  * The kept ideas made as static image ads (the owner no longer wants the motion-graphic videos, Nov 2026): one ad an

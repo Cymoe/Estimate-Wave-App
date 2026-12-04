@@ -1617,6 +1617,8 @@ export type OutreachSource = {
   name: string;
   fields: OutreachField[];
   connected: boolean;
+  /** When it ran out of credit: its lookups wait, and start again by themselves once it's topped up. */
+  outOfCredit?: string;
   /** problem: the source's last answer that needs a hand (a refused key, no credits), until it answers properly again. */
   stats: Array<{ field: OutreachField; attempts: number; hits: number; chargedCents: number; lastAt?: string; problem?: string; problemAt?: string }>;
 };

@@ -1197,6 +1197,20 @@ describe("niche research's pure parts", () => {
 });
 
 describe("the library, hooks and settings", () => {
+  test("a job site clip of a closet, built-ins or a door is offered under Interior painting, never Exterior", async () => {
+    const t = setup();
+    const staff = await signUp(t, "ops@tolliver.example", { role: "super_admin" });
+    for (const [name, tags] of [
+      ["IMG_2550.mp4", ["interior", "closets-built-ins"]],
+      ["IMG_2551.mp4", ["interior", "doors", "closets-built-ins"]],
+      ["IMG_2552.mp4", ["interior", "closets-built-ins"]],
+    ] as const)
+      await staff.as.mutation(api.ads.addAsset, { storageId: await store(t, "video/mp4"), fileName: name, tags: [...tags] });
+    const names = async (service: string) => (await staff.as.query(api.ads.serviceClips, { service })).map((c) => c.fileName).sort();
+    expect(await names("interior")).toEqual(["IMG_2550.mp4", "IMG_2551.mp4", "IMG_2552.mp4"]);
+    expect(await names("exterior")).toEqual([]);
+  });
+
   test("a library file carries a small copy for the grid: given at upload or made later; replaced and removed with it", async () => {
     const t = setup();
     const staff = await signUp(t, "ops@tolliver.example", { role: "super_admin" });
@@ -3508,15 +3522,15 @@ describe("the weekly run", () => {
       return [
         await idea("Paint the cabinets instead of replacing them.", "Skip the remodel.", "cabinets"),
         await idea("A faded house looks cared for again.", "Sun-faded siding?", "exterior"),
-        await idea("Stained stairs make the entry.", "Tired stairs?", "interior"),
+        await idea("A garage floor that stops dusting.", "Dusty garage?", "garage-floors"),
       ];
     });
     const stillsBefore = await t.run(async (ctx) => (await ctx.db.query("adCreatives").collect()).filter((c) => c.still).length);
     const keptOut = await owner.as.action(api.ads.makeKeptImages, {});
-    expect(keptOut).toEqual({ made: 2, held: ["Image ads are only set up for cabinet and exterior painting so far."] });
+    expect(keptOut).toEqual({ made: 2, held: ["Image ads are only set up for cabinet, exterior and interior painting so far."] });
     const ideasNow = await t.run(async (ctx) => Promise.all(ideaIds.map(async (id) => (await ctx.db.get(id))!)));
     expect(ideasNow.map((i) => i.status)).toEqual(["made", "made", "kept"]);
-    expect(ideasNow[2].note).toContain("only set up for cabinet and exterior");
+    expect(ideasNow[2].note).toContain("only set up for cabinet, exterior and interior");
     const fromIdeas = await t.run(async (ctx) => (await ctx.db.query("adCreatives").collect()).filter((c) => c.still).slice(stillsBefore));
     expect(fromIdeas).toHaveLength(2);
     expect(new Set(fromIdeas.map((c) => c.batchId)).size).toBe(1);
