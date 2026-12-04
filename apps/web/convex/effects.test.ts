@@ -73,13 +73,15 @@ describe("the rules", () => {
     // The owner's own Higgsfield prompts (Dec 2026): the splash changes only the colour of the work and ends on our
     // real photo; nobody in it; the thing painted is named for the kind of work.
     const splash = effectRequest({ kind: "splash" }, "u", "u", "cabinets").prompt;
-    expect(splash).toMatch(/paint splash across the cabinet doors/);
+    expect(splash).toMatch(/paint splash onto the cabinet doors and drawer fronts/);
+    // A first sample (Dec 2026) splashed the counters and wall too: the paint lands on the work alone.
+    expect(splash).toContain("The paint lands only on the cabinet doors and drawer fronts: the counters, wall, backsplash");
     expect(splash).toContain("back to exactly the colour in the photo");
     expect(splash).toContain("End exactly on the photo");
     expect(effectRequest({ kind: "splash" }, "u", "u", "exterior").prompt).toContain("house siding and trim");
     for (const kind of ["reveal", "daylight", "glide", "dusk", "splash"] as const) expect(effectRequest({ kind }, "u", "u", "cabinets").prompt).toMatch(/No people, no hands/);
     // Only the splash throws paint; the camera moves change nothing.
-    for (const kind of ["reveal", "glide"] as const) expect(effectRequest({ kind }, "u", "u", "cabinets").prompt).not.toMatch(/splash|pour|wave/i);
+    for (const kind of ["reveal", "glide"] as const) expect(effectRequest({ kind }, "u", "u", "cabinets").prompt).not.toMatch(/\b(splash|pour|wave)/i);
     expect(keyParts(" abcd1234:secretsecret ")).toEqual({ id: "abcd1234", secret: "secretsecret" });
     expect(keyParts("no-colon-here")).toBeNull();
     expect(keyParts("ab:cd")).toBeNull();

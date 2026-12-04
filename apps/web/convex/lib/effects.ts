@@ -43,7 +43,7 @@ export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash";
  */
 /** What the paint is on, and what stays put around it, for each kind of work. */
 const SUBJECT: Record<string, { thing: string; around: string }> = {
-  cabinets: { thing: "cabinet doors", around: "the room, counters, window, appliances, hardware and objects" },
+  cabinets: { thing: "cabinet doors and drawer fronts", around: "the counters, wall, backsplash, window, floor, appliances, hardware and objects" },
   exterior: { thing: "house siding and trim", around: "the roof, windows, yard, driveway, sky and everything else" },
   interior: { thing: "painted walls", around: "the floor, furniture, windows, doors and objects" },
 };
@@ -53,9 +53,9 @@ const NOBODY = "No people, no hands, no brushes, no text.";
 export function effectPrompt(kind: EffectKind, service?: string): string {
   const { thing, around } = subjectOf(service);
   const prompts: Record<EffectKind, string> = {
-  splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash across the ${thing} in slow motion, and each splash leaves them a new solid colour: first deep navy blue, then crisp bright white, then back to exactly the colour in the photo, glossy and clean. Only their colour changes; ${around} stay exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash onto the ${thing} in slow motion, and each splash leaves them a new solid colour: first deep navy blue, then crisp bright white, then back to exactly the colour in the photo, glossy and clean. The paint lands only on the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
   reveal: `A smooth before-and-after reveal in one room: the camera holds steady and the dated room transforms into the finished room, as a clean soft wipe of light passes across it. Start exactly on the first photo and end exactly on the second photo. ${NOBODY} Realistic, photographic, natural light.`,
-  glide: `A slow, smooth, steady camera push-in toward the ${thing}, as if on a gimbal. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. End exactly on the photo. ${NOBODY} Realistic, photographic, natural light.`,
+  glide: `A gentle, short, steady camera push-in toward the ${thing}, as if on a gimbal, moving only slightly closer over the whole shot. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. End exactly on the photo. ${NOBODY} Realistic, photographic, natural light.`,
   daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room and settles into the light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
   dusk: `Locked-off camera at dusk: the room starts in soft evening shade, then the lights come on one by one and the room settles into the warm, bright light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
   };
