@@ -11,8 +11,9 @@ import { usePanel } from './ui';
 
 const NAVY = '#0f1c42';
 const GOLD = '#f2c043';
-export const display = "font-['Anton',_'Roboto_Condensed',_sans-serif] uppercase tracking-[0.01em] font-normal";
-export const mono = "font-['Roboto_Mono',_monospace] uppercase tracking-[0.14em]";
+const APP_GOLD = '#e2b350';
+/** The ad's own lettering, used only inside the preview of the post: the screen around it is in the app's own type. */
+const adFont = "font-['Anton',_'Roboto_Condensed',_sans-serif] uppercase tracking-[0.01em] font-normal";
 
 export interface StudioStep {
   label: string;
@@ -41,15 +42,15 @@ export const Studio: React.FC<{
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-[10050] flex flex-col bg-[#0b0b0c] text-[#f4f4f5] outline-none"
+      className="fixed inset-0 z-[10050] flex flex-col bg-[#121212] text-gray-100 outline-none"
     >
-      <header className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 sm:px-6 py-3 border-b border-[#26262a]">
-        <button type="button" onClick={onClose} aria-label="Close" className="w-12 h-12 flex items-center justify-center border border-[#3a3a40] text-[#f4f4f5]">
+      <header className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 sm:px-6 py-3 border-b border-[#2A2A2A]">
+        <button type="button" onClick={onClose} aria-label="Close" className="w-11 h-11 flex items-center justify-center rounded border border-[#333] text-gray-200 hover:bg-[#1A1A1A]">
           <X className="w-5 h-5" />
         </button>
         <div className="flex flex-col">
-          <span className={`${mono} text-[11px] text-[#a1a1aa]`}>{crumb}</span>
-          <span className={`${display} text-[28px] leading-none`}>{title}</span>
+          <span className="text-xs text-gray-400">{crumb}</span>
+          <span className="text-lg font-semibold leading-tight">{title}</span>
         </div>
         <nav aria-label="Steps" className="flex-[1_1_420px] grid gap-2.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
           {steps.map((s, i) => (
@@ -59,10 +60,10 @@ export const Studio: React.FC<{
               disabled={i > step}
               aria-current={i === step ? 'step' : undefined}
               onClick={() => onStep(i)}
-              className={`text-left disabled:cursor-default ${i === step ? 'text-[#f4f4f5]' : 'text-[#a1a1aa]'}`}
+              className={`text-left disabled:cursor-default ${i === step ? 'text-gray-100' : 'text-gray-400'}`}
             >
-              <span className="block h-1 mb-2" style={{ background: i <= step ? GOLD : '#2a2a2e' }} />
-              <span className={`${mono} text-[11px]`}>
+              <span className="block h-1 mb-2 rounded-full" style={{ background: i <= step ? APP_GOLD : '#2A2A2A' }} />
+              <span className="text-xs font-medium">
                 {String(i + 1).padStart(2, '0')} {s.label}
               </span>
             </button>
@@ -71,18 +72,18 @@ export const Studio: React.FC<{
       </header>
       <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:flex-row">
         <section className="flex-1 min-w-0 lg:overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 space-y-5">
-          <span className={`${mono} block text-xs text-[#f2c043]`}>{kicker}</span>
-          <h2 className={`${display} text-[40px] sm:text-[52px] leading-none m-0`}>{question}</h2>
-          {help && <p className="text-[16px] leading-relaxed text-[#a1a1aa] max-w-[640px]">{help}</p>}
+          <span className="block text-sm font-medium text-[#e2b350]">{kicker}</span>
+          <h2 className="text-2xl sm:text-3xl font-semibold leading-tight m-0">{question}</h2>
+          {help && <p className="text-sm sm:text-base leading-relaxed text-gray-400 max-w-[640px]">{help}</p>}
           {children}
         </section>
-        <aside aria-label="Preview" className="lg:w-[440px] xl:w-[500px] flex-none lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[#26262a] bg-[#0f0f11] px-4 sm:px-8 py-6 sm:py-8">
+        <aside aria-label="Preview" className="lg:w-[440px] xl:w-[500px] flex-none lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[#2A2A2A] bg-[#0d0d0d] px-4 sm:px-8 py-6 sm:py-8">
           {preview}
         </aside>
       </div>
-      <footer className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-3 border-t border-[#3a3a40]">
-        <p className="flex-[1_1_320px] text-sm text-[#a1a1aa]">
-          <b className="text-[#f4f4f5]">Nothing goes live yet.</b> It waits in This week once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.
+      <footer className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-3 border-t border-[#2A2A2A]">
+        <p className="flex-[1_1_320px] text-sm text-gray-400">
+          <b className="text-gray-200 font-medium">Nothing goes live yet.</b> It waits in This week once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.
         </p>
         {footer}
       </footer>
@@ -92,8 +93,8 @@ export const Studio: React.FC<{
 };
 
 /** The footer's buttons, in the studio's lettering. */
-export const studioBack = `${display} min-h-[52px] px-7 text-[20px] border-2 border-[#f4f4f5] text-[#f4f4f5] disabled:opacity-40`;
-export const studioGo = `${display} min-h-[52px] px-7 text-[20px] bg-[#f2c043] text-[#0f1c42] disabled:bg-[#3a3a40] disabled:text-[#a1a1aa]`;
+export const studioBack = 'min-h-[44px] px-5 rounded border border-[#333] text-gray-200 text-sm font-medium hover:bg-[#1A1A1A] disabled:opacity-40';
+export const studioGo = 'min-h-[44px] px-5 rounded bg-[#e2b350] text-black text-sm font-semibold hover:bg-[#d4a640] disabled:bg-[#2A2A2A] disabled:text-gray-500';
 
 /**
  * One large choice: a number, its name and a line under it, and a gold box ticked when chosen. The name is the
@@ -105,16 +106,16 @@ export const ChoiceRow: React.FC<{ n: number; label: string; blurb?: string; che
     role="radio"
     aria-checked={checked}
     onClick={onPick}
-    className={`w-full grid grid-cols-[32px_1fr_40px] items-center gap-x-4 py-4 pl-3 pr-4 text-left border-b border-[#26262a] border-l-4 ${checked ? 'bg-[#18181b] border-l-[#f2c043]' : 'border-l-transparent'}`}
+    className={`w-full grid grid-cols-[28px_1fr_32px] items-center gap-x-3 py-3 px-3 mb-2 text-left rounded-lg border ${checked ? 'bg-[#1A1A1A] border-[#e2b350]' : 'border-[#2A2A2A] hover:bg-[#161616]'}`}
   >
-    <small aria-hidden="true" className={`${mono} text-[13px] row-span-2 ${checked ? 'text-[#f2c043]' : 'text-[#a1a1aa]'}`}>
+    <small aria-hidden="true" className={`text-xs row-span-2 ${checked ? 'text-[#e2b350]' : 'text-gray-500'}`}>
       {String(n).padStart(2, '0')}
     </small>
-    <span className={`${display} text-[24px] sm:text-[28px] leading-tight text-[#f4f4f5]`}>{label}</span>
-    <i aria-hidden="true" className={`row-span-2 col-start-3 row-start-1 w-9 h-9 flex items-center justify-center border-2 ${checked ? 'bg-[#f2c043] border-[#f2c043] text-[#0f1c42]' : 'border-[#71717a]'}`}>
+    <span className="text-base sm:text-lg font-medium leading-snug text-gray-100">{label}</span>
+    <i aria-hidden="true" className={`row-span-2 col-start-3 row-start-1 w-6 h-6 rounded-full flex items-center justify-center border-2 text-xs ${checked ? 'bg-[#e2b350] border-[#e2b350] text-black' : 'border-[#555]'}`}>
       {checked && <Check className="w-5 h-5" strokeWidth={3} />}
     </i>
-    {blurb && <span className="col-start-2 text-[15px] text-[#a1a1aa]">{blurb}</span>}
+    {blurb && <span className="col-start-2 text-sm text-gray-400">{blurb}</span>}
   </button>
 );
 
@@ -130,7 +131,7 @@ export type Placement = 'feed' | 'reels';
 
 const Stripes: React.FC<{ label: string; className?: string; children?: React.ReactNode }> = ({ label, className = '', children }) => (
   <div className={`relative flex items-center justify-center overflow-hidden bg-[repeating-linear-gradient(135deg,#d9d9d9_0_14px,#e8e8e8_14px_28px)] ${className}`}>
-    <span className={`${mono} bg-white px-2.5 py-1.5 text-[11px] text-[#333]`}>{label}</span>
+    <span className="bg-white rounded px-2.5 py-1.5 text-[11px] font-medium text-[#333]">{label}</span>
     {children}
   </div>
 );
@@ -222,7 +223,7 @@ const Pic: React.FC<{ src?: string; label: string; className?: string; move?: bo
   );
 
 const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <span className={`${mono} absolute bg-[#0f1c42] text-[#f2c043] text-[10px] px-1.5 py-1 ${className}`}>{children}</span>
+  <span className={`absolute bg-[#0f1c42] text-[#f2c043] text-[10px] font-bold uppercase tracking-wider px-1.5 py-1 ${className}`}>{children}</span>
 );
 
 /**
@@ -263,7 +264,7 @@ export const AdPreview: React.FC<{
         picks.clip?.url ? (
           <div className="relative w-full h-full bg-black">
             <video key={picks.clip.url} src={picks.clip.url} poster={picks.clip.poster} autoPlay muted loop playsInline className="w-full h-full object-cover" />
-            <span className={`${display} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg pointer-events-none`}>{brand}</span>
+            <span className={`${adFont} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg pointer-events-none`}>{brand}</span>
           </div>
         ) : (
           <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
@@ -304,7 +305,7 @@ export const AdPreview: React.FC<{
   // A branded image carries the headline in the brand lettering; a plain one, a job site clip or a video doesn't here.
   const band = medium === 'image' && !clean && (
     <div className="absolute inset-x-0 bottom-0 px-4 py-3 flex flex-col gap-1" style={{ background: NAVY }}>
-      <span className={`${display} text-white text-[24px] leading-none`}>{sample.head}</span>
+      <span className={`${adFont} text-white text-[24px] leading-none`}>{sample.head}</span>
       <span className="font-serif italic text-[15px]" style={{ color: GOLD }}>
         Get your free quote.
       </span>
@@ -313,8 +314,8 @@ export const AdPreview: React.FC<{
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className={`${mono} text-xs`}>How it will look</span>
-        <div role="radiogroup" aria-label="Where it shows" className="flex border border-[#3a3a40]">
+        <span className="text-sm font-medium text-gray-300">How it will look</span>
+        <div role="radiogroup" aria-label="Where it shows" className="flex rounded overflow-hidden border border-[#333]">
           {(
             [
               ['feed', 'Feed 4:5'],
@@ -327,18 +328,18 @@ export const AdPreview: React.FC<{
               role="radio"
               aria-checked={placement === key}
               onClick={() => onPlacement(key)}
-              className={`${mono} min-h-[40px] px-3 text-[11px] ${placement === key ? 'bg-[#f2c043] text-[#0f1c42]' : 'text-[#f4f4f5]'}`}
+              className={`min-h-[36px] px-3 text-xs font-medium ${placement === key ? 'bg-[#e2b350] text-black' : 'text-gray-200 hover:bg-[#1A1A1A]'}`}
             >
               {label}
             </button>
           ))}
         </div>
       </div>
-      <div className={`bg-white text-[#1c1e21] shadow-[10px_10px_0_#000] mx-auto ${reels ? 'w-[270px]' : 'w-full max-w-[310px]'}`}>
+      <div className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${reels ? 'w-[270px]' : 'w-full max-w-[310px]'}`}>
         {!reels && (
           <>
             <div className="flex items-center gap-2.5 px-4 py-3">
-              <span className={`${display} w-10 h-10 flex items-center justify-center text-lg`} style={{ background: NAVY, color: GOLD }}>
+              <span className={`${adFont} w-10 h-10 flex items-center justify-center text-lg`} style={{ background: NAVY, color: GOLD }}>
                 {mark}
               </span>
               <span className="flex flex-col">
@@ -355,7 +356,7 @@ export const AdPreview: React.FC<{
           {reels && (
             <>
               <div className="absolute inset-x-0 top-0 p-3 flex items-center gap-2 bg-gradient-to-b from-black/50 to-transparent">
-                <span className={`${display} w-7 h-7 flex items-center justify-center text-xs`} style={{ background: NAVY, color: GOLD }}>
+                <span className={`${adFont} w-7 h-7 flex items-center justify-center text-xs`} style={{ background: NAVY, color: GOLD }}>
                   {mark}
                 </span>
                 <b className="text-white text-[13px]">{brand} · Sponsored</b>
@@ -378,11 +379,11 @@ export const AdPreview: React.FC<{
       </div>
       <style>{'@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}'}</style>
       {picks.choices > 1 && onAnother && (
-        <button type="button" onClick={onAnother} className={`${mono} min-h-[40px] px-3 text-[11px] border border-[#3a3a40] text-[#f4f4f5]`}>
+        <button type="button" onClick={onAnother} className="min-h-[36px] px-3 rounded text-xs font-medium border border-[#333] text-gray-200 hover:bg-[#1A1A1A]">
           Show another
         </button>
       )}
-      <p className="text-sm leading-relaxed text-[#a1a1aa]">Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads.</p>
+      <p className="text-sm leading-relaxed text-gray-400">Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads.</p>
     </div>
   );
 };

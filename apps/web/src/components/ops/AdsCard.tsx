@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, fam
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, display, mono, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1410,7 +1410,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           }
         >
           {at === 0 && (
-            <div role="radiogroup" aria-label="What it is about" className="border-t border-[#3a3a40]">
+            <div role="radiogroup" aria-label="What it is about">
               {services.map((s, i) => (
                 <ChoiceRow key={s.key} n={i + 1} label={s.label} blurb={SERVICE_SAMPLES[s.key]?.blurb} checked={service === s.key} onPick={() => setService(s.key)} />
               ))}
@@ -1435,20 +1435,20 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       // Videos cost a voice-over and a render each: three at most.
                       if (key === 'video' && count > 3) setCount(3);
                     }}
-                    className={`${display} min-h-[56px] px-4 text-left text-[22px] border ${medium === key ? 'border-[#f2c043] bg-[#18181b]' : 'border-[#3a3a40]'}`}
+                    className={`min-h-[48px] px-4 text-left text-base font-medium rounded-lg border ${medium === key ? 'border-[#e2b350] bg-[#1A1A1A] text-white' : 'border-[#2A2A2A] text-gray-200 hover:bg-[#161616]'}`}
                   >
                     {label}
                   </button>
                 ))}
               </div>
               {medium === 'video' ? (
-                <div role="radiogroup" aria-label="Kind of video" className="border-t border-[#3a3a40]">
+                <div role="radiogroup" aria-label="Kind of video">
                   {VIDEO_TYPES.map(([key, label, blurb], i) => (
                     <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={videoType === key} onPick={() => setVideoType(key)} />
                   ))}
                 </div>
               ) : (
-                <div role="radiogroup" aria-label="Type of ad" className="border-t border-[#3a3a40]">
+                <div role="radiogroup" aria-label="Type of ad">
                   {IMAGE_TYPES.map(([key, label, blurb], i) => (
                     <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={type === key} onPick={() => setType(key)} />
                   ))}
@@ -1481,7 +1481,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                         setClip(c.id);
                         setClipReady(false);
                       }}
-                      className={`text-left border overflow-hidden ${clip === c.id ? 'border-[#f2c043] bg-[#18181b]' : 'border-[#2A2A2A] bg-[#141416]'}`}
+                      className={`text-left rounded-lg border overflow-hidden ${clip === c.id ? 'border-[#e2b350] bg-[#1A1A1A]' : 'border-[#2A2A2A] bg-[#161616]'}`}
                     >
                       {c.posterUrl && <img src={c.posterUrl} alt="" className="w-full aspect-video object-cover" loading="lazy" />}
                       <span className="block px-2.5 pt-2 text-sm text-white truncate">{c.fileName}</span>
@@ -1501,7 +1501,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               )}
               {clip && (
                 <fieldset>
-                  <legend className={`${mono} text-xs text-[#f2c043] mb-2`}>Which parts of it?</legend>
+                  <legend className="text-sm font-medium text-gray-200 mb-2">Which parts of it?</legend>
                   <ClipEditor
                     assetId={clip}
                     act={act}
@@ -1517,12 +1517,12 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           {at === 2 && !isClip && (
             <>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
-              <div role="radiogroup" aria-label="Competitor ad to model" className="border-t border-[#3a3a40] divide-y divide-[#26262a]">
-                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => setModel('auto')} className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#18181b] border-l-[#f2c043]' : 'border-l-transparent'}`}>
-                  <span className={`${display} block text-[22px] text-white`}>Best match (recommended)</span>
+              <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
+                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => setModel('auto')} className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
+                  <span className="block text-base font-medium text-white">Best match (recommended)</span>
                   <span className="block text-sm text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
                 </button>
-                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => setModel('none')} className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#18181b] border-l-[#f2c043] text-white' : 'border-l-transparent text-gray-300'}`}>
+                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => setModel('none')} className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
                   None: write it fresh, without competitor ads
                 </button>
                 {choices.map((x) => (
@@ -1532,7 +1532,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     role="radio"
                     aria-checked={model === x.id}
                     onClick={() => setModel(x.id)}
-                    className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#18181b] border-l-[#f2c043]' : 'border-l-transparent'}`}
+                    className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
                   >
                     <span className="block text-[15px] text-white">{x.hook}</span>
                     <span className="block text-sm text-gray-400">
@@ -1547,7 +1547,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           {at === 3 && (
             <>
               <div className="space-y-2">
-                <span className={`${mono} block text-xs text-[#a1a1aa]`}>How many</span>
+                <span className="block text-sm font-medium text-gray-300">How many</span>
                 <div role="radiogroup" aria-label="How many" className="flex gap-2">
                   {(medium === 'video' ? [1, 2, 3] : [1, 3, 6]).map((n) => (
                     <button
@@ -1556,7 +1556,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       role="radio"
                       aria-checked={count === n}
                       onClick={() => setCount(n)}
-                      className={`min-h-[48px] min-w-[56px] px-4 border text-lg font-bold ${count === n ? 'bg-[#f2c043] border-[#f2c043] text-[#0f1c42]' : 'border-[#3a3a40] text-[#f4f4f5]'}`}
+                      className={`min-h-[44px] min-w-[52px] px-4 rounded border text-base font-semibold ${count === n ? 'bg-[#e2b350] border-[#e2b350] text-black' : 'border-[#333] text-gray-200 hover:bg-[#1A1A1A]'}`}
                     >
                       {n}
                     </button>
@@ -1564,7 +1564,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 </div>
                 <p className="text-sm text-gray-400">{medium === 'video' ? 'Each is built on a different competitor ad. A video costs a voice-over and a render, so three at most.' : 'Each one gets different photos and a different angle.'}</p>
               </div>
-              <details className="border border-[#26262a] px-4 py-3">
+              <details className="rounded-lg border border-[#2A2A2A] px-4 py-3">
                 <summary className="text-sm text-white cursor-pointer">Brand guide ({BRAND_GUIDE.length} rules every ad is checked against)</summary>
                 {(
                   [
@@ -1578,7 +1578,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     <ul className="mt-1 space-y-1">
                       {BRAND_GUIDE.filter((g) => g.where === where).map((g) => (
                         <li key={g.id} className="text-xs text-gray-400 flex gap-2">
-                          <span className="text-[#f2c043]" aria-hidden="true">
+                          <span className="text-[#e2b350]" aria-hidden="true">
                             ✓
                           </span>
                           {g.rule}
