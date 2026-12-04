@@ -3311,6 +3311,29 @@ describe("a company's lists", () => {
     });
     expect(await t.mutation(internal.outreach.lookUpPhones, { personSource: "claude", dryRun: true })).toMatchObject({ asked: 1, names: ["Oak Plaza LLC"] });
     expect(await t.mutation(internal.outreach.lookUpPhones, { personSource: "tx-comptroller", dryRun: true })).toMatchObject({ asked: 0 });
+
+    // Catching up a company searched before the web step: only the web (and the free records) are asked, not the state
+    // records that already missed it. One the web already answered isn't asked again.
+    const other = (await read()).rows.find((r) => r.company && r.id !== oak.id)!;
+    const missedBefore = [
+      { source: "tx-comptroller", outcome: "miss", note: "No match" },
+      { source: "opensosdata", outcome: "miss", note: "No match" },
+    ];
+    const nobodyYet = async () =>
+      await t.run(async (ctx) => {
+        for (const q of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(q._id);
+        const c = (await ctx.db.get(other.id as Id<"outreachContacts">))!;
+        await ctx.db.patch(c._id, { enrichment: { phone: { status: "locked" }, email: { status: "locked" }, research: { status: "locked" }, ...c.enrichment, person: { status: "none", at: c.updatedAt, tries: missedBefore } }, research: undefined } as never);
+      });
+    await nobodyYet();
+    expect(await t.mutation(internal.outreach.askTheWeb, { dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+    expect(await t.mutation(internal.outreach.askTheWeb, {})).toEqual({ asked: 1, dryRun: false, more: false });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.contactId, q.fields, q.free, q.skip]))).toEqual([[other.id, ["person"], true, ["tx-comptroller", "opensosdata"]]]);
+    // Already answered by the research column's "who runs it": not paid for twice.
+    await nobodyYet();
+    await t.run(async (ctx) => ctx.db.patch(other.id as Id<"outreachContacts">, { research: { question: WHO_RUNS_IT, answer: "Nothing on record.", sources: [], at: new Date(NOW).toISOString() } }));
+    expect(await t.mutation(internal.outreach.askTheWeb, { dryRun: true })).toMatchObject({ asked: 0 });
   });
 
   test("a person owner never gets the web step, and without the assistant's key it isn't in the stack", async () => {
