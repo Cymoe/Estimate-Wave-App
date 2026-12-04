@@ -7,7 +7,7 @@ import { findTool } from "./lib/mcpTools";
 import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
-import { personFromResearch } from "./lib/research";
+import { personFromResearch, readResearch } from "./lib/research";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS } from "./outreach";
@@ -2949,10 +2949,21 @@ describe("a company's lists", () => {
     const reply = (out: unknown) => async () => ({ content: [{ type: "text", text: JSON.stringify(out) }], stop_reason: "end_turn" });
     const pages = [{ url: "https://sos.example/filing" }];
     expect(await personFromResearch("Oak Plaza LLC", "Filed by Dana Reyes, manager.", pages, reply({ found: true, name: "Dana Reyes", title: "Manager" }))).toEqual({ name: "Dana Reyes", title: "Manager" });
-    // No pages cited: Claude isn't even asked.
+    // No page listed, but the answer names the record: Claude decides from the answer's own words.
+    expect(await personFromResearch("Oak Plaza LLC", "The Texas SOS filing lists Dana Reyes as manager.", [], reply({ found: true, name: "Dana Reyes", title: "Manager" }))).toEqual({ name: "Dana Reyes", title: "Manager" });
+    // No answer at all: Claude isn't asked.
     const ask = vi.fn(reply({ found: true, name: "Dana Reyes", title: "Manager" }));
-    expect(await personFromResearch("Oak Plaza LLC", "Dana Reyes runs it.", [], ask)).toBeUndefined();
+    expect(await personFromResearch("Oak Plaza LLC", "  ", [], ask)).toBeUndefined();
     expect(ask).not.toHaveBeenCalled();
+    // The research answer's own "Sources:" line becomes its pages, and leaves the answer text.
+    const read1 = readResearch([{ type: "text", text: "The SOS filing names Dana Reyes as manager.\nSources: https://sos.example/f1 https://oak.example/about." }]);
+    expect(read1).toEqual({ answer: "The SOS filing names Dana Reyes as manager.", sources: [{ title: "sos.example/f1", url: "https://sos.example/f1" }, { title: "oak.example/about", url: "https://oak.example/about" }], found: true });
+    // No citations and no list: the pages its searches returned.
+    const read2 = readResearch([
+      { type: "web_search_tool_result", content: [{ type: "web_search_result", url: "https://sos.example/f2", title: "Filing" }] },
+      { type: "text", text: "Dana Reyes is the manager per the state filing." },
+    ]);
+    expect(read2.sources).toEqual([{ title: "Filing", url: "https://sos.example/f2" }]);
     // A registered-agent firm, one word, nobody found, or a garbled reply: no decision maker.
     expect(await personFromResearch("Oak Plaza LLC", "Agent: CT Corporation System.", pages, reply({ found: true, name: "CT Corporation System", title: "Registered agent" }))).toBeUndefined();
     expect(await personFromResearch("Oak Plaza LLC", "Run by Dana.", pages, reply({ found: true, name: "Dana", title: "" }))).toBeUndefined();

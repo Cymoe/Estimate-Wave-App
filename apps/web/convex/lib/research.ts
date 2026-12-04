@@ -11,7 +11,8 @@ export type Research = { answer: string; sources: Array<{ title: string; url: st
 export const NOTHING = "NOTHING FOUND";
 
 const SYSTEM = `You research property owners in Midland, Texas for a contractor who wants to reach them about work on their buildings. You are given one owner from the county appraisal roll (a person or a company, sometimes the person behind the company), their mailing address and the property they own, and a question. Search the web and answer the question in two to four plain sentences a contractor can read in a glance: what the owner is, what they do, and anything that bears on the question. Prefer specific, recent facts (a business at the address, a permit, a news item, a listing, a sale) over generalities. Name the owner's business if there is one.
-If the web has nothing specific about this owner or property, answer with exactly "${NOTHING}" followed by one short sentence on what you checked. Never guess at a phone number or email, never describe a different person with the same name, and never repeat the roll's own facts as if they were findings.`;
+If the web has nothing specific about this owner or property, answer with exactly "${NOTHING}" followed by one short sentence on what you checked. Never guess at a phone number or email, never describe a different person with the same name, and never repeat the roll's own facts as if they were findings.
+When you found something, end with one line that starts "Sources:" followed by the full addresses of the pages your answer rests on, separated by spaces.`;
 
 const str = (x: unknown): string | undefined => (typeof x === "string" && x.trim() ? x.trim() : undefined);
 
@@ -55,7 +56,25 @@ export function readResearch(content: Block[]): Research {
       if (url && !sources.has(url)) sources.set(url, { title: str(c.title) ?? url.replace(/^https?:\/\//, "").slice(0, 60), url });
     }
   }
-  const answer = parts.join(" ").replace(/\s+/g, " ").trim();
+  let answer = parts.join(" ").replace(/\s+/g, " ").trim();
+  // The pages it says it rests on ("Sources: https://…"): with web search that filters its results in code, the answer
+  // can come back without citations on its sentences, so its own list (and any address in the text) is read too.
+  const tail = answer.match(/\s*\bSources?:\s*((?:\S+\s*)+)$/i);
+  if (tail && /https?:\/\//.test(tail[1])) answer = answer.slice(0, tail.index).trim();
+  for (const url of (tail?.[0] ?? "").concat(" ", answer).match(/https?:\/\/[^\s)\]>,;"']+/g) ?? []) {
+    const clean = url.replace(/[.,;:]+$/, "");
+    if (!sources.has(clean)) sources.set(clean, { title: clean.replace(/^https?:\/\//, "").slice(0, 60), url: clean });
+  }
+  // Still none: the pages its searches brought back, which it read.
+  if (sources.size === 0) {
+    for (const block of content) {
+      if (block.type !== "web_search_tool_result" || !Array.isArray(block.content)) continue;
+      for (const r of block.content as Array<Record<string, unknown>>) {
+        const url = str(r.url);
+        if (url && !sources.has(url)) sources.set(url, { title: str(r.title) ?? url.replace(/^https?:\/\//, "").slice(0, 60), url });
+      }
+    }
+  }
   return { answer, sources: [...sources.values()], found: answer.length > 0 && !answer.toUpperCase().startsWith(NOTHING) };
 }
 
@@ -66,25 +85,25 @@ const NAME_SCHEMA = {
   additionalProperties: false,
 };
 
-const NAME_SYSTEM = `You read one research note about a company that owns property in Texas, and say who runs it. Return the one living person the note names as the company's owner, managing member, member, manager, officer, director or registered agent, but only when the note says a public record (a state filing, the appraisal district, a court or permit record) or the company's own website says so. If it names more than one, pick the most senior: an owner or managing member before an officer, an officer before a registered agent. If the note names nobody, names only a company or a registered-agent firm, only guesses ("may be", "likely", "possibly"), or names a person with no record or site behind it, answer found false with empty strings. Write the name the way a person writes it (First Last, with a middle initial if given) and the title in a few words.`;
+const NAME_SYSTEM = `You read one research note about a company that owns property in Texas, and say who runs it. Return the one living person the note names as the company's owner, managing member, member, manager, officer, director or registered agent, but only when the note itself says which public record (a state filing, the appraisal district, a court or permit record) or the company's own website names them, or cites a page for it. If it names more than one, pick the most senior: an owner or managing member before an officer, an officer before a registered agent. If the note names nobody, names only a company or a registered-agent firm, only guesses ("may be", "likely", "possibly"), or names a person with no record or site behind it, answer found false with empty strings. Write the name the way a person writes it (First Last, with a middle initial if given) and the title in a few words.`;
 
 /**
  * The person a "who runs this company" research answer names, for the Decision maker column: only when the answer
- * cites at least one page and says a record or the company's own site names them; never a company, never a guess.
+ * says which record or the company's own site names them (or cites a page for it); never a company, never a guess.
  */
 export async function personFromResearch(
   company: string,
   answer: string,
   sources: Array<{ url: string }>,
   ask: typeof callClaude = callClaude,
-  why: (reason: "no pages" | "nobody named" | "not a person") => void = () => {},
+  why: (reason: "no answer" | "nobody named" | "not a person") => void = () => {},
 ): Promise<{ name: string; title?: string } | undefined> {
-  if (!sources.length || !answer.trim()) return void why("no pages");
+  if (!answer.trim()) return void why("no answer");
   const { content } = await ask({
     max_tokens: 300,
     output_config: { effort: "low", format: { type: "json_schema", schema: NAME_SCHEMA } },
     system: NAME_SYSTEM,
-    messages: [{ role: "user", content: `Company: ${company}\n\nResearch note: ${answer}\n\nPages the note cited: ${sources.map((s) => s.url).join(", ")}` }],
+    messages: [{ role: "user", content: `Company: ${company}\n\nResearch note: ${answer}\n\nPages the note cited: ${sources.map((s) => s.url).join(", ") || "none listed"}` }],
   });
   const text = content.find((b) => b.type === "text")?.text;
   let out: { found?: unknown; name?: unknown; title?: unknown };
