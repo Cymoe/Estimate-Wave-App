@@ -78,6 +78,12 @@ crons.interval("send outreach emails", { minutes: 5 }, internal.emailOutreach.se
 // The lookup queue starts itself (after a request, when a lookup ends); this
 // is the safety net should that chain ever break. One small read when empty.
 crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, {});
+// A paid source out of credit: every 10 minutes one waiting lookup checks whether it has been topped up; once it has,
+// every lookup waiting on it starts again (outreach.probeCreditHolds).
+crons.interval("outreach credit check", { minutes: 10 }, internal.outreach.probeCreditHolds, {});
+// A source newly connected (its key added on the deployment): the owners who came back empty while it wasn't are asked
+// by it alone, the sources that missed them not again (outreach.tryNewSources). Nothing to do costs one small read.
+crons.interval("outreach new sources", { hours: 1 }, internal.outreach.tryNewSources, {});
 
 // Reminder emails to clients who haven't signed their estimate (followUps.ts).
 crons.hourly("remind clients about estimates", { minuteUTC: 23 }, internal.followUps.send, {});

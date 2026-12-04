@@ -1752,6 +1752,15 @@ export default defineSchema({
 
   // When a rate-limited source may next be called, shared by every lookup running at once (the Texas Comptroller turns
   // away a crowd of searches at once): each call takes the next free moment.
+  // A paid source whose account ran out of credit: its lookups wait instead of failing, and one lookup every few minutes
+  // (probeAt) asks it again to see whether it has been topped up. Removed once it answers properly.
+  sourceCredit: defineTable({
+    source: v.string(),
+    since: v.string(),
+    note: v.string(),
+    probeAt: v.number(),
+  }).index("by_source", ["source"]),
+
   sourcePace: defineTable({
     source: v.string(),
     nextAt: v.number(),

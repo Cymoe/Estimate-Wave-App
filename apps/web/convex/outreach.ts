@@ -76,7 +76,7 @@ import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { planIsActive } from "./lib/plan";
-import { BUSY_RETRY_MS, MISSED_BEFORE, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
+import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
@@ -1880,10 +1880,12 @@ export const sources = query({
       { name: scrub.name, fields: ["phone" as const], connected: scrub.connected },
       { name: checker.name, fields: ["email" as const], connected: checker.connected },
     ];
+    const credit = await ctx.db.query("sourceCredit").take(50);
     return [...own, ...vendors(process.env), ...checks].map((s) => ({
       name: s.name,
       fields: s.fields,
       connected: s.connected,
+      outOfCredit: credit.find((r) => r.source === s.name)?.since,
       stats: s.fields.map((field) => {
         const row = stats.find((x) => x.source === s.name && x.field === field);
         return { field, attempts: row?.attempts ?? 0, hits: row?.hits ?? 0, chargedCents: row?.chargedCents ?? 0, lastAt: row?.lastAt, problem: row?.problem, problemAt: row?.problemAt };
@@ -3026,8 +3028,9 @@ export const busyNote = (source: string, ms: number) => `${source} didn't answer
  * alone), and the lookup goes back in the queue to start again after the wait. False when it has been tried enough.
  */
 export const tryAgainLater = internalMutation({
-  args: { contactId: v.id("outreachContacts"), field: outreachField, attempt: v.number(), source: v.string(), tries: v.array(outreachTry) },
-  handler: async (ctx, { contactId, field, attempt, source, tries }) => {
+  /** skip: the sources that answered "no match": not asked, or paid, again on the next try. */
+  args: { contactId: v.id("outreachContacts"), field: outreachField, attempt: v.number(), source: v.string(), tries: v.array(outreachTry), skip: v.optional(v.array(v.string())) },
+  handler: async (ctx, { contactId, field, attempt, source, tries, skip }) => {
     const wait = BUSY_RETRY_MS[attempt];
     const c = await ctx.db.get(contactId);
     if (wait === undefined || !c) return false;
@@ -3038,7 +3041,9 @@ export const tryAgainLater = internalMutation({
     const at = new Date(Math.max(Date.now(), (Date.parse(cell.at ?? "") || 0) + 1)).toISOString();
     cells[field] = { ...cell, at };
     await ctx.db.patch(contactId, { enrichment: cells, updatedAt: at });
-    await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId, fields: [field], at, notBefore: Date.now() + wait, state: "queued", attempt: attempt + 1 });
+    // Asked for by someone, a phone holds its price on the balance as before; a run started by hand stays free.
+    const price = !cell.requestedBy ? { free: true } : field === "phone" ? { phoneCents: phoneCents(c) } : {};
+    await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId, fields: [field], at, notBefore: Date.now() + wait, state: "queued", attempt: attempt + 1, ...price, ...(skip?.length ? { skip } : {}) });
     await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
     // The page says why it's still going.
     const note = busyNote(source, wait);
@@ -3047,6 +3052,141 @@ export const tryAgainLater = internalMutation({
     if (row) await ctx.db.patch(row._id, progress);
     else await ctx.db.insert("outreachProgress", { organizationId: c.organizationId, contactId, field, ...progress });
     return true;
+  },
+});
+
+/** How often a source out of credit is asked again, by one lookup, to see whether it has been topped up. */
+export const CREDIT_PROBE_MS = 10 * 60 * 1000;
+/** How many waiting lookups one pass starts again once a source is topped up; the rest follow in the next pass. */
+const CREDIT_RESUME_MAX = 300;
+
+/** The sources out of credit right now: lookups pass them over (and wait on them) until they're topped up. */
+export const creditHolds = internalQuery({
+  args: {},
+  handler: async (ctx) => (await ctx.db.query("sourceCredit").take(50)).map((r) => r.source),
+});
+
+/**
+ * One lookup's turn to ask a source that's out of credit whether it has been topped up: true for the first lookup after
+ * its probe time (and the next turn moves 10 minutes on), false for the rest, which wait. True for a source not held.
+ */
+export const claimCreditProbe = internalMutation({
+  args: { source: v.string() },
+  handler: async (ctx, { source }) => {
+    const row = await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique();
+    if (!row) return true;
+    if (row.probeAt > Date.now()) return false;
+    await ctx.db.patch(row._id, { probeAt: Date.now() + CREDIT_PROBE_MS });
+    return true;
+  },
+});
+
+/** A source answered that it's out of credit: its lookups wait from now on, and it's asked again in 10 minutes. */
+export const creditRanOut = internalMutation({
+  args: { source: v.string(), note: v.string() },
+  handler: async (ctx, { source, note }) => {
+    const row = await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique();
+    if (row) await ctx.db.patch(row._id, { note, probeAt: Date.now() + CREDIT_PROBE_MS });
+    else await ctx.db.insert("sourceCredit", { source, since: nowIso(), note, probeAt: Date.now() + CREDIT_PROBE_MS });
+    return null;
+  },
+});
+
+/** A source that was out of credit answered properly: it's topped up, so every lookup waiting on it starts again. */
+export const creditBack = internalMutation({
+  args: { source: v.string() },
+  handler: async (ctx, { source }) => {
+    const row = await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique();
+    if (!row) return null;
+    await ctx.db.delete(row._id);
+    await ctx.scheduler.runAfter(0, internal.outreach.resumeCreditWaits, { source });
+    return null;
+  },
+});
+
+/** The fields of an owner waiting on a source's credit. */
+function creditWaits(c: Doc<"outreachContacts">, source: string): Array<"person" | "phone" | "email"> {
+  const cells = cellsOf(c);
+  return (["person", "phone", "email"] as const).filter((f) => {
+    const cell = cellFor(cells, f);
+    return cell.status === "failed" && !cell.simulated && "tries" in cell && waitingOnCredit(cell.tries ?? []) === source;
+  });
+}
+
+/**
+ * Puts an owner's waiting fields back in the queue: the sources that already answered "no match" for every one of them
+ * aren't asked, or paid, again. Who asked keeps paying for what's found (a phone holds its price); a run started by hand
+ * stays free.
+ */
+async function requeueWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Array<"person" | "phone" | "email">) {
+  const now = nowIso();
+  const cells = { ...cellsOf(c) };
+  const triesOf = (f: "person" | "phone" | "email") => {
+    const cell = cellFor(cells, f);
+    return "tries" in cell ? (cell.tries ?? []) : [];
+  };
+  const missed = (f: "person" | "phone" | "email") => new Set(triesOf(f).filter((t) => t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE)).map((t) => t.source));
+  const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
+  const requestedBy = fields.map((f) => cellFor(cells, f).requestedBy).find(Boolean);
+  for (const f of fields) cells[f] = { status: "running", at: now, ...(cellFor(cells, f).requestedBy ? { requestedBy: cellFor(cells, f).requestedBy } : {}) };
+  await ctx.db.patch(c._id, { enrichment: cells, updatedAt: now });
+  await clearProgress(ctx, c._id, [...fields]);
+  const price = !requestedBy ? { free: true } : fields.includes("phone") ? { phoneCents: phoneCents(c) } : {};
+  await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", ...price, ...(skip.length ? { skip } : {}) });
+}
+
+/** The owners waiting on a source's credit, newest first, across every company; at most `limit`. */
+async function ownersWaitingOn(ctx: MutationCtx, source: string, limit: number) {
+  const out: Array<{ contact: Doc<"outreachContacts">; fields: Array<"person" | "phone" | "email"> }> = [];
+  for (const org of await ctx.db.query("organizations").take(50)) {
+    const rows = await ctx.db.query("outreachContacts").withIndex("by_organization_and_updated", (q) => q.eq("organizationId", org._id)).order("desc").take(2000);
+    for (const c of rows) {
+      if (out.length >= limit) return out;
+      if (isSampleRun(c)) continue;
+      const fields = creditWaits(c, source);
+      if (!fields.length) continue;
+      if ((await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)))) continue;
+      out.push({ contact: c, fields });
+    }
+  }
+  return out;
+}
+
+/** A source is topped up: every lookup that waited on it starts again (in passes of a few hundred). */
+export const resumeCreditWaits = internalMutation({
+  args: { source: v.string() },
+  handler: async (ctx, { source }) => {
+    // Held again since (it ran dry once more): they keep waiting.
+    if (await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique()) return { resumed: 0 };
+    const waiting = await ownersWaitingOn(ctx, source, CREDIT_RESUME_MAX);
+    for (const w of waiting) await requeueWaiting(ctx, w.contact, w.fields);
+    if (waiting.length) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    if (waiting.length >= CREDIT_RESUME_MAX) await ctx.scheduler.runAfter(60_000, internal.outreach.resumeCreditWaits, { source });
+    return { resumed: waiting.length };
+  },
+});
+
+/**
+ * Every 10 minutes (crons.ts): for each source out of credit whose probe time has come, one waiting lookup goes back in
+ * line to ask it. If it answers properly, it's topped up and the rest follow (creditBack); if not, it waits 10 more
+ * minutes. A source with nobody waiting on it is let go: the next lookup asks it as usual.
+ */
+export const probeCreditHolds = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    let probing = 0;
+    for (const row of await ctx.db.query("sourceCredit").take(50)) {
+      if (row.probeAt > Date.now()) continue;
+      const [one] = await ownersWaitingOn(ctx, row.source, 1);
+      if (!one) {
+        await ctx.db.delete(row._id);
+        continue;
+      }
+      await requeueWaiting(ctx, one.contact, one.fields);
+      probing++;
+    }
+    if (probing) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { probing };
   },
 });
 

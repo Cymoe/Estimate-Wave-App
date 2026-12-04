@@ -8,8 +8,8 @@ import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
-import { applyEmailCheck, MISSED_BEFORE, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
-import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT } from "./outreach";
+import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
+import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS } from "./outreach";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -2007,7 +2007,7 @@ describe("a company's lists", () => {
       { source: "tracerfy-dnc", outcome: "hit", note: "2 of 3 clear · 1 on the Do Not Call list (TX)" },
     ]);
 
-    // Tracerfy out of credits and BatchData empty: a free miss whose note names the cause.
+    // Tracerfy out of credits and BatchData empty: nothing charged, and the phone waits on Tracerfy's credit.
     batchDataStatus = 200;
     vi.stubGlobal(
       "fetch",
@@ -2021,7 +2021,7 @@ describe("a company's lists", () => {
     await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
-    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "tracerfy: Tracerfy: HTTP 402 (Insufficient credits. Instant trace requires 5 credits per lookup. You have 0 credits.)" });
+    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
     expect(now.enrichment.phone.tries).toEqual([
       { source: "batchdata", outcome: "miss", note: "No match" },
       { source: "tracerfy", outcome: "error", note: "Tracerfy: HTTP 402 (Insufficient credits. Instant trace requires 5 credits per lookup. You have 0 credits.)" },
@@ -2036,6 +2036,7 @@ describe("a company's lists", () => {
       ["phone", "Tracerfy: HTTP 402 (Insufficient credits. Instant trace requires 5 credits per lookup. You have 0 credits.)"],
       ["email", undefined],
     ]);
+    expect(flagged.outOfCredit).toBe(new Date(NOW).toISOString());
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
@@ -2043,11 +2044,14 @@ describe("a company's lists", () => {
         return url.includes("batchdata") ? json({ results: { persons: [] } }) : json({ hit: false });
       }),
     );
+    // Topped up: once the 10 minutes are up, the next lookup asks Tracerfy again, and its proper answer lifts the hold.
+    vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
     await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect((await read()).rows.find((r) => r.id === ortiz.id)!.enrichment.phone.status).toBe("none");
     const cleared = (await ops.as.query(api.outreach.sources, { organizationId: org })).find((s) => s.name === "tracerfy")!;
     expect(cleared.stats.map((s) => [s.field, s.problem])).toEqual([["phone", undefined], ["email", undefined]]);
+    expect(cleared.outOfCredit).toBeUndefined();
   });
 
   test("sister entities share one lookup: tagged as related, staggered, and the second copies the first's phone free once the same decision maker is named", async () => {
@@ -3133,6 +3137,126 @@ describe("a company's lists", () => {
     expect(row.enrichment.person.status).toBe("failed");
     expect(row.enrichment.person.error).toMatch(/^Still turned away after 3 more tries .*HTTP 429/);
     expect(await queue()).toEqual([]);
+  });
+
+  test("a phone lookup a source turns away with 'slow down' goes back in line on its own; the source that missed isn't asked again", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 500 }));
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "wealthy" } });
+    const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
+    const vance = (await read()).rows.find((r) => r.name === "Vance Robert & Linda")!;
+    vi.stubEnv("BATCHDATA_API_KEY", "bd-key");
+    vi.stubEnv("TRACERFY_API_KEY", "tf-key");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    let busy = true;
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push(url);
+        const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", "Retry-After": "0.001" } });
+        if (url.includes("batchdata")) return json({ results: { persons: [] } });
+        if (url.endsWith("/dnc/lookup/")) {
+          const phones = (JSON.parse(init!.body as string) as Array<{ phone: string }>).map((p) => p.phone);
+          return json({ results: phones.map((phone) => ({ phone, hit: false, national_dnc: false, state_dnc: false, state_dnc_list: [], litigator: false, is_clean: true })) });
+        }
+        if (busy) return json({ message: "Too Many Requests" }, 429);
+        return json({ hit: true, persons_count: 1, persons: [{ first_name: "Robert", last_name: "Vance", phones: [{ number: "4325550300", type: "Mobile", rank: 1 }], emails: [] }] });
+      }),
+    );
+    const queue = async () => await t.run(async (ctx) => ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", vance.id as Id<"outreachContacts">)).collect());
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await t.finishAllScheduledFunctions(() => {});
+    // Not failed: back in line for two minutes from now, with BatchData (which said "no match") left out.
+    let row = (await read()).rows.find((r) => r.id === vance.id)!;
+    expect(row.enrichment.phone.status).toBe("running");
+    const [waiting] = await queue();
+    expect(waiting).toMatchObject({ fields: ["phone"], attempt: 1, state: "queued", notBefore: NOW + BUSY_RETRY_MS[0], skip: ["batchdata"], phoneCents: 100 });
+    expect(calls.filter((u) => u.includes("batchdata"))).toHaveLength(1);
+
+    // Its turn comes and Tracerfy answers: found, charged once, and BatchData wasn't asked (or paid) a second time.
+    busy = false;
+    vi.setSystemTime(NOW + BUSY_RETRY_MS[0] + 1);
+    await t.mutation(internal.outreach.pump, {});
+    await t.finishAllScheduledFunctions(() => {});
+    row = (await read()).rows.find((r) => r.id === vance.id)!;
+    expect(row.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
+    expect(row.enrichment.phone.tries?.[0]).toEqual({ source: "batchdata", outcome: "skipped", note: MISSED_BEFORE });
+    expect(calls.filter((u) => u.includes("batchdata"))).toHaveLength(1);
+    expect((await read()).balanceCents).toBe(400);
+    expect(await queue()).toEqual([]);
+  });
+
+  test("a source out of credit: its lookups wait instead of failing, and start again by themselves once it's topped up", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 1000 }));
+    for (const who of ["wealthy", "recent_buyer", "absentee"] as const) await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who } });
+    const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
+    const [a, b] = (await read()).rows.filter((r) => !r.company);
+    vi.stubEnv("TRACERFY_API_KEY", "tf-key");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    let dry = true;
+    let traces = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
+        const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+        if (url.endsWith("/dnc/lookup/")) {
+          const phones = (body as unknown as Array<{ phone: string }>).map((p) => p.phone);
+          return json({ results: phones.map((phone) => ({ phone, hit: false, national_dnc: false, state_dnc: false, state_dnc_list: [], litigator: false, is_clean: true })) });
+        }
+        traces++;
+        if (dry) return json({ message: "Insufficient credits." }, 402);
+        return json({ hit: true, persons_count: 1, persons: [{ first_name: body.first_name, last_name: body.last_name, phones: [{ number: `43255503${traces}0`.slice(0, 10), type: "Mobile", rank: 1 }], emails: [] }] });
+      }),
+    );
+    const cell = async (id: string) => (await read()).rows.find((r) => r.id === id)!.enrichment.phone;
+    const holds = async () => await t.run(async (ctx) => (await ctx.db.query("sourceCredit").collect()).map((r) => r.source));
+
+    // Tracerfy runs dry: the phone waits on it (said plainly), and Tracerfy is held.
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [a.id], fields: ["phone"] });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
+    expect(await holds()).toEqual(["tracerfy"]);
+    expect(traces).toBe(1);
+
+    // The next owner asked for meanwhile isn't sent to Tracerfy at all: it waits too.
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [b.id], fields: ["phone"] });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(traces).toBe(1);
+    expect((await cell(b.id)).tries).toContainEqual({ source: "tracerfy", outcome: "skipped", note: CREDIT_WAIT });
+    expect((await cell(b.id)).status).toBe("failed");
+
+    // Before the 10 minutes are up, the check does nothing; after, one waiting owner asks Tracerfy. Still dry: it waits on.
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+    vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(traces).toBe(2);
+    expect(await holds()).toEqual(["tracerfy"]);
+
+    // Topped up: the next check's owner gets its phone, and the other one starts again by itself and gets its own.
+    dry = false;
+    vi.setSystemTime(NOW + 2 * CREDIT_PROBE_MS + 2);
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await holds()).toEqual([]);
+    expect(await cell(a.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
+    expect(await cell(b.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
+    expect((await read()).balanceCents).toBe(800);
+    // Nothing left waiting: the check is a no-op.
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
   });
 
   test("running lookups hold what they could charge, so a second batch can't spend the same balance; a hit the balance can't pay for isn't handed over", async () => {
