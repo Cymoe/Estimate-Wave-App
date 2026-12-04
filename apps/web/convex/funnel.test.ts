@@ -216,3 +216,22 @@ describe("payments and texts keys", () => {
     expect((await t.query(api.funnel.channels, {})).texts).toBe(false);
   });
 });
+
+describe("test companies", () => {
+  test("a TEST company's money and application are cleared and it is switched off; any other company is refused", async () => {
+    const { t, owner, id } = await world();
+    await t.run((ctx) => ctx.db.patch(id, { companyName: "TEST Funnel Painting" }));
+    const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
+    const ana = await signIn(t, organizationId);
+    await fund(t, organizationId, ana);
+    await t.run((ctx) => ctx.db.patch(organizationId, { walletBalanceCents: 500000 }));
+    expect(await t.query(internal.funnel.testCompany, { organizationId })).toMatchObject({ name: "TEST Funnel Painting", balanceCents: 500000, stage: "bid" });
+    await t.mutation(internal.funnel.clearTestCompany, { organizationId });
+    const org = await t.run((ctx) => ctx.db.get(organizationId));
+    expect(org).toMatchObject({ isActive: false, walletBalanceCents: 0 });
+    expect(await t.run((ctx) => ctx.db.query("companyApplications").collect())).toEqual([]);
+    const [d30] = await owner.as.query(api.funnel.counts, {});
+    expect(d30.applied).toBe(0);
+    await expect(t.mutation(internal.funnel.clearTestCompany, { organizationId: owner.organizationId })).rejects.toThrow(/TEST/);
+  });
+});
