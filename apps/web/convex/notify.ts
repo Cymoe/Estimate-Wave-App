@@ -1,10 +1,10 @@
 import { v } from "convex/values";
+import { textVia } from "./lib/keys";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalQuery, type MutationCtx } from "./_generated/server";
 import { sendEmail, siteUrl } from "./delivery";
 import { emailAuth } from "./leadAgent/email";
-import { sendSms } from "./lib/sms";
 
 /**
  * Things that need a person at Webb Leads, by email, the moment they happen:
@@ -50,7 +50,7 @@ export const send = internalAction({
     // Never in test mode (LEAD_SMS_MODE=simulate), where no real text goes to anyone. Without Twilio set up it is
     // skipped quietly, as the email is without a key.
     if (sms && process.env.LEAD_SMS_MODE !== "simulate") {
-      for (const mobile of await ctx.runQuery(internal.notify.ownerMobiles, {})) await sendSms(mobile, sms.slice(0, TEXT_CHARS));
+      for (const mobile of await ctx.runQuery(internal.notify.ownerMobiles, {})) await textVia(ctx, mobile, sms.slice(0, TEXT_CHARS));
     }
     const to = await ctx.runQuery(internal.notify.staffEmails, {});
     if (to.length === 0) return { status: "skipped" as const, error: "Nobody on staff has an email" };

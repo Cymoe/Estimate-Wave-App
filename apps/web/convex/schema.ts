@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { recruitTables } from "./recruiting/tables";
 import { leadAgentTables } from "./leadAgent/tables";
 import { contentTables } from "./content/tables";
+import { siteTables } from "./sites/tables";
 
 /**
  * Webb Leads data model.
@@ -732,6 +733,8 @@ export default defineSchema({
   ...leadAgentTables,
   // The Content tab (content/): videos worth copying, the owner's video ideas and scripts.
   ...contentTables,
+  // Company websites (sites/): each company's site, on its own domain.
+  ...siteTables,
 
   // Convex Auth's users table, plus an app-wide role.
   users: defineTable({
@@ -2478,10 +2481,27 @@ export default defineSchema({
     organizationId: v.optional(v.id("organizations")),
     // Sent from inside the app by someone who already has a company ("Add another company").
     appliedBy: v.optional(v.id("users")),
+    // Reminders sent to an approved company stuck at a step (funnel.ts): at most two per step.
+    reminders: v.optional(v.array(v.object({ stage: v.string(), at: v.string(), channels: v.array(v.string()) }))),
   })
     .index("by_status", ["status"])
     .index("by_email", ["email"])
     .index("by_phone", ["phone"]),
+
+  // Stripe and Twilio keys pasted in Ops → Companies (funnel.ts), sealed (lib/secretBox.ts). One row. The deployment's
+  // environment variables, when set, win over these.
+  platformKeys: defineTable({
+    stripeKeyEnc: v.optional(v.string()),
+    stripeKeyHint: v.optional(v.string()),
+    stripeLive: v.optional(v.boolean()),
+    stripeWebhookEnc: v.optional(v.string()),
+    stripeWebhookId: v.optional(v.string()),
+    twilioSid: v.optional(v.string()),
+    twilioTokenEnc: v.optional(v.string()),
+    twilioTokenHint: v.optional(v.string()),
+    twilioFrom: v.optional(v.string()),
+    updatedAt: v.string(),
+  }),
 
   // Assistants (Claude, ChatGPT) that may sign in to the connector. A client
   // either registered itself (dcr) or is known by the URL of its metadata

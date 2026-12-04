@@ -11,6 +11,8 @@ jest.mock('../../lib/api', () => ({
     submit: (form: unknown) => submit(form),
   },
 }));
+let channels: { texts: boolean } | undefined = { texts: true };
+jest.mock('../../lib/live', () => ({ useLeadChannels: () => channels }));
 jest.mock('../../components/auth/AuthButtons', () => ({ AuthButtons: () => <div data-testid="auth-buttons">Sign in with Google</div> }));
 
 import LeadsLanding from '../LeadsLanding';
@@ -46,6 +48,18 @@ afterEach(() => {
 });
 
 describe('lead-buyer landing page', () => {
+  it('promises a text only once texting is set up; until then, email', async () => {
+    await render();
+    expect(document.body.textContent).toContain('You get a text and an email');
+    expect(document.body.textContent).toContain('texted and emailed to you');
+    document.body.innerHTML = '';
+    channels = { texts: false };
+    await render();
+    expect(document.body.textContent).toContain('You get an email');
+    expect(document.body.textContent).not.toContain('texted');
+    channels = { texts: true };
+  });
+
   it('says what it sells, names the four ways in, and scrolls to them', async () => {
     await render();
     const text = document.body.textContent!;

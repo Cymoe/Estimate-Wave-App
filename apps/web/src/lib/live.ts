@@ -114,6 +114,18 @@ export const useLeadAssistantSettings = <T>() => useLive<T>(q('leadAgent/setting
 export const useGrowthPage = <T>() => useLive<T>(q('content/growth:page'), {});
 /** Ops → Content → Find what's working: kept results for a topic (the newest search's when none), and which keys are set. */
 export const useContentTrends = <T>(topic?: string) => useLive<T>(q('content/trends:list'), topic ? { topic } : {});
+/** Whether lead alerts are texted as well as emailed, and payments are on (funnel.ts). Works signed out. */
+export const useLeadChannels = <T>() => useLive<T>(q('funnel:channels'), {});
+/** Ops → Companies: the funnel's counts, who needs a nudge, and the Stripe and Twilio keys. */
+export const useFunnelCounts = <T>() => useLive<T>(q('funnel:counts'), {});
+export const useFunnelNudges = <T>() => useLive<T>(q('funnel:nudges'), {});
+export const usePlatformKeys = <T>(enabled = true) => useLive<T>(q('funnel:keys'), enabled ? {} : 'skip');
+/** A company website shown on its own domain (published only). Works signed out. */
+export const useSiteByHost = <T>(host: string) => useLive<T>(q('sites/sites:byHost'), host ? { host } : 'skip');
+/** A company website by slug, for /site/<slug> (staff see unpublished previews). */
+export const useSiteBySlug = <T>(slug?: string) => useLive<T>(q('sites/sites:bySlug'), slug ? { slug } : 'skip');
+/** Ops → Website: every company site. */
+export const useSites = <T>() => useLive<T>(q('sites/sites:list'), {});
 /** Ops: growth applications and the page's settings. */
 export const useGrowthAdmin = <T>() => useLive<T>(q('content/growth:admin'), {});
 /** The Content tab: saved examples, video ideas with their scripts, and whether the starter ideas can be added. */

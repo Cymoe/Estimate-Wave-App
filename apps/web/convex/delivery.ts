@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { textVia } from "./lib/keys";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
@@ -9,7 +10,6 @@ import { tellStaff } from "./notify";
 import { badLeadLine } from "./lib/support";
 import { sendEmail, type SendResult } from "./lib/email";
 import { usMobile } from "./lib/phone";
-import { sendSms } from "./lib/sms";
 
 // Other modules import sendEmail from here; it lives in lib/email.ts.
 export { sendEmail };
@@ -290,7 +290,7 @@ export const sendLeadAlerts = internalAction({
       rows.push({ ...base, channel: "sms", to: "", status: "skipped", error: "Nobody at the company has a mobile for alerts" });
     else
       for (const mobile of r.mobiles)
-        rows.push({ ...base, channel: "sms", to: mobile, ...(await sendSms(mobile, smsText(r, link, r.mobileAssistants[mobile] ?? []))) });
+        rows.push({ ...base, channel: "sms", to: mobile, ...(await textVia(ctx, mobile, smsText(r, link, r.mobileAssistants[mobile] ?? []))) });
 
     if (process.env.HOMEOWNER_SMS === "on") {
       const to = r.lead.phone ? `+1${r.lead.phone.replace(/\D/g, "").replace(/^1(\d{10})$/, "$1")}` : "";
@@ -301,7 +301,7 @@ export const sendLeadAlerts = internalAction({
           ...base,
           channel: "homeowner_sms",
           to,
-          ...(await sendSms(to, homeownerText(r))),
+          ...(await textVia(ctx, to, homeownerText(r))),
         });
     }
     await ctx.runMutation(internal.delivery.record, { rows });

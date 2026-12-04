@@ -1098,6 +1098,44 @@ export interface GrowthApplicationForm {
   instagram?: string;
   notes?: string;
 }
+export interface SiteEstimateForm {
+  siteId: string;
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  service?: string;
+  timing?: string;
+  details?: string;
+}
+export interface SiteChanges {
+  name?: string;
+  phone?: string;
+  city?: string;
+  state?: string;
+  serviceArea?: string[];
+  eyebrow?: string;
+  headline?: string;
+  headlineAccent?: string;
+  about?: string;
+  rating?: number | null;
+  reviewCount?: number | null;
+  trust?: string[];
+  services?: string[];
+  faqs?: Array<{ q: string; a: string }>;
+  reviews?: Array<{ name: string; text: string; town?: string }>;
+  domains?: string[];
+  colors?: { primary: string; accent: string };
+}
+/** Company websites: the public estimate form, and Ops → Website. */
+export const siteAPI = {
+  requestEstimate: (form: SiteEstimateForm) => run('mutation', api.sites.sites.requestEstimate, defined({ ...form })),
+  startSample: (): Promise<string> => run('mutation', api.sites.sites.startSample, {}),
+  save: (id: string, changes: SiteChanges) => run('mutation', api.sites.sites.save, defined({ id, ...changes })),
+  confirm: (id: string) => run('mutation', api.sites.sites.confirm, { id }),
+  setPublished: (id: string, published: boolean) => run('mutation', api.sites.sites.setPublished, { id, published }),
+};
+
 export type TrendPlatform = 'youtube' | 'tiktok' | 'instagram';
 /** Find what's working: searches YouTube (its API) and TikTok and Instagram (Apify), keeps the results. */
 export const trendsAPI = {
@@ -1784,7 +1822,15 @@ export const applicationsAPI = {
   }): Promise<{ duplicate: boolean; id?: string }> => run('mutation', api.applications.submit, defined(form)),
   list: () => run('query', api.applications.list, {}),
   approve: (id: string): Promise<{ organizationId: string }> => run('mutation', api.applications.approve, { id }),
-  decline: (id: string) => run('mutation', api.applications.decline, { id }),
+  decline: (id: string, tell = true) => run('mutation', api.applications.decline, { id, tell }),
+};
+
+/** Ops → Companies: the Stripe and Twilio keys payments and lead texts need (funnel.ts). Owner only. */
+export const funnelAPI = {
+  saveStripeKey: (key: string): Promise<{ live: boolean }> => run('action', api.funnel.saveStripeKey, { key }),
+  removeStripeKey: () => run('mutation', api.funnel.removeStripeKey, {}),
+  saveTwilio: (sid: string, token: string, from: string) => run('action', api.funnel.saveTwilio, { sid, token, from }),
+  removeTwilio: () => run('mutation', api.funnel.removeTwilio, {}),
 };
 
 export type AssistantRequest =

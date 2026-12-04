@@ -5557,7 +5557,7 @@ describe("landing page applications", () => {
     expect(mine.map((o) => o.name).sort()).toEqual(["Basin Paint Co.", "Desert Air HVAC"]);
     const approved = emails.find((e) => e.subject === "Basin Paint Co. is approved on Webb Leads")!;
     expect(approved.text).toContain(
-      "It's already in your Webb Leads account: sign in at https://app.example as usual and pick Basin Paint Co. in the company list.",
+      "It's already in your Webb Leads account: sign in as usual and pick Basin Paint Co. in the company list.",
     );
     expect(approved.text).not.toContain("Create an account");
   });
@@ -5635,9 +5635,11 @@ describe("landing page applications", () => {
     const toAna = emails.find((e) => e.subject.startsWith("Basin Paint Co. is approved"))!;
     expect(toAna.to).toEqual(["ana@basinpaint.example"]);
     expect(toAna.text).toContain("Ana, Basin Paint Co. is approved to buy painting leads in Midland County.");
-    expect(toAna.text).toContain(
-      "Go to https://app.example and sign in with this address (ana@basinpaint.example): Continue with Google, or Create an account with it and type the code we email you.",
-    );
+    expect(toAna.text).toContain("Sign in with this address (ana@basinpaint.example): Continue with Google, or have us email you a code.");
+    // Sign in lands on the lead buyers' page with sign-in open; no Stripe yet, so no pay link and a call instead.
+    expect(toAna.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    expect(toAna.text).toContain("We'll call you about loading your lead balance");
+    expect(toAna.text).not.toContain("/fund/");
     const company = await t.run((ctx) => ctx.db.get(organizationId));
     expect(company).toMatchObject({ name: "Basin Paint Co.", phone: "4325550199", email: "ana@basinpaint.example", leadTrades: ["painting"] });
     const invite = await t.run(async (ctx) => (await ctx.db.query("companyInvites").collect()).find((i) => i.organizationId === organizationId));
@@ -5645,10 +5647,11 @@ describe("landing page applications", () => {
     expect(await staff.as.query(api.applications.list, {})).toHaveLength(0);
     await expect(owner.as.mutation(api.applications.approve, { id: waiting[0].id })).rejects.toThrow(/already decided/);
 
-    // Applying again after a decision is allowed (a declined company can try later).
+    // Applying again after an approval is allowed (another company); after a decline, not for 90 days.
     const second = await t.mutation(api.applications.submit, { ...form, companyName: "Basin Paint Two" });
     expect(second.duplicate).toBe(false);
-    await owner.as.mutation(api.applications.decline, { id: (second as { id: any }).id });
+    await owner.as.mutation(api.applications.decline, { id: (second as { id: any }).id, tell: false });
     expect(await staff.as.query(api.applications.list, {})).toHaveLength(0);
+    await expect(t.mutation(api.applications.submit, { ...form, companyName: "Basin Paint Three" })).rejects.toThrow(/already have an application/);
   });
 });

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight } from 'lucide-react';
 import { growthAPI, type GrowthApplicationForm } from '../lib/api';
 import { useGrowthPage } from '../lib/live';
 
 /**
- * /growth: the page painting company owners land on from the owner's Instagram and TikTok. His story (a painting
- * company first, then the system he built to book its estimates), GoodFit's real ad numbers when he switches them
- * on, his latest videos, and a short form for those who won't DM. Applications land in Ops → Content.
+ * The home page for signed-out visitors (and /growth): the crew that books a painting company's estimates, paid per
+ * booked estimate, shown working on GoodFit Painting first. GoodFit's real ad numbers when the owner switches them
+ * on, his latest videos, and a short form. Applications land in Ops → Content. The Webb Leads lead marketplace page
+ * lives at /lead-buyers, linked from the top and the bottom.
  *
  * Dark in every theme: its colours are written as values (text-[#f3f4f6], not text-white) because the app's light
  * theme (styles/light-theme.css) repaints text-white and the white borders dark, which made the page unreadable.
@@ -21,28 +23,12 @@ export interface GrowthPageData {
 
 const money = (cents: number) => `$${Math.round(cents / 100).toLocaleString('en-US')}`;
 
-/** The story, in his order. Each chapter is one short beat. */
-const CHAPTERS = [
-  {
-    n: '01',
-    title: 'I run a painting company.',
-    text: 'GoodFit Painting, in Midland, Texas. Cabinets, interiors, exteriors. Same work you do, same headaches.',
-  },
-  {
-    n: '02',
-    title: 'The leads weren’t the problem. Getting back to them was.',
-    text: 'Homeowners asked for quotes while we were on a ladder or done for the day. By the time we called back, a lot of them had already booked someone else.',
-  },
-  {
-    n: '03',
-    title: 'So I built the machine.',
-    text: 'Ads made from our own jobs. Every lead answered in minutes, nights and weekends too. Estimates booked straight onto the calendar. Every dollar tracked to the job it turned into.',
-  },
-  {
-    n: '04',
-    title: 'Now I run it for a few other painters.',
-    text: 'Five painting companies at a time, so every one gets it done right. You show up and quote. We handle the rest.',
-  },
+/** The crew: each agent named for the job a painter would hire someone to do. */
+const CREW: Array<{ role: string; text: string; next?: boolean }> = [
+  { role: 'Dispatcher', text: 'Answers every new lead in minutes, day or night, and books the estimate.' },
+  { role: 'Marketer', text: 'Makes your ads from your own jobs and keeps the ones that book.' },
+  { role: 'Foreman', text: 'Texts you the morning rundown. Text back to book, move or cancel a visit.' },
+  { role: 'Closer', text: 'Chases every estimate you send until it’s a yes or a no.', next: true },
 ];
 
 const blank: GrowthApplicationForm = { name: '', company: '', email: '', phone: '', town: '', state: '', jobsPerMonth: '', adSpend: '', instagram: '', notes: '' };
@@ -133,6 +119,19 @@ export const GrowthPage: React.FC = () => {
     ) : null;
   return (
     <div className="min-h-screen shrink-0 bg-[#0a0d0b] text-[#f3f4f6]">
+      <header className="border-b border-[#ffffff]/10">
+        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-4 text-sm">
+          <span className="font-condensed font-bold uppercase tracking-wide">The crew</span>
+          <span className="flex items-center gap-4">
+            <Link to="/lead-buyers" className="text-[#f3f4f6]/60 hover:text-[#ffffff]">
+              Lead buyers: sign in
+            </Link>
+            <button type="button" onClick={() => go('apply')} className="font-medium bg-[#34d399] text-[#000000] rounded-full px-4 py-1.5 hover:bg-[#6ee7b7]">
+              Apply
+            </button>
+          </span>
+        </div>
+      </header>
       <main>
         <section className="relative overflow-hidden">
           <div className="absolute -top-40 -right-40 w-[40rem] h-[40rem] rounded-full bg-[#10b981]/10 blur-3xl pointer-events-none" aria-hidden="true" />
@@ -141,49 +140,50 @@ export const GrowthPage: React.FC = () => {
               <span className="w-1.5 h-1.5 rounded-full bg-[#34d399]" aria-hidden="true" />
               For owner-run painting companies
             </p>
-            <h1 className="font-condensed font-black uppercase leading-[0.92] text-5xl sm:text-6xl md:text-7xl tracking-tight">
-              I run a painting company. Then I built the machine that <span className="text-[#34d399]">books its estimates.</span>
+            <h1 className="font-condensed font-black uppercase leading-[0.92] text-5xl sm:text-6xl md:text-8xl tracking-tight">
+              Hire the crew that books your <span className="text-[#34d399]">estimates.</span>
             </h1>
-            <p className="mt-6 text-lg text-[#f3f4f6]/70 max-w-xl">Now I run it for a few other painters. You show up and quote.</p>
+            <p className="mt-6 text-lg text-[#f3f4f6]/70 max-w-xl">
+              You pay per booked estimate. <span className="text-[#f3f4f6] font-medium">You show up and quote.</span>
+            </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
-              <span className="inline-flex items-center gap-2 bg-[#34d399] text-[#000000] font-semibold rounded-full px-6 py-3">
-                DM me <code className="font-mono bg-[#000000] text-[#34d399] rounded px-2">GROWTH</code>
-              </span>
+              <button type="button" onClick={() => go('crew')} className="inline-flex items-center gap-2 bg-[#34d399] text-[#000000] font-semibold rounded-full px-6 py-3 hover:bg-[#6ee7b7]">
+                See the crew <ArrowDown className="w-4 h-4" />
+              </button>
               <button type="button" onClick={() => go('apply')} className="inline-flex items-center gap-2 text-[#f3f4f6]/80 hover:text-[#ffffff] px-4 py-3">
-                Or apply here <ArrowDown className="w-4 h-4" />
+                Apply <ArrowRight className="w-4 h-4" />
               </button>
             </div>
           </div>
         </section>
 
-        <section className="border-t border-[#ffffff]/10" aria-label="The story">
-          <ol className="max-w-5xl mx-auto px-4 py-14 md:py-20 grid gap-10">
-            {CHAPTERS.map((c) => (
-              <li key={c.n} className="grid md:grid-cols-[6rem_1fr] gap-2 md:gap-8">
-                <span className="font-mono text-xs text-[#34d399] pt-2">{c.n}</span>
-                <div>
-                  <h2 className="font-condensed font-bold uppercase text-3xl md:text-4xl tracking-tight">{c.title}</h2>
-                  <p className="mt-3 text-[#f3f4f6]/70 max-w-2xl">{c.text}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-
-        <section className="border-t border-[#ffffff]/10" aria-labelledby="numbers-h">
-          <div className="max-w-5xl mx-auto px-4 py-14 md:py-20 space-y-6">
-            <h2 id="numbers-h" className="font-condensed font-bold uppercase text-3xl md:text-4xl tracking-tight">
-              The numbers, <span className="text-[#34d399]">out loud.</span>
+        <section id="crew" className="border-t border-[#ffffff]/10 scroll-mt-6" aria-labelledby="crew-h">
+          <div className="max-w-5xl mx-auto px-4 py-14 md:py-20 space-y-8">
+            <h2 id="crew-h" className="font-condensed font-bold uppercase text-3xl md:text-5xl tracking-tight">
+              The <span className="text-[#34d399]">crew.</span>
             </h2>
-            {data === undefined ? <p className="text-[#f3f4f6]/50">Loading…</p> : <Numbers numbers={data.numbers} />}
+            <ul className="grid sm:grid-cols-2 gap-3" data-testid="crew">
+              {CREW.map((c) => (
+                <li key={c.role} className="rounded-2xl border border-[#ffffff]/10 p-5 flex flex-col gap-2">
+                  <span className="flex items-center justify-between gap-2">
+                    <span className="font-condensed font-bold uppercase text-2xl tracking-tight">{c.role}</span>
+                    {c.next && <span className="font-mono text-[11px] uppercase tracking-[0.15em] rounded-full border border-[#ffffff]/15 px-2 py-0.5 text-[#f3f4f6]/60">Coming next</span>}
+                  </span>
+                  <span className="text-[#f3f4f6]/70">{c.text}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         </section>
 
-        <section className="border-t border-[#ffffff]/10" aria-labelledby="follow-h">
+        <section className="border-t border-[#ffffff]/10" aria-labelledby="work-h">
           <div className="max-w-5xl mx-auto px-4 py-14 md:py-20 space-y-6">
-            <h2 id="follow-h" className="font-condensed font-bold uppercase text-3xl md:text-4xl tracking-tight">Follow the build.</h2>
-            <p className="text-[#f3f4f6]/70 max-w-2xl">What I try on GoodFit, what it cost, and what worked. Every week.</p>
-            {data && (data.videos.length > 0 ? (
+            <h2 id="work-h" className="font-condensed font-bold uppercase text-3xl md:text-5xl tracking-tight">
+              Watch them <span className="text-[#34d399]">work.</span>
+            </h2>
+            <p className="text-[#f3f4f6]/70 max-w-2xl">Running first on GoodFit Painting, Midland, Texas. Our own company, our own money.</p>
+            {data === undefined ? <p className="text-[#f3f4f6]/50">Loading…</p> : <Numbers numbers={data.numbers} />}
+            {data && data.videos.length > 0 && (
               <ul className="grid gap-2" data-testid="growth-videos">
                 {data.videos.map((v) => (
                   <li key={v.url}>
@@ -194,11 +194,32 @@ export const GrowthPage: React.FC = () => {
                   </li>
                 ))}
               </ul>
-            ) : null)}
+            )}
             <div className="flex flex-wrap gap-2">
               {handle(data?.instagram ?? null, 'instagram')}
               {handle(data?.tiktok ?? null, 'tiktok')}
             </div>
+          </div>
+        </section>
+
+        <section className="border-t border-[#ffffff]/10" aria-labelledby="start-h">
+          <div className="max-w-5xl mx-auto px-4 py-14 md:py-20 space-y-6">
+            <h2 id="start-h" className="font-condensed font-bold uppercase text-3xl md:text-5xl tracking-tight">
+              How it <span className="text-[#34d399]">starts.</span>
+            </h2>
+            <ol className="grid md:grid-cols-3 gap-3">
+              {[
+                ['A 15-minute call', 'Your town, your work, what you want more of.'],
+                ['We set up your crew', 'Your photos, your calendar, your hours.'],
+                ['You pay per booked estimate', 'Estimates on your calendar are what you pay for.'],
+              ].map(([title, text], i) => (
+                <li key={title} className="rounded-2xl border border-[#ffffff]/10 p-5">
+                  <span className="font-mono text-xs text-[#34d399]">Step {i + 1}</span>
+                  <p className="mt-1 font-medium">{title}</p>
+                  <p className="text-sm text-[#f3f4f6]/65">{text}</p>
+                </li>
+              ))}
+            </ol>
           </div>
         </section>
 
@@ -207,13 +228,18 @@ export const GrowthPage: React.FC = () => {
             <h2 id="apply-h" className="font-condensed font-bold uppercase text-4xl md:text-5xl tracking-tight">
               Want your calendar <span className="text-[#34d399]">full?</span>
             </h2>
-            <p className="text-[#f3f4f6]/70">Five painting companies at a time. DM me GROWTH, or tell me about your company here and I’ll reach out within one business day.</p>
+            <p className="text-[#f3f4f6]/70">Tell us about your company and we’ll reach out within one business day.</p>
             <ApplyForm />
           </div>
         </section>
       </main>
       <footer className="border-t border-[#ffffff]/10">
-        <div className="max-w-5xl mx-auto px-4 py-8 text-sm text-[#f3f4f6]/50">Myles · GoodFit Painting · Midland, Texas</div>
+        <div className="max-w-5xl mx-auto px-4 py-8 flex flex-wrap items-center justify-between gap-3 text-sm text-[#f3f4f6]/50">
+          <span>GoodFit Painting · Midland, Texas</span>
+          <Link to="/lead-buyers" className="hover:text-[#ffffff]">
+            Buying leads from Webb Leads? Go to the lead marketplace
+          </Link>
+        </div>
       </footer>
     </div>
   );

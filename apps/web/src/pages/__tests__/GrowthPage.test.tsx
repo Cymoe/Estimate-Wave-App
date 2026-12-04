@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { GrowthPage, type GrowthPageData } from '../GrowthPage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +16,7 @@ const render = async () => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  await act(async () => root.render(<GrowthPage />));
+  await act(async () => root.render(<MemoryRouter><GrowthPage /></MemoryRouter>));
 };
 const labelled = (label: string) => document.body.querySelector(`[aria-label="${label}"]`) as HTMLElement | null;
 const type = async (label: string, value: string) => {
@@ -43,10 +44,18 @@ afterEach(async () => {
 });
 
 describe('GrowthPage', () => {
-  it('tells the story, says the numbers are coming until they are switched on, and shows the handles and videos', async () => {
+  it('pitches the crew paid per booked estimate, says the numbers are coming until switched on, shows the handles and videos, and links lead buyers to their page', async () => {
     await render();
-    expect(container.textContent).toContain('I run a painting company. Then I built the machine that books its estimates.');
-    expect(container.textContent).toContain('So I built the machine.');
+    expect(container.textContent).toContain('Hire the crew that books your estimates.');
+    expect(container.textContent).toContain('You pay per booked estimate.');
+    const crew = Array.from(document.body.querySelectorAll('[data-testid="crew"] li')).map((li) => li.textContent);
+    expect(crew).toHaveLength(4);
+    expect(crew[0]).toContain('Dispatcher');
+    expect(crew[3]).toContain('Closer');
+    expect(crew[3]).toContain('Coming next');
+    expect(crew.slice(0, 3).some((c) => c!.includes('Coming next'))).toBe(false);
+    expect(Array.from(document.body.querySelectorAll('a[href="/lead-buyers"]')).map((a) => a.textContent)).toEqual(['Lead buyers: sign in', 'Buying leads from Webb Leads? Go to the lead marketplace']);
+    expect(container.textContent).not.toMatch(/\bAI\b/);
     expect(container.textContent).toContain('GoodFit’s numbers go up here as they come in');
     expect(document.body.querySelector('[data-testid="growth-numbers"]')).toBeNull();
     await act(async () => root.unmount());
