@@ -34,7 +34,23 @@ export const EFFECT_SCENES = 3;
 export const EFFECT_POLL_SEC = 20;
 export const EFFECT_POLL_TRIES = 60;
 
-export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash";
+export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "wave" | "ribbons" | "sheen";
+
+/**
+ * The eye-catcher each ad opens on, taken in turn so no two ads in a row open alike (the owner, Dec 2026: "a surprise,
+ * but it has to be something catchy that will catch attention"). Each is a bold effect on a finished photo of ours that
+ * ends exactly on that photo; the calm scenes after it show the real result plainly.
+ */
+export const OPENERS: readonly EffectKind[] = ["splash", "wave", "ribbons", "sheen"];
+/** The colours the paint passes through before it settles back on the real one, also taken in turn. */
+export const PALETTES: ReadonlyArray<readonly [string, string]> = [
+  ["deep navy blue", "crisp bright white"],
+  ["matte black", "soft sage green"],
+  ["charcoal grey", "warm cream"],
+  ["forest green", "bright white"],
+];
+const asKind = (k: string): EffectKind => ((["reveal", "daylight", "glide", "dusk", "splash", "wave", "ribbons", "sheen"] as string[]).includes(k) ? (k as EffectKind) : "glide");
+export { asKind };
 
 /**
  * What each effect does, in the owner's own words from the Higgsfield videos he made by hand and called "so perfect"
@@ -50,10 +66,14 @@ const SUBJECT: Record<string, { thing: string; around: string }> = {
 const subjectOf = (service?: string) => SUBJECT[service ?? ""] ?? { thing: "painted surfaces", around: "everything else in the picture" };
 const SAME = (around: string) => `Everything stays exactly as in the photo: ${around}, and the lighting.`;
 const NOBODY = "No people, no hands, no brushes, no text.";
-export function effectPrompt(kind: EffectKind, service?: string): string {
+export function effectPrompt(kind: EffectKind, service?: string, variant = 0): string {
   const { thing, around } = subjectOf(service);
+  const [first, second] = PALETTES[((variant % PALETTES.length) + PALETTES.length) % PALETTES.length];
   const prompts: Record<EffectKind, string> = {
-  splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash onto the ${thing} in slow motion, and each splash leaves them a new solid colour: first deep navy blue, then crisp bright white, then back to exactly the colour in the photo, glossy and clean. The paint lands only on the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash onto the ${thing} in slow motion, and each splash leaves them a new solid colour: first ${first}, then ${second}, then back to exactly the colour in the photo, glossy and clean. The paint lands only on the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  wave: `Locked-off camera on this exact room. In slow motion, a thick, glossy wave of ${first} paint pours down from the top and flows over the ${thing}, coating them completely; then a second wave of ${second} paint follows; then the last wave settles into exactly the colour in the photo, with a smooth, flawless finish. The paint flows only over the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  ribbons: `Locked-off camera on this exact room. Long, silky ribbons of liquid paint in ${first} and ${second} swirl through the air in slow motion and wrap around the ${thing}, then melt away into a smooth finish in exactly the colour in the photo. The ribbons touch only the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
+  sheen: `Locked-off camera on this exact room. The ${thing} start dull and flat, then a bright, glossy sheen of light sweeps slowly across them from one side to the other, and behind it they gleam with a fresh, smooth, freshly painted finish in exactly the colour in the photo, with small sparkles of light on the edges. ${around} stay exactly the same. End exactly on the photo. Satisfying, high-end commercial look. ${NOBODY}`,
   reveal: `A smooth before-and-after reveal in one room: the camera holds steady and the dated room transforms into the finished room, as a clean soft wipe of light passes across it. Start exactly on the first photo and end exactly on the second photo. ${NOBODY} Realistic, photographic, natural light.`,
   glide: `A gentle, short, steady camera push-in toward the ${thing}, as if on a gimbal, moving only slightly closer over the whole shot. ${SAME(around)} Nothing added, removed or changed, nothing moving except the camera. End exactly on the photo. ${NOBODY} Realistic, photographic, natural light.`,
   daylight: `Locked-off camera, time-lapse of daylight: soft morning sunlight drifts slowly across the room and settles into the light of the photo. ${SAME(around)} End exactly on the photo. ${NOBODY} Realistic, photographic.`,
@@ -102,9 +122,9 @@ const usable = (service: AdService, p: EffectPhoto) => {
 
 /**
  * The scenes of one effects ad, from the library: a before washed into its own after when the service has a pair,
- * and the starred and least used finished photos: a splash of colour first, a push-in last. Null when there are too few photos.
+ * and the starred and least used finished photos: an eye-catcher first (taken in turn), a push-in last. Null when there are too few photos.
  */
-export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectScene[] | null {
+export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0): EffectScene[] | null {
   // The owner's starred best shots first, then the least used.
   const byUse = (a: EffectPhoto, b: EffectPhoto) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (a.uses ?? 0) - (b.uses ?? 0);
   const scenes: EffectScene[] = [];
@@ -119,11 +139,11 @@ export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectSce
     .filter((x) => !otherWork(service, x.after))
     .sort((a, b) => byUse(a.after, b.after))[0];
   const finished = photos.filter((p) => usable(service, p) && !(pair && (p.id === pair.before.id || p.id === pair.after.id))).sort(byUse);
-  // A splash of colour on a finished photo opens (never a before: the ad rules), the before washed into its after
+  // An eye-catcher on a finished photo opens (never a before: the ad rules), the before washed into its after
   // comes next, and a calm push-in on a finished photo closes. With no pair, a second finished photo takes its place.
   const [first, second, third] = finished;
   if (!first) return null;
-  scenes.push({ kind: "splash", from: first.id, to: first.id });
+  scenes.push({ kind: OPENERS[((turn % OPENERS.length) + OPENERS.length) % OPENERS.length], from: first.id, to: first.id });
   if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
   else if (second) scenes.push({ kind: "glide", from: second.id, to: second.id });
   const last = pair ? second : third;
@@ -132,11 +152,11 @@ export function pickScenes(service: AdService, photos: EffectPhoto[]): EffectSce
 }
 
 /** The body of one scene's request: start and end on the real photos, silent, five seconds, full HD. */
-export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string) {
+export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string, variant = 0) {
   return {
     image_url: fromUrl,
     end_image_url: toUrl,
-    prompt: effectPrompt(scene.kind, service),
+    prompt: effectPrompt(scene.kind, service, variant),
     duration: EFFECT_SCENE_SEC,
     resolution: EFFECT_RESOLUTION,
     generate_audio: false,
@@ -144,11 +164,11 @@ export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUr
 }
 
 /** The same scene asked of MAGI-2: phone-shaped, silent, five seconds. */
-export function magiRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string) {
+export function magiRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string, variant = 0) {
   return {
     image_url: fromUrl,
     end_image_url: toUrl,
-    prompt: effectPrompt(scene.kind, service),
+    prompt: effectPrompt(scene.kind, service, variant),
     duration: EFFECT_SCENE_SEC,
     aspect_ratio: "9:16",
     generate_audio: false,

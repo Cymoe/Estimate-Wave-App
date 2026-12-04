@@ -3,7 +3,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { adServiceOf } from "./lib/ads";
 import jpeg from "jpeg-js";
-import { EFFECT_ENDPOINT, MAGI_ENDPOINT, TALL_HEIGHT, TALL_WIDTH, cropToTall, effectRequest, keyParts, pickScenes, readStatus, tallCrop } from "./lib/effects";
+import { EFFECT_ENDPOINT, MAGI_ENDPOINT, OPENERS, TALL_HEIGHT, effectPrompt, TALL_WIDTH, cropToTall, effectRequest, keyParts, pickScenes, readStatus, tallCrop } from "./lib/effects";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -21,6 +21,22 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 });
 
 describe("the rules", () => {
+  test("each ad opens on a different eye-catcher, taken in turn, in different colours, always ending on our photo", () => {
+    const finished = ["f1", "f2", "f3"].map((id) => photo(id, ["cabinets", "cabinets-painted", "after"]));
+    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "wave", "ribbons", "sheen", "splash"]);
+    // The calm scenes after it don't change.
+    expect(pickScenes(cabinets, finished, 2)!.slice(1).map((s) => s.kind)).toEqual(["glide", "glide"]);
+    for (const kind of OPENERS) {
+      const p = effectPrompt(kind, "cabinets");
+      expect(p).toContain("End exactly on the photo");
+      expect(p).toContain("exactly the colour in the photo");
+      expect(p).toMatch(/No people, no hands/);
+    }
+    expect(effectPrompt("splash", "cabinets", 0)).toContain("first deep navy blue, then crisp bright white");
+    expect(effectPrompt("splash", "cabinets", 1)).toContain("first matte black, then soft sage green");
+    expect(effectPrompt("wave", "cabinets", 2)).toContain("charcoal grey");
+  });
+
   test("each photo is trimmed to its tall middle before it goes to Higgsfield: nothing added, only the sides (or top and bottom) left out", () => {
     // A wide photo (or a portrait one less tall than a phone screen) keeps its whole height and its middle; a taller one its whole width.
     expect(tallCrop(4000, 3000)).toEqual({ left: 1156, top: 0, width: 1688, height: 3000 });
