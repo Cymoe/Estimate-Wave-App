@@ -245,7 +245,7 @@ export function showcasePrompt(opts: { brand: string; trade: string; scenes: num
     "It plays silent under music. Most people watch muted, so the words on screen do the talking.",
     ...(opts.seen ? ["", `What the clip shows: ${opts.seen}`] : []),
     "",
-    `Write ${opts.scenes} on-screen line${opts.scenes === 1 ? "" : "s"}, one per scene in order, each at most ${SHOWCASE_LINE_WORDS} words: short, plain, about the homeowner's kitchen and the result (\"Same kitchen.\", \"Painted, not replaced.\", \"Cabinets you already own.\"). Never describe what is on screen, never say or hint it is footage of the crew at work, and no prices, discounts, guarantees or deadlines.`,
+    `Write ${opts.scenes} on-screen line${opts.scenes === 1 ? "" : "s"}, one per scene in order, each at most ${SHOWCASE_LINE_WORDS} words: short, plain, to the homeowner about their own home. Together they make one thought that builds: the first stops the scroll (a pointed question or a bold plain claim), the middle gives the one reason, the last asks for the free quote. Write your own; never copy these examples, which only show the length: \"Tired of your cabinets?\", \"Painted, not replaced.\", \"Get your free quote.\" A line must make sense with nothing but these scenes on screen: never \"same kitchen\" or a before-and-after line unless a scene turns a before into its after. Never describe what is on screen, never say or hint it is footage of the crew at work, and no prices, discounts, guarantees or deadlines.`,
     "Then the words around the ad, to the homeowner about THEIR home:",
     ...(opts.what?.trim() ? [`- Name the work as the owner does: "${opts.what.trim()}".`] : []),
     "- End the primary text on the offer: a free quote. That is the whole offer.",
@@ -260,7 +260,9 @@ export function showcasePrompt(opts: { brand: string; trade: string; scenes: num
   ].join("\n");
 }
 
-export function showcaseProblems(copy: Partial<ShowcaseCopy> | null, opts: { scenes: number; what?: string; usedHeadlines?: string[]; usedOpenings?: string[] }): string[] {
+const BEFORE_AFTER_LINE = /\b(same (kitchen|room|house|home|cabinets|space)|before and after|was this|used to be)\b/i;
+
+export function showcaseProblems(copy: Partial<ShowcaseCopy> | null, opts: { scenes: number; what?: string; usedHeadlines?: string[]; usedOpenings?: string[]; beforeAfter?: boolean }): string[] {
   if (!copy) return ["the reply wasn't JSON"];
   // The words around it follow a job site ad's rules, for a clip that is no footage of the work.
   const out = footageProblems({ ...copy, speech: "none" }, { ...opts, animated: true });
@@ -273,6 +275,8 @@ export function showcaseProblems(copy: Partial<ShowcaseCopy> | null, opts: { sce
   const all = lines.join(" ");
   if (EMOJI.test(all)) out.push("emoji in the on-screen lines");
   if (LIVE_FOOTAGE.test(all)) out.push("an on-screen line passes the clip off as footage of the work happening");
+  // With no before in the ad, "Same kitchen." means nothing: the first live effects ad said it over three finished photos (Dec 2026).
+  if (opts.beforeAfter === false && BEFORE_AFTER_LINE.test(all)) out.push("a before-and-after line, but no scene shows a before");
   out.push(...forbiddenIn(all).map((p) => `on screen: ${p}`));
   return out;
 }

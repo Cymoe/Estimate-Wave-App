@@ -308,7 +308,7 @@ export const write = internalAction({
         const plan = parseJson<ShowcaseCopy>(reply.content.map((b) => (typeof b.text === "string" ? b.text : "")).join(""));
         if (plan && typeof plan.title === "string") plan.title = fitTitle(plan.title);
         if (plan && typeof plan.primaryText === "string") plan.primaryText = fitPrimary(plan.primaryText);
-        problems = showcaseProblems(plan, { scenes, what: input.what, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings });
+        problems = showcaseProblems(plan, { scenes, what: input.what, usedHeadlines: input.usedHeadlines, usedOpenings: input.usedOpenings, beforeAfter: input.run.scenes.some((s) => s.kind === "reveal") });
         if (problems.length === 0) copy = { title: plan!.title.trim(), headline: plan!.headline.trim(), primaryText: plan!.primaryText.trim(), lines: plan!.lines.map((l) => l.trim()) };
       }
       if (!copy) throw new Error(`the words still broke the rules: ${problems.join("; ")}`);
