@@ -1,7 +1,7 @@
-import React from 'react';
-import { createPortal } from 'react-dom';
-import { Check, Play, X } from 'lucide-react';
-import { usePanel } from './ui';
+import React from "react";
+import { createPortal } from "react-dom";
+import { Check, Play, X } from "lucide-react";
+import { usePanel } from "./ui";
 
 /**
  * The full-screen look of Create ads (the owner, Dec 2026, after Foreplay): a step bar across the top, the step's
@@ -9,11 +9,12 @@ import { usePanel } from './ui';
  * each choice is made. Only the look lives here; what is chosen and made stays in AdsCard's CreateAd.
  */
 
-const NAVY = '#0f1c42';
-const GOLD = '#f2c043';
-const APP_GOLD = '#e2b350';
+const NAVY = "#0f1c42";
+const GOLD = "#f2c043";
+const APP_GOLD = "#e2b350";
 /** The ad's own lettering, used only inside the preview of the post: the screen around it is in the app's own type. */
-const adFont = "font-['Anton',_'Roboto_Condensed',_sans-serif] uppercase tracking-[0.01em] font-normal";
+const adFont =
+  "font-['Anton',_'Roboto_Condensed',_sans-serif] uppercase tracking-[0.01em] font-normal";
 
 export interface StudioStep {
   label: string;
@@ -33,10 +34,26 @@ export const Studio: React.FC<{
   preview: React.ReactNode;
   footer: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, crumb, steps, step, onStep, onClose, kicker, question, help, preview, footer, children }) => {
+}> = ({
+  title,
+  crumb,
+  steps,
+  step,
+  onStep,
+  onClose,
+  kicker,
+  question,
+  help,
+  preview,
+  footer,
+  children,
+}) => {
   const panel = usePanel<HTMLDivElement>(onClose);
   return createPortal(
-    <div className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4"
+      onClick={onClose}
+    >
       <div
         ref={panel}
         tabIndex={-1}
@@ -49,26 +66,44 @@ export const Studio: React.FC<{
         <header className="px-5 pt-4 pb-3 border-b border-[#2A2A2A] space-y-3">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white leading-tight">{title}</h2>
-              <span className="block text-xs text-gray-500 truncate">{crumb}</span>
+              <h2 className="text-base font-semibold text-white leading-tight">
+                {title}
+              </h2>
+              <span className="block text-xs text-gray-500 truncate">
+                {crumb}
+              </span>
             </div>
-            <button type="button" onClick={onClose} aria-label="Close" className="w-11 h-11 -mr-2 flex items-center justify-center text-gray-400 hover:text-white">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="w-11 h-11 -mr-2 flex items-center justify-center text-gray-400 hover:text-white"
+            >
               <X className="w-5 h-5" />
             </button>
           </div>
-          <nav aria-label="Steps" className="grid gap-2.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+          <nav
+            aria-label="Steps"
+            className="grid gap-2.5"
+            style={{
+              gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))`,
+            }}
+          >
             {steps.map((s, i) => (
               <button
                 key={s.label}
                 type="button"
                 disabled={i > step}
-                aria-current={i === step ? 'step' : undefined}
+                aria-current={i === step ? "step" : undefined}
                 onClick={() => onStep(i)}
-                className={`text-left disabled:cursor-default ${i === step ? 'text-gray-100' : 'text-gray-500'}`}
+                className={`text-left disabled:cursor-default ${i === step ? "text-gray-100" : "text-gray-500"}`}
               >
-                <span className="block h-1 mb-1.5 rounded-full" style={{ background: i <= step ? APP_GOLD : '#2A2A2A' }} />
+                <span
+                  className="block h-1 mb-1.5 rounded-full"
+                  style={{ background: i <= step ? APP_GOLD : "#2A2A2A" }}
+                />
                 <span className="text-xs font-medium">
-                  {String(i + 1).padStart(2, '0')} {s.label}
+                  {String(i + 1).padStart(2, "0")} {s.label}
                 </span>
               </button>
             ))}
@@ -76,18 +111,31 @@ export const Studio: React.FC<{
         </header>
         <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
           <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
-            <span className="block text-xs font-medium text-[#e2b350]">{kicker}</span>
-            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0">{question}</h3>
-            {help && <p className="text-sm leading-relaxed text-gray-400 max-w-[600px]">{help}</p>}
+            <span className="block text-xs font-medium text-[#e2b350]">
+              {kicker}
+            </span>
+            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0">
+              {question}
+            </h3>
+            {help && (
+              <p className="text-sm leading-relaxed text-gray-400 max-w-[600px]">
+                {help}
+              </p>
+            )}
             {children}
           </section>
-          <aside aria-label="Preview" className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6">
+          <aside
+            aria-label="Preview"
+            className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6"
+          >
             {preview}
           </aside>
         </div>
         <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[#2A2A2A]">
           <p className="flex-[1_1_280px] text-xs text-gray-400">
-            <b className="text-gray-200 font-medium">Nothing goes live yet.</b> It waits in This week once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.
+            <b className="text-gray-200 font-medium">Nothing goes live yet.</b>{" "}
+            It waits in This week once made. Nothing goes to Meta until you
+            approve it, and nothing runs until the campaign is on.
           </p>
           {footer}
         </footer>
@@ -98,8 +146,10 @@ export const Studio: React.FC<{
 };
 
 /** The footer's buttons, in the studio's lettering. */
-export const studioBack = 'min-h-[44px] px-5 rounded border border-[#333] text-gray-200 text-sm font-medium hover:bg-[#1A1A1A] disabled:opacity-40';
-export const studioGo = 'min-h-[44px] px-5 rounded bg-[#e2b350] text-black text-sm font-semibold hover:bg-[#d4a640] disabled:bg-[#2A2A2A] disabled:text-gray-500';
+export const studioBack =
+  "min-h-[44px] px-5 rounded border border-[#333] text-gray-200 text-sm font-medium hover:bg-[#1A1A1A] disabled:opacity-40";
+export const studioGo =
+  "min-h-[44px] px-5 rounded bg-[#e2b350] text-black text-sm font-semibold hover:bg-[#d4a640] disabled:bg-[#2A2A2A] disabled:text-gray-500";
 
 /**
  * One large choice: a number, its name and a line under it, and a gold box ticked when chosen. The name is the
@@ -122,33 +172,72 @@ export const ChoiceRow: React.FC<{
     aria-checked={checked}
     disabled={disabled}
     onClick={onPick}
-    className={`w-full grid grid-cols-[28px_1fr_32px] items-center gap-x-3 py-3 px-3 mb-2 text-left rounded-lg border disabled:opacity-45 disabled:cursor-not-allowed ${checked ? 'bg-[#1A1A1A] border-[#e2b350]' : 'border-[#2A2A2A] enabled:hover:bg-[#161616]'}`}
+    className={`w-full grid grid-cols-[28px_1fr_32px] items-center gap-x-3 py-3 px-3 mb-2 text-left rounded-lg border disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350]" : "border-[#2A2A2A] enabled:hover:bg-[#161616]"}`}
   >
-    <small aria-hidden="true" className={`text-xs row-span-3 ${checked ? 'text-[#e2b350]' : 'text-gray-500'}`}>
-      {String(n).padStart(2, '0')}
+    <small
+      aria-hidden="true"
+      className={`text-xs row-span-3 ${checked ? "text-[#e2b350]" : "text-gray-500"}`}
+    >
+      {String(n).padStart(2, "0")}
     </small>
-    <span className="text-base sm:text-lg font-medium leading-snug text-gray-100">{label}</span>
-    <i aria-hidden="true" className={`row-span-3 col-start-3 row-start-1 w-6 h-6 rounded-full flex items-center justify-center border-2 text-xs ${checked ? 'bg-[#e2b350] border-[#e2b350] text-black' : 'border-[#555]'}`}>
+    <span className="text-base sm:text-lg font-medium leading-snug text-gray-100">
+      {label}
+    </span>
+    <i
+      aria-hidden="true"
+      className={`row-span-3 col-start-3 row-start-1 w-6 h-6 rounded-full flex items-center justify-center border-2 text-xs ${checked ? "bg-[#e2b350] border-[#e2b350] text-black" : "border-[#555]"}`}
+    >
       {checked && <Check className="w-5 h-5" strokeWidth={3} />}
     </i>
-    {blurb && <span className="col-start-2 text-sm text-gray-400">{blurb}</span>}
-    {note && <span className="col-start-2 text-sm text-amber-200/80">{note}</span>}
+    {blurb && (
+      <span className="col-start-2 text-sm text-gray-400">{blurb}</span>
+    )}
+    {note && (
+      <span className="col-start-2 text-sm text-amber-200/80">{note}</span>
+    )}
   </button>
 );
 
 /** What each service's sample post says. A sample only: the real words are written when the ads are made. */
-export const SERVICE_SAMPLES: Record<string, { blurb: string; text: string; head: string }> = {
-  cabinets: { blurb: 'Kitchen and bath cabinets, painted', text: 'Paint the cabinets you already have. No remodel. Get a free quote.', head: 'Same cabinets. New kitchen.' },
-  exterior: { blurb: 'The outside of a home: siding, trim, brick', text: 'A tired house looks cared for again. Get a free quote.', head: 'Fresh paint. Same house.' },
-  interior: { blurb: 'Rooms, doors, closets, built-ins, stairs', text: 'Rooms, doors, closets and trim, sprayed smooth. Get a free quote.', head: 'Every room, refreshed.' },
-  everything: { blurb: 'Inside, outside and cabinets in one set', text: 'Inside or out, we paint it. Get a free quote.', head: 'Inside and out.' },
+export const SERVICE_SAMPLES: Record<
+  string,
+  { blurb: string; text: string; head: string }
+> = {
+  cabinets: {
+    blurb: "Kitchen and bath cabinets, painted",
+    text: "Paint the cabinets you already have. No remodel. Get a free quote.",
+    head: "Same cabinets. New kitchen.",
+  },
+  exterior: {
+    blurb: "The outside of a home: siding, trim, brick",
+    text: "A tired house looks cared for again. Get a free quote.",
+    head: "Fresh paint. Same house.",
+  },
+  interior: {
+    blurb: "Rooms, doors, closets, built-ins, stairs",
+    text: "Rooms, doors, closets and trim, sprayed smooth. Get a free quote.",
+    head: "Every room, refreshed.",
+  },
+  everything: {
+    blurb: "Inside, outside and cabinets in one set",
+    text: "Inside or out, we paint it. Get a free quote.",
+    head: "Inside and out.",
+  },
 };
 
-export type Placement = 'feed' | 'reels';
+export type Placement = "feed" | "reels";
 
-const Stripes: React.FC<{ label: string; className?: string; children?: React.ReactNode }> = ({ label, className = '', children }) => (
-  <div className={`relative flex items-center justify-center overflow-hidden bg-[repeating-linear-gradient(135deg,#d9d9d9_0_14px,#e8e8e8_14px_28px)] ${className}`}>
-    <span className="bg-white rounded px-2.5 py-1.5 text-[11px] font-medium text-[#333]">{label}</span>
+const Stripes: React.FC<{
+  label: string;
+  className?: string;
+  children?: React.ReactNode;
+}> = ({ label, className = "", children }) => (
+  <div
+    className={`relative flex items-center justify-center overflow-hidden bg-[repeating-linear-gradient(135deg,#d9d9d9_0_14px,#e8e8e8_14px_28px)] ${className}`}
+  >
+    <span className="bg-white rounded px-2.5 py-1.5 text-[11px] font-medium text-[#333]">
+      {label}
+    </span>
     {children}
   </div>
 );
@@ -156,7 +245,7 @@ const Stripes: React.FC<{ label: string; className?: string; children?: React.Re
 /** A Library file as the preview needs it. */
 export interface PreviewAsset {
   id: string;
-  kind: 'photo' | 'video';
+  kind: "photo" | "video";
   tags: string[];
   description?: string;
   url?: string;
@@ -184,37 +273,57 @@ export interface PreviewPicks {
   choices: number;
 }
 
-const still = (a: PreviewAsset) => a.posterUrl ?? (a.kind === 'photo' ? a.url : undefined) ?? a.thumbUrl;
-const finished = (a: PreviewAsset) => !a.tags.includes('before') && !a.tags.includes('process');
+const still = (a: PreviewAsset) =>
+  a.posterUrl ?? (a.kind === "photo" ? a.url : undefined) ?? a.thumbUrl;
+const finished = (a: PreviewAsset) =>
+  !a.tags.includes("before") && !a.tags.includes("process");
 
 /**
  * The service's own real photos and clips for the preview, picked as the ad maker picks them (its type of work, and
  * nothing its rules turn away), the starred ones first, then the newest. `turn` steps to another example of each.
  */
-export function previewPicks(assets: PreviewAsset[] | undefined, service: PreviewService | undefined, turn = 0, clipId?: string): PreviewPicks {
+export function previewPicks(
+  assets: PreviewAsset[] | undefined,
+  service: PreviewService | undefined,
+  turn = 0,
+  clipId?: string,
+): PreviewPicks {
   if (!assets || !service) return { trio: [], choices: 0 };
   const fits = (a: PreviewAsset) =>
-    !a.animated && a.tags.some((t) => service.works.includes(t)) && !(service.notTag && a.tags.includes(service.notTag)) && !service.not?.test(a.description ?? '');
-  const order = (a: PreviewAsset, b: PreviewAsset) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || b.createdAt.localeCompare(a.createdAt);
-  const photos = assets.filter((a) => a.kind === 'photo' && still(a) && fits(a)).sort(order);
+    !a.animated &&
+    a.tags.some((t) => service.works.includes(t)) &&
+    !(service.notTag && a.tags.includes(service.notTag)) &&
+    !service.not?.test(a.description ?? "");
+  const order = (a: PreviewAsset, b: PreviewAsset) =>
+    Number(Boolean(b.best)) - Number(Boolean(a.best)) ||
+    b.createdAt.localeCompare(a.createdAt);
+  const photos = assets
+    .filter((a) => a.kind === "photo" && still(a) && fits(a))
+    .sort(order);
   const afters = photos.filter(finished);
   const pairs = photos
-    .filter((a) => a.tags.includes('before') && a.pairKey)
+    .filter((a) => a.tags.includes("before") && a.pairKey)
     .map((b) => [b, afters.find((a) => a.pairKey === b.pairKey)] as const)
     .filter((x): x is readonly [PreviewAsset, PreviewAsset] => Boolean(x[1]));
-  const pick = <T,>(list: readonly T[]): T | undefined => (list.length ? list[turn % list.length] : undefined);
+  const pick = <T,>(list: readonly T[]): T | undefined =>
+    list.length ? list[turn % list.length] : undefined;
   const pair = pick(pairs);
   // Three finished jobs: no two from the same job (or the same pair).
   const trio: string[] = [];
   const seen = new Set<string>();
-  for (const a of [...afters.slice(turn % Math.max(1, afters.length)), ...afters]) {
+  for (const a of [
+    ...afters.slice(turn % Math.max(1, afters.length)),
+    ...afters,
+  ]) {
     const job = a.jobId ?? a.pairKey ?? a.id;
     if (seen.has(job)) continue;
     seen.add(job);
     trio.push(still(a)!);
     if (trio.length === 3) break;
   }
-  const clips = assets.filter((a) => a.kind === 'video' && !a.animated && a.url && fits(a)).sort(order);
+  const clips = assets
+    .filter((a) => a.kind === "video" && !a.animated && a.url && fits(a))
+    .sort(order);
   const clip = (clipId && assets.find((a) => a.id === clipId)) || pick(clips);
   const photo = pick(afters);
   return {
@@ -222,15 +331,27 @@ export function previewPicks(assets: PreviewAsset[] | undefined, service: Previe
     before: pair && still(pair[0]),
     after: pair && still(pair[1]),
     trio,
-    clip: clip ? { url: clip.url, poster: clip.posterUrl ?? clip.thumbUrl } : undefined,
+    clip: clip
+      ? { url: clip.url, poster: clip.posterUrl ?? clip.thumbUrl }
+      : undefined,
     choices: Math.max(afters.length, pairs.length, clips.length),
   };
 }
 
-const Pic: React.FC<{ src?: string; label: string; className?: string; move?: boolean; children?: React.ReactNode }> = ({ src, label, className = '', move, children }) =>
+const Pic: React.FC<{
+  src?: string;
+  label: string;
+  className?: string;
+  move?: boolean;
+  children?: React.ReactNode;
+}> = ({ src, label, className = "", move, children }) =>
   src ? (
     <div className={`relative overflow-hidden bg-black ${className}`}>
-      <img src={src} alt="" className={`w-full h-full object-cover ${move ? 'animate-[studioDrift_9s_ease-in-out_infinite_alternate]' : ''}`} />
+      <img
+        src={src}
+        alt=""
+        className={`w-full h-full object-cover ${move ? "animate-[studioDrift_9s_ease-in-out_infinite_alternate]" : ""}`}
+      />
       {children}
     </div>
   ) : (
@@ -239,8 +360,15 @@ const Pic: React.FC<{ src?: string; label: string; className?: string; move?: bo
     </Stripes>
   );
 
-const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({ children, className = '' }) => (
-  <span className={`absolute bg-[#0f1c42] text-[#f2c043] text-[10px] font-bold uppercase tracking-wider px-1.5 py-1 ${className}`}>{children}</span>
+const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({
+  children,
+  className = "",
+}) => (
+  <span
+    className={`absolute bg-[#0f1c42] text-[#f2c043] text-[10px] font-bold uppercase tracking-wider px-1.5 py-1 ${className}`}
+  >
+    {children}
+  </span>
 );
 
 /**
@@ -248,69 +376,134 @@ const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({ chi
  * draws it from the Library's real photos and clips, and the headline and button under it. Feed is 4:5; Reels is
  * 9:16 with the name over the top and the button over the bottom, as Meta lays them.
  */
-export const AdPreview: React.FC<{
+type PostProps = {
   brand: string;
   service?: { key: string; label: string };
-  medium: 'image' | 'video';
+  medium: "image" | "video";
   /** The image type's layout and whether it prints words, or the kind of video. */
-  layout?: 'single' | 'pair' | 'grid';
+  layout?: "single" | "pair" | "grid";
   clean?: boolean;
   videoKind?: string;
   videoLabel?: string;
   picks?: PreviewPicks;
-  onAnother?: () => void;
-  placement: Placement;
-  onPlacement: (p: Placement) => void;
-}> = ({ brand, service, medium, layout = 'single', clean, videoKind, videoLabel, picks = { trio: [], choices: 0 }, onAnother, placement, onPlacement }) => {
-  const sample = (service && SERVICE_SAMPLES[service.key]) ?? { text: service ? `${service.label}. Get a free quote.` : 'Choose what the ad is about.', head: service?.label ?? '' };
-  const work = service ? service.label.replace(/ painting$/i, '').toUpperCase() : 'YOUR WORK';
-  const none = service ? `[ NO ${work} PHOTO YET ]` : '[ YOUR PHOTO ]';
+};
+
+/**
+ * The post itself, as Facebook shows it: in the feed (name, words, the picture, the button) or in Reels. `mini` is
+ * the small copy on each kind's card: the name and the picture only, drawn smaller.
+ */
+export const PostCard: React.FC<
+  PostProps & { placement?: Placement; mini?: boolean }
+> = ({
+  brand,
+  service,
+  medium,
+  layout = "single",
+  clean,
+  videoKind,
+  videoLabel,
+  picks = { trio: [], choices: 0 },
+  placement = "feed",
+  mini,
+}) => {
+  const sample = (service && SERVICE_SAMPLES[service.key]) ?? {
+    text: service
+      ? `${service.label}. Get a free quote.`
+      : "Choose what the ad is about.",
+    head: service?.label ?? "",
+  };
+  const work = service
+    ? service.label.replace(/ painting$/i, "").toUpperCase()
+    : "YOUR WORK";
+  const none = service ? `[ NO ${work} PHOTO YET ]` : "[ YOUR PHOTO ]";
   const mark = brand
     .split(/\s+/)
     .map((w) => w[0])
-    .join('')
+    .join("")
     .slice(0, 2)
     .toUpperCase();
-  const isClip = medium === 'video' && videoKind === 'clip';
-  const reels = placement === 'reels';
+  const isClip = medium === "video" && videoKind === "clip";
+  const reels = placement === "reels" && !mini;
+  const chipAt = reels ? "top-14 left-3" : "top-2 left-2";
   const before = picks.before;
   const after = picks.after ?? picks.photo;
   const picture =
-    medium === 'video' ? (
+    medium === "video" ? (
       isClip ? (
         picks.clip?.url ? (
           <div className="relative w-full h-full bg-black">
-            <video key={picks.clip.url} src={picks.clip.url} poster={picks.clip.poster} autoPlay muted loop playsInline className="w-full h-full object-cover" />
-            <span className={`${adFont} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg pointer-events-none`}>{brand}</span>
+            <video
+              key={picks.clip.url}
+              src={picks.clip.url}
+              poster={picks.clip.poster}
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="w-full h-full object-cover"
+            />
+            <span
+              className={`${adFont} absolute left-1/2 top-1/2 -translate-x-1/2 translate-y-10 text-white/50 text-lg pointer-events-none`}
+            >
+              {brand}
+            </span>
           </div>
         ) : (
           <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
         )
-      ) : (videoKind === 'story' || videoKind === 'quick') && before && after ? (
+      ) : (videoKind === "story" || videoKind === "quick") &&
+        before &&
+        after ? (
         // A story or quick offer opens on the before and turns to its after.
         <div className="relative w-full h-full bg-black">
-          <img src={after} alt="" className="absolute inset-0 w-full h-full object-cover" />
-          <img src={before} alt="" className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]" />
-          <Chip className="top-14 left-3">{videoLabel}</Chip>
+          <img
+            src={after}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+          <img
+            src={before}
+            alt=""
+            className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]"
+          />
+          <Chip className={chipAt}>{videoLabel}</Chip>
         </div>
       ) : (
-        <Pic src={picks.photo} label={none} className="w-full h-full" move={videoKind === 'effects'}>
-          <Chip className="top-14 left-3">{videoKind === 'effects' ? 'AI effects' : videoKind === 'oncamera' ? 'Your creator on camera' : videoLabel}</Chip>
-          <span aria-hidden="true" className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center">
+        <Pic
+          src={picks.photo}
+          label={none}
+          className="w-full h-full"
+          move={videoKind === "effects"}
+        >
+          <Chip className={chipAt}>
+            {videoKind === "effects"
+              ? "AI effects"
+              : videoKind === "oncamera"
+                ? "Your creator on camera"
+                : videoLabel}
+          </Chip>
+          <span
+            aria-hidden="true"
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center"
+          >
             <Play className="w-6 h-6 text-white fill-white" />
           </span>
         </Pic>
       )
-    ) : layout === 'pair' ? (
+    ) : layout === "pair" ? (
       <div className="grid grid-cols-2 gap-0.5 w-full h-full bg-white">
         <Pic src={before} label={`[ ${work} BEFORE ]`} className="h-full">
           {!clean && <Chip className="top-2 left-2">Before</Chip>}
         </Pic>
-        <Pic src={before && after} label={`[ ${work} AFTER ]`} className="h-full">
+        <Pic
+          src={before && after}
+          label={`[ ${work} AFTER ]`}
+          className="h-full"
+        >
           {!clean && <Chip className="top-2 left-2">After</Chip>}
         </Pic>
       </div>
-    ) : layout === 'grid' ? (
+    ) : layout === "grid" ? (
       <div className="grid grid-cols-2 grid-rows-2 gap-0.5 w-full h-full bg-white">
         <Pic src={picks.trio[0]} label="[ JOB 1 ]" className="col-span-2" />
         <Pic src={picks.trio[1]} label="[ JOB 2 ]" />
@@ -320,43 +513,31 @@ export const AdPreview: React.FC<{
       <Pic src={picks.photo} label={none} className="w-full h-full" />
     );
   // A branded image carries the headline in the brand lettering; a plain one, a job site clip or a video doesn't here.
-  const band = medium === 'image' && !clean && (
-    <div className="absolute inset-x-0 bottom-0 px-4 py-3 flex flex-col gap-1" style={{ background: NAVY }}>
-      <span className={`${adFont} text-white text-[24px] leading-none`}>{sample.head}</span>
+  const band = medium === "image" && !clean && (
+    <div
+      className="absolute inset-x-0 bottom-0 px-4 py-3 flex flex-col gap-1"
+      style={{ background: NAVY }}
+    >
+      <span className={`${adFont} text-white text-[24px] leading-none`}>
+        {sample.head}
+      </span>
       <span className="font-serif italic text-[15px]" style={{ color: GOLD }}>
         Get your free quote.
       </span>
     </div>
   );
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <span className="text-sm font-medium text-gray-300">How it will look</span>
-        <div role="radiogroup" aria-label="Where it shows" className="flex rounded overflow-hidden border border-[#333]">
-          {(
-            [
-              ['feed', 'Feed 4:5'],
-              ['reels', 'Reels 9:16'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="radio"
-              aria-checked={placement === key}
-              onClick={() => onPlacement(key)}
-              className={`min-h-[36px] px-3 text-xs font-medium ${placement === key ? 'bg-[#e2b350] text-black' : 'text-gray-200 hover:bg-[#1A1A1A]'}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${reels ? 'w-[270px]' : 'w-full max-w-[270px]'}`}>
+    <>
+      <div
+        className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${mini ? "w-[270px] pointer-events-none" : reels ? "w-[270px]" : "w-full max-w-[270px]"}`}
+      >
         {!reels && (
           <>
             <div className="flex items-center gap-2.5 px-4 py-3">
-              <span className={`${adFont} w-10 h-10 flex items-center justify-center text-lg`} style={{ background: NAVY, color: GOLD }}>
+              <span
+                className={`${adFont} w-10 h-10 flex items-center justify-center text-lg`}
+                style={{ background: NAVY, color: GOLD }}
+              >
                 {mark}
               </span>
               <span className="flex flex-col">
@@ -364,43 +545,164 @@ export const AdPreview: React.FC<{
                 <span className="text-[13px] text-[#65676b]">Sponsored</span>
               </span>
             </div>
-            <p className="px-4 pb-3 text-[15px] leading-snug">{sample.text}</p>
+            {!mini && (
+              <p className="px-4 pb-3 text-[15px] leading-snug">
+                {sample.text}
+              </p>
+            )}
           </>
         )}
-        <div className={`relative overflow-hidden ${reels ? 'aspect-[9/16]' : 'aspect-[4/5]'}`}>
+        <div
+          className={`relative overflow-hidden ${reels ? "aspect-[9/16]" : "aspect-[4/5]"}`}
+        >
           {picture}
           {!reels && band}
           {reels && (
             <>
               <div className="absolute inset-x-0 top-0 p-3 flex items-center gap-2 bg-gradient-to-b from-black/50 to-transparent">
-                <span className={`${adFont} w-7 h-7 flex items-center justify-center text-xs`} style={{ background: NAVY, color: GOLD }}>
+                <span
+                  className={`${adFont} w-7 h-7 flex items-center justify-center text-xs`}
+                  style={{ background: NAVY, color: GOLD }}
+                >
                   {mark}
                 </span>
                 <b className="text-white text-[13px]">{brand} · Sponsored</b>
               </div>
               <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
-                <span className="text-white text-[13px] leading-snug [text-shadow:0_1px_2px_#000]">{sample.text}</span>
-                <span className="text-center font-bold text-sm py-2.5" style={{ background: GOLD, color: NAVY }}>
+                <span className="text-white text-[13px] leading-snug [text-shadow:0_1px_2px_#000]">
+                  {sample.text}
+                </span>
+                <span
+                  className="text-center font-bold text-sm py-2.5"
+                  style={{ background: GOLD, color: NAVY }}
+                >
                   Get quote
                 </span>
               </div>
             </>
           )}
         </div>
-        {!reels && (
+        {!reels && !mini && (
           <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#f0f2f5]">
-            <b className="text-base">{service?.label ?? 'Your ad'}</b>
-            <span className="bg-[#e4e6eb] px-4 py-2.5 font-semibold text-[15px]">Get quote</span>
+            <b className="text-base">{service?.label ?? "Your ad"}</b>
+            <span className="bg-[#e4e6eb] px-4 py-2.5 font-semibold text-[15px]">
+              Get quote
+            </span>
           </div>
         )}
       </div>
-      <style>{'@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}'}</style>
-      {picks.choices > 1 && onAnother && (
-        <button type="button" onClick={onAnother} className="min-h-[36px] px-3 rounded text-xs font-medium border border-[#333] text-gray-200 hover:bg-[#1A1A1A]">
-          Show another
-        </button>
-      )}
-      <p className="text-sm leading-relaxed text-gray-400">Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads.</p>
-    </div>
+      <style>
+        {
+          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}"
+        }
+      </style>
+    </>
   );
 };
+
+/** The right-hand column: where it shows (feed or Reels), the post, "Show another" and what is real. */
+export const AdPreview: React.FC<
+  PostProps & {
+    onAnother?: () => void;
+    placement: Placement;
+    onPlacement: (p: Placement) => void;
+  }
+> = ({ onAnother, placement, onPlacement, ...post }) => (
+  <div className="space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <span className="text-sm font-medium text-gray-300">
+        How it will look
+      </span>
+      <div
+        role="radiogroup"
+        aria-label="Where it shows"
+        className="flex rounded overflow-hidden border border-[#333]"
+      >
+        {(
+          [
+            ["feed", "Feed 4:5"],
+            ["reels", "Reels 9:16"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="radio"
+            aria-checked={placement === key}
+            onClick={() => onPlacement(key)}
+            className={`min-h-[36px] px-3 text-xs font-medium ${placement === key ? "bg-[#e2b350] text-black" : "text-gray-200 hover:bg-[#1A1A1A]"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+    <PostCard {...post} placement={placement} />
+    {(post.picks?.choices ?? 0) > 1 && onAnother && (
+      <button
+        type="button"
+        onClick={onAnother}
+        className="min-h-[36px] px-3 rounded text-xs font-medium border border-[#333] text-gray-200 hover:bg-[#1A1A1A]"
+      >
+        Show another
+      </button>
+    )}
+    <p className="text-sm leading-relaxed text-gray-400">
+      Your real photos and clips from the Library. The words are a sample: the
+      app writes the real ones, and picks the photos, when you create the ads.
+    </p>
+  </div>
+);
+
+/**
+ * One kind of ad as a card: a small copy of the post it makes, from the Library's own photos of the work, then its
+ * name and what it is. The name is the card's first span (tests read it); the picture shows above it.
+ */
+export const KindCard: React.FC<
+  PostProps & {
+    label: string;
+    blurb?: string;
+    note?: string;
+    checked: boolean;
+    disabled?: boolean;
+    onPick: () => void;
+  }
+> = ({ label, blurb, note, checked, disabled, onPick, ...post }) => (
+  <button
+    type="button"
+    role="radio"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={onPick}
+    className={`relative flex flex-col text-left rounded-lg border overflow-hidden disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350] ring-1 ring-[#e2b350]" : "border-[#2A2A2A] bg-[#161616] enabled:hover:border-[#444]"}`}
+  >
+    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug">
+      {label}
+    </span>
+    <div
+      aria-hidden="true"
+      className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
+    >
+      <div style={{ zoom: 0.62 }}>
+        <PostCard {...post} mini />
+      </div>
+    </div>
+    {blurb && (
+      <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
+        {blurb}
+      </span>
+    )}
+    {note && (
+      <span className="order-4 px-3 pt-1 text-xs text-amber-200/80">
+        {note}
+      </span>
+    )}
+    <span className="order-5 pb-3" />
+    <i
+      aria-hidden="true"
+      className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center border-2 ${checked ? "bg-[#e2b350] border-[#e2b350] text-black" : "border-[#555] bg-black/40"}`}
+    >
+      {checked && <Check className="w-4 h-4" strokeWidth={3} />}
+    </i>
+  </button>
+);

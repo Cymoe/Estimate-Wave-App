@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, fam
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, ChoiceRow, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, ChoiceRow, KindCard, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1267,6 +1267,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const steps = [{ label: 'Topic' }, { label: 'Kind' }, ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
   const last = steps.length - 1;
   const at = Math.min(step, last);
+  // Each kind's card shows a small copy of the post it makes, from the same photos as the preview.
+  const post = { brand, service: picked, picks };
+  const imageLook = (key: string) => {
+    const t = IMAGE_AD_TYPES.find((x) => x.key === key);
+    return { layout: t?.layout ?? ('single' as const), clean: t?.clean ?? false };
+  };
+  const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-3';
   // What the Library has for this work, so a kind with nothing to make it from says so (greyed out where it is certain).
   const work = picked ? picked.label.replace(/ painting$/i, '').toLowerCase() : '';
   const loaded = Boolean(library && picked);
@@ -1460,11 +1467,14 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 ))}
               </div>
               {medium === 'video' ? (
-                <div role="radiogroup" aria-label="Kind of video">
-                  {VIDEO_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow
+                <div role="radiogroup" aria-label="Kind of video" className={kindGrid}>
+                  {VIDEO_TYPES.map(([key, label, blurb]) => (
+                    <KindCard
                       key={key}
-                      n={i + 1}
+                      {...post}
+                      medium="video"
+                      videoKind={key}
+                      videoLabel={label}
                       label={label}
                       blurb={blurb}
                       checked={videoType === key}
@@ -1479,11 +1489,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   ))}
                 </div>
               ) : (
-                <div role="radiogroup" aria-label="Type of ad">
-                  {IMAGE_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow
+                <div role="radiogroup" aria-label="Type of ad" className={kindGrid}>
+                  {IMAGE_TYPES.map(([key, label, blurb]) => (
+                    <KindCard
                       key={key}
-                      n={i + 1}
+                      {...post}
+                      medium="image"
+                      {...imageLook(key)}
                       label={label}
                       blurb={blurb}
                       checked={type === key}
