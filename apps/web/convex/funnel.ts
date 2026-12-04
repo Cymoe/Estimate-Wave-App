@@ -385,3 +385,54 @@ export const remind = internalAction({
     return { due: due.length, sent };
   },
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// Test companies
+
+/** Run from the deploy workflow: what a test company's balance, payments and stage are. Only companies named "TEST …". */
+export const testCompany = internalQuery({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const org = await ctx.db.get(organizationId);
+    if (!org || !org.name.startsWith("TEST ")) return null;
+    const txs = await ctx.db.query("walletTransactions").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(100);
+    const requests = await ctx.db.query("fundingRequests").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(20);
+    const application = (await ctx.db.query("companyApplications").take(2000)).find((a) => a.organizationId === organizationId);
+    return {
+      name: org.name,
+      active: org.isActive,
+      balanceCents: org.walletBalanceCents ?? 0,
+      transactions: txs.map((t) => ({ type: t.type, amountCents: t.amountCents, method: t.method ?? null })),
+      links: requests.map((r) => ({ status: r.status, amountCents: r.amountCents ?? null, method: r.method ?? null })),
+      stage: application ? ((await progressOf(ctx, application))?.stage ?? null) : null,
+    };
+  },
+});
+
+/**
+ * Run from the deploy workflow: takes a test company out of the numbers. Its money, payment links, application,
+ * memberships and invites go; the company is switched off. Refuses any company not named "TEST …".
+ */
+export const clearTestCompany = internalMutation({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const org = await ctx.db.get(organizationId);
+    if (!org || !org.name.startsWith("TEST ")) fail("INVALID", 'Only a company named "TEST …" can be cleared this way');
+    let removed = 0;
+    const drop = async (ids: Array<Id<any>>) => {
+      for (const id of ids) {
+        await ctx.db.delete(id);
+        removed++;
+      }
+    };
+    await drop((await ctx.db.query("walletTransactions").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(500)).map((r) => r._id));
+    await drop((await ctx.db.query("fundingRequests").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(100)).map((r) => r._id));
+    await drop((await ctx.db.query("fundingPayments").take(5000)).filter((r) => r.organizationId === organizationId).map((r) => r._id));
+    await drop((await ctx.db.query("standingBids").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(100)).map((r) => r._id));
+    await drop((await ctx.db.query("memberships").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(100)).map((r) => r._id));
+    await drop((await ctx.db.query("companyInvites").take(5000)).filter((r) => r.organizationId === organizationId).map((r) => r._id));
+    await drop((await ctx.db.query("companyApplications").take(2000)).filter((r) => r.organizationId === organizationId).map((r) => r._id));
+    await ctx.db.patch(organizationId, { isActive: false, walletBalanceCents: 0, updatedAt: nowIso() });
+    return { removed, switchedOff: true };
+  },
+});

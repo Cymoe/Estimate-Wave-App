@@ -42,8 +42,8 @@ export const simulating = () => process.env.LEAD_SMS_MODE === "simulate";
 
 /**
  * Where email stands, for the panel and the checks below: whether a key is
- * set and where it comes from (the deployment's own settings win over what
- * was typed into the app), the sender, and whether replies can come back.
+ * set and where it comes from (for the key and sender, what was typed into
+ * the app wins over the deployment's), the sender, and whether replies can come back.
  * Never the key or the reply secret: only that each is set, and its last four.
  */
 export function emailStatus(row: Doc<"leadAgentSettings"> | null | undefined) {
@@ -54,10 +54,11 @@ export function emailStatus(row: Doc<"leadAgentSettings"> | null | undefined) {
   return {
     keySet,
     // The deployment's key is never shown, not even its end.
-    keyLast4: envKey ? null : (row?.emailKeyLast4 ?? null),
-    keyFrom: envKey ? ("deployment" as const) : row?.emailKeyEnc ? ("app" as const) : null,
-    from: process.env.RESEND_FROM || row?.emailFrom || null,
-    fromFrom: process.env.RESEND_FROM ? ("deployment" as const) : row?.emailFrom ? ("app" as const) : null,
+    // The key and sender saved here win: the deployment's are Webb Leads' own (leadAgent/email.ts emailAuth).
+    keyLast4: row?.emailKeyEnc ? (row?.emailKeyLast4 ?? null) : null,
+    keyFrom: row?.emailKeyEnc ? ("app" as const) : envKey ? ("deployment" as const) : null,
+    from: row?.emailFrom || process.env.RESEND_FROM || null,
+    fromFrom: row?.emailFrom ? ("app" as const) : process.env.RESEND_FROM ? ("deployment" as const) : null,
     replyDomain,
     replyDomainFrom: process.env.REPLY_DOMAIN ? ("deployment" as const) : row?.replyDomain ? ("app" as const) : null,
     replySecretSet,

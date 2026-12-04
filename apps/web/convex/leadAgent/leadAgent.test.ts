@@ -1147,20 +1147,20 @@ describe("email set up in the app", () => {
     expect(await t.run((ctx) => ctx.db.query("leadAgentSettings").collect())).toEqual([]);
   });
 
-  test("the deployment's own key and sender win over the app's", async () => {
+  test("the key and sender saved in the app win over the deployment's, which are Webb Leads' own", async () => {
     vi.stubEnv("MAILBOX_KEY", btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1))));
-    const { net, owner } = await world({});
-    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
-    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
-    // The deployment's key is never shown, not even its end.
-    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: true, keyFrom: "deployment", keyLast4: null, from: SENDER, fromFrom: "app", replyDomain: "reply.goodfit.example", replyDomainFrom: "deployment", canReceive: true });
-    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "sent", to: "owner@goodfit.example" });
-    // The deployment has a key but no sender of its own: its key, the app's sender.
-    expect(net.emails.at(-1)).toMatchObject({ key: "re_test", from: SENDER });
     vi.stubEnv("RESEND_FROM", "Webb Leads <ops@webbleads.example>");
+    const { net, owner } = await world({});
+    // Only the deployment's key: it is used (never shown), with the deployment's sender until the app has one.
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: true, keyFrom: "deployment", keyLast4: null, fromFrom: "deployment" });
+    await owner.as.mutation(api.leadAgent.email.saveSender, { from: SENDER });
     await owner.as.action(api.leadAgent.email.sendTest, {});
-    expect(net.emails.at(-1)).toMatchObject({ key: "re_test", from: "Webb Leads <ops@webbleads.example>" });
-    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ from: "Webb Leads <ops@webbleads.example>", fromFrom: "deployment" });
+    expect(net.emails.at(-1)).toMatchObject({ key: "re_test", from: SENDER });
+    // The company's own key saved: the Dispatcher sends with it and its sender, never as Webb Leads.
+    await owner.as.action(api.leadAgent.email.saveKey, { key: APP_KEY });
+    expect((await owner.as.query(api.leadAgent.settings.get, {})).email).toMatchObject({ keySet: true, keyFrom: "app", from: SENDER, fromFrom: "app", canReceive: true });
+    expect(await owner.as.action(api.leadAgent.email.sendTest, {})).toEqual({ status: "sent", to: "owner@goodfit.example" });
+    expect(net.emails.at(-1)).toMatchObject({ key: APP_KEY, from: SENDER });
   });
 
   test("with no key anywhere nothing goes out, the panel says so, and the assistant can't be turned on", async () => {
