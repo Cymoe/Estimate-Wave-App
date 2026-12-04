@@ -343,6 +343,24 @@ describe('Ops → Ads', () => {
     expect(document.body.querySelector('[role="tablist"][aria-label="Ads"]')).not.toBeNull();
   });
 
+  it('Create ads: each kind card shows different photos from the Library, and the preview shows the chosen card\'s', async () => {
+    const at = new Date().toISOString();
+    assets = ['h1', 'h2', 'h3', 'h4'].map((id) => ({ id, kind: 'photo', fileName: `${id}.jpg`, url: `https://cdn.example/${id}.jpg`, tags: ['exterior', 'exterior-repaint', 'after'], createdAt: at })) as never;
+    await render();
+    await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
+    await act(async () => radios('What it is about')[1].click());
+    await next();
+    const first = (b: Element) => b.querySelector('img')?.getAttribute('src');
+    const cards = radios('Type of ad');
+    // Four photos: the four one-photo cards (Mix, Plain photo and two branded ones) each show a different one.
+    const singles = [0, 1, 4, 7].map((i) => first(cards[i]));
+    expect(singles.every(Boolean)).toBe(true);
+    expect(new Set(singles).size).toBe(4);
+    await act(async () => cards[4].click());
+    expect(first(dialog().querySelector('aside[aria-label="Preview"]')!)).toBe(singles[2]);
+  });
+
   it('Create ads: a pick moves on to the next step by itself, after its tick shows; AI effects stays put', async () => {
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());

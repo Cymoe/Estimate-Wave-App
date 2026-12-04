@@ -1260,7 +1260,17 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // The preview shows the Library's own photos and clips of the service; "Show another" steps through them.
   const library = useAdsLibrary<AdAsset[]>(trade, open);
   const [turn, setTurn] = useState(0);
-  const picks = previewPicks(library, picked, turn, isClip ? clip : undefined);
+  // Each kind's card shows different photos and clips from the Library (as many as there are), and the preview the
+  // chosen card's own, so the picture on the right is the one on the card.
+  // Counted among the cards that use the same kind of picture (one photo, a before and after, three jobs, a clip).
+  const needOf = (m: 'image' | 'video', key: string) =>
+    m === 'video' ? (key === 'clip' ? 'clip' : key === 'story' || key === 'quick' ? 'pair' : 'single') : (IMAGE_AD_TYPES.find((t) => t.key === key)?.layout ?? 'single');
+  const rankOf = (m: 'image' | 'video', key: string) => {
+    const keys = (m === 'video' ? VIDEO_TYPES : IMAGE_TYPES).map(([k]) => k);
+    return Math.max(0, keys.filter((k) => needOf(m, k) === needOf(m, key)).indexOf(key));
+  };
+  const picksFor = (m: 'image' | 'video', key: string) => previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+  const picks = picksFor(medium, medium === 'video' ? videoType : type);
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
@@ -1268,7 +1278,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const last = steps.length - 1;
   const at = Math.min(step, last);
   // Each kind's card shows a small copy of the post it makes, from the same photos as the preview.
-  const post = { brand, service: picked, picks };
+  const post = { brand, service: picked };
   const imageLook = (key: string) => {
     const t = IMAGE_AD_TYPES.find((x) => x.key === key);
     return { layout: t?.layout ?? ('single' as const), clean: t?.clean ?? false };
@@ -1472,6 +1482,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     <KindCard
                       key={key}
                       {...post}
+                      picks={picksFor('video', key)}
                       medium="video"
                       videoKind={key}
                       videoLabel={label}
@@ -1494,6 +1505,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     <KindCard
                       key={key}
                       {...post}
+                      picks={picksFor('image', key)}
                       medium="image"
                       {...imageLook(key)}
                       label={label}
