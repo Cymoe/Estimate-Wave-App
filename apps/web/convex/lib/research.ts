@@ -72,8 +72,14 @@ const NAME_SYSTEM = `You read one research note about a company that owns proper
  * The person a "who runs this company" research answer names, for the Decision maker column: only when the answer
  * cites at least one page and says a record or the company's own site names them; never a company, never a guess.
  */
-export async function personFromResearch(company: string, answer: string, sources: Array<{ url: string }>, ask: typeof callClaude = callClaude): Promise<{ name: string; title?: string } | undefined> {
-  if (!sources.length || !answer.trim()) return undefined;
+export async function personFromResearch(
+  company: string,
+  answer: string,
+  sources: Array<{ url: string }>,
+  ask: typeof callClaude = callClaude,
+  why: (reason: "no pages" | "nobody named" | "not a person") => void = () => {},
+): Promise<{ name: string; title?: string } | undefined> {
+  if (!sources.length || !answer.trim()) return void why("no pages");
   const { content } = await ask({
     max_tokens: 300,
     output_config: { effort: "low", format: { type: "json_schema", schema: NAME_SCHEMA } },
@@ -85,11 +91,12 @@ export async function personFromResearch(company: string, answer: string, source
   try {
     out = JSON.parse(typeof text === "string" ? text : "{}");
   } catch {
-    return undefined;
+    return void why("nobody named");
   }
   const name = str(out.name)?.replace(/\s+/g, " ");
+  if (out.found !== true || !name) return void why("nobody named");
   // A person: two words at least, and not a company's name ("CT Corporation System", "Smith Holdings LLC").
-  if (out.found !== true || !name || name.split(" ").length < 2 || isCompanyName(name)) return undefined;
+  if (name.split(" ").length < 2 || isCompanyName(name)) return void why("not a person");
   const title = str(out.title);
   return { name, ...(title ? { title } : {}) };
 }

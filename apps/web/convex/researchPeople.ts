@@ -19,9 +19,11 @@ export const namePeopleFromResearch = internalAction({
     let named = 0;
     let notNamed = 0;
     let failed = 0;
+    // Why the rest weren't named, as counts: no pages cited, nobody named in the answer, or a company or a lone name.
+    const why: Record<string, number> = {};
     for (const r of rows) {
       try {
-        const person = await personFromResearch(r.company, r.answer, r.sources);
+        const person = await personFromResearch(r.company, r.answer, r.sources, undefined, (w) => (why[w] = (why[w] ?? 0) + 1));
         if (!person) {
           notNamed++;
           continue;
@@ -31,6 +33,6 @@ export const namePeopleFromResearch = internalAction({
         failed++;
       }
     }
-    return { checked: rows.length, named, notNamed, failed, dryRun };
+    return { checked: rows.length, named, notNamed, failed, dryRun, ...(notNamed ? { why } : {}) };
   },
 });
