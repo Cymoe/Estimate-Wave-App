@@ -3229,6 +3229,45 @@ export const retryNobody = internalMutation({
 });
 
 /**
+ * Catches older lists up with the waterfall's web step (Claude reading who runs a company, Dec 2026): each company whose
+ * decision maker came up empty, failed, or came back as a company's name, and that the web hasn't been asked about, is
+ * looked up again. The outside sources that already missed it are left out (they'd only miss again), so it's the free
+ * roll and permits, then the web. Free to the company; Claude's cost only. Counts only. `dryRun` only counts.
+ * `npx convex run outreach:askTheWeb '{"dryRun":true}'`.
+ */
+export const askTheWeb = internalMutation({
+  args: { dryRun: v.optional(v.boolean()), limit: v.optional(v.number()) },
+  handler: async (ctx, { dryRun = false, limit = 300 }) => {
+    const now = nowIso();
+    let asked = 0;
+    for (const org of await ctx.db.query("organizations").take(50)) {
+      const rows = await ctx.db.query("outreachContacts").withIndex("by_organization_and_updated", (q) => q.eq("organizationId", org._id)).order("desc").take(2000);
+      for (const c of rows) {
+        if (asked >= limit) break;
+        if (!isCompany(c) || isSampleRun(c)) continue;
+        const cells = cellsOf(c);
+        const cell = cellFor(cells, "person");
+        const nobody = cell.status === "none" || cell.status === "failed";
+        const aCompany = cell.status === "found" && Boolean(c.person?.name && isCompanyName(c.person.name));
+        if (!nobody && !aCompany) continue;
+        const tries = "tries" in cell ? (cell.tries ?? []) : [];
+        // Already asked of the web: in the waterfall, or by the research column's "who runs it" question.
+        if (tries.some((t) => t.source === "claude") || c.research?.question === WHO_RUNS_IT) continue;
+        if ((await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.includes("person"))) continue;
+        asked++;
+        if (dryRun) continue;
+        const skip = [...new Set(tries.filter((t) => t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE)).map((t) => t.source))];
+        await ctx.db.patch(c._id, { enrichment: { ...cells, person: { status: "running", at: now, ...(cell.requestedBy ? { requestedBy: cell.requestedBy } : {}) } }, ...(aCompany ? { person: undefined } : {}), updatedAt: now });
+        await clearProgress(ctx, c._id, ["person"]);
+        await ctx.db.insert("outreachQueue", { organizationId: org._id, contactId: c._id, fields: ["person"], at: now, notBefore: Date.now(), state: "queued", free: true, ...(skip.length ? { skip } : {}) });
+      }
+    }
+    if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
+    return { asked, dryRun, more: asked >= limit };
+  },
+});
+
+/**
  * Looks up the phone and email of each company's decision maker found for real, once a phone source is connected: the
  * phones practice mode made up are cleared and asked for again. A real phone already found is left alone. Charged to
  * nobody's Outreach balance (no one asked for it in the app; the source bills its own account), and it goes through the
