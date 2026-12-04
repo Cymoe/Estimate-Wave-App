@@ -17,6 +17,8 @@ interface FundingPage {
   tiers: Array<{ amountCents: number; bonusPercent: number; bonusCents: number; popular?: boolean }>;
   typicalLeadCents: number;
   paid: boolean;
+  /** Paid by bank (ACH): Stripe has it, and it clears in a few business days. */
+  bankProcessing?: boolean;
   /** No Stripe key on the deployment and a sample company: Pay loads play money on the spot. */
   playMoney: boolean;
   /** Stripe isn't connected yet, so nothing can be paid. */
@@ -89,7 +91,8 @@ const FundAccountPage: React.FC = () => {
 
   const paid = page.status === 'confirmed';
   // Back from Stripe before its webhook has landed: a few seconds, usually.
-  const waiting = backFromStripe && !paid;
+  const bank = Boolean(page.bankProcessing) && !paid;
+  const waiting = (backFromStripe || bank) && !paid;
   const shownAmount = page.amountCents ?? amountCents;
   const shownBonus = page.amountCents !== undefined ? page.bonusCents ?? 0 : bonusCents;
 
@@ -117,6 +120,15 @@ const FundAccountPage: React.FC = () => {
                 </a>
               </>
             ) : (
+              bank ? (
+              <>
+                <h1 className="text-2xl font-semibold mb-2">Bank payment on its way</h1>
+                <p className="text-gray-600">
+                  Bank payments take 3–5 business days to clear. Once yours does, {money(shownAmount)}
+                  {shownBonus > 0 ? ` + ${money(shownBonus)} bonus` : ''} lands on {page.companyName}'s lead balance and we'll email you.
+                </p>
+              </>
+              ) : (
               <>
                 <h1 className="text-2xl font-semibold mb-2">Payment received</h1>
                 <p className="text-gray-600">
@@ -124,6 +136,7 @@ const FundAccountPage: React.FC = () => {
                   {shownBonus > 0 ? ` + ${money(shownBonus)} bonus` : ''} to {page.companyName}'s lead balance now. This page updates on its own.
                 </p>
               </>
+              )
             )}
             <div className="mt-6 rounded-xl bg-gray-50 border border-gray-200 p-4 text-left text-sm">
               <div className="flex justify-between py-1">
@@ -290,7 +303,7 @@ const FundAccountPage: React.FC = () => {
                     Test mode: no card is charged. Real payments switch on once Stripe is connected to the deployment.
                   </p>
                 ) : (
-                  <p className="text-center text-xs text-gray-500 mt-3">You'll finish on Stripe's secure page: card, Apple Pay or Google Pay.</p>
+                  <p className="text-center text-xs text-gray-500 mt-3">You'll finish on Stripe's secure page: card, Apple Pay, Google Pay, or bank transfer (ACH).</p>
                 )}
                 {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
                 <p className="flex items-center justify-center gap-1.5 text-xs text-gray-500 mt-5">

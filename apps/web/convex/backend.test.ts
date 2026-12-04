@@ -3851,6 +3851,7 @@ describe("funding links and the lead feed", () => {
     expect(form.get("cancel_url")).toBe(`https://app.example/fund/${token}?cancelled=1`);
     expect(form.get("client_reference_id")).toBe(token);
     expect(form.get("metadata[bonusCents]")).toBe("100000");
+    expect(form.getAll("payment_method_types[]")).toEqual(["card", "us_bank_account"]);
     expect((await t.query(api.funding.get, { token }))!.status).toBe("submitted");
     expect(await balance(roofer)).toBe(0);
 
@@ -3903,6 +3904,84 @@ describe("funding links and the lead feed", () => {
     expect(await balance(rival)).toBe(rivalBefore + 1_100_000);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+  });
+
+  test("a bank (ACH) payment waits to clear, lands with a bank method and an email, and a bounced one reopens the link", async () => {
+    const { t, rival } = await company();
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    vi.stubEnv("STRIPE_WEBHOOK_SECRET", "whsec_test");
+    vi.stubEnv("SITE_URL", "https://app.example");
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    const emails: Array<{ subject: string; text: string }> = [];
+    const forms: URLSearchParams[] = [];
+    let sessions = 0;
+    let achOff = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: { body: string }) => {
+        if (url.includes("resend")) {
+          emails.push(JSON.parse(init.body));
+          return { ok: true, status: 200, json: async () => ({ id: "em_1" }) };
+        }
+        if (!url.startsWith("https://api.stripe.com/")) return { ok: false, status: 503, json: async () => ({}) };
+        const form = new URLSearchParams(init.body);
+        forms.push(form);
+        if (achOff && form.getAll("payment_method_types[]").includes("us_bank_account"))
+          return { ok: false, status: 400, json: async () => ({ error: { message: "The payment method type provided: us_bank_account is invalid." } }) };
+        const id = `cs_bank_${++sessions}`;
+        return { ok: true, status: 200, json: async () => ({ id, url: `https://checkout.stripe.com/c/${id}` }) };
+      }),
+    );
+    const { signStripePayload } = await import("./lib/stripe");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hook = async (type: string, object: Record<string, unknown>) => {
+      const body = JSON.stringify({ type, data: { object } });
+      const res = await t.fetch("/stripe/webhook", { method: "POST", headers: { "stripe-signature": await signStripePayload("whsec_test", nowSec, body) }, body });
+      return await res.json();
+    };
+    vi.useFakeTimers();
+    try {
+      const token = await rival.as.mutation(api.funding.createLink, { organizationId: rival.organizationId });
+      const before = await balance(rival);
+      await t.action(api.funding.checkout, { token, amountCents: 1_000_000 });
+      // They pay by bank: Checkout completes, but nothing is paid yet.
+      expect(await hook("checkout.session.completed", { id: "cs_bank_1", payment_status: "unpaid", amount_total: 1_000_000 })).toMatchObject({ marked: true });
+      expect(await t.query(api.funding.get, { token })).toMatchObject({ status: "submitted", paid: false, bankProcessing: true });
+      expect(await balance(rival)).toBe(before);
+      // Days later it clears: the balance gets it, marked as a bank payment, and the company is emailed.
+      expect(
+        await hook("checkout.session.async_payment_succeeded", { id: "cs_bank_1", payment_status: "paid", amount_total: 1_000_000, payment_intent: "pi_b" }),
+      ).toMatchObject({ credited: true, amountCents: 1_000_000, bonusCents: 100_000 });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await balance(rival)).toBe(before + 1_100_000);
+      expect(await t.query(api.funding.get, { token })).toMatchObject({ status: "confirmed", paid: true, bankProcessing: false });
+      const methods = await t.run(async (ctx) => (await ctx.db.query("walletTransactions").collect()).filter((x) => x.organizationId === rival.organizationId && x.type === "top_up").map((x) => x.method));
+      expect(methods).toContain("Bank (ACH)");
+      const landed = emails.find((e) => e.subject === "Webb Leads: Your bank payment landed on your lead balance");
+      expect(landed?.text).toContain("$10,000");
+
+      // A bank payment that bounces: the link opens again, and the company and staff hear it.
+      const second = await rival.as.mutation(api.funding.createLink, { organizationId: rival.organizationId });
+      await t.action(api.funding.checkout, { token: second, amountCents: 500_000 });
+      await hook("checkout.session.completed", { id: "cs_bank_2", payment_status: "unpaid", amount_total: 500_000 });
+      expect(await hook("checkout.session.async_payment_failed", { id: "cs_bank_2", payment_status: "unpaid" })).toMatchObject({ reopened: true });
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(await t.query(api.funding.get, { token: second })).toMatchObject({ status: "open", bankProcessing: false });
+      expect(emails.map((e) => e.subject)).toEqual(
+        expect.arrayContaining(["Webb Leads: Your bank payment didn't go through", "Webb Leads Ops: A bank payment for a lead balance failed"]),
+      );
+
+      // A Stripe account without bank payments switched on still gets a card checkout.
+      achOff = true;
+      forms.length = 0;
+      const third = await rival.as.mutation(api.funding.createLink, { organizationId: rival.organizationId });
+      expect((await t.action(api.funding.checkout, { token: third, amountCents: 500_000 })).url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+      expect(forms.map((f) => f.getAll("payment_method_types[]"))).toEqual([["card", "us_bank_account"], ["card"]]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 
   test("the balance gets what Stripe charged, once per session, and a payment with no link reaches staff", async () => {

@@ -154,8 +154,13 @@ http.route({
         paymentIntentId: typeof session!.payment_intent === "string" ? session!.payment_intent : undefined,
         payerName: details.name ?? undefined,
         payerEmail: details.email ?? undefined,
+        method: type === "checkout.session.async_payment_succeeded" ? "Bank (ACH)" : undefined,
       });
       return json({ ok: true, ...result });
+    }
+    // Paid by bank: Checkout is done but the money clears in a few business days (async_payment_succeeded).
+    if (type === "checkout.session.completed" && session!.payment_status === "unpaid") {
+      return json({ ok: true, ...(await ctx.runMutation(internal.funding.bankStarted, { sessionId })) });
     }
     if (type === "checkout.session.expired" || type === "checkout.session.async_payment_failed") {
       return json({ ok: true, ...(await ctx.runMutation(internal.funding.expire, { sessionId })) });
