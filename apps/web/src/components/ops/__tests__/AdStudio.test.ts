@@ -23,8 +23,10 @@ describe('the Create ads preview takes its pictures from the Library', () => {
     expect(p.photo).toBe('https://files.example/brick-after.jpg');
     expect([p.before, p.after]).toEqual(['https://files.example/house-before.jpg', 'https://files.example/house-after.jpg']);
     expect(p.trio).toEqual(['https://files.example/brick-after.jpg', 'https://files.example/house-after.jpg', 'https://files.example/third-job.jpg']);
-    // Never an indoor fireplace, a ladder shot, another service's photo or a clip made with AI.
-    const shown = JSON.stringify(p);
+    // Never an indoor fireplace, a ladder shot, another service's photo, or a clip made with AI anywhere but AI effects.
+    const { aiClip, ...rest } = p;
+    expect(aiClip?.url).toBe('https://files.example/ai.mp4');
+    const shown = JSON.stringify(rest);
     for (const no of ['fireplace', 'ladder', 'kitchen', 'ai.mp4']) expect(shown).not.toContain(no);
     expect(p.clip).toEqual({ url: 'https://files.example/clip1.mp4', poster: 'https://files.example/clip1.jpg' });
   });

@@ -1269,7 +1269,14 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     const keys = (m === 'video' ? VIDEO_TYPES : IMAGE_TYPES).map(([k]) => k);
     return Math.max(0, keys.filter((k) => needOf(m, k) === needOf(m, key)).indexOf(key));
   };
-  const picksFor = (m: 'image' | 'video', key: string) => previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+  // A creator's take from an on-camera ad already made of this work: the On camera card plays it.
+  const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(picked));
+  const takes = (madeAds ?? []).flatMap((b) => b.creatives).filter((c) => c.presenter && c.videoUrl && c.hook?.scope === picked?.scope);
+  const picksFor = (m: 'image' | 'video', key: string) => {
+    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+    const take = takes.length ? takes[(turn + rankOf(m, key)) % takes.length] : undefined;
+    return take ? { ...p, take: { url: take.videoUrl, poster: take.imageUrl } } : p;
+  };
   const picks = picksFor(medium, medium === 'video' ? videoType : type);
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;

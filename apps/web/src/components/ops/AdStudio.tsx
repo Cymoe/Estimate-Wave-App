@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { Check, Play, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { usePanel } from "./ui";
 
 /**
@@ -219,6 +219,10 @@ export interface PreviewPicks {
   after?: string;
   trio: string[];
   clip?: { url?: string; poster?: string };
+  /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
+  aiClip?: { url?: string; poster?: string };
+  /** A creator's take from an on-camera ad already made of this work. */
+  take?: { url?: string; poster?: string };
   /** How many different examples there are to step through with "Show another". */
   choices: number;
 }
@@ -280,6 +284,11 @@ export function previewPicks(
     .filter((a) => a.kind === "video" && !a.animated && a.url && clipFits(a))
     .sort(order);
   const clip = (clipId && assets.find((a) => a.id === clipId)) || pick(clips);
+  const aiClip = pick(
+    assets
+      .filter((a) => a.kind === "video" && a.animated && a.url && clipFits(a))
+      .sort(order),
+  );
   const photo = pick(afters);
   return {
     photo: photo && still(photo),
@@ -289,9 +298,28 @@ export function previewPicks(
     clip: clip
       ? { url: clip.url, poster: clip.posterUrl ?? clip.thumbUrl }
       : undefined,
+    aiClip: aiClip
+      ? { url: aiClip.url, poster: aiClip.posterUrl ?? aiClip.thumbUrl }
+      : undefined,
     choices: Math.max(afters.length, pairs.length, clips.length),
   };
 }
+
+/** A real clip, playing silently on a loop as it would in the feed. */
+const Playing: React.FC<{ clip: { url?: string; poster?: string } }> = ({
+  clip,
+}) => (
+  <video
+    key={clip.url}
+    src={clip.url}
+    poster={clip.poster}
+    autoPlay
+    muted
+    loop
+    playsInline
+    className="absolute inset-0 w-full h-full object-cover"
+  />
+);
 
 const Pic: React.FC<{
   src?: string;
@@ -406,30 +434,52 @@ export const PostCard: React.FC<
         ) : (
           <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
         )
-      ) : (videoKind === "story" || videoKind === "quick") &&
-        before &&
-        after ? (
-        // A story or quick offer opens on the before and turns to its after.
-        <div className="relative w-full h-full bg-black">
-          <img
-            src={after}
-            alt=""
-            className="absolute inset-0 w-full h-full object-cover"
-          />
-          <img
-            src={before}
-            alt=""
-            className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]"
-          />
-          <Chip className={chipAt}>{videoLabel}</Chip>
-        </div>
       ) : (
-        <Pic
-          src={picks.photo}
-          label={none}
-          className="w-full h-full"
-          move={videoKind === "effects"}
-        >
+        // Every video kind moves, as its ad will: a real clip where the app has one (an AI clip of this work, a
+        // creator's take from an on-camera ad already made); otherwise the real photos, moving as that kind moves.
+        <div className="relative w-full h-full bg-black overflow-hidden">
+          {videoKind === "effects" && picks.aiClip?.url ? (
+            <Playing clip={picks.aiClip} />
+          ) : videoKind === "oncamera" && picks.take?.url ? (
+            <Playing clip={picks.take} />
+          ) : (videoKind === "story" || videoKind === "quick") &&
+            before &&
+            after ? (
+            // Opens on the before and turns to its after.
+            <>
+              <img
+                src={after}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover animate-[studioDrift_9s_ease-in-out_infinite_alternate]"
+              />
+              <img
+                src={before}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover animate-[studioTurn_6s_ease-in-out_infinite]"
+              />
+            </>
+          ) : videoKind === "lesson" && picks.trio.length === 3 ? (
+            // A checklist over the photos, one after another.
+            picks.trio.map((src, i) => (
+              <img
+                key={src + i}
+                src={src}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover"
+                style={{
+                  animation: `studioShow ${picks.trio.length * 3}s linear infinite both`,
+                  animationDelay: `${-i * 3}s`,
+                }}
+              />
+            ))
+          ) : (
+            <Pic
+              src={picks.photo}
+              label={none}
+              className="w-full h-full"
+              move
+            />
+          )}
           <Chip className={chipAt}>
             {videoKind === "effects"
               ? "AI effects"
@@ -437,13 +487,7 @@ export const PostCard: React.FC<
                 ? "Your creator on camera"
                 : videoLabel}
           </Chip>
-          <span
-            aria-hidden="true"
-            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-14 h-14 rounded-full bg-black/55 flex items-center justify-center"
-          >
-            <Play className="w-6 h-6 text-white fill-white" />
-          </span>
-        </Pic>
+        </div>
       )
     ) : layout === "pair" ? (
       <div className="grid grid-cols-2 gap-0.5 w-full h-full bg-white">
@@ -548,7 +592,7 @@ export const PostCard: React.FC<
       </div>
       <style>
         {
-          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}"
+          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.08) translate(-2%,-1%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow{0%{opacity:0}4%,30%{opacity:1}36%,100%{opacity:0}}"
         }
       </style>
     </>
