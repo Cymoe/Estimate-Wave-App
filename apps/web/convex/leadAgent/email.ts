@@ -31,18 +31,19 @@ export const sealed = internalQuery({
 });
 
 /**
- * The key and sender emails go out with: the deployment's when set, else
- * what the owner saved in the app. Null when there is no key anywhere, and
- * then nothing can be sent.
+ * The key and sender the Dispatcher's emails go out with: what the owner saved
+ * in the app (the company's own domain, e.g. goodfitpainting.com) first, else
+ * the deployment's. The deployment's RESEND_API_KEY and RESEND_FROM are Webb
+ * Leads' own (sign-in codes, applications, lead alerts), so they must never
+ * replace the company's sender. Null when there is no key anywhere.
  */
 export async function emailAuth(ctx: Pick<ActionCtx, "runQuery">): Promise<EmailAuth | null> {
   const envKey = process.env.RESEND_API_KEY;
   const envFrom = process.env.RESEND_FROM;
-  if (envKey && envFrom) return { key: envKey, from: envFrom };
   const saved = await ctx.runQuery(internal.leadAgent.email.sealed, {});
-  const key = envKey || (saved.emailKeyEnc ? await openSealed(saved.emailKeyEnc) : undefined);
-  if (!key) return null;
-  return { key, from: envFrom || saved.emailFrom || undefined };
+  if (saved.emailKeyEnc) return { key: await openSealed(saved.emailKeyEnc), from: saved.emailFrom || envFrom || undefined };
+  if (!envKey) return null;
+  return { key: envKey, from: saved.emailFrom || envFrom || undefined };
 }
 
 /** What lets replies come back: the domain reply addresses are on, and the secret the email service signs with. The deployment's first, else the app's. */
