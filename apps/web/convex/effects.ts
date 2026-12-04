@@ -10,7 +10,8 @@ import { action, internalAction, internalMutation, internalQuery, mutation, type
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { ANY_SCOPE, adServiceOf, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
-import { EFFECT_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, effectRequest, keyParts, pickScenes, readStatus } from "./lib/effects";
+import { EFFECT_ENDPOINT, MAGI_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, effectRequest, keyParts, magiRequest, pickScenes, readStatus } from "./lib/effects";
+import type { EffectKind } from "./lib/effects";
 import { fitPrimary, fitTitle, firstSentence, sceneLines, showcaseProblems, showcasePrompt, type ShowcaseCopy } from "./lib/footage";
 import { open as openSealed, seal } from "./lib/secretBox";
 import { consumerBrand } from "./lib/support";
@@ -188,14 +189,35 @@ export const submit = internalAction({
         if (!tall.has(photo.storageId)) tall.set(photo.storageId, (await ctx.runAction(internal.effectsPhoto.tall, { storageId: photo.storageId })) ?? photo.url);
         return tall.get(photo.storageId)!;
       };
+      // MAGI-2 first (cheaper); once it says no, the rest of the run goes to Seedance without asking it again.
+      let magiOff = false;
+      const tryMagi = async (index: number, kind: EffectKind, from: string, to: string) => {
+        if (magiOff) return null;
+        try {
+          const res = await fetch(MAGI_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}-magi` }, body: JSON.stringify(magiRequest({ kind }, from, to, run.service)) });
+          const body = (parseJson<Record<string, unknown>>(await res.text()) ?? {}) as Record<string, unknown>;
+          if (res.ok && typeof body.request_id === "string" && typeof body.status_url === "string") return { requestId: body.request_id, statusUrl: body.status_url };
+          console.log(`MAGI-2 said ${res.status}: ${JSON.stringify(body).slice(0, 200)}; asking Seedance instead`);
+        } catch (e) {
+          console.log(`MAGI-2 couldn't be reached (${reason(e)}); asking Seedance instead`);
+        }
+        magiOff = true;
+        return null;
+      };
       for (const [index, scene] of run.scenes.entries()) {
         if (scene.requestId) continue;
+        const kind: EffectKind = scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" || scene.kind === "splash" ? scene.kind : "glide";
         const photos = run.urls[index];
         if (!photos.from || !photos.to) throw new Error("A photo a scene starts or ends on is gone from the library");
         const from = await tallOf(photos.from);
         const to = await tallOf(photos.to);
+        const magi = await tryMagi(index, kind, from, to);
+        if (magi) {
+          started.push({ index, ...magi });
+          continue;
+        }
         const body = await higgsfield(
-          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" || scene.kind === "splash" ? scene.kind : "glide" }, from, to, run.service)) }),
+          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind }, from, to, run.service)) }),
         );
         if (typeof body.request_id !== "string" || typeof body.status_url !== "string") throw new Error("Higgsfield took a scene but gave no way to follow it");
         started.push({ index, requestId: body.request_id, statusUrl: body.status_url });

@@ -3,7 +3,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { adServiceOf } from "./lib/ads";
 import jpeg from "jpeg-js";
-import { EFFECT_ENDPOINT, TALL_HEIGHT, TALL_WIDTH, cropToTall, effectRequest, keyParts, pickScenes, readStatus, tallCrop } from "./lib/effects";
+import { EFFECT_ENDPOINT, MAGI_ENDPOINT, TALL_HEIGHT, TALL_WIDTH, cropToTall, effectRequest, keyParts, pickScenes, readStatus, tallCrop } from "./lib/effects";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -124,7 +124,7 @@ async function ready(opts: { key?: boolean } = {}) {
 }
 
 /** Higgsfield and Claude, played: each scene is queued, then in progress, then done; Claude writes the words. */
-function stub(calls: Call[], opts: { failScene?: boolean } = {}) {
+function stub(calls: Call[], opts: { failScene?: boolean; magi?: boolean } = {}) {
   let submitted = 0;
   const polls = new Map<string, number>();
   vi.stubGlobal(
@@ -132,7 +132,8 @@ function stub(calls: Call[], opts: { failScene?: boolean } = {}) {
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       calls.push({ url, method: init?.method ?? "GET", headers: (init?.headers ?? {}) as Record<string, string>, body: typeof init?.body === "string" ? init.body : undefined });
-      if (url === EFFECT_ENDPOINT) {
+      if (url === MAGI_ENDPOINT && !opts.magi) return new Response(JSON.stringify({ detail: "model_unavailable" }), { status: 403 });
+      if (url === EFFECT_ENDPOINT || url === MAGI_ENDPOINT) {
         const id = `req${++submitted}`;
         return new Response(JSON.stringify({ status: "queued", request_id: id, status_url: `https://api.higgsfield.ai/requests/${id}/status` }));
       }
@@ -160,6 +161,21 @@ function stub(calls: Call[], opts: { failScene?: boolean } = {}) {
 const settle = async (t: Awaited<ReturnType<typeof ready>>["t"]) => t.finishAllScheduledFunctions(vi.runAllTimers);
 
 describe("an AI effects ad", () => {
+  test("MAGI-2 is used when Higgsfield allows it: phone-shaped, silent, five seconds, and Seedance isn't asked", async () => {
+    vi.useFakeTimers();
+    const { t, owner } = await ready();
+    const calls: Call[] = [];
+    stub(calls, { magi: true });
+    await owner.as.mutation(api.effects.create, { service: "cabinets" });
+    await settle(t);
+    const asks = calls.filter((c) => c.url === MAGI_ENDPOINT);
+    expect(asks).toHaveLength(3);
+    expect(calls.filter((c) => c.url === EFFECT_ENDPOINT)).toHaveLength(0);
+    expect(JSON.parse(asks[0].body!)).toMatchObject({ aspect_ratio: "9:16", duration: 5, generate_audio: false });
+    expect(asks[0].headers["Idempotency-Key"]).toMatch(/-0-magi$/);
+    expect((await t.run((ctx) => ctx.db.query("adCreatives").collect())).map((c) => c.ratio)).toEqual(["9x16", "4x5"]);
+  });
+
   test("made from the Library's photos: three Higgsfield scenes from real photos, followed until done, written as a showcase, two sizes joined from the scenes", async () => {
     vi.useFakeTimers();
     const { t, owner, ids } = await ready();
@@ -168,6 +184,8 @@ describe("an AI effects ad", () => {
     const made = await owner.as.mutation(api.effects.create, { service: "cabinets" });
     expect(made.scenes).toBe(3);
     await settle(t);
+    // MAGI-2 is asked once; it says no (not on the owner's account), so every scene goes to Seedance.
+    expect(calls.filter((c) => c.url === MAGI_ENDPOINT)).toHaveLength(1);
     // One request per scene, each starting and ending on a real photo, with the key and an idempotency key.
     const asks = calls.filter((c) => c.url === EFFECT_ENDPOINT);
     expect(asks).toHaveLength(3);

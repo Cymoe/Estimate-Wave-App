@@ -16,6 +16,15 @@ export const HIGGSFIELD_API = "https://api.higgsfield.ai";
 // tall 720 by 1280 first (effectsPhoto.ts): the video comes out phone-shaped and is never blown up. Seedance 2.0 is
 // cheaper at 480p but ranked well below 2.5 on Higgsfield's blind comparison; MAGI-2 answers "403 model_unavailable".
 export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video`;
+/**
+ * MAGI-2 (Sand AI) is asked first: $0.08 a second at 1080p, about $1.20 an ad, second only to Seedance 2.5 on
+ * Higgsfield's blind comparison, and it takes a tall aspect ratio itself. On the API it is "Contact sales": it
+ * answered "403 model_unavailable" on the owner's developer account (Dec 2026), so when it says no, the scene is asked
+ * of Seedance instead and nothing breaks. The day Higgsfield turns it on, the ads get cheaper with no change here.
+ * Its request fields aren't in Higgsfield's published docs; these follow their image-to-video models' common names.
+ */
+export const MAGI_ENDPOINT = `${HIGGSFIELD_API}/sand/magi-2/image-to-video`;
+
 /** Each scene's length and size. Billed per second of output on the owner's Higgsfield balance. */
 export const EFFECT_SCENE_SEC = 5;
 export const EFFECT_RESOLUTION = "720p";
@@ -130,6 +139,18 @@ export function effectRequest(scene: { kind: EffectKind }, fromUrl: string, toUr
     prompt: effectPrompt(scene.kind, service),
     duration: EFFECT_SCENE_SEC,
     resolution: EFFECT_RESOLUTION,
+    generate_audio: false,
+  };
+}
+
+/** The same scene asked of MAGI-2: phone-shaped, silent, five seconds. */
+export function magiRequest(scene: { kind: EffectKind }, fromUrl: string, toUrl: string, service?: string) {
+  return {
+    image_url: fromUrl,
+    end_image_url: toUrl,
+    prompt: effectPrompt(scene.kind, service),
+    duration: EFFECT_SCENE_SEC,
+    aspect_ratio: "9:16",
     generate_audio: false,
   };
 }
