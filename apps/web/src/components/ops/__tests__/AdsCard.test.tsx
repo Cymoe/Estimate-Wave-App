@@ -343,6 +343,31 @@ describe('Ops → Ads', () => {
     expect(document.body.querySelector('[role="tablist"][aria-label="Ads"]')).not.toBeNull();
   });
 
+  it('Create ads: a pick moves on to the next step by itself, after its tick shows; AI effects stays put', async () => {
+    await render();
+    await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
+    const current = () => dialog().querySelector('[aria-label="Steps"] [aria-current="step"]')?.textContent;
+    const wait = () => act(async () => new Promise((r) => setTimeout(r, 350)));
+    await act(async () => radios('What it is about')[0].click());
+    expect(current()).toBe('01 Topic');
+    await wait();
+    expect(current()).toBe('02 Kind');
+    // Picking image or video only shows its kinds; picking a kind moves on.
+    await act(async () => radios('Static image or video')[1].click());
+    await wait();
+    expect(current()).toBe('02 Kind');
+    await act(async () => radios('Kind of video')[0].click());
+    await wait();
+    expect(current()).toBe('02 Kind');
+    await act(async () => radios('Kind of video')[3].click());
+    await wait();
+    expect(current()).toBe('03 Model');
+    await act(async () => radios('Competitor ad to model')[0].click());
+    await wait();
+    expect(current()).toBe('04 Create');
+  });
+
   it('Create ads: static image or video, and which kind of video; a job site clip is picked from the Library', async () => {
     clips = [{ id: 'v7', fileName: 'spraying-doors.mp4', seconds: 34, description: 'Spraying cabinet doors.', rating: 'good', spraySec: 12, finishSec: 5 } as never];
     makeFootage.mockClear();

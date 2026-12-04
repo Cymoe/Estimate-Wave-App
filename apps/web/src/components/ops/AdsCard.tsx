@@ -1267,6 +1267,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const steps = [{ label: 'Topic' }, { label: 'Kind' }, ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
   const last = steps.length - 1;
   const at = Math.min(step, last);
+  // A pick moves on by itself after a moment, so the tick shows first. Only from the step it was made on: Back, or a Next tapped meanwhile, wins.
+  const moveOn = useRef<number>();
+  const pickAndGo = (from: number) => {
+    window.clearTimeout(moveOn.current);
+    moveOn.current = window.setTimeout(() => setStep((s) => (s === from ? from + 1 : s)), 300);
+  };
+  useEffect(() => () => window.clearTimeout(moveOn.current), []);
   const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
   const [question, help] = [
     ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
@@ -1412,7 +1419,11 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           {at === 0 && (
             <div role="radiogroup" aria-label="What it is about">
               {services.map((s, i) => (
-                <ChoiceRow key={s.key} n={i + 1} label={s.label} blurb={SERVICE_SAMPLES[s.key]?.blurb} checked={service === s.key} onPick={() => setService(s.key)} />
+                <ChoiceRow key={s.key} n={i + 1} label={s.label} blurb={SERVICE_SAMPLES[s.key]?.blurb} checked={service === s.key} onPick={() => {
+                    setService(s.key);
+                    pickAndGo(0);
+                  }}
+                />
               ))}
             </div>
           )}
@@ -1444,13 +1455,22 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               {medium === 'video' ? (
                 <div role="radiogroup" aria-label="Kind of video">
                   {VIDEO_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={videoType === key} onPick={() => setVideoType(key)} />
+                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={videoType === key} onPick={() => {
+                        setVideoType(key);
+                        // AI effects ends on this step: nothing to move on to.
+                        if (key !== 'effects') pickAndGo(1);
+                      }}
+                    />
                   ))}
                 </div>
               ) : (
                 <div role="radiogroup" aria-label="Type of ad">
                   {IMAGE_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={type === key} onPick={() => setType(key)} />
+                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={type === key} onPick={() => {
+                        setType(key);
+                        pickAndGo(1);
+                      }}
+                    />
                   ))}
                 </div>
               )}
@@ -1518,11 +1538,19 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             <>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
               <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
-                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => setModel('auto')} className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
+                <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => {
+                    setModel('auto');
+                    pickAndGo(2);
+                  }}
+                  className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
                   <span className="block text-base font-medium text-white">Best match (recommended)</span>
                   <span className="block text-sm text-gray-400">The app builds each ad on one of the top-scoring, longest-running competitor image ads for this service, a different one for each ad.</span>
                 </button>
-                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => setModel('none')} className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
+                <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => {
+                    setModel('none');
+                    pickAndGo(2);
+                  }}
+                  className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
                   None: write it fresh, without competitor ads
                 </button>
                 {choices.map((x) => (
@@ -1531,7 +1559,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     type="button"
                     role="radio"
                     aria-checked={model === x.id}
-                    onClick={() => setModel(x.id)}
+                    onClick={() => {
+                      setModel(x.id);
+                      pickAndGo(2);
+                    }}
                     className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
                   >
                     <span className="block text-[15px] text-white">{x.hook}</span>
