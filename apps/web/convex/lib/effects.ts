@@ -41,7 +41,9 @@ export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "
  * but it has to be something catchy that will catch attention"). Each is a bold effect on a finished photo of ours that
  * ends exactly on that photo; the calm scenes after it show the real result plainly.
  */
-export const OPENERS: readonly EffectKind[] = ["splash", "wave", "ribbons", "sheen"];
+// The pour ("wave") and the sheen are no longer opened on (Dec 2026): in the first live ad the pour ran down the island
+// like mud, and the sheen, tried on its own, left the cabinets a glittery olive instead of their real colour.
+export const OPENERS: readonly EffectKind[] = ["splash", "ribbons"];
 /** The colours the paint passes through before it settles back on the real one, also taken in turn. */
 export const PALETTES: ReadonlyArray<readonly [string, string]> = [
   ["deep navy blue", "crisp bright white"],

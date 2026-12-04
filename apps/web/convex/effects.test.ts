@@ -23,7 +23,7 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 describe("the rules", () => {
   test("each ad opens on a different eye-catcher, taken in turn, in different colours, always ending on our photo", () => {
     const finished = ["f1", "f2", "f3"].map((id) => photo(id, ["cabinets", "cabinets-painted", "after"]));
-    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "wave", "ribbons", "sheen", "splash"]);
+    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "ribbons", "splash", "ribbons", "splash"]);
     // The calm scenes after it don't change.
     expect(pickScenes(cabinets, finished, 2)!.slice(1).map((s) => s.kind)).toEqual(["glide", "glide"]);
     for (const kind of OPENERS) {
