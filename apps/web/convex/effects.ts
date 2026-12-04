@@ -10,7 +10,8 @@ import { action, internalAction, internalMutation, internalQuery, mutation, type
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { ANY_SCOPE, adServiceOf, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
-import { EFFECT_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, effectRequest, keyParts, pickScenes, readStatus } from "./lib/effects";
+import { EFFECT_ENDPOINT, MAGI_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, OPENERS, asKind, effectRequest, keyParts, magiRequest, pickScenes, readStatus } from "./lib/effects";
+import type { EffectKind } from "./lib/effects";
 import { fitPrimary, fitTitle, firstSentence, sceneLines, showcaseProblems, showcasePrompt, type ShowcaseCopy } from "./lib/footage";
 import { open as openSealed, seal } from "./lib/secretBox";
 import { consumerBrand } from "./lib/support";
@@ -101,9 +102,12 @@ async function startEffects(ctx: MutationCtx, key: string, slug: string | undefi
     const row = await settingsRow(ctx);
     if (!process.env.HIGGSFIELD_API_KEY && !row?.higgsfieldKeyEnc) fail("INVALID", "Add the Higgsfield key in Ads → Settings first");
     const photos = (await ctx.db.query("adAssets").take(1000)).filter((a) => a.kind === "photo" && tradeOf(a.trade).slug === trade.slug);
+    // How many effects ads came before: the opener and its colours are taken in turn from it, so each ad surprises.
+    const turn = (await ctx.db.query("adEffectRuns").take(1000)).length;
     const scenes = pickScenes(
       service!,
       photos.map((a) => ({ id: a._id, tags: a.tags, description: a.description, pairKey: a.pairKey, uses: a.uses, best: a.best })),
+      turn,
     );
     if (!scenes) fail("INVALID", `Not enough clean finished ${service!.label.toLowerCase()} photos in the Library for an effects ad: it needs three (or a before and after pair and two more).`);
     const hookId = await ctx.db.insert("adHooks", {
@@ -126,6 +130,7 @@ async function startEffects(ctx: MutationCtx, key: string, slug: string | undefi
       scenes: scenes!.map((s) => ({ kind: s.kind, from: s.from as Id<"adAssets">, to: s.to as Id<"adAssets"> })),
       status: "making",
       tries: 0,
+      variant: turn + Math.floor(turn / OPENERS.length),
       createdAt: nowIso(),
     });
     await ctx.scheduler.runAfter(0, internal.effects.submit, { runId });
@@ -138,11 +143,14 @@ export const runInput = internalQuery({
   handler: async (ctx, { runId }) => {
     const run = await ctx.db.get(runId);
     if (!run) return null;
-    const url = async (id: Id<"adAssets">) => {
+    const file = async (id: Id<"adAssets">) => {
       const a = await ctx.db.get(id);
-      return a ? ((await ctx.storage.getUrl(a.posterStorageId ?? a.storageId)) ?? undefined) : undefined;
+      if (!a) return undefined;
+      const storageId = a.posterStorageId ?? a.storageId;
+      const url = await ctx.storage.getUrl(storageId);
+      return url ? { storageId, url } : undefined;
     };
-    return { ...run, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await url(s.from), to: await url(s.to) }))) };
+    return { ...run, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await file(s.from), to: await file(s.to) }))) };
   },
 });
 
@@ -178,12 +186,42 @@ export const submit = internalAction({
       const key = await higgsfieldKey(ctx);
       if (!key) throw new Error("No Higgsfield key: add it in Ads → Settings");
       const started: Array<{ index: number; requestId: string; statusUrl: string }> = [];
+      // Each photo trimmed to the tall phone shape first (the same photo once, however many scenes use it), so
+      // Higgsfield makes a tall video; a photo that can't be read is sent whole.
+      const tall = new Map<string, string>();
+      const tallOf = async (photo: { storageId: Id<"_storage">; url: string }) => {
+        if (!tall.has(photo.storageId)) tall.set(photo.storageId, (await ctx.runAction(internal.effectsPhoto.tall, { storageId: photo.storageId })) ?? photo.url);
+        return tall.get(photo.storageId)!;
+      };
+      // MAGI-2 first (cheaper); once it says no, the rest of the run goes to Seedance without asking it again.
+      let magiOff = false;
+      const tryMagi = async (index: number, kind: EffectKind, from: string, to: string) => {
+        if (magiOff) return null;
+        try {
+          const res = await fetch(MAGI_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}-magi` }, body: JSON.stringify(magiRequest({ kind }, from, to, run.service, run.variant ?? 0)) });
+          const body = (parseJson<Record<string, unknown>>(await res.text()) ?? {}) as Record<string, unknown>;
+          if (res.ok && typeof body.request_id === "string" && typeof body.status_url === "string") return { requestId: body.request_id, statusUrl: body.status_url };
+          console.log(`MAGI-2 said ${res.status}: ${JSON.stringify(body).slice(0, 200)}; asking Seedance instead`);
+        } catch (e) {
+          console.log(`MAGI-2 couldn't be reached (${reason(e)}); asking Seedance instead`);
+        }
+        magiOff = true;
+        return null;
+      };
       for (const [index, scene] of run.scenes.entries()) {
         if (scene.requestId) continue;
-        const { from, to } = run.urls[index];
-        if (!from || !to) throw new Error("A photo a scene starts or ends on is gone from the library");
+        const kind: EffectKind = asKind(scene.kind);
+        const photos = run.urls[index];
+        if (!photos.from || !photos.to) throw new Error("A photo a scene starts or ends on is gone from the library");
+        const from = await tallOf(photos.from);
+        const to = await tallOf(photos.to);
+        const magi = await tryMagi(index, kind, from, to);
+        if (magi) {
+          started.push({ index, ...magi });
+          continue;
+        }
         const body = await higgsfield(
-          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" ? scene.kind : "glide" }, from, to)) }),
+          await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind }, from, to, run.service, run.variant ?? 0)) }),
         );
         if (typeof body.request_id !== "string" || typeof body.status_url !== "string") throw new Error("Higgsfield took a scene but gave no way to follow it");
         started.push({ index, requestId: body.request_id, statusUrl: body.status_url });

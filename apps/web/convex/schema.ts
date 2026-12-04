@@ -3073,7 +3073,8 @@ export default defineSchema({
     trade: v.optional(v.string()),
     scenes: v.array(
       v.object({
-        // Light and camera only now; "wave", "splash", "sheen" and "ribbons" were paint effects, no longer made.
+        // An eye-catcher opens ("splash", "wave", "ribbons", "sheen", in turn: lib/effects.ts OPENERS), then calm
+        // scenes ("reveal", "glide"); "daylight" and "dusk" are no longer made.
         kind: v.union(v.literal("reveal"), v.literal("daylight"), v.literal("glide"), v.literal("dusk"), v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons")),
         from: v.id("adAssets"),
         to: v.id("adAssets"),
@@ -3085,6 +3086,8 @@ export default defineSchema({
     status: v.union(v.literal("making"), v.literal("writing"), v.literal("done"), v.literal("failed")),
     tries: v.number(),
     error: v.optional(v.string()),
+    // Which colours the opener's paint passes through (lib/effects.ts PALETTES), taken in turn from ad to ad.
+    variant: v.optional(v.number()),
     createdAt: v.string(),
   }).index("by_batch", ["batchId"]),
 
