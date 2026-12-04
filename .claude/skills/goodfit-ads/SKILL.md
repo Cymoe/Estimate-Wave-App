@@ -178,6 +178,8 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   `narrates()` in `lib/footage.ts` sends a narrated one back.
   It does name the work ("a sprayed lacquer finish"), but only from the clip's "What this is" line the owner fills in
   (`adAssets.whatItIs`, `footage:setWhatItIsOutside`); with none, no finish or product is named. The offer is a free quote.
+- Service `interior` ("Interior painting", Dec 2026): rooms, doors, closets & built-ins, stairs. Added because job site
+  clips tagged Closets & built-ins or Doors matched no service, so Create ads → Job site clip never listed them.
 - Image kind `plain_trio` ("Three photos"): three finished jobs from different projects, one across the top and two
   beneath, nothing on them but the mark where the three meet (the owner's own layout, Nov 2026).
 - Service `everything` ("Everything we paint"): a mix. An ad of several photos takes one of each kind of work
