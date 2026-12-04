@@ -36,57 +36,62 @@ export const Studio: React.FC<{
 }> = ({ title, crumb, steps, step, onStep, onClose, kicker, question, help, preview, footer, children }) => {
   const panel = usePanel<HTMLDivElement>(onClose);
   return createPortal(
-    <div
-      ref={panel}
-      tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      className="fixed inset-0 z-[10050] flex flex-col bg-[#121212] text-gray-100 outline-none"
-    >
-      <header className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 sm:px-6 py-3 border-b border-[#2A2A2A]">
-        <button type="button" onClick={onClose} aria-label="Close" className="w-11 h-11 flex items-center justify-center rounded border border-[#333] text-gray-200 hover:bg-[#1A1A1A]">
-          <X className="w-5 h-5" />
-        </button>
-        <div className="flex flex-col">
-          <span className="text-xs text-gray-400">{crumb}</span>
-          <span className="text-lg font-semibold leading-tight">{title}</span>
-        </div>
-        <nav aria-label="Steps" className="flex-[1_1_420px] grid gap-2.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
-          {steps.map((s, i) => (
-            <button
-              key={s.label}
-              type="button"
-              disabled={i > step}
-              aria-current={i === step ? 'step' : undefined}
-              onClick={() => onStep(i)}
-              className={`text-left disabled:cursor-default ${i === step ? 'text-gray-100' : 'text-gray-400'}`}
-            >
-              <span className="block h-1 mb-2 rounded-full" style={{ background: i <= step ? APP_GOLD : '#2A2A2A' }} />
-              <span className="text-xs font-medium">
-                {String(i + 1).padStart(2, '0')} {s.label}
-              </span>
+    <div className="fixed inset-0 z-[10050] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4" onClick={onClose}>
+      <div
+        ref={panel}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
+      >
+        <header className="px-5 pt-4 pb-3 border-b border-[#2A2A2A] space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <h2 className="text-base font-semibold text-white leading-tight">{title}</h2>
+              <span className="block text-xs text-gray-500 truncate">{crumb}</span>
+            </div>
+            <button type="button" onClick={onClose} aria-label="Close" className="w-11 h-11 -mr-2 flex items-center justify-center text-gray-400 hover:text-white">
+              <X className="w-5 h-5" />
             </button>
-          ))}
-        </nav>
-      </header>
-      <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:flex-row">
-        <section className="flex-1 min-w-0 lg:overflow-y-auto px-4 sm:px-8 py-6 sm:py-8 space-y-5">
-          <span className="block text-sm font-medium text-[#e2b350]">{kicker}</span>
-          <h2 className="text-2xl sm:text-3xl font-semibold leading-tight m-0">{question}</h2>
-          {help && <p className="text-sm sm:text-base leading-relaxed text-gray-400 max-w-[640px]">{help}</p>}
-          {children}
-        </section>
-        <aside aria-label="Preview" className="lg:w-[440px] xl:w-[500px] flex-none lg:overflow-y-auto border-t lg:border-t-0 lg:border-l border-[#2A2A2A] bg-[#0d0d0d] px-4 sm:px-8 py-6 sm:py-8">
-          {preview}
-        </aside>
+          </div>
+          <nav aria-label="Steps" className="grid gap-2.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+            {steps.map((s, i) => (
+              <button
+                key={s.label}
+                type="button"
+                disabled={i > step}
+                aria-current={i === step ? 'step' : undefined}
+                onClick={() => onStep(i)}
+                className={`text-left disabled:cursor-default ${i === step ? 'text-gray-100' : 'text-gray-500'}`}
+              >
+                <span className="block h-1 mb-1.5 rounded-full" style={{ background: i <= step ? APP_GOLD : '#2A2A2A' }} />
+                <span className="text-xs font-medium">
+                  {String(i + 1).padStart(2, '0')} {s.label}
+                </span>
+              </button>
+            ))}
+          </nav>
+        </header>
+        <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
+          <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
+            <span className="block text-xs font-medium text-[#e2b350]">{kicker}</span>
+            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0">{question}</h3>
+            {help && <p className="text-sm leading-relaxed text-gray-400 max-w-[600px]">{help}</p>}
+            {children}
+          </section>
+          <aside aria-label="Preview" className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6">
+            {preview}
+          </aside>
+        </div>
+        <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[#2A2A2A]">
+          <p className="flex-[1_1_280px] text-xs text-gray-400">
+            <b className="text-gray-200 font-medium">Nothing goes live yet.</b> It waits in This week once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.
+          </p>
+          {footer}
+        </footer>
       </div>
-      <footer className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-3 border-t border-[#2A2A2A]">
-        <p className="flex-[1_1_320px] text-sm text-gray-400">
-          <b className="text-gray-200 font-medium">Nothing goes live yet.</b> It waits in This week once made. Nothing goes to Meta until you approve it, and nothing runs until the campaign is on.
-        </p>
-        {footer}
-      </footer>
     </div>,
     document.body,
   );
@@ -335,7 +340,7 @@ export const AdPreview: React.FC<{
           ))}
         </div>
       </div>
-      <div className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${reels ? 'w-[270px]' : 'w-full max-w-[310px]'}`}>
+      <div className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${reels ? 'w-[270px]' : 'w-full max-w-[270px]'}`}>
         {!reels && (
           <>
             <div className="flex items-center gap-2.5 px-4 py-3">
