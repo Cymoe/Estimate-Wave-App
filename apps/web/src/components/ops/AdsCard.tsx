@@ -1247,7 +1247,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const isEffects = medium === 'video' && videoType === 'effects';
   const adsSettings = useAdsSettings<AdSettings>();
   const effectsReady = Boolean(adsSettings?.higgsfieldKey);
-  const clips = useAdsServiceClips<ServiceClip[]>(service, trade === DEFAULT_TRADE ? undefined : trade, open && isClip);
+  const clips = useAdsServiceClips<ServiceClip[]>(service, trade === DEFAULT_TRADE ? undefined : trade, open && Boolean(service));
   // 'auto': the app builds each ad on one of the best long-running competitor image ads, a different one each.
   const [model, setModel] = useState('auto');
   const [search, setSearch] = useState('');
@@ -1267,6 +1267,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const steps = [{ label: 'Topic' }, { label: 'Kind' }, ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
   const last = steps.length - 1;
   const at = Math.min(step, last);
+  // What the Library has for this work, so a kind with nothing to make it from says so (greyed out where it is certain).
+  const work = picked ? picked.label.replace(/ painting$/i, '').toLowerCase() : '';
+  const loaded = Boolean(library && picked);
+  const noPhotos = loaded && !picks.photo ? `No finished photos of ${work} in the Library yet.` : undefined;
+  const photoNote = (layout?: string) =>
+    noPhotos ?? (loaded && layout === 'pair' && !picks.before ? `No before and after pair of ${work} in the Library yet.` : loaded && layout === 'grid' && picks.trio.length < 3 ? `Fewer than three finished ${work} jobs in the Library yet.` : undefined);
+  const noClips = Boolean(picked && clips && clips.length === 0);
   // A pick moves on by itself after a moment, so the tick shows first. Only from the step it was made on: Back, or a Next tapped meanwhile, wins.
   const moveOn = useRef<number>();
   const pickAndGo = (from: number) => {
@@ -1455,7 +1462,15 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               {medium === 'video' ? (
                 <div role="radiogroup" aria-label="Kind of video">
                   {VIDEO_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={videoType === key} onPick={() => {
+                    <ChoiceRow
+                      key={key}
+                      n={i + 1}
+                      label={label}
+                      blurb={blurb}
+                      checked={videoType === key}
+                      note={key === 'clip' ? (noClips ? `No job site clips of ${work} yet. Upload one in Library.` : undefined) : photoNote()}
+                      disabled={key === 'clip' && noClips}
+                      onPick={() => {
                         setVideoType(key);
                         // AI effects ends on this step: nothing to move on to.
                         if (key !== 'effects') pickAndGo(1);
@@ -1466,7 +1481,14 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               ) : (
                 <div role="radiogroup" aria-label="Type of ad">
                   {IMAGE_TYPES.map(([key, label, blurb], i) => (
-                    <ChoiceRow key={key} n={i + 1} label={label} blurb={blurb} checked={type === key} onPick={() => {
+                    <ChoiceRow
+                      key={key}
+                      n={i + 1}
+                      label={label}
+                      blurb={blurb}
+                      checked={type === key}
+                      note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
+                      onPick={() => {
                         setType(key);
                         pickAndGo(1);
                       }}

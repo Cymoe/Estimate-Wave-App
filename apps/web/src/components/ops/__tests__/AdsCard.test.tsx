@@ -434,14 +434,16 @@ describe('Ops → Ads', () => {
     await flush();
     expect(createVideoAd).toHaveBeenCalledWith('cabinets', 'quick', 'auto', undefined, 2);
     expect(createImageAd).not.toHaveBeenCalled();
-    // With no clip of the service on file, it says so.
+    // With no clip of the service on file, Job site clip is greyed out and says so, and the other kinds say there are no photos yet.
     await open();
     await act(async () => radios('What it is about')[1].click());
     await next();
     await act(async () => radios('Static image or video')[1].click());
-    await act(async () => radios('Kind of video')[1].click());
-    await next();
-    expect(dialog().textContent).toContain('No exterior painting clip in the Library yet. Upload one in Library.');
+    const jobClip = radios('Kind of video')[1];
+    expect(jobClip.disabled).toBe(true);
+    expect(jobClip.textContent).toContain('No job site clips of exterior yet. Upload one in Library.');
+    expect(radios('Kind of video')[3].disabled).toBe(false);
+    expect(radios('Kind of video')[3].textContent).toContain('No finished photos of exterior in the Library yet.');
   });
 
   it('Create an ad: the owner picks a type of image and, if they like, a competitor ad to model; staff never see it', async () => {

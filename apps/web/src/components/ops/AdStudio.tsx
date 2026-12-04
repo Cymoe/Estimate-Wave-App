@@ -105,22 +105,34 @@ export const studioGo = 'min-h-[44px] px-5 rounded bg-[#e2b350] text-black text-
  * One large choice: a number, its name and a line under it, and a gold box ticked when chosen. The name is the
  * first span, so a list of these reads as its names.
  */
-export const ChoiceRow: React.FC<{ n: number; label: string; blurb?: string; checked: boolean; onPick: () => void }> = ({ n, label, blurb, checked, onPick }) => (
+export const ChoiceRow: React.FC<{
+  n: number;
+  label: string;
+  blurb?: string;
+  checked: boolean;
+  onPick: () => void;
+  /** Why this one cannot be made, or may come out thin, with what the Library has now. */
+  note?: string;
+  /** Nothing to make it from: greyed out and not tappable. */
+  disabled?: boolean;
+}> = ({ n, label, blurb, checked, onPick, note, disabled }) => (
   <button
     type="button"
     role="radio"
     aria-checked={checked}
+    disabled={disabled}
     onClick={onPick}
-    className={`w-full grid grid-cols-[28px_1fr_32px] items-center gap-x-3 py-3 px-3 mb-2 text-left rounded-lg border ${checked ? 'bg-[#1A1A1A] border-[#e2b350]' : 'border-[#2A2A2A] hover:bg-[#161616]'}`}
+    className={`w-full grid grid-cols-[28px_1fr_32px] items-center gap-x-3 py-3 px-3 mb-2 text-left rounded-lg border disabled:opacity-45 disabled:cursor-not-allowed ${checked ? 'bg-[#1A1A1A] border-[#e2b350]' : 'border-[#2A2A2A] enabled:hover:bg-[#161616]'}`}
   >
-    <small aria-hidden="true" className={`text-xs row-span-2 ${checked ? 'text-[#e2b350]' : 'text-gray-500'}`}>
+    <small aria-hidden="true" className={`text-xs row-span-3 ${checked ? 'text-[#e2b350]' : 'text-gray-500'}`}>
       {String(n).padStart(2, '0')}
     </small>
     <span className="text-base sm:text-lg font-medium leading-snug text-gray-100">{label}</span>
-    <i aria-hidden="true" className={`row-span-2 col-start-3 row-start-1 w-6 h-6 rounded-full flex items-center justify-center border-2 text-xs ${checked ? 'bg-[#e2b350] border-[#e2b350] text-black' : 'border-[#555]'}`}>
+    <i aria-hidden="true" className={`row-span-3 col-start-3 row-start-1 w-6 h-6 rounded-full flex items-center justify-center border-2 text-xs ${checked ? 'bg-[#e2b350] border-[#e2b350] text-black' : 'border-[#555]'}`}>
       {checked && <Check className="w-5 h-5" strokeWidth={3} />}
     </i>
     {blurb && <span className="col-start-2 text-sm text-gray-400">{blurb}</span>}
+    {note && <span className="col-start-2 text-sm text-amber-200/80">{note}</span>}
   </button>
 );
 
