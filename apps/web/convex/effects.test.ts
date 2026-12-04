@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { adServiceOf } from "./lib/ads";
-import { EFFECT_ENDPOINT, effectRequest, keyParts, pickScenes, readStatus } from "./lib/effects";
+import jpeg from "jpeg-js";
+import { EFFECT_ENDPOINT, TALL_HEIGHT, TALL_WIDTH, cropToTall, effectRequest, keyParts, pickScenes, readStatus, tallCrop } from "./lib/effects";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -20,6 +21,22 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 });
 
 describe("the rules", () => {
+  test("each photo is trimmed to its tall middle before it goes to Higgsfield: nothing added, only the sides (or top and bottom) left out", () => {
+    // A wide photo (or a portrait one less tall than a phone screen) keeps its whole height and its middle; a taller one its whole width.
+    expect(tallCrop(4000, 3000)).toEqual({ left: 1156, top: 0, width: 1688, height: 3000 });
+    expect(tallCrop(1116, 1600)).toEqual({ left: 108, top: 0, width: 900, height: 1600 });
+    expect(tallCrop(900, 2000)).toEqual({ left: 0, top: 200, width: 900, height: 1600 });
+    // A photo red on the left, green in the middle, blue on the right comes out green: the middle, at 720 by 1280.
+    const width = 300, height = 100, data = new Uint8Array(width * height * 4);
+    for (let i = 0; i < width * height; i++) data.set(i % width < 100 ? [255, 0, 0, 255] : i % width < 200 ? [0, 255, 0, 255] : [0, 0, 255, 255], i * 4);
+    const out = cropToTall({ width, height, data });
+    expect([out.width, out.height]).toEqual([TALL_WIDTH, TALL_HEIGHT]);
+    expect(Array.from(out.data.slice(0, 4))).toEqual([0, 255, 0, 255]);
+    // And it round-trips through the JPEG reader the deployment uses.
+    const back = jpeg.decode(jpeg.encode(out, 92).data, { useTArray: true });
+    expect([back.width, back.height]).toEqual([TALL_WIDTH, TALL_HEIGHT]);
+  });
+
   test("the scenes: a splash on a finished photo, a before washed into its own after when there is a pair, a push-in last; too few is none", () => {
     const pair = [photo("b1", ["cabinets", "cabinets-painted", "before"], { pairKey: "p1", description: "Dated oak cabinets before painting." }), photo("a1", ["cabinets", "cabinets-painted", "after"], { pairKey: "p1" })];
     const finished = [photo("f1", ["cabinets", "cabinets-painted", "after"], { uses: 5 }), photo("f2", ["cabinets", "cabinets-painted", "after"], { uses: 1 }), photo("f3", ["cabinets", "cabinets-painted", "after"], { uses: 3 })];
@@ -51,7 +68,7 @@ describe("the rules", () => {
   });
 
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
-    expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "1080p", generate_audio: false });
+    expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
     expect(effectRequest({ kind: "glide" }, "u", "u").prompt).toContain("End exactly on the photo");
     // The owner's own Higgsfield prompts (Dec 2026): the splash changes only the colour of the work and ends on our
     // real photo; nobody in it; the thing painted is named for the kind of work.

@@ -10,14 +10,15 @@ import { isCollage, isDetailShot, photoOfService } from "./ads";
 
 /** Higgsfield's developer API (docs.higgsfield.ai): one image-to-video request per scene. */
 export const HIGGSFIELD_API = "https://api.higgsfield.ai";
-// Seedance 2.5 at 1080p: $0.6518 a second (open.higgsfield.ai, Dec 2026), so a 15-second ad is about $10. The owner's
-// own Higgsfield videos, which he called "so perfect" (Dec 2026), were 1080p; the app's 720p ones were blown up about
-// 2.7 times to fill the tall frame and came out soft. MAGI-2 answers "403 model_unavailable" on his API account.
-// Seedance's image-to-video takes no aspect_ratio: the frame follows the photo, and the renderer fills the tall frame.
+// Seedance 2.5, the model the owner's own Higgsfield videos were made with, at 720p: $0.2647 a second
+// (open.higgsfield.ai, Dec 2026), so a 15-second ad is about $4. The owner asked for the cheap setting, not 1080p
+// ($0.6518 a second). The image-to-video takes no aspect ratio and follows the photo, so each photo is trimmed to a
+// tall 720 by 1280 first (effectsPhoto.ts): the video comes out phone-shaped and is never blown up. Seedance 2.0 is
+// cheaper at 480p but ranked well below 2.5 on Higgsfield's blind comparison; MAGI-2 answers "403 model_unavailable".
 export const EFFECT_ENDPOINT = `${HIGGSFIELD_API}/bytedance/seedance-2.5/image-to-video`;
 /** Each scene's length and size. Billed per second of output on the owner's Higgsfield balance. */
 export const EFFECT_SCENE_SEC = 5;
-export const EFFECT_RESOLUTION = "1080p";
+export const EFFECT_RESOLUTION = "720p";
 /** How many scenes an effects ad is made of. */
 export const EFFECT_SCENES = 3;
 /** How often the app asks Higgsfield whether the scenes are done, and for how long before it gives up. */
@@ -149,4 +150,53 @@ export function readStatus(body: unknown): { state: "waiting" } | { state: "done
   if (b.status === "nsfw") return { state: "failed", why: "Higgsfield refused a scene as unsafe content" };
   if (b.status === "canceled") return { state: "failed", why: "A scene was canceled at Higgsfield" };
   return { state: "waiting" };
+}
+
+/** The size of the tall photo a scene is made from: the frame Seedance's video follows, at the size it is made in. */
+export const TALL_WIDTH = 720;
+export const TALL_HEIGHT = 1280;
+
+/**
+ * The middle 9:16 part of a photo: the whole height of a wide photo, the whole width of a tall one. Higgsfield's
+ * image-to-video takes no aspect ratio and follows the photo, so a wide photo made a wide video, and the renderer
+ * then blew its middle strip up to fill the phone screen (soft and cut off). Cropping first keeps every pixel sharp.
+ */
+export function tallCrop(width: number, height: number): { left: number; top: number; width: number; height: number } {
+  const want = TALL_WIDTH / TALL_HEIGHT;
+  if (width / height > want) {
+    const w = Math.round(height * want);
+    return { left: Math.floor((width - w) / 2), top: 0, width: w, height };
+  }
+  const h = Math.round(width / want);
+  return { left: 0, top: Math.floor((height - h) / 2), width, height: h };
+}
+
+/** The crop of RGBA pixels, scaled to the tall size by averaging (bilinear), as RGBA pixels. */
+export function cropToTall(src: { width: number; height: number; data: Uint8Array }): { width: number; height: number; data: Uint8Array } {
+  const c = tallCrop(src.width, src.height);
+  const out = new Uint8Array(TALL_WIDTH * TALL_HEIGHT * 4);
+  const sx = c.width / TALL_WIDTH;
+  const sy = c.height / TALL_HEIGHT;
+  for (let y = 0; y < TALL_HEIGHT; y++) {
+    const fy = Math.min(c.height - 1, Math.max(0, (y + 0.5) * sy - 0.5));
+    const y0 = Math.floor(fy);
+    const y1 = Math.min(c.height - 1, y0 + 1);
+    const wy = fy - y0;
+    for (let x = 0; x < TALL_WIDTH; x++) {
+      const fx = Math.min(c.width - 1, Math.max(0, (x + 0.5) * sx - 0.5));
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(c.width - 1, x0 + 1);
+      const wx = fx - x0;
+      const at = (xx: number, yy: number) => ((c.top + yy) * src.width + c.left + xx) * 4;
+      const a = at(x0, y0), b = at(x1, y0), d = at(x0, y1), e = at(x1, y1);
+      const o = (y * TALL_WIDTH + x) * 4;
+      for (let k = 0; k < 3; k++) {
+        const top = src.data[a + k] * (1 - wx) + src.data[b + k] * wx;
+        const bottom = src.data[d + k] * (1 - wx) + src.data[e + k] * wx;
+        out[o + k] = Math.round(top * (1 - wy) + bottom * wy);
+      }
+      out[o + 3] = 255;
+    }
+  }
+  return { width: TALL_WIDTH, height: TALL_HEIGHT, data: out };
 }

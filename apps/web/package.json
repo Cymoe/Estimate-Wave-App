@@ -24,6 +24,7 @@
     "@floating-ui/react-dom": "^2.1.2",
     "convex": "^1.46.0",
     "date-fns": "^4.1.0",
+    "jpeg-js": "^0.4.4",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.344.0",
     "mediabunny": "1.65.2",

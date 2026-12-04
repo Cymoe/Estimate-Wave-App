@@ -138,11 +138,14 @@ export const runInput = internalQuery({
   handler: async (ctx, { runId }) => {
     const run = await ctx.db.get(runId);
     if (!run) return null;
-    const url = async (id: Id<"adAssets">) => {
+    const file = async (id: Id<"adAssets">) => {
       const a = await ctx.db.get(id);
-      return a ? ((await ctx.storage.getUrl(a.posterStorageId ?? a.storageId)) ?? undefined) : undefined;
+      if (!a) return undefined;
+      const storageId = a.posterStorageId ?? a.storageId;
+      const url = await ctx.storage.getUrl(storageId);
+      return url ? { storageId, url } : undefined;
     };
-    return { ...run, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await url(s.from), to: await url(s.to) }))) };
+    return { ...run, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await file(s.from), to: await file(s.to) }))) };
   },
 });
 
@@ -178,10 +181,19 @@ export const submit = internalAction({
       const key = await higgsfieldKey(ctx);
       if (!key) throw new Error("No Higgsfield key: add it in Ads → Settings");
       const started: Array<{ index: number; requestId: string; statusUrl: string }> = [];
+      // Each photo trimmed to the tall phone shape first (the same photo once, however many scenes use it), so
+      // Higgsfield makes a tall video; a photo that can't be read is sent whole.
+      const tall = new Map<string, string>();
+      const tallOf = async (photo: { storageId: Id<"_storage">; url: string }) => {
+        if (!tall.has(photo.storageId)) tall.set(photo.storageId, (await ctx.runAction(internal.effectsPhoto.tall, { storageId: photo.storageId })) ?? photo.url);
+        return tall.get(photo.storageId)!;
+      };
       for (const [index, scene] of run.scenes.entries()) {
         if (scene.requestId) continue;
-        const { from, to } = run.urls[index];
-        if (!from || !to) throw new Error("A photo a scene starts or ends on is gone from the library");
+        const photos = run.urls[index];
+        if (!photos.from || !photos.to) throw new Error("A photo a scene starts or ends on is gone from the library");
+        const from = await tallOf(photos.from);
+        const to = await tallOf(photos.to);
         const body = await higgsfield(
           await fetch(EFFECT_ENDPOINT, { method: "POST", headers: { ...auth(key), "Idempotency-Key": `${runId}-${index}` }, body: JSON.stringify(effectRequest({ kind: scene.kind === "reveal" || scene.kind === "daylight" || scene.kind === "glide" || scene.kind === "dusk" || scene.kind === "splash" ? scene.kind : "glide" }, from, to, run.service)) }),
         );
