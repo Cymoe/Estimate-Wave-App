@@ -36,6 +36,7 @@ import { apiOrigin, randomToken, sha256 } from "./lib/oauth";
 import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
+import { verifier, type Verdict } from "./lib/skipTrace";
 import { cellFor, cellsOf, isSampleRun, leadFromReply, requirePro } from "./outreach";
 import { siteUrl } from "./delivery";
 
@@ -846,5 +847,107 @@ export const readiness = internalAction({
       companies.push({ ...co, owners });
     }
     return { ...setup, companies };
+  },
+});
+
+// ---- Checking saved addresses before they're emailed ----
+
+/** How many of one owner's addresses a run checks: a dead first one gives way to the next. */
+const CHECK_PER_OWNER = 3;
+/** A run stops taking on owners after this long, well inside an action's ten minutes. */
+const CHECK_BUDGET_MS = 7 * 60 * 1000;
+
+/** An owner's addresses still worth checking, in the order they'd be emailed: not flagged, not checked before. */
+const uncheckedOf = (c: Doc<"outreachContacts">) => {
+  const ok = (c.emails ?? []).filter((e) => e.nameMatch !== false && e.verified !== false && e.grade !== "F");
+  // An address already known good is the one that gets emailed: nothing to check.
+  if (ok.some((e) => e.verified === true)) return [];
+  // The first of them has had its check and is kept: the owner is emailed there.
+  if (ok[0]?.checked) return [];
+  return ok.filter((e) => !e.checked && !isSampleAddress(e.email)).map((e) => e.email);
+};
+
+/** One page of a company's owners: those whose address hasn't been checked, with the addresses to check. */
+export const uncheckedPage = internalQuery({
+  args: { organizationId: v.id("organizations"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { organizationId, cursor }) => {
+    const page = await ctx.db.query("outreachContacts").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).paginate({ cursor, numItems: READY_PAGE });
+    const owners: Array<{ id: Id<"outreachContacts">; emails: string[] }> = [];
+    for (const c of page.page) {
+      const state = c.email?.state;
+      if (state === "opted_out" || state === "emailed" || state === "replied" || isSampleRun(c)) continue;
+      const emails = uncheckedOf(c).slice(0, CHECK_PER_OWNER);
+      if (emails.length) owners.push({ id: c._id, emails });
+    }
+    return { owners, cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+/** What the checker said about an owner's addresses: good ones verified, dead ones flagged, the rest marked as checked. */
+export const saveAddressChecks = internalMutation({
+  args: { contactId: v.id("outreachContacts"), verdicts: v.array(v.object({ email: v.string(), verdict: v.string() })) },
+  handler: async (ctx, { contactId, verdicts }) => {
+    const c = await ctx.db.get(contactId);
+    if (!c) return;
+    const by = new Map(verdicts.map((x) => [x.email, x.verdict]));
+    const emails = (c.emails ?? []).map((e) => {
+      const verdict = by.get(e.email);
+      if (!verdict) return e;
+      if (verdict === "valid") return { ...e, verified: true };
+      if (verdict === "invalid") return { ...e, verified: false };
+      return { ...e, checked: verdict };
+    });
+    await ctx.db.patch(contactId, { emails, updatedAt: nowIso() });
+  },
+});
+
+/**
+ * Runs the saved addresses that were never checked through the deliverability
+ * checker, so a dead one isn't emailed. Paid, a check an address: `dryRun`
+ * says how many it would check. Counts only; run it again while `left` is above 0.
+ */
+export const checkAddresses = internalAction({
+  args: { organizationId: v.optional(v.id("organizations")), limit: v.optional(v.number()), dryRun: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, limit = 300, dryRun }) => {
+    const checker = verifier(process.env);
+    const setup = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
+    const owners: Array<{ id: Id<"outreachContacts">; emails: string[] }> = [];
+    for (const co of setup.companies) {
+      let cursor: string | null = null;
+      for (let i = 0; i < 1000; i++) {
+        const page: { owners: Array<{ id: Id<"outreachContacts">; emails: string[] }>; cursor: string; done: boolean } = await ctx.runQuery(internal.emailOutreach.uncheckedPage, { organizationId: co.organizationId, cursor });
+        owners.push(...page.owners);
+        if (page.done) break;
+        cursor = page.cursor;
+      }
+    }
+    const counts = { owners: owners.length, checked: 0, valid: 0, invalid: 0, unsure: 0, left: owners.length };
+    if (dryRun) return { ...counts, dryRun: true, connected: checker.connected };
+    if (!checker.connected) return { ...counts, stopped: "The address checker isn't connected (ZEROBOUNCE_API_KEY)" };
+    const started = Date.now();
+    let stopped: string | undefined;
+    for (const owner of owners.slice(0, limit)) {
+      if (Date.now() - started > CHECK_BUDGET_MS) break;
+      const verdicts: Array<{ email: string; verdict: Verdict }> = [];
+      try {
+        for (const email of owner.emails) {
+          const verdict = await checker.verify(email);
+          verdicts.push({ email, verdict });
+          counts.checked++;
+          if (verdict === "valid") counts.valid++;
+          else if (verdict === "invalid") counts.invalid++;
+          else counts.unsure++;
+          // A live or can't-say address is where the owner is emailed: the rest aren't needed.
+          if (verdict !== "invalid") break;
+        }
+      } catch (e) {
+        // No credit, a bad key or the checker down: keep what was learned and stop there.
+        stopped = e instanceof Error ? e.message : String(e);
+      }
+      if (verdicts.length) await ctx.runMutation(internal.emailOutreach.saveAddressChecks, { contactId: owner.id, verdicts });
+      if (stopped) break;
+      counts.left--;
+    }
+    return { ...counts, ...(stopped ? { stopped } : {}) };
   },
 });

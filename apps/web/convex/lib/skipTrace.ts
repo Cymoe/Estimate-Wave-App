@@ -36,6 +36,8 @@ export type Email = {
   nameMatch?: boolean;
   /** The contact check's A to F grade for reaching someone at this address. */
   grade?: string;
+  /** A deliverability check that couldn't say either way ("catch-all", "unknown"). */
+  checked?: string;
 };
 export type Person = {
   name: string;

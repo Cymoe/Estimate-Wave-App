@@ -587,6 +587,8 @@ export const outreachEmail = v.object({
   nameMatch: v.optional(v.boolean()),
   /** The contact check's A to F grade for reaching someone at this address. */
   grade: v.optional(v.string()),
+  /** A deliverability check that couldn't say either way ("catch-all", "unknown"): kept, and not paid for twice. */
+  checked: v.optional(v.string()),
 });
 /** The person behind a company owner: an officer or manager from the state's records. */
 export const outreachPerson = v.object({

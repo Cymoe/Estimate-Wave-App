@@ -419,3 +419,65 @@ describe("where email stands", () => {
     expect(JSON.stringify(r)).not.toContain("Oak Plaza");
   });
 });
+
+describe("checking saved addresses", () => {
+  const checkerSays = (by: Record<string, string>) => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        const email = new URL(url).searchParams.get("email") ?? "";
+        asked.push(email);
+        if (by[email] === "broke") return new Response(JSON.stringify({ error: "Invalid API key or your account ran out of credits" }), { status: 200 });
+        return new Response(JSON.stringify({ status: by[email] ?? "unknown" }), { status: 200 });
+      }),
+    );
+    return asked;
+  };
+  const emailsOf = async (t: ReturnType<typeof setup>, id: Id<"outreachContacts">) => (await t.run((ctx) => ctx.db.get(id)))!.emails;
+
+  test("good ones are verified, dead ones flagged and the next one tried; nothing is paid for twice", async () => {
+    const t = setup();
+    const co = await company(t);
+    const already = await owner(t, co.organizationId, "already");
+    const good = await owner(t, co.organizationId, "good", { emails: [{ email: "good@oakplaza.com", source: "tracerfy" }] });
+    const dead = await owner(t, co.organizationId, "dead", { emails: [{ email: "dead@oakplaza.com", source: "tracerfy" }, { email: "next@oakplaza.com", source: "enformion" }] });
+    const unsure = await owner(t, co.organizationId, "unsure", { emails: [{ email: "any@oakplaza.com", source: "tracerfy" }] });
+    await owner(t, co.organizationId, "sent", { emails: [{ email: "sent@oakplaza.com", source: "tracerfy" }], email: { state: "emailed", at: "2026-11-06T00:00:00.000Z" } });
+
+    // Without a checker: the count, and nothing asked.
+    let asked = checkerSays({});
+    expect(await t.action(internal.emailOutreach.checkAddresses, { dryRun: true })).toMatchObject({ owners: 3, checked: 0, dryRun: true, connected: false });
+    expect(await t.action(internal.emailOutreach.checkAddresses, {})).toMatchObject({ checked: 0, left: 3, stopped: expect.stringContaining("ZEROBOUNCE_API_KEY") });
+    expect(asked).toEqual([]);
+
+    vi.stubEnv("ZEROBOUNCE_API_KEY", "zb-key");
+    asked = checkerSays({ "good@oakplaza.com": "valid", "dead@oakplaza.com": "invalid", "next@oakplaza.com": "valid", "any@oakplaza.com": "catch-all" });
+    const r = await t.action(internal.emailOutreach.checkAddresses, { organizationId: co.organizationId });
+    expect(r).toEqual({ owners: 3, checked: 4, valid: 2, invalid: 1, unsure: 1, left: 0 });
+    expect(JSON.stringify(r)).not.toContain("oakplaza");
+    expect(await emailsOf(t, good)).toEqual([{ email: "good@oakplaza.com", source: "tracerfy", verified: true }]);
+    expect(await emailsOf(t, dead)).toEqual([{ email: "dead@oakplaza.com", source: "tracerfy", verified: false }, { email: "next@oakplaza.com", source: "enformion", verified: true }]);
+    expect(await emailsOf(t, unsure)).toEqual([{ email: "any@oakplaza.com", source: "tracerfy", checked: "catch-all" }]);
+    expect(addressFor(await emailsOf(t, dead))).toBe("next@oakplaza.com");
+    expect((await emailsOf(t, already))![0].verified).toBe(true);
+
+    // A second run has nothing left to check.
+    asked.length = 0;
+    expect(await t.action(internal.emailOutreach.checkAddresses, {})).toMatchObject({ owners: 0, checked: 0, left: 0 });
+    expect(asked).toEqual([]);
+  });
+
+  test("out of credit stops the run and keeps what was learned", async () => {
+    vi.stubEnv("ZEROBOUNCE_API_KEY", "zb-key");
+    const t = setup();
+    const co = await company(t);
+    const a = await owner(t, co.organizationId, "a", { emails: [{ email: "a@oakplaza.com", source: "tracerfy" }] });
+    const b = await owner(t, co.organizationId, "b", { emails: [{ email: "b@oakplaza.com", source: "tracerfy" }] });
+    checkerSays({ "a@oakplaza.com": "valid", "b@oakplaza.com": "broke" });
+    const r = await t.action(internal.emailOutreach.checkAddresses, {});
+    expect(r).toMatchObject({ checked: 1, valid: 1, left: 1, stopped: expect.stringContaining("credits") });
+    expect((await emailsOf(t, a))![0].verified).toBe(true);
+    expect(await emailsOf(t, b)).toEqual([{ email: "b@oakplaza.com", source: "tracerfy" }]);
+  });
+});
