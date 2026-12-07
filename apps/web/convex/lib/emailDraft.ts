@@ -103,3 +103,39 @@ export async function writeDraft(d: DraftInput, ask: typeof callClaude = callCla
     return templateDraft(d);
   }
 }
+
+const OPENING = `You write the one opening sentence of a contractor's first email to a property owner they don't know yet. The rest of the email is already written.
+Rules:
+- One sentence, 12 to 28 words, starting with "I". Plain words, no greeting, no names, no sign-off, no hype, no exclamation marks, no questions.
+- Say why this owner: the property by its street address, and the single most relevant public fact you're given (a code violation, a permit, a recent purchase, how many buildings they own). With no such fact, just say you're writing about the property.
+- Never invent facts, prices, discounts, deadlines or past work, and never say how you got their email.`;
+
+/**
+ * The one sentence a campaign's first email opens with, written for this
+ * owner (the {{opening_line}} fill-in). Undefined without the assistant or
+ * when its answer isn't a plain sentence: a stock line stands in.
+ */
+export async function openingLine(d: Pick<DraftInput, "owner" | "why" | "signals" | "research">, ask: typeof callClaude = callClaude, env: Record<string, string | undefined> = process.env): Promise<string | undefined> {
+  if (!env.ANTHROPIC_API_KEY) return undefined;
+  try {
+    const { content, stop_reason } = await ask({
+      max_tokens: 200,
+      output_config: { effort: "low" },
+      system: [{ type: "text", text: OPENING, cache_control: { type: "ephemeral" } }],
+      messages: [
+        {
+          role: "user",
+          content: [subjectOf(d.owner), `Why they're on the list: ${d.why}`, d.signals.length ? `Public records on the property: ${d.signals.join("; ")}` : "", d.research ? `What a web search found about them: ${d.research}` : ""].filter(Boolean).join("\n"),
+        },
+      ],
+    });
+    if (stop_reason === "refusal") return undefined;
+    const text = content.find((b) => b.type === "text")?.text;
+    const line = typeof text === "string" ? text.trim().replace(/^["'“]+|["'”]+$/g, "") : "";
+    // One plain sentence, or nothing: a list, a second paragraph or a fill-in mark means the answer went wrong.
+    if (!line || line.length > 300 || /[\n{}<>]/.test(line) || !/^I\b/.test(line)) return undefined;
+    return line;
+  } catch {
+    return undefined;
+  }
+}

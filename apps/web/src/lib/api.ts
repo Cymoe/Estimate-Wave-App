@@ -1708,6 +1708,27 @@ export const emailAPI = {
     watchOn(api.emailOutreach.ofOwner, { organizationId, contactId }, onUpdate, onError),
 };
 
+export type ToolStatus = { connected: boolean; tool: string; fillIns: string[] };
+export type ToolCampaign = { id: number; name: string; status: string };
+export type ToolCheck = { count: number; sample: number; skipped: string[]; left?: EmailLeftOut[]; unsure: number };
+export type ToolPush = {
+  sent: number;
+  /** What the tool said it did with them: taken, or left out as already there, invalid, blocked, unsubscribed or bounced. */
+  added: { uploaded: number; already: number; invalid: number; blocked: number; unsubscribed: number; bounced: number; limit: boolean };
+  skipped: string[];
+  more: number;
+};
+
+/** Outreach email through the sending tool (convex/sendingTool.ts): the campaigns there, and sending owners to one. */
+export const sendingToolAPI = {
+  status: (organizationId: string): Promise<ToolStatus> => run('query', api.sendingTool.status, { organizationId }),
+  campaigns: (organizationId: string): Promise<ToolCampaign[]> => run('action', api.sendingTool.campaigns, { organizationId }),
+  newCampaign: (organizationId: string, name: string): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, { organizationId, name }),
+  check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
+  push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean }): Promise<ToolPush> =>
+    run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
+};
+
 export const outreachAPI = {
   lists: (organizationId: string): Promise<OutreachListSummary[]> => run('query', api.outreach.lists, { organizationId }),
   /**

@@ -7,6 +7,8 @@ import { httpAction } from "../_generated/server";
 import { siteUrl } from "../delivery";
 import { emailAuth, replySetup } from "../leadAgent/email";
 import { tokenFrom, svixOk } from "./emailOutreach";
+import { WEBHOOK_EVENTS, campaignOf, eventOf } from "./smartlead";
+import { webhookSecret } from "../sendingTool";
 import { exchangeCode, GMAIL_SCOPE } from "./gmail";
 import { DRIVE_SCOPE } from "./googleDrive";
 import { seal } from "./secretBox";
@@ -123,6 +125,37 @@ export function addEmailRoutes(http: HttpRouter) {
         text,
         headers: Object.fromEntries(Object.entries(email.headers ?? {}).filter(([, val]) => typeof val === "string")),
       });
+      return new Response("ok");
+    }),
+  });
+
+  // The sending tool's news on a campaign (sendingTool.ts): a send, a reply, a bounce, an unsubscribe. Each call is
+  // signed with the secret we gave that campaign's webhook; anything else is refused.
+  http.route({
+    path: "/smartlead/notify",
+    method: "POST",
+    handler: httpAction(async (ctx, request) => {
+      const body = await request.text();
+      let said: unknown;
+      try {
+        said = JSON.parse(body);
+      } catch {
+        return new Response("Not JSON", { status: 400 });
+      }
+      const campaignId = campaignOf(said);
+      const row = campaignId ? await ctx.runQuery(internal.sendingTool.campaignRow, { campaignId }) : null;
+      const secret = await webhookSecret(row?.secretEnc);
+      if (!secret) return new Response("Unknown campaign", { status: 403 });
+      const signed = await svixOk(secret, { id: request.headers.get("webhook-id"), timestamp: request.headers.get("webhook-timestamp"), signature: request.headers.get("webhook-signature") }, body);
+      if (!signed) return new Response("Bad signature", { status: 403 });
+      const event = eventOf(said);
+      if (!event) {
+        // One of ours that couldn't be read (Smartlead documents no fields for a bounce): the field names, never their values.
+        const kind = String((said as { event_type?: unknown }).event_type ?? "");
+        if ((WEBHOOK_EVENTS as readonly string[]).includes(kind)) console.warn(`smartlead: ${kind} without an owner's address; fields: ${Object.keys(said as object).join(", ")}`);
+        return new Response("ignored");
+      }
+      await ctx.runMutation(internal.sendingTool.event, event);
       return new Response("ok");
     }),
   });

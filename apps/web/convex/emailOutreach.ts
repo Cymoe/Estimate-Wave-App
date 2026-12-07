@@ -49,7 +49,7 @@ const RETRY_MS = 15 * 60 * 1000;
 const STATE_TTL_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 
-const SIGNAL_WORDS: Record<string, string> = { code_violation: "Code violation", dilapidated: "Dilapidated building", demolition: "Demolition order", stalled_permit: "Stalled permit" };
+export const SIGNAL_WORDS: Record<string, string> = { code_violation: "Code violation", dilapidated: "Dilapidated building", demolition: "Demolition order", stalled_permit: "Stalled permit" };
 
 async function liveMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const all = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
@@ -205,7 +205,7 @@ export const setDailyCap = mutation({
 type Pick = { contact: Doc<"outreachContacts">; to: string; sample: boolean };
 
 /** Which of these owners can be emailed now, and why the others can't: how many for each reason, and who. */
-async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, contactIds: Id<"outreachContacts">[]) {
+export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, contactIds: Id<"outreachContacts">[]) {
   const picks: Pick[] = [];
   const skipped: Partial<Record<NotEmailed, number>> = {};
   const who: Partial<Record<NotEmailed, LeftOut[]>> = {};
@@ -231,11 +231,11 @@ async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organiza
   return { picks, skipped, who };
 }
 
-type LeftOut = { id: Id<"outreachContacts">; name: string; note?: string };
-const skippedText = (skipped: Partial<Record<NotEmailed, number>>) => (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => NOT_EMAILED_TEXT[why](n));
+export type LeftOut = { id: Id<"outreachContacts">; name: string; note?: string };
+export const skippedText = (skipped: Partial<Record<NotEmailed, number>>) => (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => NOT_EMAILED_TEXT[why](n));
 /** Each reason with the owners it covers, in the order they came up; at most LEFT_NAMES names a reason. */
 const LEFT_NAMES = 200;
-const leftOut = (skipped: Partial<Record<NotEmailed, number>>, who: Partial<Record<NotEmailed, LeftOut[]>>) =>
+export const leftOut = (skipped: Partial<Record<NotEmailed, number>>, who: Partial<Record<NotEmailed, LeftOut[]>>) =>
   (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => ({ why: NOT_EMAILED_TEXT[why](n), count: n, owners: (who[why] ?? []).slice(0, LEFT_NAMES) }));
 
 /** Before "Email these": how many of these owners can be emailed, and why the rest can't, naming them. */
@@ -692,6 +692,40 @@ async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
   }
 }
 
+/**
+ * An owner answered an outreach email, however it was sent (the company's
+ * Gmail, or the sending tool): nothing more goes to them, they're marked
+ * Replied with their words, sent to Leads with the reply, and the contractor
+ * is told by email. "Remove me" also opts the address out.
+ */
+export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
+  const { contact, words } = a;
+  const now = nowIso();
+  await stopFor(ctx, contact._id);
+  if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
+  await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
+  const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, a.by, words);
+  // The contractor hears at their connected Gmail, or at their own login's address.
+  const tell = (await lastMailbox(ctx, contact.organizationId))?.email ?? (await ctx.db.get(a.by))?.email;
+  if (tell) {
+    await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
+      to: tell,
+      owner: contact.person?.name ?? contact.name,
+      company: contact.company,
+      from: a.from,
+      subject: a.subject,
+      words,
+      leadUrl: `${siteUrl()}/leads?lead=${leadId}`,
+    });
+  }
+  return leadId;
+}
+
+/** An address that asked not to be emailed again by this company, by any route. */
+export async function optOutAddress(ctx: MutationCtx, organizationId: Id<"organizations">, email: string, how: "unsubscribe" | "reply" = "unsubscribe") {
+  if (!(await optedOut(ctx, organizationId, email))) await ctx.db.insert("emailOptOuts", { organizationId, email: email.toLowerCase(), at: nowIso(), how });
+}
+
 const STOP_WORDS = /\b(unsubscribe|remove me|stop emailing|do not (contact|email)|don'?t (contact|email))\b/i;
 
 /**
@@ -709,24 +743,8 @@ export const recordReply = internalMutation({
     const contact = await ctx.db.get(e.contactId);
     if (!contact) return { ok: false as const, why: "owner gone" };
     const words = replyText(text) || "(no text)";
-    const now = nowIso();
-    await stopFor(ctx, contact._id);
-    if (STOP_WORDS.test(words) && !(await optedOut(ctx, e.organizationId, e.to))) await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: now, how: "reply" });
-    await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
     const campaign = await ctx.db.get(e.campaignId);
-    const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, campaign!.createdBy, words);
-    const mailbox = await lastMailbox(ctx, e.organizationId);
-    if (mailbox) {
-      await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
-        to: mailbox.email,
-        owner: contact.person?.name ?? contact.name,
-        company: contact.company,
-        from,
-        subject: subject ?? e.subject,
-        words,
-        leadUrl: `${siteUrl()}/leads?lead=${leadId}`,
-      });
-    }
+    const leadId = await ownerReplied(ctx, { contact, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
     return { ok: true as const, leadId };
   },
 });
@@ -779,7 +797,11 @@ export const readinessPage = internalQuery({
     const counts: Record<string, number> = {};
     const add = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
     for (const c of page.page) {
-      if ((c.emails ?? []).length === 0) continue;
+      if ((c.emails ?? []).length === 0) {
+        // A named person and no address: who an email finder (LeadMagic, Hunter) can help.
+        if (c.person && !isSampleRun(c)) add("personNoEmail");
+        continue;
+      }
       add("withEmail");
       const to = addressFor(c.emails);
       const state = c.email?.state;
@@ -824,6 +846,8 @@ export const readinessSetup = internalQuery({
       replies: Boolean(process.env.REPLY_DOMAIN),
       replyWebhook: Boolean(process.env.RESEND_WEBHOOK_SECRET),
       addressCheck: Boolean(process.env.ZEROBOUNCE_API_KEY),
+      emailFinder: Boolean(process.env.LEADMAGIC_API_KEY),
+      sendingTool: Boolean(process.env.SMARTLEAD_API_KEY),
       companies,
     };
   },

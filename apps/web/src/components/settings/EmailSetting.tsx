@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Mail } from 'lucide-react';
-import { emailAPI, type MailboxInfo } from '../../lib/api';
+import { emailAPI, sendingToolAPI, type MailboxInfo, type ToolStatus } from '../../lib/api';
 import { connectGmail, GMAIL_RESULT } from '../../lib/gmailConnect';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
@@ -15,6 +15,17 @@ export const EmailSetting: React.FC<{ organizationId: string; result?: string | 
   const [cap, setCap] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; good: boolean } | null>(result ? (GMAIL_RESULT[result] ?? null) : null);
+  const [tool, setTool] = useState<ToolStatus | null>(null);
+  useEffect(() => {
+    let live = true;
+    sendingToolAPI.status(organizationId).then(
+      (t) => live && setTool(t),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [organizationId]);
 
   useEffect(
     () =>
@@ -56,6 +67,11 @@ export const EmailSetting: React.FC<{ organizationId: string; result?: string | 
       {note && (
         <p className={`text-sm ${note.good ? 'text-emerald-300' : 'text-red-300'}`} role={note.good ? 'status' : 'alert'}>
           {note.text}
+        </p>
+      )}
+      {tool?.connected && (
+        <p className="text-sm text-emerald-300" data-testid="tool-setting">
+          {tool.tool} is connected. Emails to owners on your Outreach lists go out through its campaigns: tap Email these and pick one.
         </p>
       )}
       {m.connected ? (

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { emailAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type MailboxInfo } from '../../lib/api';
+import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
 import { connectGmail } from '../../lib/gmailConnect';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
@@ -35,11 +35,28 @@ export const EmailSheet: React.FC<{
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, dialog] = useConfirm();
+  // undefined while it's being asked; null when it couldn't be read (the Gmail route stands in).
+  const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
 
   useEffect(() => {
     if (!open) return;
+    setTool(undefined);
+    let live = true;
+    sendingToolAPI.status(organizationId).then(
+      (t) => live && setTool(t),
+      () => live && setTool(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, organizationId]);
+
+  const viaTool = tool === undefined ? undefined : Boolean(tool?.connected);
+  useEffect(() => {
+    // The Gmail route's own checks wait until it's known the sending tool isn't the route.
+    if (!open || viaTool !== false) return;
     setChecked(null);
     setCampaignId(null);
     setCampaign(null);
@@ -47,7 +64,7 @@ export const EmailSheet: React.FC<{
     emailAPI.check(organizationId, ids).then(setChecked, (err) => setError(errorText(err)));
     return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, organizationId, key]);
+  }, [open, organizationId, key, viaTool]);
   useEffect(() => (campaignId ? emailAPI.watchCampaign(organizationId, campaignId, setCampaign, (err) => setError(errorText(err))) : undefined), [organizationId, campaignId]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -89,6 +106,25 @@ export const EmailSheet: React.FC<{
   const reviewing = Boolean(campaign);
   const firsts = campaign?.owners.filter((o) => o.emails[0]?.status === 'draft').length ?? 0;
   const blocker = !connected ? 'Connect Gmail to send' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
+
+  // With the sending tool connected, owners go to one of its campaigns instead of out from the company's Gmail.
+  if (tool === undefined || tool?.connected) {
+    return (
+      <SlideOutDrawer isOpen={open} onClose={onClose} title="Email owners" width="lg">
+        {tool?.connected && (
+          <SendToCampaign
+            organizationId={organizationId}
+            contactIds={ids}
+            tool={tool}
+            onDone={(line) => {
+              onScheduled(line);
+              onClose();
+            }}
+          />
+        )}
+      </SlideOutDrawer>
+    );
+  }
 
   return (
     <SlideOutDrawer isOpen={open} onClose={() => void close()} title="Email owners" width="lg">
@@ -182,6 +218,182 @@ export const EmailSheet: React.FC<{
       </div>
       {dialog}
     </SlideOutDrawer>
+  );
+};
+
+const NEW = 'new';
+
+/**
+ * "Email these" with the sending tool connected: pick one of its campaigns
+ * (or start one, with starter emails to edit there), see who can go and why
+ * the rest can't, and send them with their fill-ins. The tool does the
+ * sending once the campaign is started there.
+ */
+const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; tool: ToolStatus; onDone: (line: string) => void }> = ({ organizationId, contactIds, tool, onDone }) => {
+  const [checked, setChecked] = useState<ToolCheck | null>(null);
+  const [campaigns, setCampaigns] = useState<ToolCampaign[] | null>(null);
+  const [picked, setPicked] = useState('');
+  const [name, setName] = useState('');
+  const [made, setMade] = useState<{ name: string; mailboxes: number; todo: string[] } | null>(null);
+  const [includeUnsure, setIncludeUnsure] = useState(false);
+  const [openingLines, setOpeningLines] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const key = contactIds.join(',');
+
+  useEffect(() => {
+    let live = true;
+    sendingToolAPI.campaigns(organizationId).then(
+      (list) => {
+        if (!live) return;
+        setCampaigns(list);
+        setPicked((p) => p || (list[0] ? String(list[0].id) : NEW));
+      },
+      (err) => live && setError(errorText(err)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [organizationId]);
+  useEffect(() => {
+    let live = true;
+    setChecked(null);
+    sendingToolAPI.check(organizationId, contactIds, includeUnsure).then(
+      (c) => live && setChecked(c),
+      (err) => live && setError(errorText(err)),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [organizationId, key, includeUnsure]);
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const create = () =>
+    act(async () => {
+      const c = await sendingToolAPI.newCampaign(organizationId, name);
+      setCampaigns((list) => [{ id: c.id, name: c.name, status: 'DRAFTED' }, ...(list ?? [])]);
+      setPicked(String(c.id));
+      setMade({ name: c.name, mailboxes: c.mailboxes, todo: c.todo ?? [] });
+      setName('');
+    });
+  const campaign = campaigns?.find((c) => String(c.id) === picked);
+  const send = () =>
+    act(async () => {
+      const r = await sendingToolAPI.push(organizationId, contactIds, { id: campaign!.id, name: campaign!.name }, { includeUnsure, openingLines });
+      if (r.sent === 0) {
+        setError('None of these owners could be sent.');
+        return;
+      }
+      const leftOut = r.added.already + r.added.invalid + r.added.blocked + r.added.unsubscribed + r.added.bounced;
+      onDone(
+        [
+          `${r.sent} ${r.sent === 1 ? 'owner' : 'owners'} sent to "${campaign!.name}" in ${tool.tool}. Emails go once the campaign is started there.`,
+          leftOut > 0 ? `${tool.tool} left out ${leftOut} it already had or had blocked.` : '',
+          r.added.limit ? `Your ${tool.tool} plan's limit on owners was reached.` : '',
+          r.more > 0 ? `${r.more} more are waiting: send again for the next batch.` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      );
+    });
+
+  const field = 'w-full h-11 bg-black border border-[#333333] px-3 text-base md:text-sm text-white focus:outline-none focus:border-[#336699]';
+  return (
+    <div className="p-6 space-y-5" data-testid="send-to-campaign">
+      {error && (
+        <p className="text-sm text-red-300" role="alert">
+          {error}
+        </p>
+      )}
+      {checked === null ? (
+        <p className="text-sm text-gray-500">Counting who can be emailed…</p>
+      ) : (
+        <div className="space-y-2" data-testid="email-intro">
+          <p className="text-lg font-semibold text-white">{checked.count === 0 ? 'Nobody here can be sent yet' : `${checked.count} ${checked.count === 1 ? 'owner' : 'owners'} can be sent`}</p>
+          {checked.left && checked.left.length > 0 && (
+            <ul className="text-sm text-gray-400 space-y-1" data-testid="left-out">
+              {checked.left.map((g) => (
+                <LeftOutGroup key={g.why} group={g} />
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <div className="space-y-2">
+        <label className="block text-sm text-gray-300" htmlFor="tool-campaign">
+          {tool.tool} campaign
+        </label>
+        {campaigns === null ? (
+          <p className="text-sm text-gray-500">Loading campaigns…</p>
+        ) : (
+          <select id="tool-campaign" value={picked} onChange={(e) => setPicked(e.target.value)} className={field} data-testid="tool-campaign">
+            {campaigns.map((c) => (
+              <option key={c.id} value={String(c.id)}>
+                {c.name}
+                {c.status === 'DRAFTED' ? ' (draft)' : c.status === 'PAUSED' ? ' (paused)' : ''}
+              </option>
+            ))}
+            <option value={NEW}>New campaign…</option>
+          </select>
+        )}
+        {picked === NEW && campaigns !== null && (
+          <div className="flex gap-2" data-testid="new-campaign">
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, like Midland shopping centers" aria-label="Campaign name" className={field} />
+            <button type="button" disabled={busy || !name.trim()} onClick={() => void create()} className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40 whitespace-nowrap">
+              {busy ? 'Creating…' : 'Create'}
+            </button>
+          </div>
+        )}
+        {picked === NEW && <p className="text-xs text-gray-500">It starts as a draft with three starter emails. Edit them in {tool.tool}, then start it there.</p>}
+        {made && campaign?.name === made.name && (
+          <p className="text-sm text-emerald-300" role="status">
+            Created with three starter emails{made.mailboxes > 0 ? ` and ${made.mailboxes} ${made.mailboxes === 1 ? 'mailbox' : 'mailboxes'}` : '. Connect a mailbox to it in ' + tool.tool}.
+          </p>
+        )}
+        {made && campaign?.name === made.name && made.todo.length > 0 && (
+          <ul className="text-sm text-amber-300 list-disc pl-5" data-testid="campaign-todo">
+            {made.todo.map((t) => (
+              <li key={t}>
+                {t} in {tool.tool}.
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <label className="flex items-start gap-3 text-sm text-gray-300">
+        <input type="checkbox" checked={openingLines} onChange={(e) => setOpeningLines(e.target.checked)} className="mt-1 w-4 h-4" />
+        <span>
+          Write an opening sentence for each owner
+          <span className="block text-xs text-gray-500">The AI writes one sentence about their property. Without it, a plain one is used.</span>
+        </span>
+      </label>
+      {checked && checked.unsure > 0 && (
+        <label className="flex items-start gap-3 text-sm text-gray-300">
+          <input type="checkbox" checked={includeUnsure} onChange={(e) => setIncludeUnsure(e.target.checked)} className="mt-1 w-4 h-4" />
+          <span>
+            Also send the {checked.unsure} the checker couldn&apos;t confirm
+            <span className="block text-xs text-gray-500">More of these bounce, which hurts your mailboxes.</span>
+          </span>
+        </label>
+      )}
+      <p className="text-xs text-gray-500" data-testid="fill-ins">
+        Fill-ins your emails can use: {tool.fillIns.map((f) => `{{${f}}}`).join(', ')}
+      </p>
+      <button type="button" disabled={busy || !campaign || !checked || checked.count === 0} onClick={() => void send()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40" data-testid="send-to-tool">
+        {busy && campaign ? 'Sending…' : checked && checked.count > 0 ? `Send ${Math.min(checked.count, 500)} to campaign` : 'Send to campaign'}
+      </button>
+    </div>
   );
 };
 

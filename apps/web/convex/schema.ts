@@ -1707,6 +1707,35 @@ export default defineSchema({
     .index("by_organization_and_status", ["organizationId", "status"])
     .index("by_reply_token", ["replyToken"]),
 
+  // A campaign in the sending tool (Smartlead) that this company sends owners to (sendingTool.ts): whose it is, and
+  // the secret its webhook calls are signed with, sealed.
+  sendCampaigns: defineTable({
+    organizationId: v.id("organizations"),
+    tool: v.literal("smartlead"),
+    campaignId: v.number(),
+    name: v.string(),
+    createdBy: v.id("users"),
+    createdAt: v.string(),
+    webhookId: v.optional(v.number()),
+    secretEnc: v.optional(v.string()),
+  })
+    .index("by_campaign", ["campaignId"])
+    .index("by_organization", ["organizationId"]),
+
+  // One owner sent to a campaign in the sending tool, and how far they've got: what its webhook events are matched to.
+  sendLeads: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    campaignId: v.number(),
+    email: v.string(),
+    state: v.union(v.literal("queued"), v.literal("sent"), v.literal("replied"), v.literal("bounced"), v.literal("unsubscribed")),
+    at: v.string(),
+    /** How many of the campaign's emails have gone to them. */
+    sent: v.optional(v.number()),
+  })
+    .index("by_campaign_and_email", ["campaignId", "email"])
+    .index("by_contact", ["contactId"]),
+
   // Addresses that asked a company not to email them again: never emailed by it again.
   emailOptOuts: defineTable({
     organizationId: v.id("organizations"),

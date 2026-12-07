@@ -415,7 +415,8 @@ describe("where email stands", () => {
     expect(r.setupMissing.join(" ")).toContain("AUTH_GOOGLE_ID");
     expect(r.replies).toBe(true);
     expect(r.companies[0]).toMatchObject({ gmailConnected: false });
-    expect(r.companies[0].owners).toEqual({ withEmail: 4, ready: 2, readyVerified: 1, readyWithPerson: 2, bad_email: 1, emailed: 1 });
+    expect(r.companies[0].owners).toEqual({ withEmail: 4, ready: 2, readyVerified: 1, readyWithPerson: 2, bad_email: 1, emailed: 1, personNoEmail: 1 });
+    expect(r).toMatchObject({ addressCheck: false, emailFinder: false, sendingTool: false });
     expect(JSON.stringify(r)).not.toContain("Oak Plaza");
   });
 });

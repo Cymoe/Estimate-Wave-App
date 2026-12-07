@@ -18,7 +18,21 @@ const api = {
   disconnect: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
 };
+let toolStatus = { connected: false, tool: 'Smartlead', fillIns: ['first_name', 'property_address', 'opening_line'] };
+const toolApi = {
+  campaigns: jest.fn(async () => [{ id: 6, name: 'Shopping centers', status: 'ACTIVE' }, { id: 7, name: 'Offices', status: 'DRAFTED' }]),
+  newCampaign: jest.fn(async () => ({ id: 77, name: 'Midland storage', mailboxes: 2 })),
+  check: jest.fn(async () => ({ count: 2, sample: 0, skipped: [], left: [{ why: "1 hasn't had their address checked yet", count: 1, owners: [{ id: 'r3', name: 'Oak Plaza LLC', note: 'u@oak.com' }] }], unsure: 1 })),
+  push: jest.fn(async () => ({ sent: 2, added: { uploaded: 1, already: 1, invalid: 0, blocked: 0, unsubscribed: 0, bounced: 0, limit: false }, skipped: [], more: 0 })),
+};
 jest.mock('../../../lib/api', () => ({
+  sendingToolAPI: {
+    status: async () => toolStatus,
+    campaigns: (...a: unknown[]) => toolApi.campaigns(...(a as [])),
+    newCampaign: (...a: unknown[]) => toolApi.newCampaign(...(a as [])),
+    check: (...a: unknown[]) => toolApi.check(...(a as [])),
+    push: (...a: unknown[]) => toolApi.push(...(a as [])),
+  },
   emailAPI: {
     check: (...a: unknown[]) => api.check(...(a as [])),
     start: (...a: unknown[]) => api.start(...(a as [])),
@@ -67,6 +81,7 @@ afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = '';
   campaign = null;
+  toolStatus = { ...toolStatus, connected: false };
   jest.clearAllMocks();
 });
 
@@ -207,5 +222,84 @@ describe('the Email settings', () => {
     expect((box.querySelector('[data-testid="connect-gmail"]') as HTMLButtonElement).disabled).toBe(true);
     expect(box.textContent).toContain("Email isn't switched on for Webb Leads yet (missing MAILBOX_KEY).");
     expect(box.textContent).toContain("Add your company's street address under General before sending");
+  });
+});
+
+describe('sending owners to a campaign in the sending tool', () => {
+  const type = async (input: HTMLInputElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const pick = async (select: HTMLSelectElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, value);
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+
+  it('picks a campaign, says who is left out, and sends with the options chosen', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    const scheduled = jest.fn();
+    const close = jest.fn();
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
+    await flush();
+    // The Gmail route isn't offered.
+    expect(document.body.querySelector('[data-testid="email-sheet"]')).toBeNull();
+    expect(api.check).not.toHaveBeenCalled();
+    const sheet = document.body.querySelector('[data-testid="send-to-campaign"]')!;
+    expect(sheet.querySelector('[data-testid="email-intro"]')!.textContent).toContain('2 owners can be sent');
+    expect(sheet.querySelector('[data-testid="left-out"]')!.textContent).toContain("1 hasn't had their address checked yet");
+    expect(sheet.querySelector('[data-testid="fill-ins"]')!.textContent).toBe('Fill-ins your emails can use: {{first_name}}, {{property_address}}, {{opening_line}}');
+    const select = sheet.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(['Shopping centers', 'Offices (draft)', 'New campaign…']);
+    expect(select.value).toBe('6');
+
+    // The unconfirmed addresses are a choice, off until taken.
+    const boxes = Array.from(sheet.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    expect(boxes.map((b) => b.checked)).toEqual([true, false]);
+    await act(async () => boxes[1].click());
+    await flush();
+    expect(toolApi.check).toHaveBeenLastCalledWith('o1', ['r1', 'r2', 'r3'], true);
+
+    await act(async () => button('Send 2 to campaign').click());
+    await flush();
+    expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3'], { id: 6, name: 'Shopping centers' }, { includeUnsure: true, openingLines: true });
+    expect(scheduled).toHaveBeenCalledWith('2 owners sent to "Shopping centers" in Smartlead. Emails go once the campaign is started there. Smartlead left out 1 it already had or had blocked.');
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('Settings says owners go out through the tool', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSetting organizationId="o1" />);
+    await flush();
+    expect(document.body.querySelector('[data-testid="tool-setting"]')!.textContent).toBe('Smartlead is connected. Emails to owners on your Outreach lists go out through its campaigns: tap Email these and pick one.');
+  });
+
+  it('starts a new campaign with starter emails, then sends to it', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    const scheduled = jest.fn();
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={scheduled} />);
+    await flush();
+    const sheet = document.body.querySelector('[data-testid="send-to-campaign"]')!;
+    const select = sheet.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
+    await pick(select, 'new');
+    expect(button('Send').disabled).toBe(true);
+    const row = sheet.querySelector('[data-testid="new-campaign"]')!;
+    expect(button('Create').disabled).toBe(true);
+    await type(row.querySelector('input')!, 'Midland storage');
+    await act(async () => button('Create').click());
+    await flush();
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland storage');
+    expect((sheet.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement).value).toBe('77');
+    expect(sheet.querySelector('[role="status"]')!.textContent).toBe('Created with three starter emails and 2 mailboxes.');
+    await act(async () => button('Send 2 to campaign').click());
+    await flush();
+    expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1'], { id: 77, name: 'Midland storage' }, { includeUnsure: false, openingLines: true });
+    expect(scheduled).toHaveBeenCalled();
   });
 });
