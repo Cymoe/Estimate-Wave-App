@@ -1273,15 +1273,38 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     const keys = (m === 'video' ? VIDEO_TYPES : IMAGE_TYPES).map(([k]) => k);
     return Math.max(0, keys.filter((k) => needOf(m, k) === needOf(m, key)).indexOf(key));
   };
-  // A creator's take from an on-camera ad already made of this work: the On camera card plays it.
+  // Finished video ads already made of this work, by kind: each kind's card, and the preview, plays a real one.
   const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(picked));
-  const takes = (madeAds ?? []).flatMap((b) => b.creatives).filter((c) => c.presenter && c.videoUrl && c.hook?.scope === picked?.scope);
-  const picksFor = (m: 'image' | 'video', key: string) => {
-    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
-    const take = takes.length ? takes[(turn + rankOf(m, key)) % takes.length] : undefined;
-    return take ? { ...p, take: { url: take.videoUrl, poster: take.imageUrl } } : p;
+  const finishedAds = (madeAds ?? [])
+    .flatMap((b) => b.creatives)
+    .filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected' && c.hook?.scope === picked?.scope);
+  const madeOf = (key: string, ratio: AdCreative['ratio']) => {
+    const label = (c: AdCreative) => c.style?.label ?? '';
+    const of = finishedAds.filter((c) =>
+      key === 'oncamera'
+        ? Boolean(c.presenter)
+        : !c.presenter &&
+          (key === 'effects'
+            ? label(c) === 'AI effects'
+            : key === 'clip'
+              ? label(c).startsWith('Job site video')
+              : key === 'story'
+                ? label(c) === 'Story'
+                : key === 'lesson'
+                  ? label(c).startsWith('Lesson')
+                  : key === 'quick' && label(c) === 'Quick offer'),
+    );
+    const sized = of.filter((c) => c.ratio === ratio);
+    return sized.length ? sized : of;
   };
-  const picks = picksFor(medium, medium === 'video' ? videoType : type);
+  const picksFor = (m: 'image' | 'video', key: string, ratio: AdCreative['ratio'] = '4x5') => {
+    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+    // A clip chosen for a job site ad shows itself, not an earlier ad.
+    const ads = m === 'video' && !(key === 'clip' && isClip && clip) ? madeOf(key, ratio) : [];
+    const ad = ads.length ? ads[turn % ads.length] : undefined;
+    return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText } } : p;
+  };
+  const picks = picksFor(medium, medium === 'video' ? videoType : type, placement === 'reels' ? '9x16' : '4x5');
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.

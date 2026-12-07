@@ -361,6 +361,45 @@ describe('Ops → Ads', () => {
     expect(first(dialog().querySelector('aside[aria-label="Preview"]')!)).toBe(singles[2]);
   });
 
+  it('Create ads: a video kind plays a real ad of that kind already made of this work, in its card and in the preview', async () => {
+    const style = (label: string) => ({ id: 'reel', label });
+    batches = [
+      {
+        id: 'b1',
+        weekOf: '2026-11-02',
+        status: 'ready',
+        createdAt: new Date().toISOString(),
+        creatives: [
+          creative({ id: 's916', style: style('Story'), videoUrl: 'https://cdn.example/story-916.mp4' }),
+          creative({ id: 's45', ratio: '4x5', style: style('Story'), videoUrl: 'https://cdn.example/story-45.mp4', script: { voice: '', onScreen: [], headline: '', primaryText: 'The words of the real story ad.' } }),
+          // Not used: turned down, or of other work.
+          creative({ id: 'q1', ratio: '4x5', style: style('Quick offer'), status: 'rejected', videoUrl: 'https://cdn.example/quick.mp4' }),
+          creative({ id: 'l1', ratio: '4x5', style: style('Lesson, checklist'), videoUrl: 'https://cdn.example/lesson.mp4', hook: { id: 'h2', family: 'before_after', familyLabel: 'Before / after', scope: 'exterior', textEn: 'x' } }),
+        ],
+      },
+    ];
+    await render(true, { openAds: false });
+    await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
+    const video = (el: Element) => el.querySelector('video')?.getAttribute('src');
+    await act(async () => radios('What it is about')[0].click());
+    await next();
+    await act(async () => radios('Static image or video')[1].click());
+    const kinds = radios('Kind of video');
+    // The Story card plays the real story ad, in the feed's size; Lesson and Quick offer have none of this work to play.
+    expect(video(kinds[3])).toBe('https://cdn.example/story-45.mp4');
+    expect(video(kinds[4])).toBeUndefined();
+    expect(video(kinds[5])).toBeUndefined();
+    await act(async () => kinds[3].click());
+    const preview = () => dialog().querySelector('aside[aria-label="Preview"]')!;
+    expect(video(preview())).toBe('https://cdn.example/story-45.mp4');
+    expect(preview().textContent).toContain('The words of the real story ad.');
+    expect(preview().textContent).toContain('A real ad of this kind the app already made of this work.');
+    // In Reels it plays the tall size.
+    await act(async () => (Array.from(preview().querySelectorAll('[role="radio"]')).find((b) => b.textContent === 'Reels 9:16') as HTMLButtonElement).click());
+    expect(video(preview())).toBe('https://cdn.example/story-916.mp4');
+  });
+
   it('Create ads: a pick stays on its step, so the preview can be looked at; only Next moves on', async () => {
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());

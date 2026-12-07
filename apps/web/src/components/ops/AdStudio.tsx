@@ -206,8 +206,8 @@ export interface PreviewPicks {
   clip?: { url?: string; poster?: string };
   /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
   aiClip?: { url?: string; poster?: string };
-  /** A creator's take from an on-camera ad already made of this work. */
-  take?: { url?: string; poster?: string };
+  /** A finished ad of this kind and this work the app already made: the card and the preview play it, as it is. */
+  made?: { url?: string; poster?: string; text?: string };
   /** How many different examples there are to step through with "Show another". */
   choices: number;
 }
@@ -396,9 +396,15 @@ export const PostCard: React.FC<
   const chipAt = reels ? "top-14 left-3" : "top-2 left-2";
   const before = picks.before;
   const after = picks.after ?? picks.photo;
+  const made = medium === "video" ? picks.made : undefined;
   const picture =
     medium === "video" ? (
-      isClip ? (
+      made?.url ? (
+        // The real thing: an ad of this kind already made, playing as it was drawn. Nothing is laid over it.
+        <div className="relative w-full h-full bg-black">
+          <Playing clip={made} />
+        </div>
+      ) : isClip ? (
         picks.clip?.url ? (
           <div className="relative w-full h-full bg-black">
             <video
@@ -421,13 +427,11 @@ export const PostCard: React.FC<
           <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
         )
       ) : (
-        // Every video kind moves, as its ad will: a real clip where the app has one (an AI clip of this work, a
-        // creator's take from an on-camera ad already made); otherwise the real photos, moving as that kind moves.
+        // No ad of this kind made yet: it still moves as its ad will, an AI clip of this work where the app has one,
+        // otherwise the real photos, moving as that kind moves.
         <div className="relative w-full h-full bg-black overflow-hidden">
           {videoKind === "effects" && picks.aiClip?.url ? (
             <Playing clip={picks.aiClip} />
-          ) : videoKind === "oncamera" && picks.take?.url ? (
-            <Playing clip={picks.take} />
           ) : (videoKind === "story" || videoKind === "quick") &&
             before &&
             after ? (
@@ -531,8 +535,8 @@ export const PostCard: React.FC<
               </span>
             </div>
             {!mini && (
-              <p className="px-4 pb-3 text-[15px] leading-snug">
-                {sample.text}
+              <p className="px-4 pb-3 text-[15px] leading-snug line-clamp-4">
+                {made?.url && made.text ? made.text : sample.text}
               </p>
             )}
           </>
@@ -554,8 +558,8 @@ export const PostCard: React.FC<
                 <b className="text-white text-[13px]">{brand} · Sponsored</b>
               </div>
               <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
-                <span className="text-white text-[13px] leading-snug [text-shadow:0_1px_2px_#000]">
-                  {sample.text}
+                <span className="text-white text-[13px] leading-snug line-clamp-3 [text-shadow:0_1px_2px_#000]">
+                  {made?.url && made.text ? made.text : sample.text}
                 </span>
                 <span
                   className="text-center font-bold text-sm py-2.5"
@@ -633,8 +637,9 @@ export const AdPreview: React.FC<
       </button>
     )}
     <p className="text-sm leading-relaxed text-gray-400">
-      Your real photos and clips from the Library. The words are a sample: the
-      app writes the real ones, and picks the photos, when you create the ads.
+      {post.medium === "video" && post.picks?.made?.url
+        ? "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
+        : "Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads."}
     </p>
   </div>
 );
