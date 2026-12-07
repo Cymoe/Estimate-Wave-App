@@ -1,6 +1,8 @@
 import { ConvexReactClient } from "convex/react";
 
-const url = import.meta.env.VITE_CONVEX_URL as string | undefined;
+// No slash on the end: with one (as Vercel's Production setting had it, Dec 2026) the live connection asked for
+// "//api/…/sync", the server answered 404, and nobody could sign in on the production site.
+const url = (import.meta.env.VITE_CONVEX_URL as string | undefined)?.trim().replace(/\/+$/, "") || undefined;
 
 if (!url) {
   console.error(

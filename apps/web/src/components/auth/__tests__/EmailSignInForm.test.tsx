@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 const signInWithPassword = jest.fn();
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ signInWithPassword }) }));
-jest.mock('../../../lib/convex', () => ({ convexConfigured: true, convexHost: 'convex.example' }));
+jest.mock('../../../lib/convex', () => ({ convexConfigured: true, convexHost: 'convex.example', convex: { connectionState: () => ({ isWebSocketConnected: false, hasEverConnected: false, connectionRetries: 0, hasInflightRequests: true }) } }));
 
 import { EmailSignInForm } from '../EmailSignInForm';
 
@@ -82,5 +82,16 @@ describe('email sign-in', () => {
     await flush();
     expect(signInWithPassword).toHaveBeenCalledTimes(3);
     expect(signInWithPassword.mock.calls[2][0]).toMatchObject({ flow: 'signIn', email: 'ana@basinpaint.example' });
+  });
+});
+
+describe('a sign-in that goes on waiting', () => {
+  it('says whether the browser reaches the server at all', () => {
+    const { describeWait } = jest.requireActual('../EmailSignInForm') as typeof import('../EmailSignInForm');
+    const base = { isWebSocketConnected: true, hasEverConnected: true, connectionRetries: 0, hasInflightRequests: true };
+    expect(describeWait({ ...base, isWebSocketConnected: false, hasEverConnected: false })).toMatch(/can't open a connection to the server \(convex\.example\)/);
+    expect(describeWait({ ...base, isWebSocketConnected: false, connectionRetries: 3 })).toMatch(/lost its connection.*try 3/);
+    expect(describeWait(base)).toMatch(/still waiting for the server/);
+    expect(describeWait({ ...base, hasInflightRequests: false })).toMatch(/may already be signed in/);
   });
 });
