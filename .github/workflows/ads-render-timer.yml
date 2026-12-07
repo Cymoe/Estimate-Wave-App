@@ -1,6 +1,6 @@
 name: Draw waiting ads (watcher)
 
-# The ad maker lives on fieldquote-convex; its renderer (ads-render.yml) only
+# The ad maker lives on main; its renderer (ads-render.yml) only
 # starts when something starts it. This watcher asks the backend once a minute
 # whether any ad waits to be drawn and, when one does and no drawing is under
 # way, starts the renderer. An ad asked for with "make an ad for…" is drawn
@@ -44,7 +44,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: fieldquote-convex
+          ref: main
 
       - uses: actions/setup-node@v4
         with:
@@ -67,7 +67,7 @@ jobs:
               busy=$(gh run list --repo "${{ github.repository }}" --workflow ads-render.yml --limit 5 --json status --jq '[.[] | select(.status != "completed")] | length' || echo 1)
               if [ "${busy:-0}" = "0" ]; then
                 echo "$(date -u +%H:%M) ${n} waiting: starting the renderer"
-                gh workflow run ads-render.yml --repo "${{ github.repository }}" --ref fieldquote-convex -f timed=true || true
+                gh workflow run ads-render.yml --repo "${{ github.repository }}" --ref main -f timed=true || true
               fi
             fi
             sleep 60
