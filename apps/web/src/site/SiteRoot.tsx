@@ -3,10 +3,17 @@ import { useLocation, useParams } from 'react-router-dom';
 import { useSiteByHost, useSiteBySlug } from '../lib/live';
 import { CompanySite, type SiteData } from './CompanySite';
 
+/**
+ * The app's own domains. The first day main went live (Dec 2026) www.webbleads.com showed "This website isn't
+ * published yet": it was taken for a company's domain, because only vercel.app counted as the app.
+ */
+const APP_DOMAINS = ['webbleads.com', 'estimatewave.com'];
+
 /** The hosts the app itself is served on; any other host is a company's own domain, showing its website. */
 export function isSiteHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  return !(h === 'localhost' || h === '127.0.0.1' || h.endsWith('.vercel.app') || h.endsWith('.local'));
+  if (h === 'localhost' || h === '127.0.0.1' || h.endsWith('.vercel.app') || h.endsWith('.local')) return false;
+  return !APP_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
 }
 
 const Loading = () => <div className="min-h-screen bg-[#ffffff]" aria-busy="true" />;
