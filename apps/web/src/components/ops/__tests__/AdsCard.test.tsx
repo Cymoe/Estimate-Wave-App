@@ -361,30 +361,28 @@ describe('Ops → Ads', () => {
     expect(first(dialog().querySelector('aside[aria-label="Preview"]')!)).toBe(singles[2]);
   });
 
-  it('Create ads: a pick moves on to the next step by itself, after its tick shows; AI effects stays put', async () => {
+  it('Create ads: a pick stays on its step, so the preview can be looked at; only Next moves on', async () => {
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
-    // No step bar (the owner, Dec 2026): each step is known by its question.
-    const current = () => ({ 'What are we selling?': '01 Topic', 'What kind of ad?': '02 Kind', 'Which competitor ad is it built on?': '03 Model', 'Ready to make it?': '04 Create' })[dialog().querySelector('h3')!.textContent!];
+    const question = () => dialog().querySelector('h3')!.textContent;
     const wait = () => act(async () => new Promise((r) => setTimeout(r, 350)));
     await act(async () => radios('What it is about')[0].click());
-    expect(current()).toBe('01 Topic');
     await wait();
-    expect(current()).toBe('02 Kind');
-    // Picking image or video only shows its kinds; picking a kind moves on.
+    expect(question()).toBe('What are we selling?');
+    await next();
+    expect(question()).toBe('What kind of ad?');
     await act(async () => radios('Static image or video')[1].click());
-    await wait();
-    expect(current()).toBe('02 Kind');
-    await act(async () => radios('Kind of video')[0].click());
-    await wait();
-    expect(current()).toBe('02 Kind');
     await act(async () => radios('Kind of video')[3].click());
     await wait();
-    expect(current()).toBe('03 Model');
+    expect(question()).toBe('What kind of ad?');
+    await next();
+    expect(question()).toBe('Which competitor ad is it built on?');
     await act(async () => radios('Competitor ad to model')[0].click());
     await wait();
-    expect(current()).toBe('04 Create');
+    expect(question()).toBe('Which competitor ad is it built on?');
+    await next();
+    expect(question()).toBe('Ready to make it?');
   });
 
   it('Create ads: static image or video, and which kind of video; a job site clip is picked from the Library', async () => {

@@ -1302,13 +1302,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const photoNote = (layout?: string) =>
     noPhotos ?? (loaded && layout === 'pair' && !picks.before ? `No before and after pair of ${work} in the Library yet.` : loaded && layout === 'grid' && picks.trio.length < 3 ? `Fewer than three finished ${work} jobs in the Library yet.` : undefined);
   const noClips = Boolean(picked && clips && clips.length === 0);
-  // A pick moves on by itself after a moment, so the tick shows first. Only from the step it was made on: Back, or a Next tapped meanwhile, wins.
-  const moveOn = useRef<number>();
-  const pickAndGo = (from: number) => {
-    window.clearTimeout(moveOn.current);
-    moveOn.current = window.setTimeout(() => setStep((s) => (s === from ? from + 1 : s)), 300);
-  };
-  useEffect(() => () => window.clearTimeout(moveOn.current), []);
   const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
   const [question, help] = [
     ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
@@ -1461,7 +1454,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   checked={service === s.key}
                   onPick={() => {
                     setService(s.key);
-                    pickAndGo(0);
                   }}
                 />
               ))}
@@ -1510,7 +1502,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       onPick={() => {
                         setVideoType(key);
                         // AI effects ends on this step: nothing to move on to.
-                        if (key !== 'effects') pickAndGo(1);
                       }}
                     />
                   ))}
@@ -1530,7 +1521,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
                       onPick={() => {
                         setType(key);
-                        pickAndGo(1);
                       }}
                     />
                   ))}
@@ -1602,7 +1592,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
                 <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => {
                     setModel('auto');
-                    pickAndGo(2);
                   }}
                   className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
                   <span className="block text-base font-medium text-white">Best match (recommended)</span>
@@ -1610,7 +1599,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 </button>
                 <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => {
                     setModel('none');
-                    pickAndGo(2);
                   }}
                   className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
                   None: write it fresh, without competitor ads
@@ -1623,7 +1611,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     aria-checked={model === x.id}
                     onClick={() => {
                       setModel(x.id);
-                      pickAndGo(2);
                     }}
                     className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
                   >
