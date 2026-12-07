@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
+import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
 import { connectGmail } from '../../lib/gmailConnect';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
@@ -30,6 +30,10 @@ export const EmailSheet: React.FC<{
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
+  // Who writes: the company's own template, filled in for each owner, or the AI, one email at a time.
+  const [mode, setMode] = useState<'template' | 'ai'>('template');
+  const [saved, setSaved] = useState<EmailTemplate | null>(null);
+  const [tpl, setTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
   const [campaignId, setCampaignId] = useState<string | null>(null);
   const [campaign, setCampaign] = useState<EmailCampaign | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,6 +66,14 @@ export const EmailSheet: React.FC<{
     setCampaign(null);
     setError(null);
     emailAPI.check(organizationId, ids).then(setChecked, (err) => setError(errorText(err)));
+    emailAPI.template(organizationId).then(
+      (t) => {
+        setSaved(t);
+        setTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
+      },
+      // Without it, the AI route still works.
+      () => setMode('ai'),
+    );
     return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, organizationId, key, viaTool]);
@@ -80,7 +92,15 @@ export const EmailSheet: React.FC<{
   };
   const write = () =>
     act(async () => {
-      const r = await emailAPI.start(organizationId, ids, followUps);
+      const mine = mode === 'template' && tpl !== null;
+      if (mine) {
+        const changed = !saved?.saved || tpl.subject !== saved.subject || tpl.body !== saved.body || tpl.first !== (saved.followUps[0] ?? '') || tpl.second !== (saved.followUps[1] ?? '');
+        if (changed) {
+          await emailAPI.saveTemplate(organizationId, { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] });
+          setSaved({ ...(saved ?? { fillIns: [] }), subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second], saved: true });
+        }
+      }
+      const r = await emailAPI.start(organizationId, ids, followUps, mine);
       if (r.campaignId) setCampaignId(r.campaignId);
       else setError('None of these owners can be emailed.');
     });
@@ -176,6 +196,36 @@ export const EmailSheet: React.FC<{
               {checked.sample > 0 && <p className="text-sm text-gray-500">{checked.sample} have sample addresses: their emails go through the steps but aren&apos;t really sent.</p>}
               {checked.count > 0 && (
                 <>
+                  <div className="grid grid-cols-2 border border-[#333333]" role="radiogroup" aria-label="Who writes the emails">
+                    {(['template', 'ai'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        role="radio"
+                        aria-checked={mode === m}
+                        disabled={m === 'template' && tpl === null}
+                        onClick={() => setMode(m)}
+                        className={`min-h-[44px] px-3 text-sm ${mode === m ? 'bg-[#336699] text-white font-medium' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'} disabled:opacity-40`}
+                      >
+                        {m === 'template' ? 'Your template' : 'AI writes each one'}
+                      </button>
+                    ))}
+                  </div>
+                  {mode === 'template' && tpl && (
+                    <div className="space-y-3" data-testid="email-template">
+                      <TemplateField label="Subject" value={tpl.subject} onChange={(subject) => setTpl({ ...tpl, subject })} />
+                      <TemplateField label="Email" rows={9} value={tpl.body} onChange={(body) => setTpl({ ...tpl, body })} />
+                      {followUps && (
+                        <>
+                          <TemplateField label="Follow-up, 3 days later" rows={6} value={tpl.first} onChange={(first) => setTpl({ ...tpl, first })} />
+                          <TemplateField label="Follow-up, 7 days later" rows={6} value={tpl.second} onChange={(second) => setTpl({ ...tpl, second })} />
+                        </>
+                      )}
+                      <p className="text-xs text-gray-500" data-testid="fill-ins">
+                        Fill-ins: {(saved?.fillIns ?? []).map((f) => `{{${f}}}`).join(', ')}. Each is replaced with the owner&apos;s own. The AI writes {'{{opening_line}}'}, one sentence about their property.
+                      </p>
+                    </div>
+                  )}
                   <label className="flex items-start gap-3 text-sm text-gray-300">
                     <input type="checkbox" checked={followUps} onChange={(e) => setFollowUps(e.target.checked)} className="mt-1 w-4 h-4" />
                     <span>
@@ -186,7 +236,9 @@ export const EmailSheet: React.FC<{
                   <button type="button" disabled={busy} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
                     {busy ? 'Starting…' : `Write ${Math.min(checked.count, 100)} ${checked.count === 1 ? 'draft' : 'drafts'}`}
                   </button>
-                  <p className="text-xs text-gray-500">The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.</p>
+                  <p className="text-xs text-gray-500">
+                    {mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
+                  </p>
                 </>
               )}
             </div>
@@ -218,6 +270,17 @@ export const EmailSheet: React.FC<{
       </div>
       {dialog}
     </SlideOutDrawer>
+  );
+};
+
+/** One part of the template: the subject (one line) or an email. */
+const TemplateField: React.FC<{ label: string; value: string; rows?: number; onChange: (v: string) => void }> = ({ label, value, rows, onChange }) => {
+  const look = 'w-full bg-black border border-[#333333] px-3 text-base md:text-sm text-white focus:outline-none focus:border-[#336699]';
+  return (
+    <label className="block">
+      <span className="block text-[11px] uppercase tracking-wide text-gray-500 mb-1">{label}</span>
+      {rows ? <textarea value={value} rows={rows} onChange={(e) => onChange(e.target.value)} aria-label={label} className={`${look} py-2 leading-relaxed`} /> : <input value={value} onChange={(e) => onChange(e.target.value)} aria-label={label} className={`${look} h-11 font-medium`} />}
+    </label>
   );
 };
 

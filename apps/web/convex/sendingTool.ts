@@ -16,12 +16,12 @@ import { action, internalMutation, internalQuery, query, type ActionCtx, type Mu
 import { fail, isStaff, nowIso, requireMember } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
 import { openingLine } from "./lib/emailDraft";
-import { isAutoReply, isSampleAddress, postalOf, replyText } from "./lib/emailOutreach";
+import { isAutoReply, isSampleAddress, replyText } from "./lib/emailOutreach";
 import { apiOrigin } from "./lib/oauth";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open, seal } from "./lib/secretBox";
 import { FILL_INS, LEADS_PER_CALL, leadFor, newWebhookSecret, sendingTool, starterSequence, type Added, type OwnerForTool, type Sender, type ToolEvent } from "./lib/smartlead";
-import { SIGNAL_WORDS, leftOut, optOutAddress, ownerReplied, skippedText, sortOut, type LeftOut } from "./emailOutreach";
+import { SIGNAL_WORDS, leftOut, optOutAddress, ownerReplied, senderOf, skippedText, sortOut, type LeftOut } from "./emailOutreach";
 import { cellFor, cellsOf, isSampleRun, requirePro } from "./outreach";
 
 /** How many owners one push takes: what fits in one action with an opening sentence written for each. */
@@ -94,12 +94,7 @@ export const gate = internalQuery({
     const { user, organization: org } = await requireMember(ctx, organizationId, "admin");
     if (!isStaff(user)) fail("FORBIDDEN", "The sending tool is only switched on for Webb Leads staff so far");
     if (!connected()) fail("INVALID", "Smartlead isn't connected yet (SMARTLEAD_API_KEY)");
-    const trades: string[] = [];
-    for (const slug of (org.leadTrades ?? []).slice(0, 4)) {
-      const industry = await ctx.db.query("industries").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
-      if (industry) trades.push(industry.name);
-    }
-    return { userId: user._id, sender: { name: user.name ?? org.name, company: org.name, trades, phone: org.phone, city: cityOf(knownCounty(org.outreachCounty)), postal: postalOf(org) } };
+    return { userId: user._id, sender: await senderOf(ctx, org, user) };
   },
 });
 

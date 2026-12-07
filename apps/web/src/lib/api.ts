@@ -1688,6 +1688,8 @@ export type OwnerEmails = {
   emails: Array<{ id: string; step: number; to: string; subject: string; body: string; status: EmailStatus; sendAt?: number; sentAt?: string; sample: boolean; error?: string }>;
 };
 
+export type EmailTemplate = { subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
+
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
   mailbox: (organizationId: string): Promise<MailboxInfo> => run('query', api.emailOutreach.mailbox, { organizationId }),
@@ -1696,8 +1698,12 @@ export const emailAPI = {
   disconnect: (organizationId: string): Promise<null> => run('mutation', api.emailOutreach.disconnect, { organizationId }),
   setDailyCap: (organizationId: string, dailyCap: number): Promise<null> => run('mutation', api.emailOutreach.setDailyCap, { organizationId, dailyCap }),
   check: (organizationId: string, contactIds: string[]): Promise<{ count: number; sample: number; skipped: string[]; left?: EmailLeftOut[] }> => run('query', api.emailOutreach.check, { organizationId, contactIds }),
-  start: (organizationId: string, contactIds: string[], followUps: boolean): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
-    run('mutation', api.emailOutreach.start, { organizationId, contactIds, followUps }),
+  /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
+  start: (organizationId: string, contactIds: string[], followUps: boolean, useTemplate = false): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
+    run('mutation', api.emailOutreach.start, defined({ organizationId, contactIds, followUps, useTemplate: useTemplate || undefined })),
+  /** The company's own email with fill-ins: the one it saved, or the starter it begins as. */
+  template: (organizationId: string): Promise<EmailTemplate> => run('query', api.emailOutreach.template, { organizationId }),
+  saveTemplate: (organizationId: string, t: { subject: string; body: string; followUps: string[] }): Promise<null> => run('mutation', api.emailOutreach.saveTemplate, { organizationId, ...t }),
   watchCampaign: (organizationId: string, campaignId: string, onUpdate: (c: EmailCampaign) => void, onError?: (e: APIError) => void) =>
     watchOn(api.emailOutreach.campaign, { organizationId, campaignId }, onUpdate, onError),
   edit: (organizationId: string, emailId: string, change: { subject?: string; body?: string }): Promise<null> => run('mutation', api.emailOutreach.editDraft, defined({ organizationId, emailId, ...change })),

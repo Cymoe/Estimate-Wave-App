@@ -17,6 +17,8 @@ const api = {
   connect: jest.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?x=1'),
   disconnect: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
+  template: jest.fn(async () => ({ subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
+  saveTemplate: jest.fn(async () => null),
 };
 let toolStatus = { connected: false, tool: 'Smartlead', fillIns: ['first_name', 'property_address', 'opening_line'] };
 const toolApi = {
@@ -43,6 +45,8 @@ jest.mock('../../../lib/api', () => ({
     connect: (...a: unknown[]) => api.connect(...(a as [])),
     disconnect: (...a: unknown[]) => api.disconnect(...(a as [])),
     setDailyCap: (...a: unknown[]) => api.setDailyCap(...(a as [])),
+    template: (...a: unknown[]) => api.template(...(a as [])),
+    saveTemplate: (...a: unknown[]) => api.saveTemplate(...(a as [])),
     watchMailbox: (_o: string, cb: (m: MailboxInfo) => void) => {
       cb(mailbox);
       return () => {};
@@ -130,8 +134,12 @@ describe('emailing owners', () => {
     const followUps = sheet.querySelector('input[type="checkbox"]') as HTMLInputElement;
     expect(followUps.checked).toBe(true);
     await act(async () => followUps.click());
+    // The AI can write each one instead of the template.
+    await act(async () => button('AI writes each one').click());
+    expect(sheet.querySelector('[data-testid="email-template"]')).toBeNull();
     await act(async () => button('Write 2 drafts').click());
-    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3'], false);
+    expect(api.saveTemplate).not.toHaveBeenCalled();
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3'], false, false);
     // The first draft is still being written: a placeholder, and Approve waits.
     await act(async () => pushCampaign!({ id: 'c1', status: 'drafting', followUps: [3, 7], owners: owners(true), writing: 1, mailbox: { email: 'jo@gmail.com', dailyCap: 30 }, postal: '1 Main St, Midland, TX', footer: 'Webb Roofing · 1 Main St, Midland, TX', schedule: null }));
     expect(sheet.textContent).toContain('Writing 1 of 2');
@@ -190,6 +198,52 @@ describe('emailing owners', () => {
     await flush();
     expect(api.discard).toHaveBeenCalledWith('o1', 'c1');
     expect(close).toHaveBeenCalled();
+  });
+});
+
+describe('writing from your own template', () => {
+  const setValue = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  it('shows the template with its fill-ins, saves what was changed, and drafts from it', async () => {
+    mailbox = connected;
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
+    const box = sheet.querySelector('[data-testid="email-template"]')!;
+    // The template is the way in, with the starter emails to make your own.
+    expect(button('Your template').getAttribute('aria-checked')).toBe('true');
+    expect((box.querySelector('input[aria-label="Subject"]') as HTMLInputElement).value).toBe('About {{property_address}}');
+    expect(Array.from(box.querySelectorAll('textarea')).map((t) => t.getAttribute('aria-label'))).toEqual(['Email', 'Follow-up, 3 days later', 'Follow-up, 7 days later']);
+    expect(box.querySelector('[data-testid="fill-ins"]')!.textContent).toContain('Fill-ins: {{first_name}}, {{property_address}}, {{opening_line}}.');
+    await setValue(box.querySelector('textarea[aria-label="Email"]') as HTMLTextAreaElement, 'Hi {{first_name}}, we paint.');
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.saveTemplate).toHaveBeenCalledWith('o1', { subject: 'About {{property_address}}', body: 'Hi {{first_name}}, we paint.', followUps: ['Nudge one', 'Nudge two'] });
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], true, true);
+  });
+
+  it('a saved template that was left alone is not saved again', async () => {
+    mailbox = connected;
+    api.template.mockResolvedValueOnce({ subject: 'Hello', body: 'Hi {{first_name}}', followUps: ['One', 'Two'], saved: true, fillIns: ['first_name'] });
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.saveTemplate).not.toHaveBeenCalled();
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1'], true, true);
+  });
+
+  it('a template the server refuses is said, and nothing is drafted', async () => {
+    mailbox = connected;
+    api.saveTemplate.mockRejectedValueOnce(new Error("{{frist_name}} isn't a fill-in. Use {{first_name}}"));
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
+    await act(async () => button('Write 2 drafts').click());
+    await flush();
+    expect(sheet.querySelector('[role="alert"]')!.textContent).toBe("{{frist_name}} isn't a fill-in. Use {{first_name}}");
+    expect(api.start).not.toHaveBeenCalled();
   });
 });
 

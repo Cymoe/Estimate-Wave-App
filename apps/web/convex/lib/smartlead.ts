@@ -6,6 +6,8 @@
 // The API (api.smartlead.ai, read Dec 2026): https://server.smartlead.ai/api/v1,
 // the key as ?api_key=. An error never carries the address, which holds the key.
 
+import { starterTemplate, valuesFor, type OwnerFacts, type Sender } from "./fillIns";
+
 type Fetch = typeof fetch;
 const BASE = "https://server.smartlead.ai/api/v1";
 /** The most leads one add call takes (Smartlead allows 1,000; a smaller call fails smaller). */
@@ -109,90 +111,38 @@ export function newWebhookSecret(): string {
   return `whsec_${btoa(s)}`;
 }
 
-// ---- The fill-ins each owner is sent with ----
+// ---- The fill-ins each owner is sent with, and the starter emails ----
 
-/** The fill-ins a campaign's emails can use, as {{name}}: what the screen lists and the starter emails use. */
-export const FILL_INS = ["first_name", "company_name", "property_address", "city", "opening_line", "why"] as const;
-
-export type OwnerForTool = {
-  email: string;
-  /** The owner's name on the roll. */
-  name: string;
-  company?: string;
-  /** The person behind a company, first name first. */
-  person?: string;
-  /** The property's street address, tidied ("1200 N Garfield St"). */
-  property?: string;
-  city: string;
-  why?: string;
-  /** One sentence written for this owner; a plain one stands in when there's none. */
-  openingLine?: string;
-};
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
-/** The first name to greet: the named person's, or a person-owner's (the roll writes surname first); "there" otherwise. */
-export function greetingName(o: Pick<OwnerForTool, "name" | "company" | "person">): string {
-  const words = (s: string) => s.trim().split(/\s+/).filter((w) => /^[A-Za-z][A-Za-z'’-]+$/.test(w));
-  if (o.person) return words(o.person)[0] ? cap(words(o.person)[0]) : "there";
-  if (o.company) return "there";
-  const w = words(o.name);
-  return w.length >= 2 ? cap(w[1]) : "there";
-}
-
-/** The plain sentence an email opens with when nothing was written for the owner. */
-export const plainOpening = (o: Pick<OwnerForTool, "property" | "city">) =>
-  o.property ? `I'm reaching out about your property at ${o.property}.` : `I'm reaching out to property owners in ${o.city}.`;
+export { FILL_INS, greetingName, plainOpening, type OwnerFacts as OwnerForTool, type Sender } from "./fillIns";
 
 /** One owner as Smartlead takes them. Every fill-in has a value, so an email never goes out with a hole in it. */
-export function leadFor(o: OwnerForTool): ToolLead {
-  const first = greetingName(o);
+export function leadFor(o: OwnerFacts): ToolLead {
+  const v = valuesFor(o);
   const last = o.person ? o.person.trim().split(/\s+/).slice(1).join(" ") : "";
   return {
     email: o.email.trim().toLowerCase(),
-    first_name: first,
+    first_name: v.first_name,
     ...(last ? { last_name: last } : {}),
-    company_name: o.company ?? o.name,
-    custom_fields: {
-      property_address: o.property ?? `your property in ${o.city}`,
-      city: o.city,
-      why: o.why ?? "",
-      opening_line: text(o.openingLine)?.replace(/\s+/g, " ").slice(0, 400) ?? plainOpening(o),
-    },
+    company_name: v.company_name,
+    custom_fields: { property_address: v.property_address, city: v.city, why: v.why, opening_line: v.opening_line },
   };
 }
 
-// ---- The starter emails ----
-
-export type Sender = { name: string; company: string; trades: string[]; phone?: string; city: string; postal?: string };
 const html = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
 
 /**
  * The three emails a new campaign starts with, for the contractor to edit in
- * Smartlead: a short first email and two nudges, 3 and 7 days on. Plain and
- * true: no prices, promises or past work. The company's postal address ends
- * each one (the law asks for it); Smartlead adds the unsubscribe line.
+ * Smartlead: the starter template (lib/fillIns.ts), 3 and 7 days apart. The
+ * company's postal address ends each one (the law asks for it); Smartlead
+ * adds the unsubscribe line.
  */
 export function starterSequence(s: Sender): Step[] {
-  const me = s.name.trim().split(/\s+/)[0] || s.company;
-  const work = s.trades.length ? `${s.trades.slice(0, 2).join(" and ").toLowerCase()} work` : "work";
-  const sign = [s.name, s.company, s.phone].filter(Boolean).join("\n");
+  const t = starterTemplate(s);
   const foot = s.postal ? `\n\n${s.company} · ${s.postal}` : "";
   return [
-    {
-      subject: "About {{property_address}}",
-      delayDays: 0,
-      body: html(`Hi {{first_name}},\n\n{{opening_line}}\n\nI'm ${me} with ${s.company}. We do ${work} around ${s.city}, and I'd be glad to take a look and put together a free quote if anything's on your list this year.\n\nWould a quick call this week work?\n\n${sign}${foot}`),
-    },
-    {
-      subject: "",
-      delayDays: 3,
-      body: html(`Hi {{first_name}},\n\nJust following up on my note about {{property_address}}. Happy to take a quick look whenever it suits you.\n\n${me}${foot}`),
-    },
-    {
-      subject: "",
-      delayDays: 7,
-      body: html(`Hi {{first_name}},\n\nI'll leave it here so I'm not filling your inbox. If anything comes up at {{property_address}}, ${s.phone ? `you can reach me at ${s.phone}` : "just reply to this email"}.\n\n${me}${foot}`),
-    },
+    { subject: t.subject, delayDays: 0, body: html(t.body + foot) },
+    { subject: "", delayDays: 3, body: html(t.followUps[0] + foot) },
+    { subject: "", delayDays: 7, body: html(t.followUps[1] + foot) },
   ];
 }
 

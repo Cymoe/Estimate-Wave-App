@@ -13,7 +13,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
-import { writeDraft, type DraftInput } from "./lib/emailDraft";
+import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
+import { FILL_INS, badFillIns, fill, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
@@ -200,6 +201,77 @@ export const setDailyCap = mutation({
   },
 });
 
+// ---- The company's own template ----
+
+type TemplateText = { subject: string; body: string; followUps: string[] };
+const savedTemplate = (ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) => ctx.db.query("emailTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).first();
+
+/** Who an outreach email is from: the person writing, the company, its trades and phone, the city it works in. */
+export async function senderOf(ctx: QueryCtx | MutationCtx, org: Doc<"organizations">, writer: Doc<"users"> | null): Promise<Sender> {
+  const trades: string[] = [];
+  for (const slug of (org.leadTrades ?? []).slice(0, 4)) {
+    const industry = await ctx.db.query("industries").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
+    if (industry) trades.push(industry.name);
+  }
+  return { name: writer?.name ?? org.name, company: org.name, trades, phone: org.phone, city: cityOf(knownCounty(org.outreachCounty)), postal: postalOf(org) };
+}
+
+/** The company's template: the one it saved, or the starter it begins as; and the fill-ins it can use. */
+export const template = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const { user, organization } = await requireMember(ctx, organizationId);
+    const saved = await savedTemplate(ctx, organizationId);
+    const t = saved ?? starterTemplate(await senderOf(ctx, organization, user));
+    return { subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+  },
+});
+
+const TEMPLATE_MAX = { subject: 150, body: 4000, followUp: 2000 };
+
+/** Saves the company's template. A fill-in that doesn't exist is refused by name, so no email goes out with "{{frist_name}}" in it. */
+export const saveTemplate = mutation({
+  args: { organizationId: v.id("organizations"), subject: v.string(), body: v.string(), followUps: v.array(v.string()) },
+  handler: async (ctx, { organizationId, ...t }) => {
+    const { user } = await requireMember(ctx, organizationId, "admin");
+    const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
+    const body = t.body.trim();
+    const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
+    if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
+    if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
+    if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
+    const bad = badFillIns([subject, body, ...followUps].join("\n"));
+    if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+    const row = await savedTemplate(ctx, organizationId);
+    const next = { subject, body, followUps, updatedBy: user._id, updatedAt: nowIso() };
+    if (row) await ctx.db.patch(row._id, next);
+    else await ctx.db.insert("emailTemplates", { organizationId, ...next });
+    return null;
+  },
+});
+
+/** The template a batch was started with, for the drafts' writer. Null when the AI writes each one. */
+export const templateOf = internalQuery({
+  args: { campaignId: v.id("emailCampaigns") },
+  handler: async (ctx, { campaignId }): Promise<TemplateText | null> => (await ctx.db.get(campaignId))?.template ?? null,
+});
+
+/** One owner's emails from the template: every fill-in replaced, the opening sentence written for them when the template asks for one. */
+async function fromTemplate(t: TemplateText, to: string, d: DraftInput): Promise<Draft> {
+  const all = [t.subject, t.body, ...t.followUps].join("\n");
+  const values = valuesFor({
+    email: to,
+    name: d.owner.name,
+    company: d.owner.company,
+    person: d.owner.person?.name,
+    property: d.owner.property?.address,
+    city: d.sender.city,
+    why: d.why,
+    openingLine: uses(all, "opening_line") ? await openingLine(d) : undefined,
+  });
+  return { subject: fill(t.subject, values).slice(0, 150), body: fill(t.body, values), followUps: t.followUps.slice(0, d.followUps).map((f) => fill(f, values)), by: "template" };
+}
+
 // ---- Drafting ----
 
 type Pick = { contact: Doc<"outreachContacts">; to: string; sample: boolean };
@@ -250,15 +322,25 @@ export const check = query({
 
 /** "Email these": a batch of drafts, written in the background; the drawer watches them land. */
 export const start = mutation({
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, contactIds, followUps = true }) => {
+  /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false }) => {
     const { user } = await requirePro(ctx, organizationId);
     await requireMember(ctx, organizationId, "admin");
+    const saved = useTemplate ? await savedTemplate(ctx, organizationId) : null;
+    if (useTemplate && !saved) fail("INVALID", "Save your template first");
     const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
     const picks = all.slice(0, BATCH_MAX);
     if (picks.length === 0) return { campaignId: null, count: 0, skipped: skippedText(skipped), more: 0 };
     const now = nowIso();
-    const campaignId = await ctx.db.insert("emailCampaigns", { organizationId, createdBy: user._id, createdAt: now, followUps: followUps ? FOLLOW_UP_DAYS : [], status: "drafting" });
+    const campaignId = await ctx.db.insert("emailCampaigns", {
+      organizationId,
+      createdBy: user._id,
+      createdAt: now,
+      followUps: followUps ? FOLLOW_UP_DAYS : [],
+      status: "drafting",
+      ...(saved ? { template: { subject: saved.subject, body: saved.body, followUps: saved.followUps } } : {}),
+    });
     for (const p of picks) {
       // An earlier batch's unsent drafts for this owner give way to this one.
       for (const old of await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", p.contact._id)).collect()) if (old.status === "draft") await ctx.db.patch(old._id, { status: "cancelled" });
@@ -290,20 +372,16 @@ export const draftJobs = internalQuery({
     if (!campaign) return [];
     const org = (await ctx.db.get(campaign.organizationId))!;
     const writer = await ctx.db.get(campaign.createdBy);
-    const trades: string[] = [];
-    for (const slug of (org.leadTrades ?? []).slice(0, 4)) {
-      const industry = await ctx.db.query("industries").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
-      if (industry) trades.push(industry.name);
-    }
-    const city = cityOf(knownCounty(org.outreachCounty));
+    const { trades, city, ...who } = await senderOf(ctx, org, writer);
     const emails = (await ctx.db.query("outreachEmails").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).collect()).filter((e) => e.step === 0 && e.writing && e.status === "draft");
-    const jobs: Array<{ emailId: Id<"outreachEmails">; input: DraftInput }> = [];
+    const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = [];
     for (const e of emails) {
       const c = await ctx.db.get(e.contactId);
       if (!c) continue;
       const research = c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined;
       jobs.push({
         emailId: e._id,
+        to: e.to,
         input: {
           owner: {
             name: c.name,
@@ -316,7 +394,7 @@ export const draftJobs = internalQuery({
           why: c.why,
           signals: (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
           research,
-          sender: { name: writer?.name ?? org.name, company: org.name, trades, phone: org.phone, city },
+          sender: { name: who.name, company: who.company, trades, phone: who.phone, city },
           followUps: campaign.followUps.length,
         },
       });
@@ -329,11 +407,12 @@ export const draftJobs = internalQuery({
 export const writeDrafts = internalAction({
   args: { campaignId: v.id("emailCampaigns") },
   handler: async (ctx, { campaignId }) => {
-    const jobs: Array<{ emailId: Id<"outreachEmails">; input: DraftInput }> = await ctx.runQuery(internal.emailOutreach.draftJobs, { campaignId });
+    const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = await ctx.runQuery(internal.emailOutreach.draftJobs, { campaignId });
+    const template: TemplateText | null = await ctx.runQuery(internal.emailOutreach.templateOf, { campaignId });
     for (let i = 0; i < jobs.length; i += 4) {
       await Promise.all(
         jobs.slice(i, i + 4).map(async (job) => {
-          const d = await writeDraft(job.input);
+          const d = template ? await fromTemplate(template, job.to, job.input) : await writeDraft(job.input);
           await ctx.runMutation(internal.emailOutreach.fillDraft, { emailId: job.emailId, subject: d.subject, body: d.body, followUps: d.followUps, by: d.by });
         }),
       );

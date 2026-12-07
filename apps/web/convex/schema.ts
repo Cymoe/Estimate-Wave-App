@@ -1673,6 +1673,19 @@ export default defineSchema({
     followUps: v.array(v.number()),
     status: v.union(v.literal("drafting"), v.literal("review"), v.literal("sending"), v.literal("done"), v.literal("cancelled")),
     approvedAt: v.optional(v.string()),
+    /** The company's template as it stood when the batch was started: each draft is it, filled in for the owner. Absent when the AI writes each one. */
+    template: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })),
+  }).index("by_organization", ["organizationId"]),
+
+  // A company's own outreach email, written once with fill-ins ({{first_name}}, {{property_address}}…): the first email
+  // and its two follow-ups. One a company.
+  emailTemplates: defineTable({
+    organizationId: v.id("organizations"),
+    subject: v.string(),
+    body: v.string(),
+    followUps: v.array(v.string()),
+    updatedBy: v.id("users"),
+    updatedAt: v.string(),
   }).index("by_organization", ["organizationId"]),
 
   // One email to one owner: the first (step 0) or a follow-up. A draft until
