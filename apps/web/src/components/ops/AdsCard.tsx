@@ -1389,7 +1389,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
       {open && (
         <Studio
           title="Create ads"
-          crumb={`Ads / ${brand}`}
           onClose={() => !busy && setOpen(false)}
           question={question}
           help={help}

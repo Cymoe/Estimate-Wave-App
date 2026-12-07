@@ -17,14 +17,13 @@ const adFont =
 
 export const Studio: React.FC<{
   title: string;
-  crumb: string;
   onClose: () => void;
   question: string;
   help?: string;
   preview: React.ReactNode;
   footer: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, crumb, onClose, question, help, preview, footer, children }) => {
+}> = ({ title, onClose, question, help, preview, footer, children }) => {
   const panel = usePanel<HTMLDivElement>(onClose);
   return createPortal(
     <div
@@ -38,31 +37,20 @@ export const Studio: React.FC<{
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
+        className="relative w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
       >
-        <header className="px-5 pt-4 pb-3 border-b border-[#2A2A2A]">
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-white leading-tight">
-                {title}
-              </h2>
-              <span className="block text-xs text-gray-500 truncate">
-                {crumb}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close"
-              className="w-11 h-11 -mr-2 flex items-center justify-center text-gray-400 hover:text-white"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </header>
+        {/* No title bar (the owner, Dec 2026: "unnecessary"): the step's question says where you are. */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close"
+          className="absolute top-2 right-2 z-10 w-11 h-11 flex items-center justify-center rounded text-gray-400 hover:text-white hover:bg-[#1A1A1A]"
+        >
+          <X className="w-5 h-5" />
+        </button>
         <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
           <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
-            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0">
+            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0 pr-12 md:pr-0">
               {question}
             </h3>
             {help && (
@@ -74,7 +62,7 @@ export const Studio: React.FC<{
           </section>
           <aside
             aria-label="Preview"
-            className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6"
+            className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6 md:pt-14"
           >
             {preview}
           </aside>
