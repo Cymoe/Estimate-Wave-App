@@ -39,7 +39,7 @@ export const Studio: React.FC<{
         onClick={(e) => e.stopPropagation()}
         className="relative w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
       >
-        {/* No title bar (the owner, Dec 2026: "unnecessary"): the step's question says where you are. */}
+        {/* No title bar (the owner, Dec 2026: "unnecessary"). */}
         <button
           type="button"
           onClick={onClose}
@@ -49,15 +49,10 @@ export const Studio: React.FC<{
           <X className="w-5 h-5" />
         </button>
         <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
-          <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
-            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0 pr-12 md:pr-0">
-              {question}
-            </h3>
-            {help && (
-              <p className="text-sm leading-relaxed text-gray-400 max-w-[600px]">
-                {help}
-              </p>
-            )}
+          <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 pt-14 md:pt-6 space-y-4">
+            {/* The question and its help aren't shown (the owner, Dec 2026: only the choices); a screen reader still gets them. */}
+            <h3 className="sr-only">{question}</h3>
+            {help && <p className="sr-only">{help}</p>}
             {children}
           </section>
           <aside
