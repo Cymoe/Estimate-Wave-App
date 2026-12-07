@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, IMA
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, KindCard, PostCard, SERVICE_SAMPLES, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, KindCard, PostCard, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -234,6 +234,8 @@ export interface AdSettings {
   scrapeKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
   /** The Higgsfield key for AI effects ads: only its last four and when it was saved. */
   higgsfieldKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
+  /** The opening close-ups kept for AI effects ads: the AI effects card plays one until a newer ad has been made. */
+  effectOpeners?: Array<{ service: string; url?: string; addedAt: string }>;
   adAccountId?: string;
   pageId?: string;
   leadFormId?: string;
@@ -1260,6 +1262,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // The preview shows the Library's own photos and clips of the service; "Show another" steps through them.
   const library = useAdsLibrary<AdAsset[]>(trade, open);
   const [turn, setTurn] = useState(0);
+  // A different start each time Create ads opens, so the cards show other photos of the same work.
+  useEffect(() => {
+    if (open) setTurn(Math.floor(Math.random() * 1000));
+  }, [open]);
   // Each kind's card shows different photos and clips from the Library (as many as there are), and the preview the
   // chosen card's own, so the picture on the right is the one on the card.
   // Counted among the cards that use the same kind of picture (one photo, a before and after, three jobs, a clip).
@@ -1269,15 +1275,43 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     const keys = (m === 'video' ? VIDEO_TYPES : IMAGE_TYPES).map(([k]) => k);
     return Math.max(0, keys.filter((k) => needOf(m, k) === needOf(m, key)).indexOf(key));
   };
-  // A creator's take from an on-camera ad already made of this work: the On camera card plays it.
+  // Finished video ads already made of this work, by kind: each kind's card, and the preview, plays a real one.
   const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(picked));
-  const takes = (madeAds ?? []).flatMap((b) => b.creatives).filter((c) => c.presenter && c.videoUrl && c.hook?.scope === picked?.scope);
-  const picksFor = (m: 'image' | 'video', key: string) => {
-    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
-    const take = takes.length ? takes[(turn + rankOf(m, key)) % takes.length] : undefined;
-    return take ? { ...p, take: { url: take.videoUrl, poster: take.imageUrl } } : p;
+  const finishedAds = (madeAds ?? [])
+    .flatMap((b) => b.creatives)
+    .filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected' && c.hook?.scope === picked?.scope);
+  const madeOf = (key: string, ratio: AdCreative['ratio']) => {
+    const label = (c: AdCreative) => c.style?.label ?? '';
+    const of = finishedAds.filter((c) =>
+      key === 'oncamera'
+        ? Boolean(c.presenter)
+        : !c.presenter &&
+          (key === 'effects'
+            ? label(c) === 'AI effects'
+            : key === 'clip'
+              ? label(c).startsWith('Job site video')
+              : key === 'story'
+                ? label(c) === 'Story'
+                : key === 'lesson'
+                  ? label(c).startsWith('Lesson')
+                  : key === 'quick' && label(c) === 'Quick offer'),
+    );
+    const sized = of.filter((c) => c.ratio === ratio);
+    return sized.length ? sized : of;
   };
-  const picks = picksFor(medium, medium === 'video' ? videoType : type);
+  const picksFor = (m: 'image' | 'video', key: string, ratio: AdCreative['ratio'] = '4x5') => {
+    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+    // A clip chosen for a job site ad shows itself, not an earlier ad.
+    const ads = m === 'video' && !(key === 'clip' && isClip && clip) ? madeOf(key, ratio) : [];
+    const ad = ads.length ? ads[turn % ads.length] : undefined;
+    // AI effects: the opening close-up these ads now start on, until an ad has been made since it was added (the
+    // ones from before open differently, and the owner called the first "pretty bad").
+    const openers = m === 'video' && key === 'effects' ? (adsSettings?.effectOpeners ?? []).filter((o) => o.service === picked?.key && o.url) : [];
+    const opener = openers.length ? openers[turn % openers.length] : undefined;
+    if (opener && !ads.some((c) => c.createdAt > opener.addedAt)) return { ...p, made: { url: opener.url, opener: true } };
+    return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText } } : p;
+  };
+  const picks = picksFor(medium, medium === 'video' ? videoType : type, placement === 'reels' ? '9x16' : '4x5');
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
@@ -1298,13 +1332,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const photoNote = (layout?: string) =>
     noPhotos ?? (loaded && layout === 'pair' && !picks.before ? `No before and after pair of ${work} in the Library yet.` : loaded && layout === 'grid' && picks.trio.length < 3 ? `Fewer than three finished ${work} jobs in the Library yet.` : undefined);
   const noClips = Boolean(picked && clips && clips.length === 0);
-  // A pick moves on by itself after a moment, so the tick shows first. Only from the step it was made on: Back, or a Next tapped meanwhile, wins.
-  const moveOn = useRef<number>();
-  const pickAndGo = (from: number) => {
-    window.clearTimeout(moveOn.current);
-    moveOn.current = window.setTimeout(() => setStep((s) => (s === from ? from + 1 : s)), 300);
-  };
-  useEffect(() => () => window.clearTimeout(moveOn.current), []);
   const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
   const [question, help] = [
     ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
@@ -1447,17 +1474,16 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               {services.map((s) => (
                 <KindCard
                   key={s.key}
+                  plain
                   brand={brand}
                   service={s}
                   medium="image"
                   layout="single"
                   picks={previewPicks(library, s, turn)}
                   label={s.label}
-                  blurb={SERVICE_SAMPLES[s.key]?.blurb}
                   checked={service === s.key}
                   onPick={() => {
                     setService(s.key);
-                    pickAndGo(0);
                   }}
                 />
               ))}
@@ -1506,7 +1532,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       onPick={() => {
                         setVideoType(key);
                         // AI effects ends on this step: nothing to move on to.
-                        if (key !== 'effects') pickAndGo(1);
                       }}
                     />
                   ))}
@@ -1526,7 +1551,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                       note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
                       onPick={() => {
                         setType(key);
-                        pickAndGo(1);
                       }}
                     />
                   ))}
@@ -1598,7 +1622,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
                 <button type="button" role="radio" aria-checked={model === 'auto'} onClick={() => {
                     setModel('auto');
-                    pickAndGo(2);
                   }}
                   className={`block w-full text-left px-4 py-3 border-l-4 ${model === 'auto' ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}>
                   <span className="block text-base font-medium text-white">Best match (recommended)</span>
@@ -1606,7 +1629,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 </button>
                 <button type="button" role="radio" aria-checked={model === 'none'} onClick={() => {
                     setModel('none');
-                    pickAndGo(2);
                   }}
                   className={`block w-full text-left px-4 py-3 text-[15px] border-l-4 ${model === 'none' ? 'bg-[#1A1A1A] border-l-[#e2b350] text-white' : 'border-l-transparent text-gray-300'}`}>
                   None: write it fresh, without competitor ads
@@ -1619,7 +1641,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                     aria-checked={model === x.id}
                     onClick={() => {
                       setModel(x.id);
-                      pickAndGo(2);
                     }}
                     className={`block w-full text-left px-4 py-3 border-l-4 ${model === x.id ? 'bg-[#1A1A1A] border-l-[#e2b350]' : 'border-l-transparent'}`}
                   >

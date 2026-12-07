@@ -39,7 +39,7 @@ export const Studio: React.FC<{
         onClick={(e) => e.stopPropagation()}
         className="relative w-full sm:max-w-6xl h-[94dvh] sm:h-[min(92dvh,900px)] flex flex-col overflow-hidden outline-none bg-[#121212] text-gray-100 border border-[#2A2A2A] rounded-t-lg sm:rounded-lg shadow-2xl"
       >
-        {/* No title bar (the owner, Dec 2026: "unnecessary"): the step's question says where you are. */}
+        {/* No title bar (the owner, Dec 2026: "unnecessary"). */}
         <button
           type="button"
           onClick={onClose}
@@ -49,15 +49,10 @@ export const Studio: React.FC<{
           <X className="w-5 h-5" />
         </button>
         <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row">
-          <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 space-y-4">
-            <h3 className="text-xl sm:text-2xl font-semibold leading-tight m-0 pr-12 md:pr-0">
-              {question}
-            </h3>
-            {help && (
-              <p className="text-sm leading-relaxed text-gray-400 max-w-[600px]">
-                {help}
-              </p>
-            )}
+          <section className="flex-1 min-w-0 md:overflow-y-auto p-5 sm:p-6 pt-14 md:pt-6 space-y-4">
+            {/* The question and its help aren't shown (the owner, Dec 2026: only the choices); a screen reader still gets them. */}
+            <h3 className="sr-only">{question}</h3>
+            {help && <p className="sr-only">{help}</p>}
             {children}
           </section>
           <aside
@@ -211,8 +206,8 @@ export interface PreviewPicks {
   clip?: { url?: string; poster?: string };
   /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
   aiClip?: { url?: string; poster?: string };
-  /** A creator's take from an on-camera ad already made of this work. */
-  take?: { url?: string; poster?: string };
+  /** A finished ad of this kind and this work the app already made: the card and the preview play it, as it is. */
+  made?: { url?: string; poster?: string; text?: string; opener?: boolean };
   /** How many different examples there are to step through with "Show another". */
   choices: number;
 }
@@ -334,6 +329,34 @@ const Pic: React.FC<{
     </Stripes>
   );
 
+/**
+ * Where the creator stands in an on-camera ad: low on the right, in front of the job photos, holding a mic. An
+ * outline only, until a real take has been added (then the card plays that ad): never a drawn or made-up person.
+ */
+const Creator: React.FC = () => (
+  <svg
+    viewBox="0 0 120 160"
+    aria-hidden="true"
+    className="absolute right-0 bottom-0 h-[62%] drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]"
+  >
+    <g
+      fill="rgba(15,28,66,0.82)"
+      stroke="#f2c043"
+      strokeWidth="2"
+      strokeDasharray="5 4"
+      strokeLinejoin="round"
+    >
+      <circle cx="66" cy="34" r="20" />
+      <path d="M24 160c0-42 14-66 42-66s44 24 44 66z" />
+    </g>
+    {/* The mic, held up at the chest. */}
+    <g stroke="#f2c043" strokeWidth="2" strokeLinecap="round">
+      <rect x="30" y="74" width="12" height="20" rx="6" fill="#f2c043" />
+      <path d="M36 94v26" fill="none" strokeWidth="4" />
+    </g>
+  </svg>
+);
+
 const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
   className = "",
@@ -401,9 +424,15 @@ export const PostCard: React.FC<
   const chipAt = reels ? "top-14 left-3" : "top-2 left-2";
   const before = picks.before;
   const after = picks.after ?? picks.photo;
+  const made = medium === "video" ? picks.made : undefined;
   const picture =
     medium === "video" ? (
-      isClip ? (
+      made?.url ? (
+        // The real thing: an ad of this kind already made, playing as it was drawn. Nothing is laid over it.
+        <div className="relative w-full h-full bg-black">
+          <Playing clip={made} />
+        </div>
+      ) : isClip ? (
         picks.clip?.url ? (
           <div className="relative w-full h-full bg-black">
             <video
@@ -426,13 +455,11 @@ export const PostCard: React.FC<
           <Stripes label="[ YOUR CLIP ]" className="w-full h-full" />
         )
       ) : (
-        // Every video kind moves, as its ad will: a real clip where the app has one (an AI clip of this work, a
-        // creator's take from an on-camera ad already made); otherwise the real photos, moving as that kind moves.
+        // No ad of this kind made yet: it still moves as its ad will, an AI clip of this work where the app has one,
+        // otherwise the real photos, moving as that kind moves.
         <div className="relative w-full h-full bg-black overflow-hidden">
           {videoKind === "effects" && picks.aiClip?.url ? (
             <Playing clip={picks.aiClip} />
-          ) : videoKind === "oncamera" && picks.take?.url ? (
-            <Playing clip={picks.take} />
           ) : (videoKind === "story" || videoKind === "quick") &&
             before &&
             after ? (
@@ -471,6 +498,7 @@ export const PostCard: React.FC<
               move
             />
           )}
+          {videoKind === "oncamera" && <Creator />}
           <Chip className={chipAt}>
             {videoKind === "effects"
               ? "AI effects"
@@ -536,9 +564,11 @@ export const PostCard: React.FC<
               </span>
             </div>
             {!mini && (
-              <p className="px-4 pb-3 text-[15px] leading-snug">
-                {sample.text}
-              </p>
+              <div className="px-4 pb-3">
+                <p className="text-[15px] leading-snug line-clamp-4">
+                  {made?.url && made.text ? made.text : sample.text}
+                </p>
+              </div>
             )}
           </>
         )}
@@ -559,8 +589,8 @@ export const PostCard: React.FC<
                 <b className="text-white text-[13px]">{brand} · Sponsored</b>
               </div>
               <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
-                <span className="text-white text-[13px] leading-snug [text-shadow:0_1px_2px_#000]">
-                  {sample.text}
+                <span className="text-white text-[13px] leading-snug line-clamp-3 [text-shadow:0_1px_2px_#000]">
+                  {made?.url && made.text ? made.text : sample.text}
                 </span>
                 <span
                   className="text-center font-bold text-sm py-2.5"
@@ -638,8 +668,11 @@ export const AdPreview: React.FC<
       </button>
     )}
     <p className="text-sm leading-relaxed text-gray-400">
-      Your real photos and clips from the Library. The words are a sample: the
-      app writes the real ones, and picks the photos, when you create the ads.
+      {post.medium === "video" && post.picks?.made?.url
+        ? post.picks.made.opener
+          ? "A scene from an AI effects ad, one of the clips you picked. A new ad gets its own, made from your real job photos."
+          : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
+        : "Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads."}
     </p>
   </div>
 );
@@ -663,7 +696,10 @@ type PickProps = {
  * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
  * span (tests read it); the picture shows above it.
  */
-export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
+export const PickCard: React.FC<
+  PickProps & { picture: React.ReactNode; plain?: boolean }
+> = ({
+  plain,
   label,
   blurb,
   meta,
@@ -684,12 +720,18 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
     <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">
       {label}
     </span>
-    <div
-      aria-hidden="true"
-      className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
-    >
-      <div style={{ zoom: 0.62 }}>{picture}</div>
-    </div>
+    {plain ? (
+      <div aria-hidden="true" className="order-1 aspect-[4/3] bg-[#0d0d0d]">
+        {picture}
+      </div>
+    ) : (
+      <div
+        aria-hidden="true"
+        className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
+      >
+        <div style={{ zoom: 0.62 }}>{picture}</div>
+      </div>
+    )}
     {blurb && (
       <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
         {blurb}
@@ -713,8 +755,11 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
   </button>
 );
 
-/** A kind of ad (or what it is about) as a card: a small copy of the post it makes, from the Library's own photos. */
-export const KindCard: React.FC<PostProps & PickProps> = ({
+/** A kind of ad as a card: a small copy of the post it makes, from the Library's own photos. `plain` shows the photo alone. */
+export const KindCard: React.FC<
+  PostProps & PickProps & { plain?: boolean }
+> = ({
+  plain,
   label,
   blurb,
   meta,
@@ -732,6 +777,18 @@ export const KindCard: React.FC<PostProps & PickProps> = ({
     checked={checked}
     disabled={disabled}
     onPick={onPick}
-    picture={<PostCard {...post} mini />}
+    plain={plain}
+    picture={
+      plain ? (
+        // The photo as it is: the topic step shows the work, not a made-up ad of it.
+        <Pic
+          src={post.picks?.photo ?? post.picks?.after ?? post.picks?.trio[0]}
+          label={`[ NO ${post.service?.label.toUpperCase() ?? "WORK"} PHOTO YET ]`}
+          className="w-full h-full"
+        />
+      ) : (
+        <PostCard {...post} mini />
+      )
+    }
   />
 );

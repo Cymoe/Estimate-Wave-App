@@ -2431,6 +2431,10 @@ export const settings = query({
       scrapeKey: row?.scrapeKeyEnc ? { hint: row.scrapeKeyHint, setAt: row.scrapeKeySetAt, fromServer: keys().scrape } : null,
       // The Higgsfield key for AI effects ads (effects.ts): only its last four and when it was saved.
       higgsfieldKey: process.env.HIGGSFIELD_API_KEY ? { fromServer: true } : row?.higgsfieldKeyEnc ? { hint: row.higgsfieldKeyHint, setAt: row.higgsfieldKeySetAt, fromServer: false } : null,
+      // The opening close-ups kept for AI effects ads, by service: Create ads plays one on the AI effects card.
+      effectOpeners: await Promise.all(
+        (await ctx.db.query("adEffectOpeners").take(100)).map(async (o) => ({ service: o.service, url: (await ctx.storage.getUrl(o.storageId)) ?? undefined, addedAt: o.createdAt })),
+      ),
       // The token pasted here: only that one is set, its last four characters and when. Never the token.
       metaToken: row?.metaTokenEnc ? { hint: row.metaTokenHint, setAt: row.metaTokenSetAt, fromServer: keys().meta } : null,
       adAccountId: row?.adAccountId,

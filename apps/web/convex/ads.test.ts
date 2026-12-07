@@ -3825,6 +3825,15 @@ describe("the weekly run", () => {
     expect(prompt).toContain("Only the finished outside of a home");
   });
 
+  test("interior painting takes work inside a home only: a front door or a house from outside, though tagged doors, is not it", () => {
+    const int = AD_SERVICES.painting.find((x) => x.key === "interior")!;
+    const is = (tags: string[], description: string) => photoOfService(int, { tags, description });
+    expect(is(["interior", "doors", "after"], "A white panelled bedroom door.")).toBe(true);
+    expect(is(["interior-walls", "after"], "A freshly painted grey living room.")).toBe(true);
+    expect(is(["exterior", "exterior-repaint", "doors", "after"], "A house with dark gray siding and a red front door.")).toBe(false);
+    expect(is(["exterior", "doors", "brick"], "A glossy black front door under a brick archway.")).toBe(false);
+  });
+
   test("an image ad's printed words never place the pictured work in the town", () => {
     expect(jobPlaceClaim("Painted cabinets done in Midland", "Midland")).toBe(true);
     expect(jobPlaceClaim("Stained wood staircases in Midland", "Midland")).toBe(true);
