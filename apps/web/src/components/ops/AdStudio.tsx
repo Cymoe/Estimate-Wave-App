@@ -329,6 +329,34 @@ const Pic: React.FC<{
     </Stripes>
   );
 
+/**
+ * Where the creator stands in an on-camera ad: low on the right, in front of the job photos, holding a mic. An
+ * outline only, until a real take has been added (then the card plays that ad): never a drawn or made-up person.
+ */
+const Creator: React.FC = () => (
+  <svg
+    viewBox="0 0 120 160"
+    aria-hidden="true"
+    className="absolute right-0 bottom-0 h-[62%] drop-shadow-[0_2px_8px_rgba(0,0,0,0.6)]"
+  >
+    <g
+      fill="rgba(15,28,66,0.82)"
+      stroke="#f2c043"
+      strokeWidth="2"
+      strokeDasharray="5 4"
+      strokeLinejoin="round"
+    >
+      <circle cx="66" cy="34" r="20" />
+      <path d="M24 160c0-42 14-66 42-66s44 24 44 66z" />
+    </g>
+    {/* The mic, held up at the chest. */}
+    <g stroke="#f2c043" strokeWidth="2" strokeLinecap="round">
+      <rect x="30" y="74" width="12" height="20" rx="6" fill="#f2c043" />
+      <path d="M36 94v26" fill="none" strokeWidth="4" />
+    </g>
+  </svg>
+);
+
 const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
   className = "",
@@ -470,6 +498,7 @@ export const PostCard: React.FC<
               move
             />
           )}
+          {videoKind === "oncamera" && <Creator />}
           <Chip className={chipAt}>
             {videoKind === "effects"
               ? "AI effects"
@@ -535,9 +564,11 @@ export const PostCard: React.FC<
               </span>
             </div>
             {!mini && (
-              <p className="px-4 pb-3 text-[15px] leading-snug line-clamp-4">
-                {made?.url && made.text ? made.text : sample.text}
-              </p>
+              <div className="px-4 pb-3">
+                <p className="text-[15px] leading-snug line-clamp-4">
+                  {made?.url && made.text ? made.text : sample.text}
+                </p>
+              </div>
             )}
           </>
         )}
