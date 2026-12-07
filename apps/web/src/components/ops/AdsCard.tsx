@@ -1447,6 +1447,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               {services.map((s) => (
                 <KindCard
                   key={s.key}
+                  plain
                   brand={brand}
                   service={s}
                   medium="image"

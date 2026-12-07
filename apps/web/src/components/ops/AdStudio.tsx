@@ -663,7 +663,10 @@ type PickProps = {
  * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
  * span (tests read it); the picture shows above it.
  */
-export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
+export const PickCard: React.FC<
+  PickProps & { picture: React.ReactNode; plain?: boolean }
+> = ({
+  plain,
   label,
   blurb,
   meta,
@@ -684,12 +687,18 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
     <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">
       {label}
     </span>
-    <div
-      aria-hidden="true"
-      className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
-    >
-      <div style={{ zoom: 0.62 }}>{picture}</div>
-    </div>
+    {plain ? (
+      <div aria-hidden="true" className="order-1 aspect-[4/3] bg-[#0d0d0d]">
+        {picture}
+      </div>
+    ) : (
+      <div
+        aria-hidden="true"
+        className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
+      >
+        <div style={{ zoom: 0.62 }}>{picture}</div>
+      </div>
+    )}
     {blurb && (
       <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
         {blurb}
@@ -713,8 +722,11 @@ export const PickCard: React.FC<PickProps & { picture: React.ReactNode }> = ({
   </button>
 );
 
-/** A kind of ad (or what it is about) as a card: a small copy of the post it makes, from the Library's own photos. */
-export const KindCard: React.FC<PostProps & PickProps> = ({
+/** A kind of ad as a card: a small copy of the post it makes, from the Library's own photos. `plain` shows the photo alone. */
+export const KindCard: React.FC<
+  PostProps & PickProps & { plain?: boolean }
+> = ({
+  plain,
   label,
   blurb,
   meta,
@@ -732,6 +744,18 @@ export const KindCard: React.FC<PostProps & PickProps> = ({
     checked={checked}
     disabled={disabled}
     onPick={onPick}
-    picture={<PostCard {...post} mini />}
+    plain={plain}
+    picture={
+      plain ? (
+        // The photo as it is: the topic step shows the work, not a made-up ad of it.
+        <Pic
+          src={post.picks?.photo ?? post.picks?.after ?? post.picks?.trio[0]}
+          label={`[ NO ${post.service?.label.toUpperCase() ?? "WORK"} PHOTO YET ]`}
+          className="w-full h-full"
+        />
+      ) : (
+        <PostCard {...post} mini />
+      )
+    }
   />
 );
