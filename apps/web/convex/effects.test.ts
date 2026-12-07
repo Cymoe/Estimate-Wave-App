@@ -32,8 +32,8 @@ describe("the rules", () => {
       expect(p).toContain("exactly the colour in the photo");
       expect(p).toMatch(/No people, no hands/);
     }
-    expect(effectPrompt("splash", "cabinets", 0)).toContain("first deep navy blue, then crisp bright white");
-    expect(effectPrompt("splash", "cabinets", 1)).toContain("first matte black, then soft sage green");
+    expect(effectPrompt("splash", "cabinets", 0)).toContain("wave of deep navy blue liquid paint");
+    expect(effectPrompt("splash", "cabinets", 1)).toContain("wave of matte black liquid paint");
     expect(effectPrompt("wave", "cabinets", 2)).toContain("charcoal grey");
   });
 
@@ -104,10 +104,11 @@ describe("the rules", () => {
     // The owner's own Higgsfield prompts (Dec 2026): the splash changes only the colour of the work and ends on our
     // real photo; nobody in it; the thing painted is named for the kind of work.
     const splash = effectRequest({ kind: "splash" }, "u", "u", "cabinets").prompt;
-    expect(splash).toMatch(/paint splash onto the cabinet doors and drawer fronts/);
+    expect(splash).toMatch(/one thick, glossy wave of .* liquid paint sweeps from left to right across the cabinet doors and drawer fronts only/);
     // A first sample (Dec 2026) splashed the counters and wall too: the paint lands on the work alone.
-    expect(splash).toContain("The paint lands only on the cabinet doors and drawer fronts: the counters, wall, backsplash");
-    expect(splash).toContain("back to exactly the colour in the photo");
+    expect(splash).toContain("The paint touches only the cabinet doors and drawer fronts: the counters, wall, backsplash");
+    expect(splash).toContain("leaves them exactly the colour in the photo");
+    expect(splash).toContain("no drips or puddles");
     expect(splash).toContain("End exactly on the photo");
     expect(effectRequest({ kind: "splash" }, "u", "u", "exterior").prompt).toContain("house siding and trim");
     for (const kind of ["reveal", "daylight", "glide", "dusk", "splash"] as const) expect(effectRequest({ kind }, "u", "u", "cabinets").prompt).toMatch(/No people, no hands/);
