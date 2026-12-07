@@ -125,7 +125,9 @@ export const GrowthPage: React.FC = () => {
     <div className="min-h-screen shrink-0 bg-[#0a0d0b] text-[#f3f4f6]">
       <header className="border-b border-[#ffffff]/10">
         <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-4 text-sm">
-          <span className="font-condensed font-bold uppercase tracking-wide">The crew</span>
+          <span className="font-semibold tracking-tight text-lg">
+            Webb Leads<span className="text-[#34d399]">.</span>
+          </span>
           <span className="flex items-center gap-4">
             <button type="button" onClick={() => setSignIn(true)} className="text-[#f3f4f6]/60 hover:text-[#ffffff]">
               Sign in
