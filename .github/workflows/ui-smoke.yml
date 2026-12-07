@@ -10,7 +10,7 @@ on:
       site:
         description: Site URL to test
         required: true
-        default: https://estimate-wave-app-git-fieldquote-convex-cymoes-projects.vercel.app
+        default: https://estimate-wave-app-cymoes-projects.vercel.app
 
 jobs:
   ui-smoke:
@@ -36,6 +36,6 @@ jobs:
 
       - name: Sign up through the UI
         env:
-          SITE: ${{ inputs.site || 'https://estimate-wave-app-git-fieldquote-convex-cymoes-projects.vercel.app' }}
+          SITE: ${{ inputs.site || 'https://estimate-wave-app-cymoes-projects.vercel.app' }}
           VERCEL_BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
         run: node "$RUNNER_TEMP/ui-smoke-test.mjs"

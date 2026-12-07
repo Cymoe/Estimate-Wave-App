@@ -289,7 +289,7 @@ want that line. The trades are painting and hardscaping (`outdoor-construction`)
   printed. The log only exists once the job has finished.
 - **Drawing starts on its own.** `ads-render-timer.yml` on the default branch (`main`) is a watcher. Every minute it
   asks `ads:waitingCount`; when an ad waits and no drawing is under way, it starts `ads-render.yml` on
-  `fieldquote-convex` with `timed: true`. Each run watches for almost six hours, then starts the next. A timer every
+  `main` with `timed: true`. Each run watches for almost six hours, then starts the next. A timer every
   three hours restarts it if a hand-off is missed. (GitHub never ran a plain five-minute timer here, so don't go back
   to one.) To draw at once, dispatch `ads-render.yml` by hand (no inputs). If the watcher has stopped, dispatch
   `ads-render-timer.yml` on `main`.

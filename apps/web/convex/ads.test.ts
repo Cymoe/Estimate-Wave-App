@@ -2553,7 +2553,7 @@ describe("the weekly run", () => {
     expect(starts[0]).toMatchObject({
       url: "https://api.github.com/repos/Cymoe/Estimate-Wave-App/actions/workflows/ads-render.yml/dispatches",
       auth: "Bearer ghs",
-      body: JSON.stringify({ ref: "fieldquote-convex" }),
+      body: JSON.stringify({ ref: "main" }),
     });
     // Claude saw the photos: the cabinets ask carries the pair, each after its "Photo N" label, and the swipe file as tone only.
     const asks = to(calls, "anthropic").map((c) => JSON.parse(c.body!).messages[0].content as Array<any>);

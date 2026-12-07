@@ -281,7 +281,7 @@ export const startScan = internalAction({
     const token = process.env.ADS_RENDER_TOKEN;
     if (!token) return { started: false };
     const repo = process.env.ADS_RENDER_REPO ?? "Cymoe/Estimate-Wave-App";
-    const ref = process.env.ADS_RENDER_REF ?? "fieldquote-convex";
+    const ref = process.env.ADS_RENDER_REF ?? "main";
     const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/ads-clips.yml/dispatches`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json", "user-agent": "ad-maker" },

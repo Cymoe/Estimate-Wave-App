@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [fieldquote-convex]
+    branches: [main]
     paths:
       - 'ads-video/**'
       - '.github/workflows/ads-render.yml'
