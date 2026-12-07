@@ -378,6 +378,8 @@ describe('Ops → Ads', () => {
         ],
       },
     ];
+    batches[0].creatives.push(creative({ id: 'fx', ratio: '4x5', style: style('AI effects'), videoUrl: 'https://cdn.example/old-effects.mp4', createdAt: '2026-12-04T00:00:00.000Z' }));
+    settings = { ...settings, effectOpeners: [{ service: 'cabinets', url: 'https://cdn.example/opener.mp4', addedAt: '2026-12-07T00:00:00.000Z' }] } as never;
     await render(true, { openAds: false });
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
@@ -395,6 +397,8 @@ describe('Ops → Ads', () => {
     expect(video(preview())).toBe('https://cdn.example/story-45.mp4');
     expect(preview().textContent).toContain('The words of the real story ad.');
     expect(preview().textContent).toContain('A real ad of this kind the app already made of this work.');
+    // AI effects: the kept opening close-up plays, not an ad made before it was added.
+    expect(video(kinds[0])).toBe('https://cdn.example/opener.mp4');
     // In Reels it plays the tall size.
     await act(async () => (Array.from(preview().querySelectorAll('[role="radio"]')).find((b) => b.textContent === 'Reels 9:16') as HTMLButtonElement).click());
     expect(video(preview())).toBe('https://cdn.example/story-916.mp4');

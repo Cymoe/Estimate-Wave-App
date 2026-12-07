@@ -83,6 +83,15 @@ describe("the rules", () => {
     expect(pickScenes(cabinets, [finished[0], finished[1], collage, exterior])).toBeNull();
   });
 
+  test("with an opening close-up kept ready, the ad opens on it and real photos follow: a before washed into its after, or a paint effect, then a push-in", () => {
+    const pair = [photo("b1", ["cabinets", "cabinets-painted", "before"], { pairKey: "p1", description: "Dated oak cabinets before painting." }), photo("a1", ["cabinets", "cabinets-painted", "after"], { pairKey: "p1" })];
+    const finished = [photo("f1", ["cabinets", "cabinets-painted", "after"], { uses: 5 }), photo("f2", ["cabinets", "cabinets-painted", "after"], { uses: 1 })];
+    expect(pickScenes(cabinets, [...pair, ...finished], 0, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["reveal", "b1", "a1"], ["glide", "f2", "f2"]]);
+    expect(pickScenes(cabinets, finished, 1, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["ribbons", "f2", "f2"], ["glide", "f1", "f1"]]);
+    // One finished photo and no pair is still too few.
+    expect(pickScenes(cabinets, [finished[0]], 0, true)).toBeNull();
+  });
+
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
     expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
     expect(effectRequest({ kind: "splash" }, "u", "u").prompt).toContain("End exactly on the photo");
@@ -238,6 +247,34 @@ describe("an AI effects ad", () => {
     // Tagged on Live once it runs.
     await t.run((ctx) => ctx.db.patch(rows[0]._id, { status: "live" }));
     expect((await owner.as.query(api.ads.live, {})).find((r) => r.id === rows[0]._id)).toMatchObject({ aiAnimated: true });
+  });
+
+  test("an opening close-up kept for the service: the ad opens on a copy of it, Higgsfield is asked for the two real scenes only, and the writer is told it is no job of ours", async () => {
+    vi.useFakeTimers();
+    const { t, owner } = await ready();
+    const calls: Call[] = [];
+    stub(calls);
+    const kept = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(["opener".repeat(10)], { type: "video/mp4" }));
+      await ctx.db.insert("adEffectOpeners", { service: "cabinets", storageId, createdAt: new Date().toISOString() });
+      return { storageId, url: (await ctx.storage.getUrl(storageId))! };
+    });
+    const real = fetch as unknown as (input: string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => (String(input) === kept.url ? new Response(new Blob(["opener".repeat(10)], { type: "video/mp4" })) : real(String(input), init))));
+    // Create ads plays the kept close-up on the AI effects card.
+    expect((await owner.as.query(api.ads.settings, {})).effectOpeners).toMatchObject([{ service: "cabinets", url: kept.url }]);
+    expect((await owner.as.mutation(api.effects.create, { service: "cabinets" })).scenes).toBe(3);
+    await settle(t);
+    expect(calls.filter((c) => c.url === EFFECT_ENDPOINT)).toHaveLength(2);
+    const run = (await t.run((ctx) => ctx.db.query("adEffectRuns").collect()))[0];
+    expect(run.scenes.map((s) => s.kind)).toEqual(["macro", "reveal", "glide"]);
+    // Its own copy of the clip: removing the ad never takes the kept one.
+    expect(run.scenes[0].clipStorageId).toBeTruthy();
+    expect(run.scenes[0].clipStorageId).not.toBe(kept.storageId);
+    expect(calls.find((c) => c.url.includes("anthropic"))!.body).toContain("a paint effect, not a job of ours");
+    const rows = await t.run((ctx) => ctx.db.query("adCreatives").collect());
+    expect(rows[0].design!.clips).toHaveLength(3);
+    expect(rows[0].design!.clips![0]).toBe(run.scenes[0].clipStorageId);
   });
 
   test("refused without a key or with too few photos; a scene Higgsfield can't make fails the batch with why; a company can't start one", async () => {

@@ -10,7 +10,7 @@ import { action, internalAction, internalMutation, internalQuery, mutation, type
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { ANY_SCOPE, adServiceOf, creativeName, parseJson, tradeOf, weekOf } from "./lib/ads";
 import { callClaude } from "./lib/claude";
-import { EFFECT_ENDPOINT, MAGI_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, OPENERS, asKind, effectRequest, keyParts, magiRequest, pickScenes, readStatus } from "./lib/effects";
+import { EFFECT_ENDPOINT, MAGI_ENDPOINT, EFFECT_POLL_SEC, EFFECT_POLL_TRIES, EFFECT_SCENE_SEC, HIGGSFIELD_API, MACRO_SEEN, OPENERS, asKind, effectRequest, keyParts, magiRequest, pickScenes, readStatus } from "./lib/effects";
 import type { EffectKind } from "./lib/effects";
 import { fitPrimary, fitTitle, firstSentence, sceneLines, showcaseProblems, showcasePrompt, type ShowcaseCopy } from "./lib/footage";
 import { open as openSealed, seal } from "./lib/secretBox";
@@ -94,6 +94,31 @@ export const createOutside = internalMutation({
   handler: async (ctx, { service, trade }) => await startEffects(ctx, service, trade),
 });
 
+/**
+ * Keeps an opening close-up ready for a service's effects ads, from a cloud session: the clip at `url` (one the owner
+ * has seen and said yes to) is copied into the app. Media never goes in the repository.
+ */
+export const addOpener = internalAction({
+  args: { service: v.string(), url: v.string(), note: v.optional(v.string()) },
+  handler: async (ctx, { service, url, note }): Promise<{ openers: number }> => {
+    if (!adServiceOf(tradeOf(undefined).slug, service)) throw new Error("No such service");
+    const clip = await fetch(url);
+    if (!clip.ok) throw new Error(`The clip couldn't be fetched (${clip.status})`);
+    const bytes = await clip.arrayBuffer();
+    if (bytes.byteLength < 50_000) throw new Error("That isn't a video clip");
+    const storageId = await ctx.storage.store(new Blob([bytes], { type: "video/mp4" }));
+    return await ctx.runMutation(internal.effects.saveOpener, { service, storageId, note });
+  },
+});
+
+export const saveOpener = internalMutation({
+  args: { service: v.string(), storageId: v.id("_storage"), note: v.optional(v.string()) },
+  handler: async (ctx, { service, storageId, note }) => {
+    await ctx.db.insert("adEffectOpeners", { service, storageId, note, createdAt: nowIso() });
+    return { openers: (await ctx.db.query("adEffectOpeners").take(100)).filter((o) => o.service === service).length };
+  },
+});
+
 async function startEffects(ctx: MutationCtx, key: string, slug: string | undefined, startedBy?: Id<"users">) {
   {
     const trade = tradeOf(slug);
@@ -104,12 +129,19 @@ async function startEffects(ctx: MutationCtx, key: string, slug: string | undefi
     const photos = (await ctx.db.query("adAssets").take(1000)).filter((a) => a.kind === "photo" && tradeOf(a.trade).slug === trade.slug);
     // How many effects ads came before: the opener and its colours are taken in turn from it, so each ad surprises.
     const turn = (await ctx.db.query("adEffectRuns").take(1000)).length;
+    // With an opening close-up kept ready for this service, the ad opens on it and needs one photo fewer.
+    const macro = (await ctx.db.query("adEffectOpeners").take(100)).some((o) => o.service === service!.key);
     const scenes = pickScenes(
       service!,
       photos.map((a) => ({ id: a._id, tags: a.tags, description: a.description, pairKey: a.pairKey, uses: a.uses, best: a.best })),
       turn,
+      macro,
     );
-    if (!scenes) fail("INVALID", `Not enough clean finished ${service!.label.toLowerCase()} photos in the Library for an effects ad: it needs three (or a before and after pair and two more).`);
+    if (!scenes)
+      fail(
+        "INVALID",
+        `Not enough clean finished ${service!.label.toLowerCase()} photos in the Library for an effects ad: it needs ${macro ? "two (or a before and after pair and one more)" : "three (or a before and after pair and two more)"}.`,
+      );
     const hookId = await ctx.db.insert("adHooks", {
       family: "proof",
       scope: service!.scope ?? ANY_SCOPE,
@@ -150,7 +182,10 @@ export const runInput = internalQuery({
       const url = await ctx.storage.getUrl(storageId);
       return url ? { storageId, url } : undefined;
     };
-    return { ...run, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await file(s.from), to: await file(s.to) }))) };
+    // The opening close-up for this ad: the service's kept clips, taken in turn.
+    const openers = (await ctx.db.query("adEffectOpeners").take(100)).filter((o) => o.service === run.service);
+    const opener = openers.length ? await ctx.storage.getUrl(openers[(run.variant ?? 0) % openers.length].storageId) : null;
+    return { ...run, opener, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await file(s.from), to: await file(s.to) }))) };
   },
 });
 
@@ -185,7 +220,7 @@ export const submit = internalAction({
     try {
       const key = await higgsfieldKey(ctx);
       if (!key) throw new Error("No Higgsfield key: add it in Ads → Settings");
-      const started: Array<{ index: number; requestId: string; statusUrl: string }> = [];
+      const started: Array<{ index: number; requestId?: string; statusUrl?: string; clipStorageId?: Id<"_storage"> }> = [];
       // Each photo trimmed to the tall phone shape first (the same photo once, however many scenes use it), so
       // Higgsfield makes a tall video; a photo that can't be read is sent whole.
       const tall = new Map<string, string>();
@@ -209,8 +244,17 @@ export const submit = internalAction({
         return null;
       };
       for (const [index, scene] of run.scenes.entries()) {
-        if (scene.requestId) continue;
+        if (scene.requestId || scene.clipStorageId) continue;
         const kind: EffectKind = asKind(scene.kind);
+        if (kind === "macro") {
+          // The opening close-up isn't asked of Higgsfield: a copy of the kept clip is this ad's own scene (its own
+          // file, so removing the ad never takes the kept clip with it).
+          if (!run.opener) throw new Error("The opening close-up for this ad is gone");
+          const clip = await fetch(run.opener);
+          if (!clip.ok) throw new Error(`The opening close-up couldn't be fetched (${clip.status})`);
+          started.push({ index, clipStorageId: await ctx.storage.store(new Blob([await clip.arrayBuffer()], { type: "video/mp4" })) });
+          continue;
+        }
         const photos = run.urls[index];
         if (!photos.from || !photos.to) throw new Error("A photo a scene starts or ends on is gone from the library");
         const from = await tallOf(photos.from);
@@ -282,7 +326,7 @@ export const writeInput = internalQuery({
       brand: consumerBrand(),
       trade: trade.label,
       what: service?.label.toLowerCase(),
-      seen: photos.map((p, i) => `Scene ${i + 1} ends on: ${p?.description ?? "a finished job of ours"}`).join(" "),
+      seen: photos.map((p, i) => (run.scenes[i].kind === "macro" ? `Scene ${i + 1} is ${MACRO_SEEN}.` : `Scene ${i + 1} ends on: ${p?.description ?? "a finished job of ours"}`)).join(" "),
       poster,
       usedHeadlines: [...new Set(earlier.map((c) => c.script.headline.trim()).filter(Boolean))].slice(0, 12),
       usedOpenings: [...new Set(earlier.map((c) => firstSentence(c.script.primaryText)).filter(Boolean))].slice(0, 12),

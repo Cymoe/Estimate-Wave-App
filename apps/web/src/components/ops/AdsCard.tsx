@@ -234,6 +234,8 @@ export interface AdSettings {
   scrapeKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
   /** The Higgsfield key for AI effects ads: only its last four and when it was saved. */
   higgsfieldKey?: { hint?: string; setAt?: string; fromServer: boolean } | null;
+  /** The opening close-ups kept for AI effects ads: the AI effects card plays one until a newer ad has been made. */
+  effectOpeners?: Array<{ service: string; url?: string; addedAt: string }>;
   adAccountId?: string;
   pageId?: string;
   leadFormId?: string;
@@ -1302,6 +1304,11 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     // A clip chosen for a job site ad shows itself, not an earlier ad.
     const ads = m === 'video' && !(key === 'clip' && isClip && clip) ? madeOf(key, ratio) : [];
     const ad = ads.length ? ads[turn % ads.length] : undefined;
+    // AI effects: the opening close-up these ads now start on, until an ad has been made since it was added (the
+    // ones from before open differently, and the owner called the first "pretty bad").
+    const openers = m === 'video' && key === 'effects' ? (adsSettings?.effectOpeners ?? []).filter((o) => o.service === picked?.key && o.url) : [];
+    const opener = openers.length ? openers[turn % openers.length] : undefined;
+    if (opener && !ads.some((c) => c.createdAt > opener.addedAt)) return { ...p, made: { url: opener.url, opener: true } };
     return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText } } : p;
   };
   const picks = picksFor(medium, medium === 'video' ? videoType : type, placement === 'reels' ? '9x16' : '4x5');

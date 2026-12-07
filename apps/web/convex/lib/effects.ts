@@ -4,6 +4,8 @@
 //
 // The trust rule: every scene starts and ends on a real photo of our own work; the effect in between is plainly an
 // effect (paint doing what paint can't), never passed off as footage of a job. The words follow the showcase rules.
+// One exception the owner allowed (Dec 2026): the opening close-up ("macro"), paint rolling over one cabinet door,
+// made from words alone. It is a paint shot, never shown or spoken of as a job of ours; real photos follow it.
 
 import type { AdService } from "./ads";
 import { isCollage, isDetailShot, photoOfService } from "./ads";
@@ -34,7 +36,7 @@ export const EFFECT_SCENES = 3;
 export const EFFECT_POLL_SEC = 20;
 export const EFFECT_POLL_TRIES = 60;
 
-export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "wave" | "ribbons" | "sheen";
+export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "wave" | "ribbons" | "sheen" | "macro";
 
 /**
  * The eye-catcher each ad opens on, taken in turn so no two ads in a row open alike (the owner, Dec 2026: "a surprise,
@@ -51,7 +53,7 @@ export const PALETTES: ReadonlyArray<readonly [string, string]> = [
   ["charcoal grey", "warm cream"],
   ["forest green", "bright white"],
 ];
-const asKind = (k: string): EffectKind => ((["reveal", "daylight", "glide", "dusk", "splash", "wave", "ribbons", "sheen"] as string[]).includes(k) ? (k as EffectKind) : "glide");
+const asKind = (k: string): EffectKind => ((["reveal", "daylight", "glide", "dusk", "splash", "wave", "ribbons", "sheen", "macro"] as string[]).includes(k) ? (k as EffectKind) : "glide");
 export { asKind };
 
 /**
@@ -68,10 +70,17 @@ const SUBJECT: Record<string, { thing: string; around: string }> = {
 const subjectOf = (service?: string) => SUBJECT[service ?? ""] ?? { thing: "painted surfaces", around: "everything else in the picture" };
 const SAME = (around: string) => `Everything stays exactly as in the photo: ${around}, and the lighting.`;
 const NOBODY = "No people, no hands, no brushes, no text.";
+export const MACRO_PROMPT =
+  "Macro close-up, slow motion: a smooth wave of thick, glossy, satin white paint rolls down across a dated honey-oak shaker kitchen cabinet door, covering the wood grain completely and leaving a flawless, smooth painted finish with a soft sheen. A brass handle stays in place. Clean studio lighting, shallow depth of field, high-end product commercial look. No people, no hands, no brushes, no text.";
+/** What the writer is told the opening close-up shows, so its line stops the scroll and claims no job. */
+export const MACRO_SEEN = "a close-up of fresh paint rolling over one cabinet door: a paint effect, not a job of ours, so its line never calls it our work or a customer's kitchen";
 export function effectPrompt(kind: EffectKind, service?: string, variant = 0): string {
   const { thing, around } = subjectOf(service);
   const [first, second] = PALETTES[((variant % PALETTES.length) + PALETTES.length) % PALETTES.length];
   const prompts: Record<EffectKind, string> = {
+  // Not asked of Higgsfield by the app: the opening close-up is a clip kept ready (effects.ts addOpener). These are
+  // the words the owner's first one was made with, kept so another can be made the same way.
+  macro: MACRO_PROMPT,
   splash: `Locked-off camera on this exact room. Bursts of thick liquid paint splash onto the ${thing} in slow motion, and each splash leaves them a new solid colour: first ${first}, then ${second}, then back to exactly the colour in the photo, glossy and clean. The paint lands only on the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
   wave: `Locked-off camera on this exact room. In slow motion, a thick, glossy wave of ${first} paint pours down from the top and flows over the ${thing}, coating them completely; then a second wave of ${second} paint follows; then the last wave settles into exactly the colour in the photo, with a smooth, flawless finish. The paint flows only over the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
   ribbons: `Locked-off camera on this exact room. Long, silky ribbons of liquid paint in ${first} and ${second} swirl through the air in slow motion and wrap around the ${thing}, then melt away into a smooth finish in exactly the colour in the photo. The ribbons touch only the ${thing}: ${around} stay clean and exactly the same. End exactly on the photo. Stylised, satisfying, high-end commercial look. ${NOBODY}`,
@@ -126,7 +135,7 @@ const usable = (service: AdService, p: EffectPhoto) => {
  * The scenes of one effects ad, from the library: a before washed into its own after when the service has a pair,
  * and the starred and least used finished photos: an eye-catcher first (taken in turn), a push-in last. Null when there are too few photos.
  */
-export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0): EffectScene[] | null {
+export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0, macro = false): EffectScene[] | null {
   // The owner's starred best shots first, then the least used.
   const byUse = (a: EffectPhoto, b: EffectPhoto) => Number(Boolean(b.best)) - Number(Boolean(a.best)) || (a.uses ?? 0) - (b.uses ?? 0);
   const scenes: EffectScene[] = [];
@@ -145,7 +154,17 @@ export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0):
   // comes next, and a calm push-in on a finished photo closes. With no pair, a second finished photo takes its place.
   const [first, second, third] = finished;
   if (!first) return null;
-  scenes.push({ kind: OPENERS[((turn % OPENERS.length) + OPENERS.length) % OPENERS.length], from: first.id, to: first.id });
+  const opener = OPENERS[((turn % OPENERS.length) + OPENERS.length) % OPENERS.length];
+  if (macro) {
+    // The close-up opens (it stands on no photo: `from` and `to` name the photo the next real scene shows, only so
+    // the scene has one). Then real work for the rest: a before washed into its after when there is a pair, else a
+    // paint effect on a finished photo; a push-in on a finished photo closes.
+    scenes.push({ kind: "macro", from: first.id, to: first.id });
+    if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id }, { kind: "glide", from: first.id, to: first.id });
+    else if (second) scenes.push({ kind: opener, from: first.id, to: first.id }, { kind: "glide", from: second.id, to: second.id });
+    return scenes.length === EFFECT_SCENES ? scenes : null;
+  }
+  scenes.push({ kind: opener, from: first.id, to: first.id });
   if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
   else if (second) scenes.push({ kind: "glide", from: second.id, to: second.id });
   const last = pair ? second : third;
