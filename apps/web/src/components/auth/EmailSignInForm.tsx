@@ -1,7 +1,7 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
-import { convexConfigured, convexHost } from "../../lib/convex";
+import { convex, convexConfigured, convexHost } from "../../lib/convex";
 
 /** Turns a Convex Auth failure into a message the user can act on. */
 function describeAuthError(err: unknown): string {
@@ -30,6 +30,22 @@ function describeAuthError(err: unknown): string {
   return `Sign-in failed: ${detail || 'unknown error'}`;
 }
 
+/**
+ * What to say when a sign-in has waited eight seconds: whether this browser has a live line to the server at all, and
+ * whether the request is still out. The owner's iPad sat on "Please wait…" for good with nothing reaching the server
+ * (Dec 2026), and the screen said nothing about why.
+ */
+export function describeWait(state: { isWebSocketConnected: boolean; hasEverConnected: boolean; connectionRetries: number; hasInflightRequests: boolean }): string {
+  if (!state.isWebSocketConnected) {
+    return state.hasEverConnected
+      ? `This browser lost its connection to the server (${convexHost}) and is trying again (try ${state.connectionRetries}). Check the connection, or reload the page.`
+      : `This browser can't open a connection to the server (${convexHost}). A VPN, a content blocker or the network may be blocking it. Turn those off, or try another browser.`;
+  }
+  return state.hasInflightRequests
+    ? 'Connected, and still waiting for the server to answer. Reload the page and try again if this stays.'
+    : 'Connected, but the sign-in has not finished in this browser. Reload the page: you may already be signed in.';
+}
+
 /** Email + password sign in / account creation (Convex Auth Password provider). */
 export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
   const { signInWithPassword } = useAuth();
@@ -44,6 +60,16 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
   const [codeSent, setCodeSent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // A wait that goes on says why, instead of "Please wait…" for good.
+  const [slow, setSlow] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isSubmitting) {
+      setSlow(null);
+      return;
+    }
+    const timer = window.setInterval(() => setSlow(describeWait(convex.connectionState())), 8000);
+    return () => window.clearInterval(timer);
+  }, [isSubmitting]);
 
   const finish = () => {
     onDone?.();
@@ -183,6 +209,11 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
       >
         {isSubmitting ? 'Please wait…' : flow === 'signIn' ? 'Sign in' : 'Create account'}
       </button>
+      {slow && (
+        <p role="status" className="text-sm text-amber-700">
+          {slow}
+        </p>
+      )}
       <button
         type="button"
         onClick={() => {
