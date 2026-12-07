@@ -119,6 +119,50 @@ export const saveOpener = internalMutation({
   },
 });
 
+/**
+ * An effects ad put together from clips already made at Higgsfield (the owner's own account), from a cloud session:
+ * nothing is asked of Higgsfield and nothing is spent. Each clip is one scene, named with the Library photo it was
+ * made from (the opening close-up: the photo the next scene shows). The words are written and the ad drawn as usual,
+ * and it waits in To review. Only clips whose every frame was looked at first, ending on the real photo.
+ */
+export const fromClips = internalAction({
+  args: {
+    service: v.string(),
+    scenes: v.array(v.object({ kind: v.union(v.literal("macro"), v.literal("splash"), v.literal("reveal"), v.literal("glide")), url: v.string(), from: v.id("adAssets"), to: v.id("adAssets") })),
+  },
+  handler: async (ctx, { service, scenes }): Promise<{ batchId: Id<"adBatches">; scenes: number }> => {
+    if (scenes.length < 2) throw new Error("An effects ad needs at least two scenes");
+    const stored: Array<{ kind: "macro" | "splash" | "reveal" | "glide"; from: Id<"adAssets">; to: Id<"adAssets">; clipStorageId: Id<"_storage"> }> = [];
+    for (const s of scenes) {
+      const clip = await fetch(s.url);
+      if (!clip.ok) throw new Error(`A clip couldn't be fetched (${clip.status})`);
+      const bytes = await clip.arrayBuffer();
+      if (bytes.byteLength < 50_000) throw new Error("That isn't a video clip");
+      stored.push({ kind: s.kind, from: s.from, to: s.to, clipStorageId: await ctx.storage.store(new Blob([bytes], { type: "video/mp4" })) });
+    }
+    const made = await ctx.runMutation(internal.effects.startFromClips, { service, scenes: stored });
+    await ctx.scheduler.runAfter(0, internal.effects.write, { runId: made.runId });
+    return { batchId: made.batchId, scenes: stored.length };
+  },
+});
+
+export const startFromClips = internalMutation({
+  args: {
+    service: v.string(),
+    scenes: v.array(v.object({ kind: v.union(v.literal("macro"), v.literal("splash"), v.literal("reveal"), v.literal("glide")), from: v.id("adAssets"), to: v.id("adAssets"), clipStorageId: v.id("_storage") })),
+  },
+  handler: async (ctx, { service: key, scenes }) => {
+    const trade = tradeOf(undefined);
+    const service = adServiceOf(trade.slug, key);
+    if (!service) throw new Error("No such service");
+    for (const s of scenes) if (!(await ctx.db.get(s.from)) || !(await ctx.db.get(s.to))) throw new Error("A scene's photo isn't in the Library");
+    const hookId = await ctx.db.insert("adHooks", { family: "proof", scope: service.scope ?? ANY_SCOPE, trade: trade.slug, textEn: `AI effects: ${service.label}`.slice(0, 220), active: false, uses: 0, wins: 0, losses: 0, createdAt: nowIso() });
+    const batchId = await ctx.db.insert("adBatches", { trade: trade.slug, weekOf: weekOf(new Date()), status: "drafting", createdAt: nowIso() });
+    const runId = await ctx.db.insert("adEffectRuns", { batchId, hookId, service: service.key, trade: trade.slug, scenes, status: "writing", tries: 0, createdAt: nowIso() });
+    return { batchId, runId };
+  },
+});
+
 async function startEffects(ctx: MutationCtx, key: string, slug: string | undefined, startedBy?: Id<"users">) {
   {
     const trade = tradeOf(slug);
