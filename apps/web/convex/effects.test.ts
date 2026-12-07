@@ -282,6 +282,31 @@ describe("an AI effects ad", () => {
     expect(rows[0].design!.clips![0]).toBe(run.scenes[0].clipStorageId);
   });
 
+  test("put together from clips already made: nothing is asked of Higgsfield, the words are written, and it waits to be drawn in two sizes", async () => {
+    vi.useFakeTimers();
+    const { t, ids } = await ready({ key: false });
+    const calls: Call[] = [];
+    stub(calls);
+    const real = fetch as unknown as (input: string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => (String(input).startsWith("https://clips.example/") ? new Response(new Blob(["x".repeat(60_000)], { type: "video/mp4" })) : real(String(input), init))));
+    const scenes = [
+      { kind: "macro" as const, url: "https://clips.example/1.mp4", from: ids[2], to: ids[2] },
+      { kind: "splash" as const, url: "https://clips.example/2.mp4", from: ids[2], to: ids[2] },
+      { kind: "glide" as const, url: "https://clips.example/3.mp4", from: ids[3], to: ids[3] },
+    ];
+    expect((await t.action(internal.effects.fromClips, { service: "cabinets", scenes })).scenes).toBe(3);
+    await settle(t);
+    expect(calls.filter((c) => c.url.includes("higgsfield"))).toHaveLength(0);
+    expect(calls.find((c) => c.url.includes("anthropic"))!.body).toContain("a paint effect, not a job of ours");
+    const rows = await t.run((ctx) => ctx.db.query("adCreatives").collect());
+    expect(rows.map((c) => [c.ratio, c.status])).toEqual([["9x16", "voiced"], ["4x5", "voiced"]]);
+    expect(rows[0].design).toMatchObject({ style: "footage", effects: true });
+    expect(rows[0].design!.clips).toHaveLength(3);
+    // A photo that isn't in the Library, or something that isn't a clip, makes nothing.
+    await t.run((ctx) => ctx.db.delete(ids[3]));
+    await expect(t.action(internal.effects.fromClips, { service: "cabinets", scenes })).rejects.toThrow("isn't in the Library");
+  });
+
   test("refused without a key or with too few photos; a scene Higgsfield can't make fails the batch with why; a company can't start one", async () => {
     vi.useFakeTimers();
     const none = await ready({ key: false });
