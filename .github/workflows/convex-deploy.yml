@@ -85,7 +85,7 @@ jobs:
       # sign-in point. Set the SITE_URL repository variable for production;
       # until then it's this branch's Vercel preview (never localhost, which
       # would break every link sent from the live deployment).
-      SITE_URL: ${{ vars.SITE_URL || 'https://estimate-wave-app-cymoes-projects.vercel.app' }}
+      SITE_URL: ${{ vars.SITE_URL || 'https://www.webbleads.com' }}
     defaults:
       run:
         working-directory: apps/web

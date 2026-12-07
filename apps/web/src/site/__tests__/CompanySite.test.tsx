@@ -116,6 +116,10 @@ describe('CompanySite', () => {
   it('tells a company domain from the app’s own hosts', () => {
     expect(isSiteHost('localhost')).toBe(false);
     expect(isSiteHost('estimate-wave-app.vercel.app')).toBe(false);
+    // The app's own domains are the app, never a company's website.
+    expect(isSiteHost('www.webbleads.com')).toBe(false);
+    expect(isSiteHost('webbleads.com')).toBe(false);
+    expect(isSiteHost('app.estimatewave.com')).toBe(false);
     expect(isSiteHost('goodfitpainting.com')).toBe(true);
     expect(isSiteHost('www.goodfitpainting.com')).toBe(true);
   });
