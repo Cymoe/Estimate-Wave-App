@@ -670,7 +670,7 @@ export const AdPreview: React.FC<
     <p className="text-sm leading-relaxed text-gray-400">
       {post.medium === "video" && post.picks?.made?.url
         ? post.picks.made.opener
-          ? "The opening shot of an AI effects ad: a close-up paint effect. The scenes after it are made from your real job photos."
+          ? "A scene from an AI effects ad, one of the clips you picked. A new ad gets its own, made from your real job photos."
           : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
         : "Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads."}
     </p>

@@ -263,6 +263,11 @@ describe("an AI effects ad", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => (String(input) === kept.url ? new Response(new Blob(["opener".repeat(10)], { type: "video/mp4" })) : real(String(input), init))));
     // Create ads plays the kept close-up on the AI effects card.
     expect((await owner.as.query(api.ads.settings, {})).effectOpeners).toMatchObject([{ service: "cabinets", url: kept.url }]);
+    // A clip kept as an example only shows on the card too, but no ad opens on it.
+    await t.run(async (ctx) => {
+      await ctx.db.insert("adEffectOpeners", { service: "cabinets", storageId: await ctx.storage.store(new Blob(["x"])), exampleOnly: true, createdAt: new Date().toISOString() });
+    });
+    expect((await owner.as.query(api.ads.settings, {})).effectOpeners).toHaveLength(2);
     expect((await owner.as.mutation(api.effects.create, { service: "cabinets" })).scenes).toBe(3);
     await settle(t);
     expect(calls.filter((c) => c.url === EFFECT_ENDPOINT)).toHaveLength(2);

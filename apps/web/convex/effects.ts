@@ -99,22 +99,22 @@ export const createOutside = internalMutation({
  * has seen and said yes to) is copied into the app. Media never goes in the repository.
  */
 export const addOpener = internalAction({
-  args: { service: v.string(), url: v.string(), note: v.optional(v.string()) },
-  handler: async (ctx, { service, url, note }): Promise<{ openers: number }> => {
+  args: { service: v.string(), url: v.string(), note: v.optional(v.string()), exampleOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { service, url, note, exampleOnly }): Promise<{ openers: number }> => {
     if (!adServiceOf(tradeOf(undefined).slug, service)) throw new Error("No such service");
     const clip = await fetch(url);
     if (!clip.ok) throw new Error(`The clip couldn't be fetched (${clip.status})`);
     const bytes = await clip.arrayBuffer();
     if (bytes.byteLength < 50_000) throw new Error("That isn't a video clip");
     const storageId = await ctx.storage.store(new Blob([bytes], { type: "video/mp4" }));
-    return await ctx.runMutation(internal.effects.saveOpener, { service, storageId, note });
+    return await ctx.runMutation(internal.effects.saveOpener, { service, storageId, note, exampleOnly });
   },
 });
 
 export const saveOpener = internalMutation({
-  args: { service: v.string(), storageId: v.id("_storage"), note: v.optional(v.string()) },
-  handler: async (ctx, { service, storageId, note }) => {
-    await ctx.db.insert("adEffectOpeners", { service, storageId, note, createdAt: nowIso() });
+  args: { service: v.string(), storageId: v.id("_storage"), note: v.optional(v.string()), exampleOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { service, storageId, note, exampleOnly }) => {
+    await ctx.db.insert("adEffectOpeners", { service, storageId, note, ...(exampleOnly ? { exampleOnly } : {}), createdAt: nowIso() });
     return { openers: (await ctx.db.query("adEffectOpeners").take(100)).filter((o) => o.service === service).length };
   },
 });
@@ -130,7 +130,7 @@ async function startEffects(ctx: MutationCtx, key: string, slug: string | undefi
     // How many effects ads came before: the opener and its colours are taken in turn from it, so each ad surprises.
     const turn = (await ctx.db.query("adEffectRuns").take(1000)).length;
     // With an opening close-up kept ready for this service, the ad opens on it and needs one photo fewer.
-    const macro = (await ctx.db.query("adEffectOpeners").take(100)).some((o) => o.service === service!.key);
+    const macro = (await ctx.db.query("adEffectOpeners").take(100)).some((o) => o.service === service!.key && !o.exampleOnly);
     const scenes = pickScenes(
       service!,
       photos.map((a) => ({ id: a._id, tags: a.tags, description: a.description, pairKey: a.pairKey, uses: a.uses, best: a.best })),
@@ -184,7 +184,7 @@ export const runInput = internalQuery({
       return url ? { storageId, url } : undefined;
     };
     // The opening close-up for this ad: the service's kept clips, taken in turn.
-    const openers = (await ctx.db.query("adEffectOpeners").take(100)).filter((o) => o.service === run.service);
+    const openers = (await ctx.db.query("adEffectOpeners").take(100)).filter((o) => o.service === run.service && !o.exampleOnly);
     const opener = openers.length ? await ctx.storage.getUrl(openers[(run.variant ?? 0) % openers.length].storageId) : null;
     return { ...run, opener, urls: await Promise.all(run.scenes.map(async (s) => ({ from: await file(s.from), to: await file(s.to) }))) };
   },

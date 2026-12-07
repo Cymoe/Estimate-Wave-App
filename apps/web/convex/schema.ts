@@ -3074,6 +3074,9 @@ export default defineSchema({
     service: v.string(),
     storageId: v.id("_storage"),
     note: v.optional(v.string()),
+    // Shown on the AI effects card in Create ads only, never opened on: an effect the app makes fresh for each ad
+    // from a real photo (the paint splash), kept as an example of it.
+    exampleOnly: v.optional(v.boolean()),
     createdAt: v.string(),
   }),
   adEffectRuns: defineTable({
