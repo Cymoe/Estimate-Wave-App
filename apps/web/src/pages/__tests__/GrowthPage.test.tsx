@@ -8,6 +8,7 @@ import { GrowthPage, type GrowthPageData } from '../GrowthPage';
 let data: GrowthPageData | undefined;
 const apply = jest.fn(async (..._args: unknown[]) => ({ duplicate: false }));
 jest.mock('../../lib/live', () => ({ useGrowthPage: () => data }));
+jest.mock('../../components/auth/AuthButtons', () => ({ AuthButtons: () => <div data-testid="auth-buttons" /> }));
 jest.mock('../../lib/api', () => ({ growthAPI: { apply: (...args: unknown[]) => apply(...args) } }));
 
 let container: HTMLDivElement;
@@ -54,7 +55,11 @@ describe('GrowthPage', () => {
     expect(crew[3]).toContain('Closer');
     expect(crew[3]).toContain('Coming next');
     expect(crew.slice(0, 3).some((c) => c!.includes('Coming next'))).toBe(false);
-    expect(Array.from(document.body.querySelectorAll('a[href="/lead-buyers"]')).map((a) => a.textContent)).toEqual(['Lead buyers: sign in', 'Buying leads from Webb Leads? Go to the lead marketplace']);
+    expect(Array.from(document.body.querySelectorAll('a[href="/lead-buyers"]')).map((a) => a.textContent)).toEqual(['Buying leads from Webb Leads? Go to the lead marketplace']);
+    // Sign-in opens on this page, not on a second one.
+    expect(document.body.querySelector('[data-testid="auth-buttons"]')).toBeNull();
+    await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign in') as HTMLButtonElement).click());
+    expect(document.body.querySelector('[data-testid="auth-buttons"]')).not.toBeNull();
     expect(container.textContent).not.toMatch(/\bAI\b/);
     expect(container.textContent).toContain('GoodFit’s numbers go up here as they come in');
     expect(document.body.querySelector('[data-testid="growth-numbers"]')).toBeNull();
