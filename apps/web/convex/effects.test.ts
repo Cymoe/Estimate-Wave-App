@@ -21,9 +21,9 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 });
 
 describe("the rules", () => {
-  test("each ad opens on a different eye-catcher, taken in turn, in different colours, always ending on our photo", () => {
+  test("each ad's paint splash comes in different colours, taken in turn, always ending on our photo", () => {
     const finished = ["f1", "f2", "f3"].map((id) => photo(id, ["cabinets", "cabinets-painted", "after"]));
-    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "ribbons", "splash", "ribbons", "splash"]);
+    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "splash", "splash", "splash", "splash"]);
     // The calm scenes after it don't change.
     expect(pickScenes(cabinets, finished, 2)!.slice(1).map((s) => s.kind)).toEqual(["glide", "glide"]);
     for (const kind of OPENERS) {
@@ -83,11 +83,11 @@ describe("the rules", () => {
     expect(pickScenes(cabinets, [finished[0], finished[1], collage, exterior])).toBeNull();
   });
 
-  test("with an opening close-up kept ready, the ad opens on it and real photos follow: a before washed into its after, or a paint effect, then a push-in", () => {
+  test("with an opening close-up kept ready, the ad opens on it and real photos follow: the paint splash, then a before washed into its after or a push-in", () => {
     const pair = [photo("b1", ["cabinets", "cabinets-painted", "before"], { pairKey: "p1", description: "Dated oak cabinets before painting." }), photo("a1", ["cabinets", "cabinets-painted", "after"], { pairKey: "p1" })];
     const finished = [photo("f1", ["cabinets", "cabinets-painted", "after"], { uses: 5 }), photo("f2", ["cabinets", "cabinets-painted", "after"], { uses: 1 })];
-    expect(pickScenes(cabinets, [...pair, ...finished], 0, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["reveal", "b1", "a1"], ["glide", "f2", "f2"]]);
-    expect(pickScenes(cabinets, finished, 1, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["ribbons", "f2", "f2"], ["glide", "f1", "f1"]]);
+    expect(pickScenes(cabinets, [...pair, ...finished], 0, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["splash", "f2", "f2"], ["reveal", "b1", "a1"]]);
+    expect(pickScenes(cabinets, finished, 1, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["splash", "f2", "f2"], ["glide", "f1", "f1"]]);
     // One finished photo and no pair is still too few.
     expect(pickScenes(cabinets, [finished[0]], 0, true)).toBeNull();
   });
@@ -267,7 +267,7 @@ describe("an AI effects ad", () => {
     await settle(t);
     expect(calls.filter((c) => c.url === EFFECT_ENDPOINT)).toHaveLength(2);
     const run = (await t.run((ctx) => ctx.db.query("adEffectRuns").collect()))[0];
-    expect(run.scenes.map((s) => s.kind)).toEqual(["macro", "reveal", "glide"]);
+    expect(run.scenes.map((s) => s.kind)).toEqual(["macro", "splash", "reveal"]);
     // Its own copy of the clip: removing the ad never takes the kept one.
     expect(run.scenes[0].clipStorageId).toBeTruthy();
     expect(run.scenes[0].clipStorageId).not.toBe(kept.storageId);

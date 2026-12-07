@@ -45,7 +45,8 @@ export type EffectKind = "reveal" | "daylight" | "glide" | "dusk" | "splash" | "
  */
 // The pour ("wave") and the sheen are no longer opened on (Dec 2026): in the first live ad the pour ran down the island
 // like mud, and the sheen, tried on its own, left the cabinets a glittery olive instead of their real colour.
-export const OPENERS: readonly EffectKind[] = ["splash", "ribbons"];
+// The ribbons are out too: the owner picked the splash as a decent one (Dec 2026); a ribbons test ended on black.
+export const OPENERS: readonly EffectKind[] = ["splash"];
 /** The colours the paint passes through before it settles back on the real one, also taken in turn. */
 export const PALETTES: ReadonlyArray<readonly [string, string]> = [
   ["deep navy blue", "crisp bright white"],
@@ -157,11 +158,11 @@ export function pickScenes(service: AdService, photos: EffectPhoto[], turn = 0, 
   const opener = OPENERS[((turn % OPENERS.length) + OPENERS.length) % OPENERS.length];
   if (macro) {
     // The close-up opens (it stands on no photo: `from` and `to` name the photo the next real scene shows, only so
-    // the scene has one). Then real work for the rest: a before washed into its after when there is a pair, else a
-    // paint effect on a finished photo; a push-in on a finished photo closes.
-    scenes.push({ kind: "macro", from: first.id, to: first.id });
-    if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id }, { kind: "glide", from: first.id, to: first.id });
-    else if (second) scenes.push({ kind: opener, from: first.id, to: first.id }, { kind: "glide", from: second.id, to: second.id });
+    // the scene has one). Then real work for the rest: the paint splash on a finished photo (the owner's other pick),
+    // and last a before washed into its after when there is a pair, else a push-in on a second finished photo.
+    scenes.push({ kind: "macro", from: first.id, to: first.id }, { kind: opener, from: first.id, to: first.id });
+    if (pair) scenes.push({ kind: "reveal", from: pair.before.id, to: pair.after.id });
+    else if (second) scenes.push({ kind: "glide", from: second.id, to: second.id });
     return scenes.length === EFFECT_SCENES ? scenes : null;
   }
   scenes.push({ kind: opener, from: first.id, to: first.id });

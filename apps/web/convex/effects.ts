@@ -162,7 +162,8 @@ async function startEffects(ctx: MutationCtx, key: string, slug: string | undefi
       scenes: scenes!.map((s) => ({ kind: s.kind, from: s.from as Id<"adAssets">, to: s.to as Id<"adAssets"> })),
       status: "making",
       tries: 0,
-      variant: turn + Math.floor(turn / OPENERS.length),
+      // With one effect to open on, the colours simply go round; with several, they shift so a pairing isn't repeated.
+      variant: OPENERS.length > 1 ? turn + Math.floor(turn / OPENERS.length) : turn,
       createdAt: nowIso(),
     });
     await ctx.scheduler.runAfter(0, internal.effects.submit, { runId });
