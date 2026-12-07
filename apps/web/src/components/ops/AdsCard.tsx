@@ -1260,6 +1260,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // The preview shows the Library's own photos and clips of the service; "Show another" steps through them.
   const library = useAdsLibrary<AdAsset[]>(trade, open);
   const [turn, setTurn] = useState(0);
+  // A different start each time Create ads opens, so the cards show other photos of the same work.
+  useEffect(() => {
+    if (open) setTurn(Math.floor(Math.random() * 1000));
+  }, [open]);
   // Each kind's card shows different photos and clips from the Library (as many as there are), and the preview the
   // chosen card's own, so the picture on the right is the one on the card.
   // Counted among the cards that use the same kind of picture (one photo, a before and after, three jobs, a clip).
