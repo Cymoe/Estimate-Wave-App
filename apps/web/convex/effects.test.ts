@@ -21,9 +21,9 @@ const photo = (id: string, tags: string[], extra: { pairKey?: string; uses?: num
 });
 
 describe("the rules", () => {
-  test("each ad opens on a different eye-catcher, taken in turn, in different colours, always ending on our photo", () => {
+  test("each ad's paint splash comes in different colours, taken in turn, always ending on our photo", () => {
     const finished = ["f1", "f2", "f3"].map((id) => photo(id, ["cabinets", "cabinets-painted", "after"]));
-    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "ribbons", "splash", "ribbons", "splash"]);
+    expect([0, 1, 2, 3, 4].map((turn) => pickScenes(cabinets, finished, turn)![0].kind)).toEqual(["splash", "splash", "splash", "splash", "splash"]);
     // The calm scenes after it don't change.
     expect(pickScenes(cabinets, finished, 2)!.slice(1).map((s) => s.kind)).toEqual(["glide", "glide"]);
     for (const kind of OPENERS) {
@@ -32,8 +32,8 @@ describe("the rules", () => {
       expect(p).toContain("exactly the colour in the photo");
       expect(p).toMatch(/No people, no hands/);
     }
-    expect(effectPrompt("splash", "cabinets", 0)).toContain("first deep navy blue, then crisp bright white");
-    expect(effectPrompt("splash", "cabinets", 1)).toContain("first matte black, then soft sage green");
+    expect(effectPrompt("splash", "cabinets", 0)).toContain("wave of deep navy blue liquid paint");
+    expect(effectPrompt("splash", "cabinets", 1)).toContain("wave of matte black liquid paint");
     expect(effectPrompt("wave", "cabinets", 2)).toContain("charcoal grey");
   });
 
@@ -83,6 +83,15 @@ describe("the rules", () => {
     expect(pickScenes(cabinets, [finished[0], finished[1], collage, exterior])).toBeNull();
   });
 
+  test("with an opening close-up kept ready, the ad opens on it and real photos follow: the paint splash, then a before washed into its after or a push-in", () => {
+    const pair = [photo("b1", ["cabinets", "cabinets-painted", "before"], { pairKey: "p1", description: "Dated oak cabinets before painting." }), photo("a1", ["cabinets", "cabinets-painted", "after"], { pairKey: "p1" })];
+    const finished = [photo("f1", ["cabinets", "cabinets-painted", "after"], { uses: 5 }), photo("f2", ["cabinets", "cabinets-painted", "after"], { uses: 1 })];
+    expect(pickScenes(cabinets, [...pair, ...finished], 0, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["splash", "f2", "f2"], ["reveal", "b1", "a1"]]);
+    expect(pickScenes(cabinets, finished, 1, true)!.map((s) => [s.kind, s.from, s.to])).toEqual([["macro", "f2", "f2"], ["splash", "f2", "f2"], ["glide", "f1", "f1"]]);
+    // One finished photo and no pair is still too few.
+    expect(pickScenes(cabinets, [finished[0]], 0, true)).toBeNull();
+  });
+
   test("a scene's request starts and ends on real photos, silent, five seconds; the key and Higgsfield's answers read plainly", () => {
     expect(effectRequest({ kind: "reveal" }, "https://x/b.jpg", "https://x/a.jpg")).toMatchObject({ image_url: "https://x/b.jpg", end_image_url: "https://x/a.jpg", duration: 5, resolution: "720p", generate_audio: false });
     expect(effectRequest({ kind: "splash" }, "u", "u").prompt).toContain("End exactly on the photo");
@@ -95,10 +104,11 @@ describe("the rules", () => {
     // The owner's own Higgsfield prompts (Dec 2026): the splash changes only the colour of the work and ends on our
     // real photo; nobody in it; the thing painted is named for the kind of work.
     const splash = effectRequest({ kind: "splash" }, "u", "u", "cabinets").prompt;
-    expect(splash).toMatch(/paint splash onto the cabinet doors and drawer fronts/);
+    expect(splash).toMatch(/one thick, glossy wave of .* liquid paint sweeps from left to right across the cabinet doors and drawer fronts only/);
     // A first sample (Dec 2026) splashed the counters and wall too: the paint lands on the work alone.
-    expect(splash).toContain("The paint lands only on the cabinet doors and drawer fronts: the counters, wall, backsplash");
-    expect(splash).toContain("back to exactly the colour in the photo");
+    expect(splash).toContain("The paint touches only the cabinet doors and drawer fronts: the counters, wall, backsplash");
+    expect(splash).toContain("leaves them exactly the colour in the photo");
+    expect(splash).toContain("no drips or puddles");
     expect(splash).toContain("End exactly on the photo");
     expect(effectRequest({ kind: "splash" }, "u", "u", "exterior").prompt).toContain("house siding and trim");
     for (const kind of ["reveal", "daylight", "glide", "dusk", "splash"] as const) expect(effectRequest({ kind }, "u", "u", "cabinets").prompt).toMatch(/No people, no hands/);
@@ -238,6 +248,64 @@ describe("an AI effects ad", () => {
     // Tagged on Live once it runs.
     await t.run((ctx) => ctx.db.patch(rows[0]._id, { status: "live" }));
     expect((await owner.as.query(api.ads.live, {})).find((r) => r.id === rows[0]._id)).toMatchObject({ aiAnimated: true });
+  });
+
+  test("an opening close-up kept for the service: the ad opens on a copy of it, Higgsfield is asked for the two real scenes only, and the writer is told it is no job of ours", async () => {
+    vi.useFakeTimers();
+    const { t, owner } = await ready();
+    const calls: Call[] = [];
+    stub(calls);
+    const kept = await t.run(async (ctx) => {
+      const storageId = await ctx.storage.store(new Blob(["opener".repeat(10)], { type: "video/mp4" }));
+      await ctx.db.insert("adEffectOpeners", { service: "cabinets", storageId, createdAt: new Date().toISOString() });
+      return { storageId, url: (await ctx.storage.getUrl(storageId))! };
+    });
+    const real = fetch as unknown as (input: string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => (String(input) === kept.url ? new Response(new Blob(["opener".repeat(10)], { type: "video/mp4" })) : real(String(input), init))));
+    // Create ads plays the kept close-up on the AI effects card.
+    expect((await owner.as.query(api.ads.settings, {})).effectOpeners).toMatchObject([{ service: "cabinets", url: kept.url }]);
+    // A clip kept as an example only shows on the card too, but no ad opens on it.
+    await t.run(async (ctx) => {
+      await ctx.db.insert("adEffectOpeners", { service: "cabinets", storageId: await ctx.storage.store(new Blob(["x"])), exampleOnly: true, createdAt: new Date().toISOString() });
+    });
+    expect((await owner.as.query(api.ads.settings, {})).effectOpeners).toHaveLength(2);
+    expect((await owner.as.mutation(api.effects.create, { service: "cabinets" })).scenes).toBe(3);
+    await settle(t);
+    expect(calls.filter((c) => c.url === EFFECT_ENDPOINT)).toHaveLength(2);
+    const run = (await t.run((ctx) => ctx.db.query("adEffectRuns").collect()))[0];
+    expect(run.scenes.map((s) => s.kind)).toEqual(["macro", "splash", "reveal"]);
+    // Its own copy of the clip: removing the ad never takes the kept one.
+    expect(run.scenes[0].clipStorageId).toBeTruthy();
+    expect(run.scenes[0].clipStorageId).not.toBe(kept.storageId);
+    expect(calls.find((c) => c.url.includes("anthropic"))!.body).toContain("a paint effect, not a job of ours");
+    const rows = await t.run((ctx) => ctx.db.query("adCreatives").collect());
+    expect(rows[0].design!.clips).toHaveLength(3);
+    expect(rows[0].design!.clips![0]).toBe(run.scenes[0].clipStorageId);
+  });
+
+  test("put together from clips already made: nothing is asked of Higgsfield, the words are written, and it waits to be drawn in two sizes", async () => {
+    vi.useFakeTimers();
+    const { t, ids } = await ready({ key: false });
+    const calls: Call[] = [];
+    stub(calls);
+    const real = fetch as unknown as (input: string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => (String(input).startsWith("https://clips.example/") ? new Response(new Blob(["x".repeat(60_000)], { type: "video/mp4" })) : real(String(input), init))));
+    const scenes = [
+      { kind: "macro" as const, url: "https://clips.example/1.mp4", from: ids[2], to: ids[2] },
+      { kind: "splash" as const, url: "https://clips.example/2.mp4", from: ids[2], to: ids[2] },
+      { kind: "glide" as const, url: "https://clips.example/3.mp4", from: ids[3], to: ids[3] },
+    ];
+    expect((await t.action(internal.effects.fromClips, { service: "cabinets", scenes })).scenes).toBe(3);
+    await settle(t);
+    expect(calls.filter((c) => c.url.includes("higgsfield"))).toHaveLength(0);
+    expect(calls.find((c) => c.url.includes("anthropic"))!.body).toContain("a paint effect, not a job of ours");
+    const rows = await t.run((ctx) => ctx.db.query("adCreatives").collect());
+    expect(rows.map((c) => [c.ratio, c.status])).toEqual([["9x16", "voiced"], ["4x5", "voiced"]]);
+    expect(rows[0].design).toMatchObject({ style: "footage", effects: true });
+    expect(rows[0].design!.clips).toHaveLength(3);
+    // A photo that isn't in the Library, or something that isn't a clip, makes nothing.
+    await t.run((ctx) => ctx.db.delete(ids[3]));
+    await expect(t.action(internal.effects.fromClips, { service: "cabinets", scenes })).rejects.toThrow("isn't in the Library");
   });
 
   test("refused without a key or with too few photos; a scene Higgsfield can't make fails the batch with why; a company can't start one", async () => {

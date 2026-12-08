@@ -1721,6 +1721,8 @@ export const AD_SERVICES: Record<string, AdService[]> = {
       label: "Interior painting",
       scope: "interior",
       works: ["interior-walls", "doors", "closets-built-ins", "stairs-balusters"],
+      // A front door or a house from outside is tagged doors too (Dec 2026: the topic's card showed a house): not inside work.
+      notTag: "exterior",
       not: /\b(commercial|storage|warehouse|office|store ?front|industrial|flooring|lvp|vinyl plank|epoxy|scaffold\w*|in progress|unfinished|mask(?:ed|ing)|tarps?|drop cloths?)\b/i,
       eye: "Finished painted work inside a home: a painted room, doors, trim, a closet or built-in shelving, a staircase. Pass over flooring, commercial spaces, and anything in progress, with masking or tools in it.",
     },

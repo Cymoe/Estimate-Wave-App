@@ -3110,6 +3110,17 @@ export default defineSchema({
   }),
 
   // One AI effects ad being made (effects.ts): its scenes, each a Higgsfield request from one real photo to another.
+  // Opening close-ups kept ready for AI effects ads (effects.ts addOpener): paint rolling over one door, made from
+  // words alone and approved by the owner. An ad of the service opens on one, taken in turn; real photos follow.
+  adEffectOpeners: defineTable({
+    service: v.string(),
+    storageId: v.id("_storage"),
+    note: v.optional(v.string()),
+    // Shown on the AI effects card in Create ads only, never opened on: an effect the app makes fresh for each ad
+    // from a real photo (the paint splash), kept as an example of it.
+    exampleOnly: v.optional(v.boolean()),
+    createdAt: v.string(),
+  }),
   adEffectRuns: defineTable({
     batchId: v.id("adBatches"),
     hookId: v.id("adHooks"),
@@ -3119,7 +3130,7 @@ export default defineSchema({
       v.object({
         // An eye-catcher opens ("splash", "wave", "ribbons", "sheen", in turn: lib/effects.ts OPENERS), then calm
         // scenes ("reveal", "glide"); "daylight" and "dusk" are no longer made.
-        kind: v.union(v.literal("reveal"), v.literal("daylight"), v.literal("glide"), v.literal("dusk"), v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons")),
+        kind: v.union(v.literal("reveal"), v.literal("daylight"), v.literal("glide"), v.literal("dusk"), v.literal("wave"), v.literal("splash"), v.literal("sheen"), v.literal("ribbons"), v.literal("macro")),
         from: v.id("adAssets"),
         to: v.id("adAssets"),
         requestId: v.optional(v.string()),
