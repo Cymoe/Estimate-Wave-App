@@ -1530,7 +1530,9 @@ function drawnFrom(input: {
     // An AI showcase: the clip plays silent under our music, a short line per scene, then the end card.
     return {
       ratio: input.ratio,
-      style: { kind: "footage" as const, showcase: true },
+      // An AI effects ad's scenes are made tall: on the feed size they fill the frame (top and bottom trimmed), where
+      // shown whole they sat small between two dark bars (the owner, Dec 2026: "fix the wide feed").
+      style: { kind: "footage" as const, showcase: true, ...(design.effects ? { fill: true } : {}) },
       brand: input.brand,
       headline: design.title,
       lines: (script.shots ?? []).map((x) => ({ voice: x.voice, start: x.start ?? 0, end: x.end ?? 0, ...(x.words ? { words: x.words } : {}) })),
@@ -1540,7 +1542,8 @@ function drawnFrom(input: {
       holdSec: SHOWCASE_HOLD_SEC,
       photos: [] as Array<{ src: string }>,
       footage: { src: input.audioUrl, ...(design.turn ? { turn: design.turn } : {}), ...(input.clipUrls && input.clipUrls.length > 1 ? { clips: input.clipUrls } : {}) },
-      ...(input.music ? { sound: { music: input.music.url, ...(input.music.from ? { musicFrom: input.music.from } : {}), ...(input.music.beats?.length ? { beats: input.music.beats } : {}) } } : {}),
+      // No music on an AI effects ad (the owner, Dec 2026): it plays silent. A showcase of one Library clip keeps it.
+      ...(input.music && !design.effects ? { sound: { music: input.music.url, ...(input.music.from ? { musicFrom: input.music.from } : {}), ...(input.music.beats?.length ? { beats: input.music.beats } : {}) } } : {}),
     };
   }
   if (design.style === "footage") {

@@ -11,14 +11,17 @@ import { poster } from "../theme";
 /** How strongly the watermark shows over the clip: faint enough that the work stays the subject. */
 const WATERMARK = 0.2;
 
-export const Footage: React.FC<{ src: string; name?: string }> = ({ src, name }) => (
+export const Footage: React.FC<{ src: string; name?: string; fill?: boolean }> = ({ src, name, fill }) => (
   <AbsoluteFill style={{ overflow: "hidden" }}>
-    <OffthreadVideo
-      src={source(src)}
-      muted
-      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", filter: "blur(36px) brightness(0.45)", transform: "scale(1.15)" }}
-    />
-    <OffthreadVideo src={source(src)} muted style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "contain" }} />
+    {/* With `fill` (an AI effects ad on the feed size) the clip covers the frame and needs no soft copy behind it. */}
+    {fill ? null : (
+      <OffthreadVideo
+        src={source(src)}
+        muted
+        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", filter: "blur(36px) brightness(0.45)", transform: "scale(1.15)" }}
+      />
+    )}
+    <OffthreadVideo src={source(src)} muted style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: fill ? "cover" : "contain" }} />
     {/* A faded watermark in the middle of every job site clip (the owner, Nov 2026): the mark and the name, in white. */}
     {name ? (
       <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", opacity: WATERMARK, pointerEvents: "none" }}>

@@ -243,7 +243,9 @@ describe("an AI effects ad", () => {
     // Drawn: the scenes handed over in order to be joined, silent, with the longer end card.
     const jobs = await t.mutation(internal.ads.claimRenders, {});
     const props = jobs[0].props as Record<string, any>;
-    expect(props).toMatchObject({ style: { kind: "footage", showcase: true }, audio: "", holdSec: 3 });
+    // Silent, with no music, and filling the frame on both sizes (the owner, Dec 2026).
+    expect(props).toMatchObject({ style: { kind: "footage", showcase: true, fill: true }, audio: "", holdSec: 3 });
+    expect((props as { sound?: unknown }).sound).toBeUndefined();
     expect(props.footage.clips).toHaveLength(3);
     // Tagged on Live once it runs.
     await t.run((ctx) => ctx.db.patch(rows[0]._id, { status: "live" }));
