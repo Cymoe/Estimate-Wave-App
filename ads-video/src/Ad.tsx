@@ -80,7 +80,7 @@ export const Ad: React.FC<AdProps> = (props) => {
   const shots = !reel ? [] : props.steady !== false ? steadyShotsOf(props.photos, props.lines, closeAt + 0.6) : shotsOf(props.photos, props.lines, closeAt + 0.6, { width, height }, props.sound?.beats, 0.6, props.spare ?? []);
   return (
     <AbsoluteFill style={{ backgroundColor: INK }}>
-      {footage && props.footage ? <Footage src={props.footage.src} name={props.lines.some((l) => l.voice.trim()) ? undefined : props.brand.name} /> : reel ? <Reel {...props} shots={shots} until={closeAt} /> : explainer && props.photos.length ? null : wordsOnly ? <Canvas brand={props.brand} /> : <Backdrop runs={runs} sharper={style.kind === "counter"} />}
+      {footage && props.footage ? <Footage src={props.footage.src} fill={style.kind === "footage" && style.fill} name={props.lines.some((l) => l.voice.trim()) ? undefined : props.brand.name} /> : reel ? <Reel {...props} shots={shots} until={closeAt} /> : explainer && props.photos.length ? null : wordsOnly ? <Canvas brand={props.brand} /> : <Backdrop runs={runs} sharper={style.kind === "counter"} />}
       {style.kind === "stockMix" ? <StockMix {...props} clip={style.clip} runs={runs} /> : null}
       {/* A job site video has no title over it: the owner wants the work on screen and nothing written across the top. */}
       {style.kind === "chat" || reel || explainer || footage ? null : <Headline text={props.headline} ratio={props.ratio} accent={props.brand.accentColor} />}
