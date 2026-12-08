@@ -1673,6 +1673,19 @@ export default defineSchema({
     followUps: v.array(v.number()),
     status: v.union(v.literal("drafting"), v.literal("review"), v.literal("sending"), v.literal("done"), v.literal("cancelled")),
     approvedAt: v.optional(v.string()),
+    /** The company's template as it stood when the batch was started: each draft is it, filled in for the owner. Absent when the AI writes each one. */
+    template: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })),
+  }).index("by_organization", ["organizationId"]),
+
+  // A company's own outreach email, written once with fill-ins ({{first_name}}, {{property_address}}…): the first email
+  // and its two follow-ups. One a company.
+  emailTemplates: defineTable({
+    organizationId: v.id("organizations"),
+    subject: v.string(),
+    body: v.string(),
+    followUps: v.array(v.string()),
+    updatedBy: v.id("users"),
+    updatedAt: v.string(),
   }).index("by_organization", ["organizationId"]),
 
   // One email to one owner: the first (step 0) or a follow-up. A draft until
@@ -1706,6 +1719,35 @@ export default defineSchema({
     .index("by_status_and_send_at", ["status", "sendAt"])
     .index("by_organization_and_status", ["organizationId", "status"])
     .index("by_reply_token", ["replyToken"]),
+
+  // A campaign in the sending tool (Smartlead) that this company sends owners to (sendingTool.ts): whose it is, and
+  // the secret its webhook calls are signed with, sealed.
+  sendCampaigns: defineTable({
+    organizationId: v.id("organizations"),
+    tool: v.literal("smartlead"),
+    campaignId: v.number(),
+    name: v.string(),
+    createdBy: v.id("users"),
+    createdAt: v.string(),
+    webhookId: v.optional(v.number()),
+    secretEnc: v.optional(v.string()),
+  })
+    .index("by_campaign", ["campaignId"])
+    .index("by_organization", ["organizationId"]),
+
+  // One owner sent to a campaign in the sending tool, and how far they've got: what its webhook events are matched to.
+  sendLeads: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    campaignId: v.number(),
+    email: v.string(),
+    state: v.union(v.literal("queued"), v.literal("sent"), v.literal("replied"), v.literal("bounced"), v.literal("unsubscribed")),
+    at: v.string(),
+    /** How many of the campaign's emails have gone to them. */
+    sent: v.optional(v.number()),
+  })
+    .index("by_campaign_and_email", ["campaignId", "email"])
+    .index("by_contact", ["contactId"]),
 
   // Addresses that asked a company not to email them again: never emailed by it again.
   emailOptOuts: defineTable({

@@ -415,7 +415,8 @@ describe("where email stands", () => {
     expect(r.setupMissing.join(" ")).toContain("AUTH_GOOGLE_ID");
     expect(r.replies).toBe(true);
     expect(r.companies[0]).toMatchObject({ gmailConnected: false });
-    expect(r.companies[0].owners).toEqual({ withEmail: 4, ready: 2, readyVerified: 1, readyWithPerson: 2, bad_email: 1, emailed: 1 });
+    expect(r.companies[0].owners).toEqual({ withEmail: 4, ready: 2, readyVerified: 1, readyWithPerson: 2, bad_email: 1, emailed: 1, personNoEmail: 1 });
+    expect(r).toMatchObject({ addressCheck: false, emailFinder: false, sendingTool: false });
     expect(JSON.stringify(r)).not.toContain("Oak Plaza");
   });
 });
@@ -479,5 +480,78 @@ describe("checking saved addresses", () => {
     expect(r).toMatchObject({ checked: 1, valid: 1, left: 1, stopped: expect.stringContaining("credits") });
     expect((await emailsOf(t, a))![0].verified).toBe(true);
     expect(await emailsOf(t, b)).toEqual([{ email: "b@oakplaza.com", source: "tracerfy" }]);
+  });
+});
+
+describe("the company's own template", () => {
+  test("starts as the starter emails, refuses a fill-in that doesn't exist, and fills each owner's drafts", async () => {
+    const t = setup();
+    const co = await company(t);
+    const org = co.organizationId;
+    const a = await owner(t, org, "a");
+    const b = await owner(t, org, "b", { person: undefined, name: "NUKA HIVA LLC", company: "NUKA HIVA LLC" });
+
+    const starter = await co.as.query(api.emailOutreach.template, { organizationId: org });
+    expect(starter).toMatchObject({ saved: false, subject: "About {{property_address}}", fillIns: ["first_name", "company_name", "property_address", "city", "opening_line", "why"] });
+    expect(starter.body).toContain("I'm Jo with Webb Roofing.");
+    expect(starter.followUps).toHaveLength(2);
+    // Nothing saved yet: a batch can't be started from a template.
+    await expect(co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [a], useTemplate: true })).rejects.toThrow(/Save your template first/);
+
+    const mine = { subject: "Re: Painting at {{property_address}}", body: "Hi {{ first_name }},\n\n{{opening_line}}\n\nWe paint buildings like {{company_name}}'s in {{city}}.\n\nJo", followUps: ["Hi {{first_name}}, any thoughts on {{property_address}}?", "Last note, {{first_name}}."] };
+    await expect(co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, ...mine, body: "Hi {{frist_name}}" })).rejects.toThrow(/\{\{frist_name\}\} isn't a fill-in/);
+    await expect(co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, ...mine, body: "Hi {{first_name}" })).rejects.toThrow(/on its own/);
+    await expect(co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, ...mine, followUps: ["One only"] })).rejects.toThrow(/both follow-ups/);
+    await co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, ...mine });
+    // "Re:" on a first email is a trick: it's taken off.
+    expect(await co.as.query(api.emailOutreach.template, { organizationId: org })).toMatchObject({ saved: true, subject: "Painting at {{property_address}}", body: mine.body });
+
+    const started = await co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [a, b], useTemplate: true });
+    expect(started.count).toBe(2);
+    // The template is edited after the batch began: the batch keeps the one it started with.
+    await co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, ...mine, subject: "Changed" });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await co.as.query(api.emailOutreach.campaign, { organizationId: org, campaignId: started.campaignId! });
+    expect(view.status).toBe("review");
+    const [first, second] = view.owners;
+    expect(first.emails.map((e) => [e.step, e.subject, e.body])).toEqual([
+      [0, "Painting at 12 Midkiff Rd", "Hi Robert,\n\nI'm reaching out about your property at 12 Midkiff Rd.\n\nWe paint buildings like Oak Plaza LLC's in Midland.\n\nJo"],
+      [1, "Re: Painting at 12 Midkiff Rd", "Hi Robert, any thoughts on 12 Midkiff Rd?"],
+      [2, "Re: Painting at 12 Midkiff Rd", "Last note, Robert."],
+    ]);
+    // A company with nobody named is greeted plainly, never with a hole.
+    expect(second.emails[0].body).toContain("Hi there,");
+    expect(second.emails[0].body).toContain("NUKA HIVA LLC's");
+    expect(JSON.stringify(view.owners)).not.toContain("{{");
+
+    // With follow-ups off, only the first email is drafted.
+    const c = await owner(t, org, "c");
+    const solo = await co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [c], followUps: false, useTemplate: true });
+    await t.finishAllScheduledFunctions(() => {});
+    expect((await co.as.query(api.emailOutreach.campaign, { organizationId: org, campaignId: solo.campaignId! })).owners[0].emails.map((e) => e.subject)).toEqual(["Changed"]);
+  });
+
+  test("the opening sentence is written for each owner when the template asks for one", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "k");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ content: [{ type: "text", text: "I noticed the commercial building at 12 Midkiff Rd and wanted to introduce our crew." }], stop_reason: "end_turn" }), { status: 200 })),
+    );
+    const t = setup();
+    const co = await company(t);
+    const org = co.organizationId;
+    const a = await owner(t, org, "a");
+    await co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, subject: "About {{property_address}}", body: "Hi {{first_name}},\n\n{{opening_line}}\n\nJo", followUps: ["One", "Two"] });
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [a], useTemplate: true });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await co.as.query(api.emailOutreach.campaign, { organizationId: org, campaignId: campaignId! });
+    expect(view.owners[0].emails[0].body).toBe("Hi Robert,\n\nI noticed the commercial building at 12 Midkiff Rd and wanted to introduce our crew.\n\nJo");
+    // A template without the fill-in asks the assistant for nothing.
+    (globalThis.fetch as unknown as { mockClear: () => void }).mockClear();
+    await co.as.mutation(api.emailOutreach.saveTemplate, { organizationId: org, subject: "Hello", body: "Hi {{first_name}}", followUps: ["One", "Two"] });
+    const b = await owner(t, org, "b");
+    await co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [b], useTemplate: true });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

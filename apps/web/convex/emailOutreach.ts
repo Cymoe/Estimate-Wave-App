@@ -13,7 +13,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
-import { writeDraft, type DraftInput } from "./lib/emailDraft";
+import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
+import { FILL_INS, badFillIns, fill, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
@@ -49,7 +50,7 @@ const RETRY_MS = 15 * 60 * 1000;
 const STATE_TTL_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 3600 * 1000;
 
-const SIGNAL_WORDS: Record<string, string> = { code_violation: "Code violation", dilapidated: "Dilapidated building", demolition: "Demolition order", stalled_permit: "Stalled permit" };
+export const SIGNAL_WORDS: Record<string, string> = { code_violation: "Code violation", dilapidated: "Dilapidated building", demolition: "Demolition order", stalled_permit: "Stalled permit" };
 
 async function liveMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const all = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
@@ -200,12 +201,83 @@ export const setDailyCap = mutation({
   },
 });
 
+// ---- The company's own template ----
+
+type TemplateText = { subject: string; body: string; followUps: string[] };
+const savedTemplate = (ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) => ctx.db.query("emailTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).first();
+
+/** Who an outreach email is from: the person writing, the company, its trades and phone, the city it works in. */
+export async function senderOf(ctx: QueryCtx | MutationCtx, org: Doc<"organizations">, writer: Doc<"users"> | null): Promise<Sender> {
+  const trades: string[] = [];
+  for (const slug of (org.leadTrades ?? []).slice(0, 4)) {
+    const industry = await ctx.db.query("industries").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
+    if (industry) trades.push(industry.name);
+  }
+  return { name: writer?.name ?? org.name, company: org.name, trades, phone: org.phone, city: cityOf(knownCounty(org.outreachCounty)), postal: postalOf(org) };
+}
+
+/** The company's template: the one it saved, or the starter it begins as; and the fill-ins it can use. */
+export const template = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const { user, organization } = await requireMember(ctx, organizationId);
+    const saved = await savedTemplate(ctx, organizationId);
+    const t = saved ?? starterTemplate(await senderOf(ctx, organization, user));
+    return { subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+  },
+});
+
+const TEMPLATE_MAX = { subject: 150, body: 4000, followUp: 2000 };
+
+/** Saves the company's template. A fill-in that doesn't exist is refused by name, so no email goes out with "{{frist_name}}" in it. */
+export const saveTemplate = mutation({
+  args: { organizationId: v.id("organizations"), subject: v.string(), body: v.string(), followUps: v.array(v.string()) },
+  handler: async (ctx, { organizationId, ...t }) => {
+    const { user } = await requireMember(ctx, organizationId, "admin");
+    const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
+    const body = t.body.trim();
+    const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
+    if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
+    if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
+    if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
+    const bad = badFillIns([subject, body, ...followUps].join("\n"));
+    if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+    const row = await savedTemplate(ctx, organizationId);
+    const next = { subject, body, followUps, updatedBy: user._id, updatedAt: nowIso() };
+    if (row) await ctx.db.patch(row._id, next);
+    else await ctx.db.insert("emailTemplates", { organizationId, ...next });
+    return null;
+  },
+});
+
+/** The template a batch was started with, for the drafts' writer. Null when the AI writes each one. */
+export const templateOf = internalQuery({
+  args: { campaignId: v.id("emailCampaigns") },
+  handler: async (ctx, { campaignId }): Promise<TemplateText | null> => (await ctx.db.get(campaignId))?.template ?? null,
+});
+
+/** One owner's emails from the template: every fill-in replaced, the opening sentence written for them when the template asks for one. */
+async function fromTemplate(t: TemplateText, to: string, d: DraftInput): Promise<Draft> {
+  const all = [t.subject, t.body, ...t.followUps].join("\n");
+  const values = valuesFor({
+    email: to,
+    name: d.owner.name,
+    company: d.owner.company,
+    person: d.owner.person?.name,
+    property: d.owner.property?.address,
+    city: d.sender.city,
+    why: d.why,
+    openingLine: uses(all, "opening_line") ? await openingLine(d) : undefined,
+  });
+  return { subject: fill(t.subject, values).slice(0, 150), body: fill(t.body, values), followUps: t.followUps.slice(0, d.followUps).map((f) => fill(f, values)), by: "template" };
+}
+
 // ---- Drafting ----
 
 type Pick = { contact: Doc<"outreachContacts">; to: string; sample: boolean };
 
 /** Which of these owners can be emailed now, and why the others can't: how many for each reason, and who. */
-async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, contactIds: Id<"outreachContacts">[]) {
+export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, contactIds: Id<"outreachContacts">[]) {
   const picks: Pick[] = [];
   const skipped: Partial<Record<NotEmailed, number>> = {};
   const who: Partial<Record<NotEmailed, LeftOut[]>> = {};
@@ -231,11 +303,11 @@ async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"organiza
   return { picks, skipped, who };
 }
 
-type LeftOut = { id: Id<"outreachContacts">; name: string; note?: string };
-const skippedText = (skipped: Partial<Record<NotEmailed, number>>) => (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => NOT_EMAILED_TEXT[why](n));
+export type LeftOut = { id: Id<"outreachContacts">; name: string; note?: string };
+export const skippedText = (skipped: Partial<Record<NotEmailed, number>>) => (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => NOT_EMAILED_TEXT[why](n));
 /** Each reason with the owners it covers, in the order they came up; at most LEFT_NAMES names a reason. */
 const LEFT_NAMES = 200;
-const leftOut = (skipped: Partial<Record<NotEmailed, number>>, who: Partial<Record<NotEmailed, LeftOut[]>>) =>
+export const leftOut = (skipped: Partial<Record<NotEmailed, number>>, who: Partial<Record<NotEmailed, LeftOut[]>>) =>
   (Object.entries(skipped) as Array<[NotEmailed, number]>).map(([why, n]) => ({ why: NOT_EMAILED_TEXT[why](n), count: n, owners: (who[why] ?? []).slice(0, LEFT_NAMES) }));
 
 /** Before "Email these": how many of these owners can be emailed, and why the rest can't, naming them. */
@@ -250,15 +322,25 @@ export const check = query({
 
 /** "Email these": a batch of drafts, written in the background; the drawer watches them land. */
 export const start = mutation({
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, contactIds, followUps = true }) => {
+  /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false }) => {
     const { user } = await requirePro(ctx, organizationId);
     await requireMember(ctx, organizationId, "admin");
+    const saved = useTemplate ? await savedTemplate(ctx, organizationId) : null;
+    if (useTemplate && !saved) fail("INVALID", "Save your template first");
     const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
     const picks = all.slice(0, BATCH_MAX);
     if (picks.length === 0) return { campaignId: null, count: 0, skipped: skippedText(skipped), more: 0 };
     const now = nowIso();
-    const campaignId = await ctx.db.insert("emailCampaigns", { organizationId, createdBy: user._id, createdAt: now, followUps: followUps ? FOLLOW_UP_DAYS : [], status: "drafting" });
+    const campaignId = await ctx.db.insert("emailCampaigns", {
+      organizationId,
+      createdBy: user._id,
+      createdAt: now,
+      followUps: followUps ? FOLLOW_UP_DAYS : [],
+      status: "drafting",
+      ...(saved ? { template: { subject: saved.subject, body: saved.body, followUps: saved.followUps } } : {}),
+    });
     for (const p of picks) {
       // An earlier batch's unsent drafts for this owner give way to this one.
       for (const old of await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", p.contact._id)).collect()) if (old.status === "draft") await ctx.db.patch(old._id, { status: "cancelled" });
@@ -290,20 +372,16 @@ export const draftJobs = internalQuery({
     if (!campaign) return [];
     const org = (await ctx.db.get(campaign.organizationId))!;
     const writer = await ctx.db.get(campaign.createdBy);
-    const trades: string[] = [];
-    for (const slug of (org.leadTrades ?? []).slice(0, 4)) {
-      const industry = await ctx.db.query("industries").withIndex("by_slug", (q) => q.eq("slug", slug)).first();
-      if (industry) trades.push(industry.name);
-    }
-    const city = cityOf(knownCounty(org.outreachCounty));
+    const { trades, city, ...who } = await senderOf(ctx, org, writer);
     const emails = (await ctx.db.query("outreachEmails").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).collect()).filter((e) => e.step === 0 && e.writing && e.status === "draft");
-    const jobs: Array<{ emailId: Id<"outreachEmails">; input: DraftInput }> = [];
+    const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = [];
     for (const e of emails) {
       const c = await ctx.db.get(e.contactId);
       if (!c) continue;
       const research = c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined;
       jobs.push({
         emailId: e._id,
+        to: e.to,
         input: {
           owner: {
             name: c.name,
@@ -316,7 +394,7 @@ export const draftJobs = internalQuery({
           why: c.why,
           signals: (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
           research,
-          sender: { name: writer?.name ?? org.name, company: org.name, trades, phone: org.phone, city },
+          sender: { name: who.name, company: who.company, trades, phone: who.phone, city },
           followUps: campaign.followUps.length,
         },
       });
@@ -329,11 +407,12 @@ export const draftJobs = internalQuery({
 export const writeDrafts = internalAction({
   args: { campaignId: v.id("emailCampaigns") },
   handler: async (ctx, { campaignId }) => {
-    const jobs: Array<{ emailId: Id<"outreachEmails">; input: DraftInput }> = await ctx.runQuery(internal.emailOutreach.draftJobs, { campaignId });
+    const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = await ctx.runQuery(internal.emailOutreach.draftJobs, { campaignId });
+    const template: TemplateText | null = await ctx.runQuery(internal.emailOutreach.templateOf, { campaignId });
     for (let i = 0; i < jobs.length; i += 4) {
       await Promise.all(
         jobs.slice(i, i + 4).map(async (job) => {
-          const d = await writeDraft(job.input);
+          const d = template ? await fromTemplate(template, job.to, job.input) : await writeDraft(job.input);
           await ctx.runMutation(internal.emailOutreach.fillDraft, { emailId: job.emailId, subject: d.subject, body: d.body, followUps: d.followUps, by: d.by });
         }),
       );
@@ -692,6 +771,40 @@ async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
   }
 }
 
+/**
+ * An owner answered an outreach email, however it was sent (the company's
+ * Gmail, or the sending tool): nothing more goes to them, they're marked
+ * Replied with their words, sent to Leads with the reply, and the contractor
+ * is told by email. "Remove me" also opts the address out.
+ */
+export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
+  const { contact, words } = a;
+  const now = nowIso();
+  await stopFor(ctx, contact._id);
+  if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
+  await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
+  const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, a.by, words);
+  // The contractor hears at their connected Gmail, or at their own login's address.
+  const tell = (await lastMailbox(ctx, contact.organizationId))?.email ?? (await ctx.db.get(a.by))?.email;
+  if (tell) {
+    await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
+      to: tell,
+      owner: contact.person?.name ?? contact.name,
+      company: contact.company,
+      from: a.from,
+      subject: a.subject,
+      words,
+      leadUrl: `${siteUrl()}/leads?lead=${leadId}`,
+    });
+  }
+  return leadId;
+}
+
+/** An address that asked not to be emailed again by this company, by any route. */
+export async function optOutAddress(ctx: MutationCtx, organizationId: Id<"organizations">, email: string, how: "unsubscribe" | "reply" = "unsubscribe") {
+  if (!(await optedOut(ctx, organizationId, email))) await ctx.db.insert("emailOptOuts", { organizationId, email: email.toLowerCase(), at: nowIso(), how });
+}
+
 const STOP_WORDS = /\b(unsubscribe|remove me|stop emailing|do not (contact|email)|don'?t (contact|email))\b/i;
 
 /**
@@ -709,24 +822,8 @@ export const recordReply = internalMutation({
     const contact = await ctx.db.get(e.contactId);
     if (!contact) return { ok: false as const, why: "owner gone" };
     const words = replyText(text) || "(no text)";
-    const now = nowIso();
-    await stopFor(ctx, contact._id);
-    if (STOP_WORDS.test(words) && !(await optedOut(ctx, e.organizationId, e.to))) await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: now, how: "reply" });
-    await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
     const campaign = await ctx.db.get(e.campaignId);
-    const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, campaign!.createdBy, words);
-    const mailbox = await lastMailbox(ctx, e.organizationId);
-    if (mailbox) {
-      await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
-        to: mailbox.email,
-        owner: contact.person?.name ?? contact.name,
-        company: contact.company,
-        from,
-        subject: subject ?? e.subject,
-        words,
-        leadUrl: `${siteUrl()}/leads?lead=${leadId}`,
-      });
-    }
+    const leadId = await ownerReplied(ctx, { contact, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
     return { ok: true as const, leadId };
   },
 });
@@ -779,7 +876,11 @@ export const readinessPage = internalQuery({
     const counts: Record<string, number> = {};
     const add = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
     for (const c of page.page) {
-      if ((c.emails ?? []).length === 0) continue;
+      if ((c.emails ?? []).length === 0) {
+        // A named person and no address: who an email finder (LeadMagic, Hunter) can help.
+        if (c.person && !isSampleRun(c)) add("personNoEmail");
+        continue;
+      }
       add("withEmail");
       const to = addressFor(c.emails);
       const state = c.email?.state;
@@ -824,6 +925,8 @@ export const readinessSetup = internalQuery({
       replies: Boolean(process.env.REPLY_DOMAIN),
       replyWebhook: Boolean(process.env.RESEND_WEBHOOK_SECRET),
       addressCheck: Boolean(process.env.ZEROBOUNCE_API_KEY),
+      emailFinder: Boolean(process.env.LEADMAGIC_API_KEY),
+      sendingTool: Boolean(process.env.SMARTLEAD_API_KEY),
       companies,
     };
   },

@@ -1688,6 +1688,8 @@ export type OwnerEmails = {
   emails: Array<{ id: string; step: number; to: string; subject: string; body: string; status: EmailStatus; sendAt?: number; sentAt?: string; sample: boolean; error?: string }>;
 };
 
+export type EmailTemplate = { subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
+
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
   mailbox: (organizationId: string): Promise<MailboxInfo> => run('query', api.emailOutreach.mailbox, { organizationId }),
@@ -1696,8 +1698,12 @@ export const emailAPI = {
   disconnect: (organizationId: string): Promise<null> => run('mutation', api.emailOutreach.disconnect, { organizationId }),
   setDailyCap: (organizationId: string, dailyCap: number): Promise<null> => run('mutation', api.emailOutreach.setDailyCap, { organizationId, dailyCap }),
   check: (organizationId: string, contactIds: string[]): Promise<{ count: number; sample: number; skipped: string[]; left?: EmailLeftOut[] }> => run('query', api.emailOutreach.check, { organizationId, contactIds }),
-  start: (organizationId: string, contactIds: string[], followUps: boolean): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
-    run('mutation', api.emailOutreach.start, { organizationId, contactIds, followUps }),
+  /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
+  start: (organizationId: string, contactIds: string[], followUps: boolean, useTemplate = false): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
+    run('mutation', api.emailOutreach.start, defined({ organizationId, contactIds, followUps, useTemplate: useTemplate || undefined })),
+  /** The company's own email with fill-ins: the one it saved, or the starter it begins as. */
+  template: (organizationId: string): Promise<EmailTemplate> => run('query', api.emailOutreach.template, { organizationId }),
+  saveTemplate: (organizationId: string, t: { subject: string; body: string; followUps: string[] }): Promise<null> => run('mutation', api.emailOutreach.saveTemplate, { organizationId, ...t }),
   watchCampaign: (organizationId: string, campaignId: string, onUpdate: (c: EmailCampaign) => void, onError?: (e: APIError) => void) =>
     watchOn(api.emailOutreach.campaign, { organizationId, campaignId }, onUpdate, onError),
   edit: (organizationId: string, emailId: string, change: { subject?: string; body?: string }): Promise<null> => run('mutation', api.emailOutreach.editDraft, defined({ organizationId, emailId, ...change })),
@@ -1706,6 +1712,27 @@ export const emailAPI = {
   approve: (organizationId: string, campaignId: string): Promise<{ count: number; first: number; last: number }> => run('mutation', api.emailOutreach.approve, { organizationId, campaignId }),
   watchOwner: (organizationId: string, contactId: string, onUpdate: (e: OwnerEmails | null) => void, onError?: (e: APIError) => void) =>
     watchOn(api.emailOutreach.ofOwner, { organizationId, contactId }, onUpdate, onError),
+};
+
+export type ToolStatus = { connected: boolean; tool: string; fillIns: string[] };
+export type ToolCampaign = { id: number; name: string; status: string };
+export type ToolCheck = { count: number; sample: number; skipped: string[]; left?: EmailLeftOut[]; unsure: number };
+export type ToolPush = {
+  sent: number;
+  /** What the tool said it did with them: taken, or left out as already there, invalid, blocked, unsubscribed or bounced. */
+  added: { uploaded: number; already: number; invalid: number; blocked: number; unsubscribed: number; bounced: number; limit: boolean };
+  skipped: string[];
+  more: number;
+};
+
+/** Outreach email through the sending tool (convex/sendingTool.ts): the campaigns there, and sending owners to one. */
+export const sendingToolAPI = {
+  status: (organizationId: string): Promise<ToolStatus> => run('query', api.sendingTool.status, { organizationId }),
+  campaigns: (organizationId: string): Promise<ToolCampaign[]> => run('action', api.sendingTool.campaigns, { organizationId }),
+  newCampaign: (organizationId: string, name: string): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, { organizationId, name }),
+  check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
+  push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean }): Promise<ToolPush> =>
+    run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
 };
 
 export const outreachAPI = {
