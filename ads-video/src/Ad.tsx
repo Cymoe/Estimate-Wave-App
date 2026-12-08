@@ -60,6 +60,8 @@ export const Ad: React.FC<AdProps> = (props) => {
   if (style.kind === "plain") return <Plain {...props} look={style.look} />;
   // A job site video plays to its end, and the ask comes after it.
   const footage = style.kind === "footage";
+  // The faded mark in the middle is for a clip with no words on it. An AI effects ad has a line per scene, and the
+  // mark sat right behind it (the owner, Dec 2026: "why is the caption up with the watermark?"): with lines, no mark.
   const closeAt = style.kind === "chat" ? style.askAt : footage ? props.audioSec : askAt(props.lines);
   // Made of words alone: no photo behind, and the words on screen are the captions.
   const wordsOnly = style.kind === "kineticText" || style.kind === "chat" || style.kind === "explainer";
@@ -78,7 +80,7 @@ export const Ad: React.FC<AdProps> = (props) => {
   const shots = !reel ? [] : props.steady !== false ? steadyShotsOf(props.photos, props.lines, closeAt + 0.6) : shotsOf(props.photos, props.lines, closeAt + 0.6, { width, height }, props.sound?.beats, 0.6, props.spare ?? []);
   return (
     <AbsoluteFill style={{ backgroundColor: INK }}>
-      {footage && props.footage ? <Footage src={props.footage.src} name={props.brand.name} /> : reel ? <Reel {...props} shots={shots} until={closeAt} /> : explainer && props.photos.length ? null : wordsOnly ? <Canvas brand={props.brand} /> : <Backdrop runs={runs} sharper={style.kind === "counter"} />}
+      {footage && props.footage ? <Footage src={props.footage.src} name={props.lines.some((l) => l.voice.trim()) ? undefined : props.brand.name} /> : reel ? <Reel {...props} shots={shots} until={closeAt} /> : explainer && props.photos.length ? null : wordsOnly ? <Canvas brand={props.brand} /> : <Backdrop runs={runs} sharper={style.kind === "counter"} />}
       {style.kind === "stockMix" ? <StockMix {...props} clip={style.clip} runs={runs} /> : null}
       {/* A job site video has no title over it: the owner wants the work on screen and nothing written across the top. */}
       {style.kind === "chat" || reel || explainer || footage ? null : <Headline text={props.headline} ratio={props.ratio} accent={props.brand.accentColor} />}
