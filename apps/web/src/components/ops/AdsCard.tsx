@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, IMA
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, KindCard, PostCard, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, KindCard, PostCard, Studio, previewPicks, studioBack, studioGo, type Placement, CartoonSoon } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1276,10 +1276,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     return Math.max(0, keys.filter((k) => needOf(m, k) === needOf(m, key)).indexOf(key));
   };
   // Finished video ads already made of this work, by kind: each kind's card, and the preview, plays a real one.
-  const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(picked));
+  // The kind of ad is chosen first (the owner, Dec 2026), before what it is about: until a topic is picked, the kind
+  // cards and the preview show the first topic's work, so they are never empty.
+  const shown = picked ?? services[0];
+  const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(shown));
   const finishedAds = (madeAds ?? [])
     .flatMap((b) => b.creatives)
-    .filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected' && c.hook?.scope === picked?.scope);
+    .filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected' && c.hook?.scope === shown?.scope);
   const madeOf = (key: string, ratio: AdCreative['ratio']) => {
     const label = (c: AdCreative) => c.style?.label ?? '';
     const of = finishedAds.filter((c) =>
@@ -1300,13 +1303,13 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     return sized.length ? sized : of;
   };
   const picksFor = (m: 'image' | 'video', key: string, ratio: AdCreative['ratio'] = '4x5') => {
-    const p = previewPicks(library, picked, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
+    const p = previewPicks(library, shown, turn + rankOf(m, key), m === 'video' && key === 'clip' && isClip ? clip : undefined);
     // A clip chosen for a job site ad shows itself, not an earlier ad.
     const ads = m === 'video' && !(key === 'clip' && isClip && clip) ? madeOf(key, ratio) : [];
     const ad = ads.length ? ads[turn % ads.length] : undefined;
     // AI effects: the opening close-up these ads now start on, until an ad has been made since it was added (the
     // ones from before open differently, and the owner called the first "pretty bad").
-    const openers = m === 'video' && key === 'effects' ? (adsSettings?.effectOpeners ?? []).filter((o) => o.service === picked?.key && o.url) : [];
+    const openers = m === 'video' && key === 'effects' ? (adsSettings?.effectOpeners ?? []).filter((o) => o.service === shown?.key && o.url) : [];
     const opener = openers.length ? openers[turn % openers.length] : undefined;
     if (opener && !ads.some((c) => c.createdAt > opener.addedAt)) return { ...p, made: { url: opener.url, opener: true } };
     return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText } } : p;
@@ -1315,11 +1318,14 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   const brand = adsSettings?.brand || 'Your page';
   const imageType = medium === 'image' ? (type === 'mix' ? { layout: 'single' as const, clean: false } : IMAGE_AD_TYPES.find((t) => t.key === type)) : undefined;
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
-  const steps = [{ label: 'Topic' }, { label: 'Kind' }, ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
+  // The kind comes first, then what it is about, then the deeper choices of that kind: a static image picks its
+  // type, a job site clip its clip, AI effects nothing more; the rest pick a model, then how many.
+  const steps = [{ label: 'Kind' }, { label: 'Topic' }, ...(medium === 'image' ? [{ label: 'Type' }] : []), ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
   const last = steps.length - 1;
   const at = Math.min(step, last);
+  const on = steps[at].label;
   // Each kind's card shows a small copy of the post it makes, from the same photos as the preview.
-  const post = { brand, service: picked };
+  const post = { brand, service: shown };
   const imageLook = (key: string) => {
     const t = IMAGE_AD_TYPES.find((x) => x.key === key);
     return { layout: t?.layout ?? ('single' as const), clean: t?.clean ?? false };
@@ -1333,14 +1339,16 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     noPhotos ?? (loaded && layout === 'pair' && !picks.before ? `No before and after pair of ${work} in the Library yet.` : loaded && layout === 'grid' && picks.trio.length < 3 ? `Fewer than three finished ${work} jobs in the Library yet.` : undefined);
   const noClips = Boolean(picked && clips && clips.length === 0);
   const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
-  const [question, help] = [
-    ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
-    ['What kind of ad?', 'A static image or a video, then the kind. The preview on the right shows the one you pick.'],
-    isClip
-      ? ['Which clip?', picked ? `Your Library clips of ${picked.label.toLowerCase()}, the most spraying and finish first. Then choose the parts to keep.` : '']
-      : ['Which competitor ad is it built on?', 'Every ad follows a real competitor ad that has run a long time.'],
-    ['Ready to make it?', picked ? `${picked.label} · ${kindLabel ?? ''}. Check the preview, then create.` : ''],
-  ][at];
+  const [question, help] = (
+    {
+      Kind: ['What kind of ad?', 'The style of ad first. The preview on the right shows the one you pick.'],
+      Topic: ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
+      Type: ['Which type of image?', 'The layout of the image ad. The preview on the right shows the one you pick.'],
+      Clip: ['Which clip?', picked ? `Your Library clips of ${picked.label.toLowerCase()}, the most spraying and finish first. Then choose the parts to keep.` : ''],
+      Model: ['Which competitor ad is it built on?', 'Every ad follows a real competitor ad that has run a long time.'],
+      Create: ['Ready to make it?', picked ? `${picked.label} · ${kindLabel ?? ''}. Check the preview, then create.` : ''],
+    } as Record<string, [string, string]>
+  )[on];
   const swipes = useAdsSwipes<Swipe[]>(trade === DEFAULT_TRADE ? undefined : trade, open);
   const needle = search.trim().toLowerCase();
   // The best competitor ads first (they arrive sorted by star, then fit); the search narrows by company or angle.
@@ -1422,7 +1430,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           preview={
             <AdPreview
               brand={brand}
-              service={picked}
+              service={shown}
               medium={medium}
               layout={imageType?.layout}
               clean={imageType?.clean}
@@ -1440,8 +1448,8 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 {at === 0 ? 'Cancel' : 'Back'}
               </button>
               {at < last ? (
-                <button type="button" className={studioGo} disabled={!picked} onClick={() => setStep(at + 1)}>
-                  {picked ? 'Next →' : 'Choose what it is about first'}
+                <button type="button" className={studioGo} disabled={on !== 'Kind' && !picked} onClick={() => setStep(at + 1)}>
+                  {on === 'Kind' || picked ? 'Next →' : 'Choose what it is about first'}
                 </button>
               ) : (
                 <button type="button" className={studioGo} disabled={busy || !picked || (isClip && (!clip || !clipReady)) || (isEffects && !effectsReady)} onClick={create}>
@@ -1469,93 +1477,53 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             </>
           }
         >
-          {at === 0 && (
-            <div role="radiogroup" aria-label="What it is about" className={kindGrid}>
-              {services.map((s) => (
+          {on === 'Kind' && (
+            <div role="radiogroup" aria-label="Kind of ad" className={kindGrid}>
+              {VIDEO_TYPES.map(([key, label, blurb]) => (
                 <KindCard
-                  key={s.key}
-                  plain
-                  brand={brand}
-                  service={s}
-                  medium="image"
-                  layout="single"
-                  picks={previewPicks(library, s, turn)}
-                  label={s.label}
-                  checked={service === s.key}
+                  key={key}
+                  {...post}
+                  picks={picksFor('video', key)}
+                  medium="video"
+                  videoKind={key}
+                  videoLabel={label}
+                  label={label}
+                  blurb={blurb}
+                  checked={medium === 'video' && videoType === key}
+                  note={key === 'clip' ? (noClips ? `No job site clips of ${work} yet. Upload one in Library.` : undefined) : photoNote()}
                   onPick={() => {
-                    setService(s.key);
+                    setMedium('video');
+                    setVideoType(key);
+                    // Videos cost a voice-over and a render each: three at most.
+                    if (count > 3) setCount(3);
                   }}
                 />
               ))}
+              <KindCard {...post} picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Static image" checked={medium === 'image'} onPick={() => setMedium('image')} />
+              {/* Not built yet (the owner, Dec 2026): the cartoon-style animated story ads AI has been making. Shown so people know it is on the way. */}
+              <KindCard {...post} plain art={<CartoonSoon />} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
             </div>
           )}
-          {at === 1 && (
+          {on === 'Topic' && (
             <>
-              <div role="radiogroup" aria-label="Static image or video" className="grid grid-cols-2 gap-3 max-w-[620px]">
-                {(
-                  [
-                    ['image', 'Static image'],
-                    ['video', 'Video'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    role="radio"
-                    aria-checked={medium === key}
-                    onClick={() => {
-                      setMedium(key);
-                      // Videos cost a voice-over and a render each: three at most.
-                      if (key === 'video' && count > 3) setCount(3);
+              <div role="radiogroup" aria-label="What it is about" className={kindGrid}>
+                {services.map((s) => (
+                  <KindCard
+                    key={s.key}
+                    plain
+                    brand={brand}
+                    service={s}
+                    medium="image"
+                    layout="single"
+                    picks={previewPicks(library, s, turn)}
+                    label={s.label}
+                    checked={service === s.key}
+                    onPick={() => {
+                      setService(s.key);
                     }}
-                    className={`min-h-[48px] px-4 text-left text-base font-medium rounded-lg border ${medium === key ? 'border-[#e2b350] bg-[#1A1A1A] text-white' : 'border-[#2A2A2A] text-gray-200 hover:bg-[#161616]'}`}
-                  >
-                    {label}
-                  </button>
+                  />
                 ))}
               </div>
-              {medium === 'video' ? (
-                <div role="radiogroup" aria-label="Kind of video" className={kindGrid}>
-                  {VIDEO_TYPES.map(([key, label, blurb]) => (
-                    <KindCard
-                      key={key}
-                      {...post}
-                      picks={picksFor('video', key)}
-                      medium="video"
-                      videoKind={key}
-                      videoLabel={label}
-                      label={label}
-                      blurb={blurb}
-                      checked={videoType === key}
-                      note={key === 'clip' ? (noClips ? `No job site clips of ${work} yet. Upload one in Library.` : undefined) : photoNote()}
-                      disabled={key === 'clip' && noClips}
-                      onPick={() => {
-                        setVideoType(key);
-                        // AI effects ends on this step: nothing to move on to.
-                      }}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div role="radiogroup" aria-label="Type of ad" className={kindGrid}>
-                  {IMAGE_TYPES.map(([key, label, blurb]) => (
-                    <KindCard
-                      key={key}
-                      {...post}
-                      picks={picksFor('image', key)}
-                      medium="image"
-                      {...imageLook(key)}
-                      label={label}
-                      blurb={blurb}
-                      checked={type === key}
-                      note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
-                      onPick={() => {
-                        setType(key);
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
               {isEffects && (
                 <p className={`text-sm ${effectsReady ? 'text-gray-300' : 'text-amber-200/80'}`} role="status">
                   {effectsReady
@@ -1565,7 +1533,27 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               )}
             </>
           )}
-          {at === 2 && isClip && (
+          {on === 'Type' && (
+            <div role="radiogroup" aria-label="Type of ad" className={kindGrid}>
+              {IMAGE_TYPES.map(([key, label, blurb]) => (
+                <KindCard
+                  key={key}
+                  {...post}
+                  picks={picksFor('image', key)}
+                  medium="image"
+                  {...imageLook(key)}
+                  label={label}
+                  blurb={blurb}
+                  checked={type === key}
+                  note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
+                  onPick={() => {
+                    setType(key);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+          {on === 'Clip' && (
             <>
               {!picked ? null : clips === undefined ? (
                 <p className="text-sm text-gray-400">Loading clips…</p>
@@ -1616,7 +1604,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               )}
             </>
           )}
-          {at === 2 && !isClip && (
+          {on === 'Model' && (
             <>
               <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search company or angle" aria-label="Search competitor ads" className={`${input} max-w-[620px]`} />
               <div role="radiogroup" aria-label="Competitor ad to model" className="rounded-lg border border-[#2A2A2A] divide-y divide-[#2A2A2A] overflow-hidden">
@@ -1654,7 +1642,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               </div>
             </>
           )}
-          {at === 3 && (
+          {on === 'Create' && (
             <>
               <div className="space-y-2">
                 <span className="block text-sm font-medium text-gray-300">How many</span>

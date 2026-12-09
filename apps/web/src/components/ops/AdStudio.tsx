@@ -357,6 +357,48 @@ const Creator: React.FC = () => (
   </svg>
 );
 
+/**
+ * A stand-in picture for the cartoon animation story ads, which are not built yet (the owner, Dec 2026): a drawn
+ * paint can with a face, so the Coming soon card shows the kind of thing it will be. A drawing, not a made ad.
+ */
+export const CartoonSoon: React.FC = () => (
+  <svg viewBox="0 0 400 300" aria-hidden="true" preserveAspectRatio="xMidYMid slice" className="w-full h-full" data-testid="cartoon-soon">
+    <defs>
+    <linearGradient id="cs-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1b2f6b"/><stop offset="1" stopColor="#0f1c42"/></linearGradient>
+    <linearGradient id="cs-can" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#c9ced8"/><stop offset="0.45" stopColor="#f4f6fa"/><stop offset="1" stopColor="#9aa2b1"/></linearGradient>
+    <linearGradient id="cs-paint" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#6f8f6a"/><stop offset="0.5" stopColor="#9dbb95"/><stop offset="1" stopColor="#5d7c59"/></linearGradient>
+    <radialGradient id="cs-glow" cx="0.5" cy="0.55" r="0.6"><stop offset="0" stopColor="#f2c043" stopOpacity="0.35"/><stop offset="1" stopColor="#f2c043" stopOpacity="0"/></radialGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#cs-sky)"/>
+  <rect width="400" height="300" fill="url(#cs-glow)"/>
+  <ellipse cx="200" cy="262" rx="150" ry="14" fill="#0a1330"/>
+    <g fill="#f2c043"><path d="M70 60l4 10 10 4-10 4-4 10-4-10-10-4 10-4z"/><path d="M330 90l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/><path d="M95 190l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></g>
+    <path d="M138 128c-34-70 158-70 124 0" fill="none" stroke="#9aa2b1" strokeWidth="6" strokeLinecap="round"/>
+    <g stroke="#0a1330" strokeWidth="9" strokeLinecap="round"><path d="M178 246v14"/><path d="M222 246v14"/></g>
+  <g fill="#f2c043"><ellipse cx="172" cy="262" rx="14" ry="7"/><ellipse cx="228" cy="262" rx="14" ry="7"/></g>
+    <path d="M136 130h128v104c0 10-28 18-64 18s-64-8-64-18z" fill="url(#cs-can)"/>
+  <ellipse cx="200" cy="130" rx="64" ry="18" fill="url(#cs-paint)"/>
+  <ellipse cx="200" cy="130" rx="64" ry="18" fill="none" stroke="#8b93a3" strokeWidth="4"/>
+    <path d="M150 138c0 18 4 30 10 30s9-10 9-22c6 4 12 26 20 26s10-18 10-26l-49-8z" fill="url(#cs-paint)"/>
+    <g>
+    <ellipse cx="180" cy="188" rx="15" ry="18" fill="#fff"/><ellipse cx="222" cy="188" rx="15" ry="18" fill="#fff"/>
+    <circle cx="184" cy="191" r="8" fill="#0f1c42"/><circle cx="226" cy="191" r="8" fill="#0f1c42"/>
+    <circle cx="187" cy="187" r="3" fill="#fff"/><circle cx="229" cy="187" r="3" fill="#fff"/>
+    <path d="M184 216q17 16 34 0" fill="none" stroke="#0f1c42" strokeWidth="5" strokeLinecap="round"/>
+    <ellipse cx="164" cy="210" rx="8" ry="5" fill="#f2a0a0" opacity="0.7"/><ellipse cx="238" cy="210" rx="8" ry="5" fill="#f2a0a0" opacity="0.7"/>
+  </g>
+    <path d="M136 190q-30 6-36-22" fill="none" stroke="#0a1330" strokeWidth="8" strokeLinecap="round"/>
+  <path d="M264 190q26-4 40-40" fill="none" stroke="#0a1330" strokeWidth="8" strokeLinecap="round"/>
+  <circle cx="100" cy="166" r="8" fill="#f2c043"/>
+    <g transform="rotate(-18 310 120)">
+    <path d="M306 152v-26h30v-16" fill="none" stroke="#c9ced8" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>
+    <rect x="292" y="84" width="74" height="26" rx="13" fill="url(#cs-paint)"/>
+    <rect x="292" y="84" width="74" height="9" rx="4.5" fill="#fff" opacity="0.25"/>
+  </g>
+  <circle cx="304" cy="150" r="8" fill="#f2c043"/>
+  </svg>
+);
+
 const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
   className = "",
@@ -757,9 +799,10 @@ export const PickCard: React.FC<
 
 /** A kind of ad as a card: a small copy of the post it makes, from the Library's own photos. `plain` shows the photo alone. */
 export const KindCard: React.FC<
-  PostProps & PickProps & { plain?: boolean }
+  PostProps & PickProps & { plain?: boolean; /** A drawing shown in place of the photo, on a plain card. */ art?: React.ReactNode }
 > = ({
   plain,
+  art,
   label,
   blurb,
   meta,
@@ -779,7 +822,9 @@ export const KindCard: React.FC<
     onPick={onPick}
     plain={plain}
     picture={
-      plain ? (
+      plain && art ? (
+        art
+      ) : plain ? (
         // The photo as it is: the topic step shows the work, not a made-up ad of it.
         <Pic
           src={post.picks?.photo ?? post.picks?.after ?? post.picks?.trio[0]}
