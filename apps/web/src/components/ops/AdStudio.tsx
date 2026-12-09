@@ -362,7 +362,7 @@ const Creator: React.FC = () => (
  * paint can with a face, so the Coming soon card shows the kind of thing it will be. A drawing, not a made ad.
  */
 export const CartoonSoon: React.FC = () => (
-  <svg viewBox="0 0 400 300" aria-hidden="true" preserveAspectRatio="xMidYMid slice" className="w-full h-full" data-testid="cartoon-soon">
+  <svg viewBox="0 0 400 300" aria-hidden="true" preserveAspectRatio="xMidYMid meet" className="w-full h-full bg-[#14224f]" data-testid="cartoon-soon">
     <defs>
     <linearGradient id="cs-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1b2f6b"/><stop offset="1" stopColor="#0f1c42"/></linearGradient>
     <linearGradient id="cs-can" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#c9ced8"/><stop offset="0.45" stopColor="#f4f6fa"/><stop offset="1" stopColor="#9aa2b1"/></linearGradient>
@@ -432,7 +432,7 @@ type PostProps = {
  * the small copy on each kind's card: the name and the picture only, drawn smaller.
  */
 export const PostCard: React.FC<
-  PostProps & { placement?: Placement; mini?: boolean }
+  PostProps & { placement?: Placement; mini?: boolean; /** The ad's picture alone, filling its box: no page name, text or button around it (a gallery tile). */ bare?: boolean }
 > = ({
   brand,
   service,
@@ -444,6 +444,7 @@ export const PostCard: React.FC<
   picks = { trio: [], choices: 0 },
   placement = "feed",
   mini,
+  bare,
 }) => {
   const sample = (service && SERVICE_SAMPLES[service.key]) ?? {
     text: service
@@ -541,13 +542,16 @@ export const PostCard: React.FC<
             />
           )}
           {videoKind === "oncamera" && <Creator />}
-          <Chip className={chipAt}>
-            {videoKind === "effects"
-              ? "AI effects"
-              : videoKind === "oncamera"
-                ? "Your creator on camera"
-                : videoLabel}
-          </Chip>
+{/* A gallery tile carries its name along the bottom: no chip repeating it. */}
+          {!bare && (
+                      <Chip className={chipAt}>
+              {videoKind === "effects"
+                ? "AI effects"
+                : videoKind === "oncamera"
+                  ? "Your creator on camera"
+                  : videoLabel}
+            </Chip>
+          )}
         </div>
       )
     ) : layout === "pair" ? (
@@ -586,6 +590,20 @@ export const PostCard: React.FC<
       </span>
     </div>
   );
+  const moves = (
+    <style>
+      {
+        "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.15) translate(-3%,-2%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow2{0%{opacity:0;transform:scale(1)}6.0%{opacity:1}50.0%{opacity:1;transform:scale(1.12)}56.0%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow3{0%{opacity:0;transform:scale(1)}4.0%{opacity:1}33.3%{opacity:1;transform:scale(1.12)}37.3%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow4{0%{opacity:0;transform:scale(1)}3.0%{opacity:1}25.0%{opacity:1;transform:scale(1.12)}28.0%,100%{opacity:0;transform:scale(1.12)}}"
+      }
+    </style>
+  );
+  if (bare)
+    return (
+      <div className="relative w-full h-full overflow-hidden pointer-events-none">
+        {picture}
+        {moves}
+      </div>
+    );
   return (
     <>
       <div
@@ -653,11 +671,7 @@ export const PostCard: React.FC<
           </div>
         )}
       </div>
-      <style>
-        {
-          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.15) translate(-3%,-2%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow2{0%{opacity:0;transform:scale(1)}6.0%{opacity:1}50.0%{opacity:1;transform:scale(1.12)}56.0%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow3{0%{opacity:0;transform:scale(1)}4.0%{opacity:1}33.3%{opacity:1;transform:scale(1.12)}37.3%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow4{0%{opacity:0;transform:scale(1)}3.0%{opacity:1}25.0%{opacity:1;transform:scale(1.12)}28.0%,100%{opacity:0;transform:scale(1.12)}}"
-        }
-      </style>
+      {moves}
     </>
   );
 };
@@ -735,65 +749,48 @@ type PickProps = {
 };
 
 /**
- * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
- * span (tests read it); the picture shows above it.
+ * One choice as a gallery tile (the owner, Dec 2026: "a gallery where they are all touching, the rectangles they are,
+ * with the title only"): the picture fills the tile and its name sits along the bottom; no description. The name is
+ * the tile's first span (tests read it). Tiles touch: the grid that holds them has no gap.
  */
 export const PickCard: React.FC<
   PickProps & { picture: React.ReactNode; plain?: boolean }
-> = ({
-  plain,
-  label,
-  blurb,
-  meta,
-  note,
-  checked,
-  disabled,
-  onPick,
-  picture,
-}) => (
+> = ({ plain, label, note, checked, disabled, onPick, picture }) => (
   <button
     type="button"
     role="radio"
     aria-checked={checked}
     disabled={disabled}
     onClick={onPick}
-    className={`relative flex flex-col text-left rounded-lg border overflow-hidden disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350] ring-1 ring-[#e2b350]" : "border-[#2A2A2A] bg-[#161616] enabled:hover:border-[#444]"}`}
+    className={`group relative block text-left overflow-hidden bg-[#0d0d0d] disabled:cursor-not-allowed ${plain ? "aspect-[4/3]" : "aspect-[4/5]"}`}
   >
-    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">
-      {label}
-    </span>
-    {plain ? (
-      <div aria-hidden="true" className="order-1 aspect-[4/3] bg-[#0d0d0d]">
-        {picture}
-      </div>
-    ) : (
-      <div
-        aria-hidden="true"
-        className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
-      >
-        <div style={{ zoom: 0.62 }}>{picture}</div>
-      </div>
-    )}
-    {blurb && (
-      <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
-        {blurb}
+    <div className="absolute inset-x-0 bottom-0 z-10 px-3 pt-8 pb-2.5 bg-gradient-to-t from-black/85 via-black/55 to-transparent [text-shadow:0_1px_2px_#000]">
+      <span className="block text-sm font-semibold text-white leading-snug">
+        {label}
       </span>
-    )}
-    {meta && (
-      <span className="order-4 px-3 pt-1 text-xs text-gray-500">{meta}</span>
-    )}
-    {note && (
-      <span className="order-5 px-3 pt-1 text-xs text-amber-200/80">
-        {note}
-      </span>
-    )}
-    <span className="order-6 pb-3" />
+      {note && (
+        <span className="block pt-0.5 text-xs text-amber-200">{note}</span>
+      )}
+    </div>
+    <div
+      aria-hidden="true"
+      className={`absolute inset-0 ${disabled ? "opacity-45" : "transition-opacity group-enabled:group-hover:opacity-90"}`}
+    >
+      {picture}
+    </div>
+    {/* The pick: a gold edge inside the tile, so neighbours that touch are not pushed apart. */}
     <i
       aria-hidden="true"
-      className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center border-2 ${checked ? "bg-[#e2b350] border-[#e2b350] text-black" : "border-[#555] bg-black/40"}`}
-    >
-      {checked && <Check className="w-4 h-4" strokeWidth={3} />}
-    </i>
+      className={`absolute inset-0 z-10 pointer-events-none ${checked ? "ring-[3px] ring-inset ring-[#e2b350]" : "ring-1 ring-inset ring-black/40"}`}
+    />
+    {checked && (
+      <i
+        aria-hidden="true"
+        className="absolute top-2 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center bg-[#e2b350] text-black"
+      >
+        <Check className="w-4 h-4" strokeWidth={3} />
+      </i>
+    )}
   </button>
 );
 
@@ -822,7 +819,7 @@ export const KindCard: React.FC<
     onPick={onPick}
     plain={plain}
     picture={
-      plain && art ? (
+      art ? (
         art
       ) : plain ? (
         // The photo as it is: the topic step shows the work, not a made-up ad of it.
@@ -832,7 +829,7 @@ export const KindCard: React.FC<
           className="w-full h-full"
         />
       ) : (
-        <PostCard {...post} mini />
+        <PostCard {...post} bare />
       )
     }
   />

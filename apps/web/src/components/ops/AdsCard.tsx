@@ -1330,7 +1330,8 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     const t = IMAGE_AD_TYPES.find((x) => x.key === key);
     return { layout: t?.layout ?? ('single' as const), clean: t?.clean ?? false };
   };
-  const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-3';
+  // A gallery: the tiles touch, and the whole block has the rounded corners.
+  const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidden';
   // What the Library has for this work, so a kind with nothing to make it from says so (greyed out where it is certain).
   const work = picked ? picked.label.replace(/ painting$/i, '').toLowerCase() : '';
   const loaded = Boolean(library && picked);
@@ -1479,7 +1480,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
         >
           {on === 'Kind' && (
             <div role="radiogroup" aria-label="Kind of ad" className={kindGrid}>
-              {VIDEO_TYPES.map(([key, label, blurb]) => (
+              {VIDEO_TYPES.map(([key, label]) => (
                 <KindCard
                   key={key}
                   {...post}
@@ -1488,7 +1489,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   videoKind={key}
                   videoLabel={label}
                   label={label}
-                  blurb={blurb}
                   checked={medium === 'video' && videoType === key}
                   note={key === 'clip' ? (noClips ? `No job site clips of ${work} yet. Upload one in Library.` : undefined) : photoNote()}
                   onPick={() => {
@@ -1501,7 +1501,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               ))}
               <KindCard {...post} picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Static image" checked={medium === 'image'} onPick={() => setMedium('image')} />
               {/* Not built yet (the owner, Dec 2026): the cartoon-style animated story ads AI has been making. Shown so people know it is on the way. */}
-              <KindCard {...post} plain art={<CartoonSoon />} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
+              <KindCard {...post} art={<CartoonSoon />} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
             </div>
           )}
           {on === 'Topic' && (
@@ -1535,7 +1535,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
           )}
           {on === 'Type' && (
             <div role="radiogroup" aria-label="Type of ad" className={kindGrid}>
-              {IMAGE_TYPES.map(([key, label, blurb]) => (
+              {IMAGE_TYPES.map(([key, label]) => (
                 <KindCard
                   key={key}
                   {...post}
@@ -1543,7 +1543,6 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   medium="image"
                   {...imageLook(key)}
                   label={label}
-                  blurb={blurb}
                   checked={type === key}
                   note={photoNote(IMAGE_AD_TYPES.find((t) => t.key === key)?.layout)}
                   onPick={() => {
