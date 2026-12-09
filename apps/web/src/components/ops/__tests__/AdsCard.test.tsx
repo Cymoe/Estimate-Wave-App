@@ -446,7 +446,11 @@ describe('Ops → Ads', () => {
       ['Lesson', 'false'],
       ['Quick offer', 'false'],
       ['Static image', 'true'],
+      ['Cartoon animation story', 'false'],
     ]);
+    // Not built yet: its card says so and can't be picked.
+    expect(radios('Kind of ad')[7].disabled).toBe(true);
+    expect(radios('Kind of ad')[7].textContent).toContain('Coming soon');
     // Nothing deeper is on offer yet: no topic, no type of image.
     for (const label of ['What it is about', 'Type of ad']) expect(dialog().querySelector(`[aria-label="${label}"]`)).toBeNull();
     // AI effects ends on what it is about: without the Higgsfield key it says so and makes nothing; no competitor ad or count to choose.

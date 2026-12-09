@@ -1500,6 +1500,8 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                 />
               ))}
               <KindCard {...post} picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Static image" checked={medium === 'image'} onPick={() => setMedium('image')} />
+              {/* Not built yet (the owner, Dec 2026): the cartoon-style animated story ads AI has been making. Shown so people know it is on the way. */}
+              <KindCard {...post} plain picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
             </div>
           )}
           {on === 'Topic' && (
