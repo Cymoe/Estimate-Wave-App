@@ -4989,8 +4989,10 @@ export const weeklyRun = internalAction({
       const lesson = firsts.findIndex((h: { family: Family }) => styleFor(h.family) === "explainer");
       if (lesson > 1) firsts.splice(1, 0, ...firsts.splice(lesson, 1));
       const hooks = only ? ranked : [...firsts, ...seconds];
-      // A request only adds ads to look at; the cap on live ads is for the weekly run.
-      if (!requestId && liveCount >= cfg.liveTarget)
+      // A request only adds ads to look at; the cap on live ads is for the weekly run. The same for ads asked for by
+      // name (Create ads, a kept idea: `only`): they wait for Approve like any other, so being over the target is no
+      // reason not to write them. Create ads made nothing while 11 were live against a target of 6 (the owner, Dec 2026).
+      if (!requestId && !only && liveCount >= cfg.liveTarget)
         throw new Error(`${liveCount} ads are live and the target is ${cfg.liveTarget}. Retire one under Live, or raise the target in Settings.`);
       if (hooks.length === 0) throw new Error("No active hooks. Add or switch on hooks in Ops → Ads → Hooks.");
       // An ad is drawn from photos Claude can look at.
