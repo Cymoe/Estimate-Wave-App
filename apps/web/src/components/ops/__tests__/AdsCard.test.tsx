@@ -388,10 +388,13 @@ describe('Ops → Ads', () => {
     const video = (el: Element) => el.querySelector('video')?.getAttribute('src');
     // The kinds come first, showing the first topic's work until one is picked.
     const kinds = radios('Kind of ad');
-    // The Story card plays the real story ad, in the feed's size; Lesson and Quick offer have none of this work to play.
+    // The Story card plays the real story ad, in the feed's size. Lesson has none of this work, so it borrows the real
+    // lesson ad made of other work; Quick offer has only a rejected one, so nothing to play.
     expect(video(kinds[3])).toBe('https://cdn.example/story-45.mp4');
-    expect(video(kinds[4])).toBeUndefined();
+    expect(video(kinds[4])).toBe('https://cdn.example/lesson.mp4');
     expect(video(kinds[5])).toBeUndefined();
+    await act(async () => kinds[4].click());
+    expect(dialog().querySelector('aside[aria-label="Preview"]')!.textContent).toContain('A real ad of this kind the app already made, of other work.');
     await act(async () => kinds[3].click());
     const preview = () => dialog().querySelector('aside[aria-label="Preview"]')!;
     expect(video(preview())).toBe('https://cdn.example/story-45.mp4');

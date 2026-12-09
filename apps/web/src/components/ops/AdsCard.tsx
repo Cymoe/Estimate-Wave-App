@@ -1280,12 +1280,11 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // cards and the preview show the first topic's work, so they are never empty.
   const shown = picked ?? services[0];
   const madeAds = useAdsBatches<AdBatch[]>(trade, open && Boolean(shown));
-  const finishedAds = (madeAds ?? [])
-    .flatMap((b) => b.creatives)
-    .filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected' && c.hook?.scope === shown?.scope);
+  const allFinished = (madeAds ?? []).flatMap((b) => b.creatives).filter((c) => c.videoUrl && c.status !== 'failed' && c.status !== 'rejected');
+  const finishedAds = allFinished.filter((c) => c.hook?.scope === shown?.scope);
   const madeOf = (key: string, ratio: AdCreative['ratio']) => {
     const label = (c: AdCreative) => c.style?.label ?? '';
-    const of = finishedAds.filter((c) =>
+    const ofKind = (ads: AdCreative[]) => ads.filter((c) =>
       key === 'oncamera'
         ? Boolean(c.presenter)
         : !c.presenter &&
@@ -1299,6 +1298,10 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
                   ? label(c).startsWith('Lesson')
                   : key === 'quick' && label(c) === 'Quick offer'),
     );
+    // Of this work first. With none, a real ad of the kind from other work (the owner, Dec 2026: Story, Lesson and
+    // Quick offer showed "no real example"): the tile shows what the kind is, the preview says it is of other work.
+    const own = ofKind(finishedAds);
+    const of = own.length ? own : ofKind(allFinished);
     const sized = of.filter((c) => c.ratio === ratio);
     return sized.length ? sized : of;
   };
@@ -1312,7 +1315,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     const openers = m === 'video' && key === 'effects' ? (adsSettings?.effectOpeners ?? []).filter((o) => o.service === shown?.key && o.url) : [];
     const opener = openers.length ? openers[turn % openers.length] : undefined;
     if (opener && !ads.some((c) => c.createdAt > opener.addedAt)) return { ...p, made: { url: opener.url, opener: true } };
-    return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText } } : p;
+    return ad ? { ...p, made: { url: ad.videoUrl, poster: ad.imageUrl, text: ad.script.primaryText, ...(ad.hook?.scope !== shown?.scope ? { other: true } : {}) } } : p;
   };
   const picks = picksFor(medium, medium === 'video' ? videoType : type, placement === 'reels' ? '9x16' : '4x5');
   const brand = adsSettings?.brand || 'Your page';
