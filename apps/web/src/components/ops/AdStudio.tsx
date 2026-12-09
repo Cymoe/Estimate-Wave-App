@@ -207,7 +207,7 @@ export interface PreviewPicks {
   /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
   aiClip?: { url?: string; poster?: string };
   /** A finished ad of this kind and this work the app already made: the card and the preview play it, as it is. */
-  made?: { url?: string; poster?: string; text?: string; opener?: boolean };
+  made?: { url?: string; poster?: string; text?: string; opener?: boolean; /** A real ad of the kind, but of other work than the one picked. */ other?: boolean };
   /** How many different examples there are to step through with "Show another". */
   choices: number;
 }
@@ -727,7 +727,9 @@ export const AdPreview: React.FC<
       {post.medium === "video" && post.picks?.made?.url
         ? post.picks.made.opener
           ? "A scene from an AI effects ad, one of the clips you picked. A new ad gets its own, made from your real job photos."
-          : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
+          : post.picks.made.other
+            ? "A real ad of this kind the app already made, of other work. A new one is made from your photos of this work, with its own words."
+            : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
         : "Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads."}
     </p>
   </div>
