@@ -22,7 +22,7 @@ import { AD_TRADES, DEFAULT_TRADE, AD_SERVICES, BRAND_GUIDE, IMAGE_AD_TYPES, IMA
 import { ACTOR_VOICES, ACTOR_VOICE_LABELS } from '../../../convex/lib/voiceActors';
 import { money } from '../market/wallet';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary, tap, usePanel } from './ui';
-import { AdPreview, KindCard, PostCard, Studio, previewPicks, studioBack, studioGo, type Placement } from './AdStudio';
+import { AdPreview, KindCard, PostCard, Studio, previewPicks, studioBack, studioGo, type Placement, CartoonSoon } from './AdStudio';
 
 /**
  * Ops → Ads: the week's drafted ads to approve, the live ones with what
@@ -1501,7 +1501,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
               ))}
               <KindCard {...post} picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Static image" checked={medium === 'image'} onPick={() => setMedium('image')} />
               {/* Not built yet (the owner, Dec 2026): the cartoon-style animated story ads AI has been making. Shown so people know it is on the way. */}
-              <KindCard {...post} plain picks={picksFor('image', 'plain_photo')} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
+              <KindCard {...post} plain art={<CartoonSoon />} medium="image" layout="single" label="Cartoon animation story" note="Coming soon" checked={false} disabled onPick={() => undefined} />
             </div>
           )}
           {on === 'Topic' && (
