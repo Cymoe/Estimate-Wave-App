@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { Check, X } from "lucide-react";
+import { Check, Globe, MessageCircle, MoreHorizontal, Share2, ThumbsUp, X } from "lucide-react";
 import { usePanel } from "./ui";
 
 /**
@@ -604,31 +604,54 @@ export const PostCard: React.FC<
         {moves}
       </div>
     );
+  const words = made?.url && made.text ? made.text : sample.text;
+  const avatar = (size: string) => (
+    <span
+      className={`${adFont} ${size} flex-none rounded-full flex items-center justify-center`}
+      style={{ background: NAVY, color: GOLD }}
+    >
+      {mark}
+    </span>
+  );
   return (
     <>
       <div
-        className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${mini ? "w-[270px] pointer-events-none" : reels ? "w-[270px]" : "w-full max-w-[270px]"}`}
+        className={`bg-white text-[#050505] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${mini ? "w-[270px] pointer-events-none" : reels ? "w-[270px]" : "w-full max-w-[300px]"}`}
       >
         {!reels && (
           <>
-            <div className="flex items-center gap-2.5 px-4 py-3">
-              <span
-                className={`${adFont} w-10 h-10 flex items-center justify-center text-lg`}
-                style={{ background: NAVY, color: GOLD }}
-              >
-                {mark}
+            <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+              {avatar("w-10 h-10 text-base")}
+              <span className="flex flex-col min-w-0 flex-1 leading-tight">
+                <b className="text-[15px] truncate">{brand}</b>
+                <span className="flex items-center gap-1 text-[13px] text-[#65676b]">
+                  Sponsored
+                  {!mini && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <Globe className="w-3 h-3" aria-hidden />
+                    </>
+                  )}
+                </span>
               </span>
-              <span className="flex flex-col">
-                <b className="text-[15px]">{brand}</b>
-                <span className="text-[13px] text-[#65676b]">Sponsored</span>
-              </span>
+              {!mini && (
+                <span className="flex items-center gap-3 text-[#65676b]" aria-hidden>
+                  <MoreHorizontal className="w-5 h-5" />
+                  <X className="w-5 h-5" />
+                </span>
+              )}
             </div>
             {!mini && (
-              <div className="px-4 pb-3">
-                <p className="text-[15px] leading-snug line-clamp-4">
-                  {made?.url && made.text ? made.text : sample.text}
-                </p>
-              </div>
+              <p className="px-3 pb-2.5 text-[15px] leading-snug">
+                {words.length > 110 ? (
+                  <>
+                    {words.slice(0, 110).replace(/\s+\S*$/, "")}…{" "}
+                    <span className="text-[#65676b] font-semibold">See more</span>
+                  </>
+                ) : (
+                  words
+                )}
+              </p>
             )}
           </>
         )}
@@ -639,23 +662,28 @@ export const PostCard: React.FC<
           {!reels && band}
           {reels && (
             <>
-              <div className="absolute inset-x-0 top-0 p-3 flex items-center gap-2 bg-gradient-to-b from-black/50 to-transparent">
-                <span
-                  className={`${adFont} w-7 h-7 flex items-center justify-center text-xs`}
-                  style={{ background: NAVY, color: GOLD }}
-                >
-                  {mark}
-                </span>
-                <b className="text-white text-[13px]">{brand} · Sponsored</b>
+              <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/40 to-transparent" />
+              <div
+                className="absolute right-2 bottom-28 flex flex-col items-center gap-4 text-white [filter:drop-shadow(0_1px_2px_#000)]"
+                aria-hidden
+              >
+                <ThumbsUp className="w-6 h-6" />
+                <MessageCircle className="w-6 h-6" />
+                <Share2 className="w-6 h-6" />
+                <MoreHorizontal className="w-6 h-6" />
               </div>
-              <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
-                <span className="text-white text-[13px] leading-snug line-clamp-3 [text-shadow:0_1px_2px_#000]">
-                  {made?.url && made.text ? made.text : sample.text}
+              <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-14 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
+                <div className="flex items-center gap-2">
+                  {avatar("w-8 h-8 text-xs")}
+                  <span className="flex flex-col leading-tight min-w-0">
+                    <b className="text-white text-[13px] truncate">{brand}</b>
+                    <span className="text-white/80 text-[11px]">Sponsored</span>
+                  </span>
+                </div>
+                <span className="text-white text-[13px] leading-snug line-clamp-2 pr-8 [text-shadow:0_1px_2px_#000]">
+                  {words}
                 </span>
-                <span
-                  className="text-center font-bold text-sm py-2.5"
-                  style={{ background: GOLD, color: NAVY }}
-                >
+                <span className="text-center font-semibold text-sm py-2 rounded-md bg-white/90 text-[#050505]">
                   Get quote
                 </span>
               </div>
@@ -663,12 +691,29 @@ export const PostCard: React.FC<
           )}
         </div>
         {!reels && !mini && (
-          <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#f0f2f5]">
-            <b className="text-base">{service?.label ?? "Your ad"}</b>
-            <span className="bg-[#e4e6eb] px-4 py-2.5 font-semibold text-[15px]">
-              Get quote
-            </span>
-          </div>
+          <>
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5 bg-[#f0f2f5]">
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[11px] uppercase tracking-wide text-[#65676b]">
+                  Form on Facebook
+                </span>
+                <b className="text-[15px] line-clamp-2">
+                  {sample.head || service?.label || "Your ad"}
+                </b>
+              </span>
+              <span className="flex-none bg-[#e4e6eb] rounded-md px-3 py-2 font-semibold text-[14px]">
+                Get quote
+              </span>
+            </div>
+            <div
+              className="flex items-center justify-around px-2 py-2 border-t border-[#ced0d4] text-[#65676b] text-[13px] font-semibold"
+              aria-hidden
+            >
+              <span className="flex items-center gap-1.5"><ThumbsUp className="w-4 h-4" />Like</span>
+              <span className="flex items-center gap-1.5"><MessageCircle className="w-4 h-4" />Comment</span>
+              <span className="flex items-center gap-1.5"><Share2 className="w-4 h-4" />Share</span>
+            </div>
+          </>
         )}
       </div>
       {moves}
