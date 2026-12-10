@@ -4,7 +4,7 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
-import { mutation, query } from "../_generated/server";
+import { internalQuery, mutation, query } from "../_generated/server";
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "../lib/access";
 import { DEFAULT_HOURS, DEFAULT_TIMEZONE, DEFAULT_VISIT_MINUTES, hoursProblems, type OpenHours } from "../lib/leadAgent";
 import { openHours } from "./tables";
@@ -116,6 +116,37 @@ export const get = query({
       ? (await ctx.db.query("organizations").take(500)).filter((o) => o.isActive && !o.isSample).map((o) => ({ id: o._id, name: o.name })).sort((a, b) => a.name.localeCompare(b.name))
       : [];
     return { ...s, email, ownCompany: own && own.isActive ? { id: own._id, name: own.name } : null, companies, notes, canEdit };
+  },
+});
+
+/**
+ * Where the Dispatcher stands, for a cloud session to check before a test: its switches, what isn't set up
+ * (the panel's own notes), and how much it has done. Only whether each thing is set: never a key, a number or a name.
+ */
+export const status = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const s = await readSettings(ctx);
+    const email = emailStatus((await ctx.db.query("leadAgentSettings").take(1))[0]);
+    const own = s.ownOrganizationId ? await ctx.db.get(s.ownOrganizationId) : null;
+    const threads = await ctx.db.query("leadThreads").order("desc").take(200);
+    const messages = await ctx.db.query("leadMessages").order("desc").take(200);
+    const byStatus: Record<string, number> = {};
+    for (const t of threads) byStatus[t.status] = (byStatus[t.status] ?? 0) + 1;
+    return {
+      on: s.enabled,
+      onSince: s.enabledAt ?? null,
+      texting: { switchedOn: s.smsEnabled, ready: textingReady(), testMode: simulating() },
+      email: { switchedOn: s.emailEnabled, canSend: email.canSend, canReceive: email.canReceive },
+      aiKey: Boolean(process.env.ANTHROPIC_API_KEY),
+      ownCompanyChosen: Boolean(own && own.isActive),
+      canTalk: canTalk(s, email),
+      openDays: s.hours.length,
+      notes: setupNotes(s, email),
+      conversations: byStatus,
+      lastMessages: messages.slice(0, 5).map((m) => ({ at: m.at, direction: m.direction, channel: m.channel, failed: Boolean(m.error) })),
+      failedOfLast200: messages.filter((m) => m.error).length,
+    };
   },
 });
 
