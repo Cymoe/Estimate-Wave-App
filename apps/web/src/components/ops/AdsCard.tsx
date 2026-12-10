@@ -1334,7 +1334,15 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
     return { layout: t?.layout ?? ('single' as const), clean: t?.clean ?? false };
   };
   // A gallery: the tiles touch, and the whole block has the rounded corners.
-  const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidden';
+  /** Where an ad can run: the name, and whether it is still to come. */
+const AD_PLACES: [string, boolean][] = [
+  ['Meta (Facebook & Instagram)', false],
+  ['Google Local Services', true],
+  ['Google Search', true],
+  ['Nextdoor', true],
+  ['Local paper', true],
+];
+const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidden';
   // What the Library has for this work, so a kind with nothing to make it from says so (greyed out where it is certain).
   const work = picked ? picked.label.replace(/ painting$/i, '').toLowerCase() : '';
   const loaded = Boolean(library && picked);
@@ -1409,7 +1417,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
       <div className={tile ? 'space-y-2' : 'flex flex-wrap items-center gap-3 rounded border border-[#2A2A2A] px-4 py-3'}>
         {!tile && (
           <div className="flex-1 min-w-[16rem]">
-            <h3 className="text-sm font-medium text-white">Create Meta ads</h3>
+            <h3 className="text-sm font-medium text-white">Create ads</h3>
             <p className="text-xs text-gray-400">Facebook and Instagram. Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
           </div>
         )}
@@ -1417,7 +1425,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             setStep(0);
             setOpen(true);
           }}>
-          <Plus className="w-4 h-4" /> Create Meta ads
+          <Plus className="w-4 h-4" /> Create ads
         </button>
         {made && (
           <p role="status" className="basis-full text-sm text-emerald-300">
@@ -1427,7 +1435,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
       </div>
       {open && (
         <Studio
-          title="Create Meta ads"
+          title="Create ads"
           onClose={() => !busy && setOpen(false)}
           question={question}
           help={help}
@@ -1481,6 +1489,24 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
             </>
           }
         >
+          {on === 'Kind' && (
+            // Where the ad runs. Only Meta is built; the rest are shown so the owner sees what is coming (Dec 2026).
+            <div role="radiogroup" aria-label="Where the ad runs" className="flex flex-wrap gap-2 pr-10 md:pr-0">
+              {AD_PLACES.map(([label, soon]) => (
+                <button
+                  key={label}
+                  type="button"
+                  role="radio"
+                  aria-checked={!soon}
+                  disabled={soon}
+                  className={`min-h-[36px] px-3 rounded text-xs font-medium border ${soon ? 'border-[#2A2A2A] text-gray-500' : 'border-[#e2b350] bg-[#e2b350] text-black'}`}
+                >
+                  {label}
+                  {soon && <span className="ml-1.5 text-[10px] uppercase tracking-wide text-gray-600">Soon</span>}
+                </button>
+              ))}
+            </div>
+          )}
           {on === 'Kind' && (
             <div role="radiogroup" aria-label="Kind of ad" className={kindGrid}>
               {VIDEO_TYPES.map(([key, label]) => (
