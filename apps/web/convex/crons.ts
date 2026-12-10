@@ -49,6 +49,9 @@ crons.weekly(
   {},
 );
 
+// Which Midland parcels touch a flood zone or a wetland (landHazards.ts), weekly, after the roll and the owners built from it.
+crons.weekly("check Midland land for flood zones and wetlands", { dayOfWeek: "sunday", hourUTC: 9, minuteUTC: 40 }, internal.landHazards.sync, {});
+
 // Odessa's and Lubbock's agents and brokers, then their owners (each roll read rebuilds its county's Outreach owners), weekly.
 crons.weekly("sync Ector realtors", { dayOfWeek: "sunday", hourUTC: 7, minuteUTC: 35 }, internal.realtors.syncCounty, { county: "Ector" });
 crons.weekly("sync Lubbock realtors", { dayOfWeek: "sunday", hourUTC: 7, minuteUTC: 37 }, internal.realtors.syncCounty, { county: "Lubbock" });

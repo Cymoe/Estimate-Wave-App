@@ -256,6 +256,10 @@ jobs:
         # bills (lib/outreach.ts). Skipped when a clean build is newer than
         # the roll read above.
         run: npx convex run outreachRebuild:rebuild '{"ifStale":true,"background":true}'
+      - name: Check Midland's land against the flood and wetland maps
+        # Which parcels touch a flood zone (the City of Midland's maps) or a wetland (the national inventory), for
+        # Outreach's land lists. In the background; skipped when a clean check ran in the last week.
+        run: npx convex run landHazards:sync '{"ifStale":true,"background":true}'
       - name: Pull Midland's distress signals
         # Code violations, dilapidated buildings, demolition orders and stalled
         # permits for the Sellers lists. All of them the first time; skipped

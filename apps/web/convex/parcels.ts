@@ -478,14 +478,14 @@ export const haveParcels = internalQuery({
 
 // ---- Odessa and Lubbock (lib/parcels.ts COUNTY_ROLLS) ----
 
-type Feature = { attributes?: Record<string, unknown> };
-type Answer = { error?: { message?: string }; features?: Feature[]; exceededTransferLimit?: boolean };
+export type Feature = { attributes?: Record<string, unknown>; geometry?: { rings?: number[][][] } };
+export type Answer = { error?: { message?: string }; features?: Feature[]; exceededTransferLimit?: boolean };
 
 /** How long a failed query waits before each try (the first at once). Tests shorten them. */
 export const QUERY_WAITS = [0, 2_000, 6_000];
 
 /** One query of an ArcGIS layer, posted when the where clause is long; a failed try is tried again twice, a little later each time. */
-async function query(layer: string, params: Record<string, string>, what: string): Promise<Answer> {
+export async function query(layer: string, params: Record<string, string>, what: string): Promise<Answer> {
   const body = new URLSearchParams({ returnGeometry: "false", f: "json", ...params });
   let last: unknown;
   for (const wait of QUERY_WAITS) {

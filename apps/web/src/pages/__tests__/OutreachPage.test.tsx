@@ -625,7 +625,7 @@ describe('the Outreach page', () => {
     await render();
     const empty = document.body.querySelector('[data-testid="outreach-empty"]')!;
     const cards = Array.from(empty.querySelectorAll('[data-testid="starter-list"]'));
-    expect(cards).toHaveLength(38);
+    expect(cards).toHaveLength(39);
     expect(cards[3].textContent).toBe('Shopping center ownersOwners of commercial buildings, biggest holdings first');
     // A card opens the sheet straight to that list's count and first look.
     await act(async () => (cards[3] as HTMLButtonElement).click());
@@ -674,7 +674,7 @@ describe('the Outreach page', () => {
       ['Taylor County, TX (Abilene)Coming soon', 'true'],
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
-    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(38);
+    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(39);
     // Just the title: no paragraph of explanation under it.
     expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
     clearPage();
@@ -893,7 +893,7 @@ describe('the Outreach page', () => {
       ['Storage and industrial6 lists', 'false'],
       ['Buyers and sellers5 lists', 'false'],
       ['Homeowners8 lists', 'false'],
-      ['Land7 lists', 'false'],
+      ['Land8 lists', 'false'],
       ['People who bring work4 lists', 'false'],
     ]);
     const chips = () => Array.from(dialog.querySelectorAll('[aria-label="Ready-made lists"] [role="group"]')).map((g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('button')).map((b) => b.textContent)]);
@@ -2684,6 +2684,25 @@ describe('the Outreach page', () => {
     await act(async () => showAll()!.click());
     await flush();
     expect(listed()!.textContent).toContain('The 1 most valuable are listed; 59 more aren’t shown.');
+    await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await flush();
+
+    // Land says what it touches on the flood and wetland maps, or that it was never checked; clear land says nothing.
+    ownerProperties = {
+      rows: [
+        { id: 'l1', address: '2 B St', useCode: 'C1', acres: 0.25, hazard: 'Flood zone' },
+        { id: 'l2', address: '4 B St', useCode: 'C1', acres: 0.25 },
+        { id: 'l3', address: 'All, Sec 17, Blk 39-T3S', useCode: 'D1', acres: 640, hazard: 'Not checked' },
+      ],
+      total: 3,
+      more: false,
+      city: 'Midland',
+      filed: true,
+    };
+    await act(async () => (owners()[1] as HTMLElement).click());
+    await act(async () => showAll()!.click());
+    await flush();
+    expect([...dialog().querySelectorAll('[data-testid="land-hazard"]')].map((e) => e.textContent)).toEqual([' · Flood zone', ' · Flood zone not checked']);
     await act(async () => (dialog().querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await flush();
 

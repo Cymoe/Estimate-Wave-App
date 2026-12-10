@@ -760,6 +760,7 @@ async function addParcels(t: ReturnType<typeof setup>, rows: Condensed[]) {
         marketValueCents: r.marketValueCents,
         deedDate: r.deedDate,
         acres: r.acres,
+        ...(r.wet === undefined ? {} : { hazardAt: "2026-11-01T09:40:00.000Z", ...(r.wet ? { flood: "100" as const } : {}) }),
         importedAt: "2026-11-01T07:20:00.000Z",
       });
     }
@@ -5896,6 +5897,45 @@ describe("everything an owner holds", () => {
     const other = await proCompany(t, "other@roof.example");
     await expect(other.as.query(api.outreach.properties, { organizationId: other.organizationId, contactId: mine.id as never })).rejects.toThrow();
     vi.useRealTimers();
+  });
+
+  test("buildable land: an owner is kept for a piece that was checked and touches no flood zone or wetland, not for one that does or was never checked", () => {
+    const tx = { address: "PO BOX 5", city: "MIDLAND", state: "TX", zip: "79702" };
+    const lot = (id: string, owner: string, over: Partial<Condensed>) => parcel(id, { owner, mailing: tx, useCode: "C1", siteAddress: `${id} B ST`, acres: 0.25, marketValueCents: 4_000_000, ownerOccupied: false, ...over });
+    const roll = [
+      // Two lots clear, one in the floodplain.
+      lot("a1", "MIXED LOTS LLC", { wet: false }),
+      lot("a2", "MIXED LOTS LLC", { wet: false }),
+      lot("a3", "MIXED LOTS LLC", { wet: true }),
+      // Her only lot is in the floodplain; her pasture is clear.
+      lot("b1", "WET LOT JANE", { wet: true }),
+      lot("b2", "WET LOT JANE", { useCode: "D1", acres: 80, wet: false }),
+      // Never checked: no shape on the city's map.
+      lot("c1", "UNKNOWN LOT BOB", {}),
+    ];
+    const by = Object.fromEntries(new OwnerGrouper(new AddressCounter().addAll(roll).candidates()).addAll(roll).finish(NOW).owners.map((o) => [o.name, o]));
+    const [mixed, jane, bob] = [by["Mixed Lots LLC"], by["Wet Lot Jane"], by["Unknown Lot Bob"]];
+    expect(mixed).toMatchObject({ lots: 3, landClear: 2, lotsClear: 2, landWet: 1 });
+    expect(jane).toMatchObject({ lots: 1, rural: 1, landClear: 1, landWet: 1 });
+    expect(jane.lotsClear).toBeUndefined();
+    expect(bob.landClear ?? bob.landWet).toBeUndefined();
+    const def = (over: Record<string, unknown>) => ({ county: "Midland", who: "land" as const, clearLand: true, ...over });
+    // Asking for clear land doesn't change which facet is read.
+    expect(facetFor(def({ land: "lot" }))).toBe("lot");
+    expect([mixed, jane, bob].map((o) => matches(o, def({ land: "lot" }), "lot", NOW))).toEqual([true, false, false]);
+    expect([mixed, jane, bob].map((o) => matches(o, def({ land: "rural" }), "rural", NOW))).toEqual([false, true, false]);
+    expect([mixed, jane, bob].map((o) => matches(o, def({}), "land", NOW))).toEqual([true, true, false]);
+    // Without it, all three are land owners as before.
+    expect([mixed, jane, bob].map((o) => matches(o, { county: "Midland", who: "land" }, "land", NOW))).toEqual([true, true, true]);
+    // The row says how much of it is clear, only for an owner with land on the maps.
+    expect(why(mixed, "lot")).toBe("3 vacant lots, 0.75 acres in all, the most valuable worth $40,000; last bought Apr 2018; 2 of 3 clear of flood zones and wetlands");
+    expect(why(jane, "lot")).toMatch(/^Vacant lot, .*; touches a flood zone or wetland$/);
+    expect(why(bob, "lot")).toBe("Vacant lot, 0.25 acres, worth $40,000; bought Apr 2018");
+    // In plain words, and by the assistant's arguments.
+    expect(guessDefinition("buildable lots outside the flood zone", "Midland")?.definition).toMatchObject({ who: "land", land: "lot", clearLand: true });
+    expect(definitionFromArgs({ county: "Midland", who: "land", land: "lot", clear_land: true })).toMatchObject({ who: "land", land: "lot", clearLand: true });
+    expect(() => definitionFromArgs({ county: "Midland", who: "investor", clear_land: true })).toThrow(/go with who land/);
+    expect(defaultTitle(def({ land: "lot" }))).toMatch(/outside the flood zones/);
   });
 
   test("a land list reads the land owners off the roll; a texting export leaves out anyone on the Do Not Call lists", async () => {

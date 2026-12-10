@@ -31,6 +31,8 @@ export type Condensed = {
   deedDate?: string;
   /** Land only: its acres. */
   acres?: number;
+  /** Land only: whether it touches a flood zone or a wetland (landHazards.ts). Not set where it was never checked. */
+  wet?: boolean;
   /** Who the owner bought it from, where the deed history has been read (Midland's storage and industrial parcels). */
   boughtFrom?: string;
 };
@@ -96,6 +98,13 @@ export type OwnerRow = {
   ruralAcres?: number;
   landDeed?: string;
   landSince?: string;
+  /**
+   * Of their land, how many pieces were checked against the flood and wetland maps and touch neither (and how many
+   * of those are lots), and how many touch one. The rest were never checked.
+   */
+  landClear?: number;
+  lotsClear?: number;
+  landWet?: number;
   /** Who they bought their storage or industrial buildings from, the newest purchases first (FROM_KEEP at most), where the deed history has been read. */
   storageFrom?: BoughtFrom[];
   industrialFrom?: BoughtFrom[];
@@ -226,6 +235,8 @@ export type Definition = {
   land?: "lot" | "rural";
   /** land: at least this many acres of land in all (of rural land, with land "rural"). */
   minAcres?: number;
+  /** land: only owners with a piece of land (a lot, with land "lot"; rural, with land "rural") that was checked and touches no flood zone or wetland. */
+  clearLand?: boolean;
   /** violation, stalled, contractor: only owners whose records call for one of these trades. */
   trades?: string[];
   /** violation, stalled, contractor: the newest record within this many days. */
@@ -479,6 +490,9 @@ type Acc = {
   ruralAcres?: number;
   landDeed?: string;
   landSince?: string;
+  landClear?: number;
+  lotsClear?: number;
+  landWet?: number;
   /** The acres of the rural tract kept as the row's "rural" property. */
   ruralTopAcres?: number;
   brand?: string;
@@ -533,6 +547,11 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
     acc.land = (acc.land ?? 0) + 1;
     acc.landMax = Math.max(acc.landMax ?? 0, v);
     acc.landAcres = (acc.landAcres ?? 0) + (p.acres ?? 0);
+    if (p.wet) acc.landWet = (acc.landWet ?? 0) + 1;
+    else if (p.wet === false) {
+      acc.landClear = (acc.landClear ?? 0) + 1;
+      if (land === "lot") acc.lotsClear = (acc.lotsClear ?? 0) + 1;
+    }
     top("land");
     if (land === "lot") {
       acc.lots = (acc.lots ?? 0) + 1;
@@ -637,6 +656,9 @@ function rowFor(acc: Acc, name: string, company: boolean): OwnerRow {
           ...(acc.landAcres ? { landAcres: roundAcres(acc.landAcres) } : {}),
           ...(acc.ruralAcres ? { ruralAcres: roundAcres(acc.ruralAcres) } : {}),
           ...(acc.landDeed ? { landDeed: acc.landDeed, landSince: acc.landSince } : {}),
+          ...(acc.landClear ? { landClear: acc.landClear } : {}),
+          ...(acc.lotsClear ? { lotsClear: acc.lotsClear } : {}),
+          ...(acc.landWet ? { landWet: acc.landWet } : {}),
         }
       : {}),
     ownerOccupied: acc.homes > 0,
@@ -1761,6 +1783,9 @@ export function underFloor(row: OwnerRow, def: Definition, facet: Facet): boolea
 const LAND_FACETS: readonly Facet[] = ["land", "lot", "rural", "acres", "land_buyer", "land_long"];
 /** A facet of the land lists: its rows are read by their land, not their buildings. */
 export const isLandFacet = (facet: Facet) => LAND_FACETS.includes(facet);
+/** How many of their lots, their rural tracts or all their land were checked and touch no flood zone or wetland. */
+export const clearLandOf = (row: Pick<OwnerRow, "landClear" | "lotsClear">, land?: "lot" | "rural") =>
+  land === "lot" ? (row.lotsClear ?? 0) : land === "rural" ? (row.landClear ?? 0) - (row.lotsClear ?? 0) : (row.landClear ?? 0);
 /** The acres a land list filters on: of the rural land on that list, else of all their land. */
 export const landAcresOf = (row: Pick<OwnerRow, "landAcres" | "ruralAcres">, facet: Facet) => (facet === "rural" ? (row.ruralAcres ?? 0) : (row.landAcres ?? 0));
 
@@ -1801,6 +1826,7 @@ export function matches(row: OwnerRow, def: Definition, facet: Facet, now: numbe
     if (def.land === "rural" && !row.rural) return false;
     if (def.minAcres !== undefined && landAcresOf(row, def.land === "rural" ? "rural" : facet) < def.minAcres) return false;
     if (def.ownedForDays !== undefined && (!row.landSince || now - Date.parse(`${row.landSince}T12:00:00Z`) < def.ownedForDays * DAY_MS)) return false;
+    if (def.clearLand && !clearLandOf(row, def.land)) return false;
   }
   const owned = isLandFacet(facet) ? undefined : (def.ownedForDays ?? (def.who === "long_owned" ? LONG_OWNED_YEARS * 365.25 : undefined));
   if (owned !== undefined) {
@@ -1908,7 +1934,10 @@ export function why(row: OwnerRow, facet: Facet, county = "Midland"): string {
             ? `; ${n === 1 ? "bought" : "last bought"} ${monthYear(row.landDeed)}`
             : "";
       const where = row.outOfState ? [row.mailing.city && ownerName(row.mailing.city), row.mailing.state?.toUpperCase()].filter(Boolean).join(", ") : "";
-      return `${n === 1 ? one : `${n} ${many}`}${size}${worth}${when}${where ? `; mail goes to ${where}` : ""}`;
+      // Said only of an owner with land on the flood or wetland maps: "1 of 3 clear of flood zones and wetlands".
+      const clear = clearLandOf(row, facet === "lot" ? "lot" : facet === "rural" ? "rural" : undefined);
+      const dry = !row.landWet || clear >= n ? "" : n === 1 ? "; touches a flood zone or wetland" : `; ${clear} of ${n} clear of flood zones and wetlands`;
+      return `${n === 1 ? one : `${n} ${many}`}${size}${worth}${when}${dry}${where ? `; mail goes to ${where}` : ""}`;
     }
     case "long_owned":
       return `Owner-occupied since ${row.homeDeed ? monthYear(row.homeDeed) : "before the roll"}, home worth ${shortMoney(row.homeValueCents ?? 0)}`;
@@ -2075,6 +2104,7 @@ export const DEFINITION_SCHEMA = {
     owned_for_years: { type: "number", description: "With who long_owned: in their home at least this many years. With who land: a piece of land held at least this many years." },
     land: { type: "string", enum: ["lot", "rural"], description: "Only with who land: lot keeps owners of vacant lots, rural keeps owners of farm, ranch and rural acreage." },
     min_acres: { type: "number", description: "Only with who land: at least this many acres of land." },
+    clear_land: { type: "boolean", description: "Only with who land: true keeps owners with land that touches no flood zone or wetland (buildable land), going by the City of Midland's flood maps and the national wetlands map." },
     trades: { type: "array", items: { type: "string", enum: [...TRADES] }, description: "Only with who violation, stalled, contractor or designer: the trades the work calls for." },
     within_days: { type: "integer", description: "Only with who violation, stalled, contractor or designer: the newest record within this many days." },
     limit: { type: "integer", description: "How many rows at most (1 to 500)." },
@@ -2144,7 +2174,7 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
   const ownedYears = num("owned_for_years");
   const land = str("land");
   if (land !== undefined && land !== "lot" && land !== "rural") throw new Error("land must be lot or rural");
-  if ((land !== undefined || args.min_acres != null) && who !== "land") throw new Error("land and min_acres go with who land");
+  if ((land !== undefined || args.min_acres != null || args.clear_land != null) && who !== "land") throw new Error("land, min_acres and clear_land go with who land");
   const def: Definition = {
     county,
     who: who as Who,
@@ -2162,6 +2192,7 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
     ownedForDays: ownedYears === undefined ? undefined : Math.round(ownedYears * 365.25),
     land,
     minAcres: num("min_acres"),
+    clearLand: bool("clear_land") || undefined,
     trades,
     withinDays: num("within_days"),
     limit: limit === undefined ? undefined : Math.max(1, Math.min(MAX_ROWS, Math.round(limit))),
@@ -2216,7 +2247,7 @@ export function guessDefinition(ask: string, county = "Midland"): { definition: 
   else if (has(/\bcontractors?\b|\bgcs?\b|\bsubs\b|pull(ing|ed|s)? permits|permit activity|active builders|who('s| is) building/)) definition = { county, who: "contractor" };
   else if (has(/architect|\bengineers?\b|\bengineering\b|design(er|ers| firms?| build)\b|drawing (the )?plans|\bplans\b/)) definition = { county, who: "designer" };
   // Land before everything its words could also mean ("lots", "acres", "ranch"): no other list is about it.
-  else if (has(/\b(vacant|empty|raw|undeveloped|unimproved) (land|lots?|tracts?|parcels?)\b|\bland ?owners?\b|\bacre(s|age)\b|\b(ranch|ranches|farm ?land|farms?|pasture) owners?\b|\bowners? of (land|lots|ranch|farm)|\bland\b/))
+  else if (has(/\b(vacant|empty|raw|undeveloped|unimproved) (land|lots?|tracts?|parcels?)\b|\bland ?owners?\b|\bacre(s|age)\b|\b(ranch|ranches|farm ?land|farms?|pasture) owners?\b|\bowners? of (land|lots|ranch|farm)|\bland\b|\bbuildable\b|\bflood ?(zone|plain)s?\b|\bwetlands?\b/))
     definition = { county, who: "land" };
   else if (has(/long[- ]?time|long[- ]owned|owned (for |their home(s)? (for )?)?\d+\+? ?years|\d+\+ years|empty[- ]nest|older homes|aging (homes|roofs?)|since (19|20)\d\d/)) definition = { county, who: "long_owned" };
   else if (has(/\bmanag(er|ers|ement)\b/)) definition = { county, who: "manager" };
@@ -2260,6 +2291,7 @@ export function guessDefinition(ask: string, county = "Midland"): { definition: 
     else if (has(/\blots?\b/)) definition.land = "lot";
     const acres = words.match(/(\d[\d,]*(?:\.\d+)?)\s*\+?\s*(?:or more )?acres?/);
     if (acres) definition.minAcres = Number(acres[1].replace(/,/g, ""));
+    if (has(/buildable|(not|isn'?t|aren'?t|outside|out of|no|without|free of|clear of) (in |of )?(a |an |the |any )?(flood|wetland)|\bdry (land|lots?)\b|high and dry/)) definition.clearLand = true;
     if (has(/out[- ]of[- ](state|town)|outside (of )?(texas|the state|tx)\b/)) definition.outOfState = true;
     if (has(/\b(compan(y|ies)|llcs?|corporations?)\b/)) definition.companyOwned = true;
     const years = yearsIn(words);
@@ -2377,6 +2409,7 @@ export function defaultTitle(def: Definition): string {
     if (def.deedWithinDays !== undefined) name = `Recent ${def.land === "lot" ? "lot" : "land"} buyers`;
     if (def.ownedForDays !== undefined) name = `${def.land === "lot" ? "Lots" : "Land"} held ${Math.round(def.ownedForDays / 365.25)}+ years`;
     if (def.minAcres !== undefined) name = `${name} with ${def.minAcres}+ acres`;
+    if (def.clearLand) name = `${name}, outside the flood zones`;
     if (def.minParcels !== undefined) name = `${name} (${def.minParcels}+ parcels)`;
   }
   if (def.who === "long_owned" && def.ownedForDays !== undefined) name = `Homes owned ${Math.round(def.ownedForDays / 365.25)}+ years`;

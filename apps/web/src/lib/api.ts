@@ -1437,6 +1437,8 @@ export type OutreachDefinition = {
   /** Land lists: only vacant lots, or only farm, ranch and rural land; and at least this many acres. */
   land?: 'lot' | 'rural';
   minAcres?: number;
+  /** Land lists: only owners with land that was checked and touches no flood zone or wetland. */
+  clearLand?: boolean;
   trades?: string[];
   withinDays?: number;
   limit?: number;
@@ -1639,7 +1641,7 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
+  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; hazard?: string; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;

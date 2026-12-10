@@ -498,6 +498,7 @@ export const outreachDefinition = v.object({
   // who land: only lots, or only rural land; and at least this many acres of land in all.
   land: v.optional(v.union(v.literal("lot"), v.literal("rural"))),
   minAcres: v.optional(v.number()),
+  clearLand: v.optional(v.boolean()),
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
@@ -1010,6 +1011,12 @@ export default defineSchema({
     deedDate: v.optional(v.string()),
     // Land only (use codes C, D, E, O; Midland's district roll): its acres, this owner's share where it is split.
     acres: v.optional(v.number()),
+    // Midland: what the parcel touches on the city's flood map and the national wetlands map (landHazards.ts), and
+    // when it was last checked. Never checked (no shape on the city's map) is not the same as clear.
+    flood: v.optional(v.union(v.literal("floodway"), v.literal("100"), v.literal("500"))),
+    playa: v.optional(v.boolean()),
+    wetland: v.optional(v.boolean()),
+    hazardAt: v.optional(v.string()),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
     // everything an owner holds can be listed. "" when there is none; absent until filed (parcels:fileOwners).
@@ -1388,6 +1395,9 @@ export default defineSchema({
     ruralAcres: v.optional(v.number()),
     landDeed: v.optional(v.string()),
     landSince: v.optional(v.string()),
+    landClear: v.optional(v.number()),
+    lotsClear: v.optional(v.number()),
+    landWet: v.optional(v.number()),
     // Who they bought those buildings from, the newest purchases first, where the deed history has been read.
     storageFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),
     industrialFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),

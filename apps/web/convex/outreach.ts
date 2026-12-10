@@ -75,7 +75,8 @@ import {
   type OwnerContact,
   type OwnerRow, COUNTY_PLACES, cityOf, knownCounty } from "./lib/outreach";
 import { tidyCase } from "./lib/addressCase";
-import { MIDLAND_PARCELS, SELF_STORAGE_NAICS, addressKey, isStorageOutlet, outletBrand } from "./lib/parcels";
+import { MIDLAND_PARCELS, SELF_STORAGE_NAICS, addressKey, isStorageOutlet, landKind, outletBrand } from "./lib/parcels";
+import { hazardWord, isWet } from "./lib/landHazards";
 import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
@@ -119,6 +120,7 @@ export const parcelPage = internalQuery({
         marketValueCents: p.marketValueCents,
         deedDate: p.deedDate,
         acres: p.acres,
+        wet: landKind(p.useCode) && p.hazardAt ? isWet(p) : undefined,
         // The newest earlier owner on the deed history: who today's owner bought it from.
         boughtFrom: p.deeds?.find((d) => d.seller !== p.owner)?.seller,
       }));
@@ -392,6 +394,9 @@ const ownerRow = v.object({
   ruralAcres: v.optional(v.number()),
   landDeed: v.optional(v.string()),
   landSince: v.optional(v.string()),
+  landClear: v.optional(v.number()),
+  lotsClear: v.optional(v.number()),
+  landWet: v.optional(v.number()),
   storageFrom: v.optional(v.array(boughtFrom)),
   industrialFrom: v.optional(v.array(boughtFrom)),
   sales: v.optional(v.array(sale)),
@@ -424,7 +429,7 @@ const facetRow = v.object({ facet: v.string(), sort: v.number() });
 
 const OWNER_KEYS = [
   "kind", "name", "company", "parcels", "residential", "multifamily", "commercial", "totalValueCents", "maxValueCents",
-  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "land", "lots", "rural", "landValueCents", "landAcres", "ruralAcres", "landDeed", "landSince", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "boughtRecent", "flips", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
+  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "land", "lots", "rural", "landValueCents", "landAcres", "ruralAcres", "landDeed", "landSince", "landClear", "lotsClear", "landWet", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "boughtRecent", "flips", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
 ] as const;
 const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
   OWNER_KEYS.every((k) => (a[k] ?? undefined) === (b[k] ?? undefined)) &&
@@ -666,7 +671,7 @@ const rowOf = (o: Doc<"owners">, facet: Facet): ListRow | null => {
 const narrows = (def: Definition) =>
   def.who === "wealthy" ||
   def.who === "recent_buyer" ||
-  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays, def.land, def.minAcres].some((x) => x !== undefined) ||
+  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays, def.land, def.minAcres, def.clearLand].some((x) => x !== undefined) ||
   Boolean(def.useCodes?.length || def.zips?.length || def.streets?.length || def.trades?.length);
 
 /** Owners read in parallel, a hundred at a time, in the facet's order. */
@@ -1680,6 +1685,7 @@ export const properties = query({
         valueCents: p.marketValueCents,
         deedDate: p.deedDate,
         ...(p.acres ? { acres: p.acres } : {}),
+        ...(landKind(p.useCode) ? { hazard: hazardWord(p) } : {}),
         ...(p.kind ? { kind: p.kind } : {}),
         ...(p.cashBuyer ? { cash: true } : {}),
         // The owners before, newest first, where the deed history has been read: each sold it on the date beside them.

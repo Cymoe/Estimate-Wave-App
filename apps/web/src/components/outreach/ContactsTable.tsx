@@ -1708,6 +1708,17 @@ const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name:
           <div className="text-xs text-gray-500 truncate">
             {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
             {p.acres ? ` · ${acresWords(p.acres)}` : ''}
+            {p.hazard ? (
+              <span
+                className={p.hazard === 'Not checked' ? '' : 'text-amber-400/90'}
+                title={p.hazard === 'Not checked' ? "Not on the city's parcel map, so it wasn't checked against the flood and wetland maps." : "Some or all of it, by the City of Midland's flood maps and the national wetlands map. A guide, not a survey."}
+                data-testid="land-hazard"
+              >
+                {` · ${p.hazard === 'Not checked' ? 'Flood zone not checked' : p.hazard}`}
+              </span>
+            ) : (
+              ''
+            )}
             {p.owner ? ` · ${p.owner}` : ''}
             {p.cash ? ' · Paid cash' : ''}
           </div>
