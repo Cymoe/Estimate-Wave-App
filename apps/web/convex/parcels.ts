@@ -38,6 +38,7 @@ export const parcelRow = v.object({
   marketValueCents: v.optional(v.number()),
   buildingValueCents: v.optional(v.number()),
   deedDate: v.optional(v.string()),
+  acres: v.optional(v.number()),
   homestead: v.optional(v.boolean()),
   over65: v.optional(v.boolean()),
 });
@@ -64,7 +65,7 @@ export function homesteadChange(
 
 const KEYS = [
   "pin", "useCode", "landUse", "siteAddress", "addressKey", "looseKey", "street", "owner", "owner2", "ownerOccupied",
-  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "homestead", "over65",
+  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "acres", "homestead", "over65",
 ] as const;
 /** Whose a parcel is, as Outreach groups the roll, and where its bill goes: what lists an owner's properties ("" for none). */
 export const filing = (p: { owner: string; mailing: Doc<"parcels">["mailing"] }) => ({ ownerKey: OwnerGrouper.keyFor(p) ?? "", mailKey: mailKey(p.mailing) ?? "" });
@@ -1008,7 +1009,7 @@ const SWEEP_PAGE = 600;
 
 /**
  * After an import: a page of Midland's parcels, and each one under a district account number that the import didn't
- * have is retired (an account the district closed, one merged into another, land with nothing on it now). A retired
+ * have is retired (an account the district closed, one merged into another, a utility's property). A retired
  * parcel is filed under no owner, so nothing lists it. Returns where to go on from.
  */
 export const retireSweep = internalMutation({

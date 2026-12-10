@@ -9,7 +9,7 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
-import { isCommercialUse, isMultifamilyUse } from '../../../convex/lib/parcels';
+import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
 import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
@@ -41,6 +41,7 @@ const KIND: Record<OutreachWho, string> = {
   likely_seller: 'Likely to sell',
   active_buyer: 'Active buyer',
   flipper: 'Flipper',
+  land: 'Land',
   custom: 'Custom',
 };
 const SIGNAL_LABEL: Record<OutreachSignal['kind'], string> = { code_violation: 'Code violation', dilapidated: 'Dilapidated', demolition: 'Demolition order', stalled_permit: 'Stalled permit' };
@@ -1594,7 +1595,10 @@ const GrowingTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement
 };
 
 /** What a property is, in a word, from the appraisal district's use code. */
-const wordForUse = (code: string) => (isCommercialUse(code) ? 'Commercial' : isMultifamilyUse(code) ? 'Apartments' : 'Home');
+const wordForUse = (code: string) =>
+  isCommercialUse(code) ? 'Commercial' : isMultifamilyUse(code) ? 'Apartments' : landKind(code) === 'lot' ? 'Vacant lot' : landKind(code) === 'rural' ? 'Rural land' : 'Home';
+/** "0.34 acres", "12.5 acres", "1,240 acres". */
+const acresWords = (acres: number) => `${acres >= 100 ? Math.round(acres).toLocaleString('en-US') : acres >= 10 ? Math.round(acres * 10) / 10 : Math.round(acres * 100) / 100} ${acres === 1 ? 'acre' : 'acres'}`;
 
 /**
  * Everything an owner holds, in their sheet: their row carries only the most valuable property, so the rest are read
@@ -1703,6 +1707,7 @@ const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name:
           </AddressLink>
           <div className="text-xs text-gray-500 truncate">
             {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
+            {p.acres ? ` · ${acresWords(p.acres)}` : ''}
             {p.owner ? ` · ${p.owner}` : ''}
             {p.cash ? ' · Paid cash' : ''}
           </div>

@@ -1417,7 +1417,7 @@ export const reportAPI = {
 
 // ---- Outreach ----
 
-export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'active_buyer' | 'flipper' | 'custom';
+export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'active_buyer' | 'flipper' | 'land' | 'custom';
 export type OutreachDefinition = {
   county: string;
   who: OutreachWho;
@@ -1434,6 +1434,9 @@ export type OutreachDefinition = {
   streets?: string[];
   deedWithinDays?: number;
   ownedForDays?: number;
+  /** Land lists: only vacant lots, or only farm, ranch and rural land; and at least this many acres. */
+  land?: 'lot' | 'rural';
+  minAcres?: number;
   trades?: string[];
   withinDays?: number;
   limit?: number;
@@ -1636,7 +1639,7 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
+  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;
@@ -1751,6 +1754,12 @@ export const outreachAPI = {
   /** The company's running lookups as they go (the source asked now, the turns so far), now and on every change. Returns a stop function. */
   watchProgress: (organizationId: string, onUpdate: (p: OutreachProgress[]) => void, onError?: (e: APIError) => void): (() => void) =>
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
+  /** Of these numbers, the ones on our own or an uploaded Do Not Call list: left off a texting export. Asked a few hundred at a time. */
+  textBlocked: async (organizationId: string, phones: string[]): Promise<string[]> => {
+    const blocked: string[] = [];
+    for (let i = 0; i < phones.length; i += 400) blocked.push(...((await run('query', api.outreach.textBlocked, { organizationId, phones: phones.slice(i, i + 400) })) as { blocked: string[] }).blocked);
+    return blocked;
+  },
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
   properties: (organizationId: string, contactId: string): Promise<OwnerProperties> => run('query', api.outreach.properties, { organizationId, contactId }),
   /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */

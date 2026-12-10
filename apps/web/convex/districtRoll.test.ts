@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 // The roll's columns that are read, as the district names them, and one it has that never is.
-const COLUMNS = ["id", "ownerid", "name", "xname", "addr1", "addr2", "addr3", "city", "state", "zip", "confidential", "undelcd", "birthdate", "street", "strdir", "strnum", "lndhs", "lndnonhs", "imphs", "impnonhs", "prdmkt", "ptdlndhs", "ptdlndnonhs", "ptdimphs", "ptdimpnonhs", "hscode", "interest", "deeddate"];
+const COLUMNS = ["id", "ownerid", "name", "xname", "addr1", "addr2", "addr3", "city", "state", "zip", "confidential", "undelcd", "birthdate", "street", "strdir", "strnum", "lndhs", "lndnonhs", "imphs", "impnonhs", "prdmkt", "ptdlndhs", "ptdlndnonhs", "ptdimphs", "ptdimpnonhs", "hscode", "interest", "deeddate", "ptdprd", "legal", "divacres", "legalacres"];
 const HEADER = COLUMNS.map((c) => `collector_${c}`).join("|");
 const line = (o: Record<string, string>) => COLUMNS.map((c) => o[c] ?? "").join("|");
 const KO = { ownerid: "GMNI2023", name: "KOSF II MIDLAND LLC", addr3: "10301 WAYZATA BLVD", city: "MINNETONKA", state: "MN", zip: "55305", ptdlndnonhs: "F1", ptdimpnonhs: "F1" };
@@ -36,12 +36,15 @@ const ACCOUNTS = [
   // A mobile home on a county road, with no number and no state code.
   line({ id: "R000000010", name: "NOWHERE JOE AND", xname: "NOWHERE JANE", addr1: "PO BOX 2", city: "MIDLAND", state: "TX", zip: "79702-1234", street: "COUNTY RD 00120", strdir: "W", strnum: "0", lndnonhs: "5000", impnonhs: "40000", interest: "1.000000000", deeddate: "1/1/1900 12:00:00 AM" }),
   // A vacant lot; an owner the district keeps confidential; a barn on a ranch; a house with no street at all.
-  line({ id: "R000000011", name: "LAND CO", addr3: "1 A ST", street: "B ST", strnum: "2", lndnonhs: "5000", ptdlndnonhs: "C1", interest: "1.000000000" }),
+  line({ id: "R000000011", name: "LAND CO", addr3: "1 A ST", street: "B ST", strnum: "2", lndnonhs: "5000", ptdlndnonhs: "C1", interest: "1.000000000", legal: "BLK: 003, LOT: 015, ADDN: DEER MEADOWS", legalacres: "0.250" }),
   line({ id: "R000000012", name: "JUDGE SOMEONE", confidential: "Y", addr3: "3 C ST", street: "C ST", strnum: "3", imphs: "200000", ptdimphs: "A1", interest: "1.000000000" }),
-  line({ id: "R000000013", name: "RANCH LLC", addr3: "PO BOX 1", street: "COUNTY RD 00140", strdir: "E", strnum: "500", lndnonhs: "80000", impnonhs: "9000", ptdlndnonhs: "E4", ptdimpnonhs: "E4", interest: "1.000000000" }),
+  line({ id: "R000000013", name: "RANCH LLC", addr3: "PO BOX 1", street: "COUNTY RD 00140", strdir: "E", strnum: "500", lndnonhs: "80000", impnonhs: "9000", ptdlndnonhs: "E4", ptdimpnonhs: "E4", interest: "1.000000000", legal: "40 AC OUT OF NE/4, SEC:  48, BLK:  40-T1S", legalacres: "40.000", deeddate: "3/3/1999 12:00:00 AM" }),
   line({ id: "R000000014", name: "LOST HOUSE LLC", addr3: "PO BOX 3", imphs: "90000", ptdimphs: "A1", interest: "1.000000000" }),
   // Mail that came back, a second owner on the line before the street, and a suite.
   line({ id: "R000000015", name: "ROBERTSON KEN", addr1: "& TAMI ROBERTSON", addr2: "STE 210", addr3: "1121 S CARROLL AV", city: "MIDLAND", state: "TX", zip: "79701", undelcd: "RTN", street: "CARROLL AV", strdir: "S", strnum: "1121", impnonhs: "300000", ptdimpnonhs: "F3", interest: "1.000000000", deeddate: "9/9/2020 12:00:00 AM" }),
+  // A section of pasture with no street, its code only under the farm value, held in two half shares.
+  line({ id: "R000000016", ownerid: "PAST1", name: "PASTURE FAMILY LP", addr3: "PO BOX 7", city: "DALLAS", state: "TX", zip: "75201", prdmkt: "96000", ptdprd: "D1", interest: "0.500000000", legal: "ALL, SEC:  17, BLK:  39-T3S", divacres: "320.000", legalacres: "640.000", deeddate: "7/1/2024 12:00:00 AM" }),
+  line({ id: "R000000017", ownerid: "PAST1", name: "PASTURE FAMILY LP", addr3: "PO BOX 7", city: "DALLAS", state: "TX", zip: "75201", prdmkt: "96000", ptdprd: "D1", interest: "0.500000000", legal: "ALL, SEC:  17, BLK:  39-T3S", divacres: "320.000", legalacres: "640.000", deeddate: "7/1/2024 12:00:00 AM" }),
   // Equipment and minerals are on the roll too.
   line({ id: "I000000008", name: "QES DIRECTIONAL DRILLING CO", addr3: "13000 W HWY 80 E" }),
   line({ id: "N000000001", name: "MINERAL OWNER", addr3: "PO BOX 9" }),
@@ -110,8 +113,13 @@ describe("the appraisal district's certified roll and web file", () => {
     // A second owner on the line before the street, a suite, and mail that came back.
     expect(rollAccount(ACCOUNTS[10], columns, now)).toMatchObject({ owner: "ROBERTSON KEN", owner2: "TAMI ROBERTSON", mailing: { address: "1121 S CARROLL AV STE 210" }, returnedMail: true, stateCode: "F3" });
     // Confidential owners, equipment and minerals aren't accounts to keep.
-    expect([ACCOUNTS[7], ACCOUNTS[11], ACCOUNTS[12]].map((l) => rollAccount(l, columns, now))).toEqual([undefined, undefined, undefined]);
+    expect([ACCOUNTS[7], ACCOUNTS[13], ACCOUNTS[14]].map((l) => rollAccount(l, columns, now))).toEqual([undefined, undefined, undefined]);
     expect(rollAccount(ACCOUNTS[9], columns, now)?.site).toBeUndefined();
+    // Land carries its acres (this account's share of them) and where the district says it is; a building doesn't.
+    expect(rollAccount(ACCOUNTS[6], columns, now)).toMatchObject({ stateCode: "C1", acres: 0.25, legal: "BLK 003, LOT 015, ADDN DEER MEADOWS" });
+    expect(rollAccount(ACCOUNTS[11], columns, now)).toMatchObject({ stateCode: "D1", acres: 320, legal: "ALL, SEC 17, BLK 39-T3S", marketCents: 9_600_000, interest: 0.5 });
+    expect(rollAccount(ACCOUNTS[11], columns, now)?.site).toBeUndefined();
+    expect(rollAccount(ACCOUNTS[3], columns, now)?.acres).toBeUndefined();
     expect(rollDate("1/1/1900 12:00:00 AM")).toBeUndefined();
     expect(rollDate("12/5/2031 12:00:00 AM", now)).toBeUndefined();
   });
@@ -126,22 +134,29 @@ describe("the appraisal district's certified roll and web file", () => {
     expect(deedsOf(sales.filter((s) => s.cadId === "R000054065"))).toEqual([{ seller: "CRYSTAL CABINETS, INC", date: "2012-02-09", instrument: "2012-2449" }, { seller: "SIMS CARMEN M TRUST", date: "2001-06-07" }]);
   });
 
-  test("what is kept: homes, apartments and commercial by the state's code; a dwelling on anything else; one parcel for one owner's shares", () => {
+  test("what is kept: homes, apartments and commercial by the state's code; a dwelling on anything else; land as land; one parcel for one owner's shares", () => {
     expect(keptUse({ stateCode: "A1" }, [])).toBe("A1");
     expect(keptUse({ stateCode: "F3", buildingCents: 1 }, ["OFC"])).toBe("F3");
-    expect(keptUse({ stateCode: "C1" }, [])).toBeUndefined();
+    expect(keptUse({ stateCode: "C1" }, [])).toBe("C1");
+    expect(keptUse({ stateCode: "D1" }, [])).toBe("D1");
+    // A utility's property, or an account with no code and nothing to live in, isn't kept.
+    expect(keptUse({ stateCode: "J3" }, [])).toBeUndefined();
+    expect(keptUse({ stateCode: "", buildingCents: 1 }, ["BARN"])).toBeUndefined();
     expect(keptUse({ stateCode: "E1", buildingCents: 1 }, ["RES", "GAR"])).toBe("A1");
     expect(keptUse({ stateCode: "", buildingCents: 1 }, ["MH"])).toBe("A2");
-    expect(keptUse({ stateCode: "E4", buildingCents: 1 }, ["BARN", "STG"])).toBeUndefined();
-    // A dwelling the district puts no value on isn't one to keep.
-    expect(keptUse({ stateCode: "E1" }, ["RES"])).toBeUndefined();
+    // Land with only a barn on it is still land; so is land whose dwelling the district puts no value on.
+    expect(keptUse({ stateCode: "E4", buildingCents: 1 }, ["BARN", "STG"])).toBe("E4");
+    expect(keptUse({ stateCode: "E1" }, ["RES"])).toBe("E1");
     const columns = rollColumns(HEADER);
     const accounts = ACCOUNTS.flatMap((l) => rollAccount(l, columns, Date.parse("2026-11-16")) ?? []);
     const built: Record<string, string[]> = { R000004331: ["COMM", "PKLT"], R000207001: ["COMM"], R000231272: ["COMM", "OFC"], R000054065: ["RES", "GAR"], R000218159: ["RES", "MH"], R000000010: ["MH"], R000000013: ["BARN"] };
     const parcels = rollParcels(accounts, (id) => built[id] ?? [], () => []);
     expect(parcels.map((p) => [p.row.cadId, p.row.useCode, p.row.siteAddress])).toEqual([
       ["R000000010", "A2", "W COUNTY RD 120"],
+      ["R000000011", "C1", "2 B ST"],
+      ["R000000013", "E4", "500 E COUNTY RD 140"],
       ["R000000015", "F3", "1121 S CARROLL AV"],
+      ["R000000016", "D1", "ALL, SEC 17, BLK 39-T3S"],
       ["R000004331", "F1", "200 S NORMAN"],
       ["R000054065", "A1", "4407 ERIE DR"],
       ["R000218159", "A1", "9708 FM RD 307"],
@@ -151,6 +166,13 @@ describe("the appraisal district's certified roll and web file", () => {
     expect(norman).toMatchObject({ accounts: ["R000004331", "R000207001"], buildings: ["COMM", "PKLT"], row: { marketValueCents: 27_498_000, buildingValueCents: 25_144_000 } });
     expect(parcels.find((p) => p.row.cadId === "R000054065")!.row).toMatchObject({ ownerOccupied: true, companyOwned: false });
     expect(parcels.find((p) => p.row.cadId === "R000000010")!.row).toMatchObject({ ownerOccupied: false, owner2: "NOWHERE JANE" });
+    // A lot with a house number is found by its address like any property; nobody lives on it.
+    expect(parcels.find((p) => p.row.cadId === "R000000011")!.row).toMatchObject({ acres: 0.25, addressKey: "2 B ST", ownerOccupied: false, homestead: false });
+    // Land with no street is shown by its legal description and keyed by its account, never by a road it shares;
+    // one owner's two half shares are one piece of land, their acres and values added up.
+    const pasture = parcels.find((p) => p.row.cadId === "R000000016")!;
+    expect(pasture).toMatchObject({ accounts: ["R000000016", "R000000017"], row: { acres: 640, marketValueCents: 19_200_000, addressKey: "cad:R000000016", looseKey: "cad:R000000016", deedDate: "2024-07-01" } });
+    expect(pasture.row.street).toBeUndefined();
   });
 });
 
@@ -186,14 +208,14 @@ describe("Midland's parcels from the district's roll", () => {
       await ctx.db.insert("parcels", parcel("R000054065", "4407 ERIE DR", "OWNER BEFORE", { landUse: "RSF01", pin: "88600" }));
       // Read at the district's site last week: it had sold since the roll was made.
       await ctx.db.insert("parcels", parcel("R000218159", "9708 FM RD 307", "NEW BUYER JANE", { deedDate: "2026-10-02", districtAt: "2026-11-10T08:00:00.000Z", mailing: { address: "9 ELM ST", city: "ODESSA", state: "TX", zip: "79760" } }));
-      // An account the district has closed; one that is land on the roll; and a parcel only BatchData has.
+      // An account the district has closed; one that is a vacant lot on the roll; and a parcel only BatchData has.
       await ctx.db.insert("parcels", parcel("R000999999", "1 GONE ST", "CLOSED ACCOUNT", { ownerKey: "CLOSED ACCOUNT|1 GONE ST", mailKey: "1 GONE ST", kind: "industrial", useCode: "F2" }));
       await ctx.db.insert("parcels", parcel("R000000011", "2 B ST", "LAND CO"));
       await ctx.db.insert("parcels", parcel("bd:abc", "5 E ST", "VENDOR ONLY", { source: "batchdata" }));
     });
     const asked = district();
     const result = await t.action(internal.districtRoll.importRoll, {});
-    expect(result).toMatchObject({ accounts: 10, parcels: 6, added: 4, updated: 2, retired: 2 });
+    expect(result).toMatchObject({ accounts: 12, parcels: 9, added: 6, updated: 3, retired: 1 });
     expect(result.error).toBeUndefined();
     expect(asked).toEqual([`GET ${DISTRICT_ROLL.page}`, `HEAD ${ROLL_URL}`, `HEAD ${WEB_URL}`, `GET ${WEB_URL}`, `GET ${ROLL_URL}`]);
     const now = await parcels(t);
@@ -212,17 +234,22 @@ describe("Midland's parcels from the district's roll", () => {
     // A mobile home with no number is kept by its road; mail that came back is flagged.
     expect(now.R000000010).toMatchObject({ useCode: "A2", siteAddress: "W COUNTY RD 120", owner: "NOWHERE JOE", owner2: "NOWHERE JANE" });
     expect(now.R000000015).toMatchObject({ useCode: "F3", returnedMail: true, owner2: "TAMI ROBERTSON" });
-    // Closed, and land now: retired, filed under no owner, in no kind. BatchData's own is left alone.
+    // Closed: retired, filed under no owner, in no kind. BatchData's own is left alone.
     expect(now.R000999999).toMatchObject({ retiredAt: "2026-11-16T12:00:00.000Z", ownerKey: "", mailKey: "" });
     expect(now.R000999999.kind).toBeUndefined();
-    expect(now.R000000011.retiredAt).toBeDefined();
     expect(now["bd:abc"].retiredAt).toBeUndefined();
-    for (const id of ["R000000012", "R000000013", "R000000014", "I000000008"]) expect(now[id]).toBeUndefined();
+    // Land is kept as land, with its acres: the lot, the ranch with its barn, the pasture with no street.
+    expect(now.R000000011).toMatchObject({ useCode: "C1", acres: 0.25, owner: "LAND CO", ownerOccupied: false });
+    expect(now.R000000011.retiredAt).toBeUndefined();
+    expect(now.R000000013).toMatchObject({ useCode: "E4", acres: 40, siteAddress: "500 E COUNTY RD 140", buildings: ["BARN"] });
+    expect(now.R000000016).toMatchObject({ useCode: "D1", acres: 640, siteAddress: "ALL, SEC 17, BLK 39-T3S", addressKey: "cad:R000000016", accounts: ["R000000016", "R000000017"] });
+    expect(now.R000000013.kind ?? now.R000000016.kind).toBeUndefined();
+    for (const id of ["R000000012", "R000000014", "R000000017", "I000000008"]) expect(now[id]).toBeUndefined();
     // Retired parcels are nobody's holding when the owners are built.
     const page = await t.query(internal.outreach.parcelPage, {});
-    expect(page.rows.map((r) => r.siteAddress).sort()).toEqual(["1121 S CARROLL AV", "200 S NORMAN", "4407 ERIE DR", "5 E ST", "8910 FM RD 307", "9708 FM RD 307", "W COUNTY RD 120"]);
-    expect(await t.query(internal.parcels.rollCoverage, {})).toMatchObject({ onRoll: 6, retired: 2, other: 1, returnedMail: 1, merged: 1, isDone: true });
-    expect(await t.query(internal.permits.sourceState, { source: DISTRICT_ROLL.source })).toMatchObject({ fetched: 10, added: 4, updated: 2, lastAppliedAt: expect.stringContaining("2026-MIDLAND-CERTIFIED-WEB-3.zip") });
+    expect(page.rows.map((r) => r.siteAddress).sort()).toEqual(["1121 S CARROLL AV", "2 B ST", "200 S NORMAN", "4407 ERIE DR", "5 E ST", "500 E COUNTY RD 140", "8910 FM RD 307", "9708 FM RD 307", "ALL, SEC 17, BLK 39-T3S", "W COUNTY RD 120"]);
+    expect(await t.query(internal.parcels.rollCoverage, {})).toMatchObject({ onRoll: 9, retired: 1, other: 1, returnedMail: 1, merged: 2, isDone: true });
+    expect(await t.query(internal.permits.sourceState, { source: DISTRICT_ROLL.source })).toMatchObject({ fetched: 12, added: 6, updated: 3, lastAppliedAt: expect.stringContaining("2026-MIDLAND-CERTIFIED-WEB-3.zip") });
 
     // Next week the same files are posted: asked their size, and not fetched.
     asked.length = 0;
@@ -247,7 +274,7 @@ describe("Midland's parcels from the district's roll", () => {
     });
     district();
     const short = await t.action(internal.districtRoll.importRoll, {});
-    expect(short).toMatchObject({ accounts: 10, parcels: 6, error: "the roll had only 10 accounts: kept what it had, retired nothing" });
+    expect(short).toMatchObject({ accounts: 12, parcels: 9, error: "the roll had only 12 accounts: kept what it had, retired nothing" });
     expect(short.retired).toBeUndefined();
     expect((await parcels(t)).R000999999.retiredAt).toBeUndefined();
     // Not marked as read: the next run reads the files again.

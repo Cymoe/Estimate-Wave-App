@@ -26,6 +26,16 @@ export const isResidentialUse = (code: string | undefined) => (RESIDENTIAL_USE a
 export const isMultifamilyUse = (code: string | undefined) => /^B\d?$/.test(code ?? "");
 export const isCommercialUse = (code: string | undefined) => (COMMERCIAL_USE as readonly string[]).includes(code ?? "");
 /**
+ * Land with nothing to live or work in on it, by the state's codes: C a vacant lot (C1) or small tract (C2), D farm
+ * and ranch land under an agricultural appraisal (D1) and the barns and sheds on it (D2), E other rural land, O a
+ * builder's or developer's unsold lots. Kept from Midland's district roll only (lib/districtRoll.ts keptUse), where a
+ * house on such land is filed as the home it is.
+ */
+export const isLandUse = (code: string | undefined) => /^[CDEO]\d?$/.test(code ?? "");
+/** A lot (in town, or a developer's) or rural land (farm, ranch, acreage). */
+export type LandKind = "lot" | "rural";
+export const landKind = (code: string | undefined): LandKind | undefined => (!isLandUse(code) ? undefined : /^[CO]/.test(code!) ? "lot" : "rural");
+/**
  * Self-storage and industrial buildings, told apart from the rest of commercial. The state's codes don't separate
  * them (a mini-warehouse is F1 like a shop), so where the roll has the district's own land code, that decides:
  * Midland's CWH03 is mini-storage (self-storage, RV and boat storage); CID.. and CI0.. are industrial sites and
@@ -135,6 +145,8 @@ export type ParcelRow = {
   marketValueCents?: number;
   buildingValueCents?: number;
   deedDate?: string;
+  /** Land only: its acres, as the district has them (this owner's share, where the ownership is split). */
+  acres?: number;
   /**
    * The owner has a homestead exemption on it (they live in it), where the source says either way. Absent from a
    * source that doesn't tell (the city's copy of Midland's roll): a row without it never changes what's known.

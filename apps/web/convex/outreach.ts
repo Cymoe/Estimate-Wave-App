@@ -19,6 +19,8 @@ import {
 } from "./_generated/server";
 import { listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
+import { normalizePhone } from "./lib/intake";
+import { listsState, onDoNotCall } from "./calls";
 import { mutationDef, queryDef } from "./lib/actor";
 import { callClaude } from "./lib/claude";
 import { setupMissing as gmailSetupMissing } from "./lib/gmail";
@@ -68,6 +70,8 @@ import {
   type CondensedPermit,
   type Definition,
   type Facet,
+  isLandFacet,
+  holdings,
   type OwnerContact,
   type OwnerRow, COUNTY_PLACES, cityOf, knownCounty } from "./lib/outreach";
 import { tidyCase } from "./lib/addressCase";
@@ -114,6 +118,7 @@ export const parcelPage = internalQuery({
         companyOwned: p.companyOwned,
         marketValueCents: p.marketValueCents,
         deedDate: p.deedDate,
+        acres: p.acres,
         // The newest earlier owner on the deed history: who today's owner bought it from.
         boughtFrom: p.deeds?.find((d) => d.seller !== p.owner)?.seller,
       }));
@@ -379,6 +384,14 @@ const ownerRow = v.object({
   industrialValueCents: v.optional(v.number()),
   industrialDeed: v.optional(v.string()),
   industrialRecent: v.optional(v.number()),
+  land: v.optional(v.number()),
+  lots: v.optional(v.number()),
+  rural: v.optional(v.number()),
+  landValueCents: v.optional(v.number()),
+  landAcres: v.optional(v.number()),
+  ruralAcres: v.optional(v.number()),
+  landDeed: v.optional(v.string()),
+  landSince: v.optional(v.string()),
   storageFrom: v.optional(v.array(boughtFrom)),
   industrialFrom: v.optional(v.array(boughtFrom)),
   sales: v.optional(v.array(sale)),
@@ -411,7 +424,7 @@ const facetRow = v.object({ facet: v.string(), sort: v.number() });
 
 const OWNER_KEYS = [
   "kind", "name", "company", "parcels", "residential", "multifamily", "commercial", "totalValueCents", "maxValueCents",
-  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "boughtRecent", "flips", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
+  "homeValueCents", "rentalValueCents", "commercialValueCents", "multifamilyValueCents", "storage", "storageValueCents", "storageDeed", "storageRecent", "industrial", "industrialValueCents", "industrialDeed", "industrialRecent", "land", "lots", "rural", "landValueCents", "landAcres", "ruralAcres", "landDeed", "landSince", "brand", "ownerOccupied", "outOfState", "latestDeed", "homeDeed", "boughtRecent", "flips", "owners", "latestAt", "businessKind", "taxpayer", "brokerage",
 ] as const;
 const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
   OWNER_KEYS.every((k) => (a[k] ?? undefined) === (b[k] ?? undefined)) &&
@@ -639,8 +652,9 @@ const rowOf = (o: Doc<"owners">, facet: Facet): ListRow | null => {
     company: o.kind === "realtor" ? o.brokerage : o.company ? o.name : undefined,
     mailing: o.mailing,
     ...(p ? { property: { parcelId: p.parcelId as Id<"parcels">, address: title(p.address), useCode: p.useCode, valueCents: p.valueCents } } : {}),
-    properties: o.parcels,
-    totalValueCents: o.totalValueCents,
+    // On a land list, how many pieces of land; a land-only owner's value is their land's.
+    properties: isLandFacet(facet) || facet === "builder" ? holdings(row, facet) : o.parcels,
+    totalValueCents: o.totalValueCents || (isLandFacet(facet) ? (o.landValueCents ?? 0) : 0),
     why: why(row, facet, o.county),
     ...(o.brand ? { brand: o.brand } : {}),
     ...(o.kind === "contractor" || o.kind === "designer" || o.kind === "occupant" ? { found: foundOnPermits(o.contacts) } : {}),
@@ -652,7 +666,7 @@ const rowOf = (o: Doc<"owners">, facet: Facet): ListRow | null => {
 const narrows = (def: Definition) =>
   def.who === "wealthy" ||
   def.who === "recent_buyer" ||
-  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays].some((x) => x !== undefined) ||
+  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays, def.land, def.minAcres].some((x) => x !== undefined) ||
   Boolean(def.useCodes?.length || def.zips?.length || def.streets?.length || def.trades?.length);
 
 /** Owners read in parallel, a hundred at a time, in the facet's order. */
@@ -1602,6 +1616,28 @@ export const PROPERTIES_MAX = 300;
 const DEEDS_SHOWN = 5;
 
 /**
+ * Of these numbers, the ones no text should go to: a person who asked not to be contacted again, or a number on the
+ * national or Texas Do Not Call list staff uploaded (calls.ts). For the texting export, on top of the flags each
+ * number already carries from its own scrub. Returns the numbers as they were sent.
+ */
+export const TEXT_CHECK_MAX = 400;
+export const textBlocked = query({
+  args: { organizationId: v.id("organizations"), phones: v.array(v.string()) },
+  handler: async (ctx, { organizationId, phones }) => {
+    await requirePro(ctx, organizationId);
+    if (phones.length > TEXT_CHECK_MAX) fail("INVALID", "Too many numbers at once");
+    const lists = await listsState(ctx);
+    const blocked: string[] = [];
+    for (const phone of phones) {
+      const normalized = normalizePhone(phone);
+      // A number that can't be read as one isn't texted either.
+      if (!normalized || (await onDoNotCall(ctx, normalized, lists))) blocked.push(phone);
+    }
+    return { blocked };
+  },
+});
+
+/**
  * Everything an owner holds on the roll, the most valuable first: the owner's row keeps only its top property, so the
  * rest are read from the roll by the key the parcels are filed under (parcels.ts filing). An office (one address that
  * gets several owners' tax bills) lists what is billed there. A contractor, a tenant or a realtor owns nothing on the
@@ -1643,6 +1679,7 @@ export const properties = query({
         useCode: p.useCode,
         valueCents: p.marketValueCents,
         deedDate: p.deedDate,
+        ...(p.acres ? { acres: p.acres } : {}),
         ...(p.kind ? { kind: p.kind } : {}),
         ...(p.cashBuyer ? { cash: true } : {}),
         // The owners before, newest first, where the deed history has been read: each sold it on the date beside them.
