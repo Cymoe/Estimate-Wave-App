@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ExternalLink, Film, ListFilter, Play, Plus, Star, Trash2, Upload } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ExternalLink, Film, ListFilter, Play, Plus, Star, Trash2, Upload } from 'lucide-react';
 import { adsAPI, type CampaignState, type MetaLookup } from '../../lib/api';
 import { useAdDrive, useAdJobs } from '../../lib/live';
 import { backfillThumb, isVideo, prepareAsset, putFile, sendPreparedAsset, stillOfClip, thumbOf, tooBig, type PreparedAsset } from '../../lib/adUpload';
@@ -1323,7 +1323,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   // The steps follow the choices: a job site clip ends on its clip, AI effects on its kind; the rest pick a model, then how many.
   // The kind comes first, then what it is about, then the deeper choices of that kind: a static image picks its
   // type, a job site clip its clip, AI effects nothing more; the rest pick a model, then how many.
-  const steps = [{ label: 'Kind' }, { label: 'Topic' }, ...(medium === 'image' ? [{ label: 'Type' }] : []), ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
+  const steps = [{ label: 'Where' }, { label: 'Kind' }, { label: 'Topic' }, ...(medium === 'image' ? [{ label: 'Type' }] : []), ...(isClip ? [{ label: 'Clip' }] : isEffects ? [] : [{ label: 'Model' }, { label: 'Create' }])];
   const last = steps.length - 1;
   const at = Math.min(step, last);
   const on = steps[at].label;
@@ -1335,12 +1335,12 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
   };
   // A gallery: the tiles touch, and the whole block has the rounded corners.
   /** Where an ad can run: the name, and whether it is still to come. */
-const AD_PLACES: [string, boolean][] = [
-  ['Meta (Facebook & Instagram)', false],
-  ['Google Local Services', true],
-  ['Google Search', true],
-  ['Nextdoor', true],
-  ['Local paper', true],
+const AD_PLACES: [string, string, boolean][] = [
+  ['Meta', 'Facebook and Instagram', false],
+  ['Google Local Services', 'The Google Guaranteed listings at the top of a search', true],
+  ['Google Search', 'Text ads on Google searches', true],
+  ['Nextdoor', 'Neighbourhood ads', true],
+  ['Local paper', 'Print ads in local papers', true],
 ];
 const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidden';
   // What the Library has for this work, so a kind with nothing to make it from says so (greyed out where it is certain).
@@ -1353,6 +1353,7 @@ const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidd
   const kindLabel = medium === 'video' ? VIDEO_TYPES.find(([k]) => k === videoType)?.[1] : IMAGE_TYPES.find(([k]) => k === type)?.[1];
   const [question, help] = (
     {
+      Where: ['Where will this ad run?', 'Meta is the one ready today. The others are coming.'],
       Kind: ['What kind of ad?', 'The style of ad first. The preview on the right shows the one you pick.'],
       Topic: ['What are we selling?', 'One topic per set. Every ad in it shows and talks about this work, and nothing else.'],
       Type: ['Which type of image?', 'The layout of the image ad. The preview on the right shows the one you pick.'],
@@ -1439,7 +1440,7 @@ const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidd
           onClose={() => !busy && setOpen(false)}
           question={question}
           help={help}
-          preview={
+          preview={on === 'Where' ? null :
             <AdPreview
               brand={brand}
               service={shown}
@@ -1460,8 +1461,8 @@ const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidd
                 {at === 0 ? 'Cancel' : 'Back'}
               </button>
               {at < last ? (
-                <button type="button" className={studioGo} disabled={on !== 'Kind' && !picked} onClick={() => setStep(at + 1)}>
-                  {on === 'Kind' || picked ? 'Next →' : 'Choose what it is about first'}
+                <button type="button" className={studioGo} disabled={on !== 'Where' && on !== 'Kind' && !picked} onClick={() => setStep(at + 1)}>
+                  {on === 'Where' || on === 'Kind' || picked ? 'Next →' : 'Choose what it is about first'}
                 </button>
               ) : (
                 <button type="button" className={studioGo} disabled={busy || !picked || (isClip && (!clip || !clipReady)) || (isEffects && !effectsReady)} onClick={create}>
@@ -1489,22 +1490,29 @@ const kindGrid = 'grid grid-cols-2 lg:grid-cols-3 gap-0 rounded-lg overflow-hidd
             </>
           }
         >
-          {on === 'Kind' && (
-            // Where the ad runs. Only Meta is built; the rest are shown so the owner sees what is coming (Dec 2026).
-            <div role="radiogroup" aria-label="Where the ad runs" className="flex flex-wrap gap-2 pr-10 md:pr-0">
-              {AD_PLACES.map(([label, soon]) => (
-                <button
-                  key={label}
-                  type="button"
-                  role="radio"
-                  aria-checked={!soon}
-                  disabled={soon}
-                  className={`min-h-[36px] px-3 rounded text-xs font-medium border ${soon ? 'border-[#2A2A2A] text-gray-500' : 'border-[#e2b350] bg-[#e2b350] text-black'}`}
-                >
-                  {label}
-                  {soon && <span className="ml-1.5 text-[10px] uppercase tracking-wide text-gray-600">Soon</span>}
-                </button>
-              ))}
+          {on === 'Where' && (
+            // Where the ad runs, asked on its own first (the owner, Dec 2026). Only Meta is built; the rest are shown as coming.
+            <div className="max-w-xl mx-auto space-y-4 pt-2">
+              <h3 className="text-lg font-medium text-white">Where will this ad run?</h3>
+              <div role="radiogroup" aria-label="Where the ad runs" className="space-y-2">
+                {AD_PLACES.map(([label, about, soon]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={!soon}
+                    disabled={soon}
+                    onClick={() => setStep(at + 1)}
+                    className={`w-full min-h-[64px] px-4 py-3 rounded-lg border text-left flex items-center gap-3 ${soon ? 'border-[#2A2A2A] text-gray-500' : 'border-[#e2b350] bg-[#e2b350]/10 text-white'}`}
+                  >
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-sm font-medium">{label}</span>
+                      <span className={`block text-xs ${soon ? 'text-gray-600' : 'text-gray-400'}`}>{about}</span>
+                    </span>
+                    {soon ? <span className="text-[10px] uppercase tracking-wide text-gray-500">Coming soon</span> : <Check className="w-5 h-5 text-[#e2b350]" />}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
           {on === 'Kind' && (

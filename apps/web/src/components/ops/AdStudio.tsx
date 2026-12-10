@@ -55,12 +55,14 @@ export const Studio: React.FC<{
             {help && <p className="sr-only">{help}</p>}
             {children}
           </section>
-          <aside
+{preview && (
+                    <aside
             aria-label="Preview"
             className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6 md:pt-14"
           >
             {preview}
           </aside>
+          )}
         </div>
         <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[#2A2A2A]">
           <p className="flex-[1_1_280px] text-xs text-gray-400">
