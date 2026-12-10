@@ -348,6 +348,7 @@ describe('Ops → Ads', () => {
     assets = ['h1', 'h2', 'h3', 'h4'].map((id) => ({ id, kind: 'photo', fileName: `${id}.jpg`, url: `https://cdn.example/${id}.jpg`, tags: ['exterior', 'exterior-repaint', 'after'], createdAt: at })) as never;
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[aria-label="Where the ad runs"] button:not([disabled])') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
     // The kind first (a static image is the usual), then what it is about, then the type of image.
     await next();
@@ -384,6 +385,7 @@ describe('Ops → Ads', () => {
     settings = { ...settings, effectOpeners: [{ service: 'cabinets', url: 'https://cdn.example/opener.mp4', addedAt: '2026-12-07T00:00:00.000Z' }] } as never;
     await render(true, { openAds: false });
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[aria-label="Where the ad runs"] button:not([disabled])') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
     const video = (el: Element) => el.querySelector('video')?.getAttribute('src');
     // The kinds come first, showing the first topic's work until one is picked.
@@ -410,6 +412,7 @@ describe('Ops → Ads', () => {
   it('Create ads: a pick stays on its step, so the preview can be looked at; only Next moves on', async () => {
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[aria-label="Where the ad runs"] button:not([disabled])') as HTMLButtonElement).click());
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
     const question = () => dialog().querySelector('h3')!.textContent;
     const wait = () => act(async () => new Promise((r) => setTimeout(r, 350)));
@@ -437,7 +440,7 @@ describe('Ops → Ads', () => {
     createVideoAd.mockClear();
     createImageAd.mockClear();
     await render();
-    const open = async () => act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    const open = async () => { await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click()); await act(async () => (document.body.querySelector('[aria-label="Where the ad runs"] button:not([disabled])') as HTMLButtonElement).click()); };
     const radios = (label: string) => Array.from(dialog().querySelectorAll(`[aria-label="${label}"] [role="radio"]`)) as HTMLButtonElement[];
     await open();
     // Every kind on one step, the videos and the static image together; a static image is the usual.
@@ -528,6 +531,7 @@ describe('Ops → Ads', () => {
     ] as never;
     await render();
     await act(async () => (Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Create ads') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[aria-label="Where the ad runs"] button:not([disabled])') as HTMLButtonElement).click());
     // The kind comes first (a static image is the usual); then what it's about, and nothing can be made until it's chosen.
     await next();
     const about = Array.from(dialog().querySelectorAll('[aria-label="What it is about"] [role="radio"]'));
