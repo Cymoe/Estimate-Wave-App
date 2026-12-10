@@ -1409,15 +1409,15 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
       <div className={tile ? 'space-y-2' : 'flex flex-wrap items-center gap-3 rounded border border-[#2A2A2A] px-4 py-3'}>
         {!tile && (
           <div className="flex-1 min-w-[16rem]">
-            <h3 className="text-sm font-medium text-white">Create ads</h3>
-            <p className="text-xs text-gray-400">Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
+            <h3 className="text-sm font-medium text-white">Create Meta ads</h3>
+            <p className="text-xs text-gray-400">Facebook and Instagram. Static images or videos. You pick what they're about and the kind; the app picks the photos and writes the words.</p>
           </div>
         )}
         <button type="button" className="min-h-[40px] px-4 rounded bg-[#e2b350] text-black text-sm font-medium inline-flex items-center gap-1.5" onClick={() => {
             setStep(0);
             setOpen(true);
           }}>
-          <Plus className="w-4 h-4" /> Create ads
+          <Plus className="w-4 h-4" /> Create Meta ads
         </button>
         {made && (
           <p role="status" className="basis-full text-sm text-emerald-300">
@@ -1427,7 +1427,7 @@ const CreateAd: React.FC<{ act: Act; tile?: boolean }> = ({ act, tile }) => {
       </div>
       {open && (
         <Studio
-          title="Create ads"
+          title="Create Meta ads"
           onClose={() => !busy && setOpen(false)}
           question={question}
           help={help}
