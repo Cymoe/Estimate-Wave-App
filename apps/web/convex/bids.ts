@@ -7,7 +7,7 @@ import { MIN_START_CENTS } from "./lib/auction";
 import { closeLegacyRound } from "./lib/awards";
 import { dropBidsOutsideTrades, fundedBidsFor, outbidUnseen, refreshStanding } from "./lib/standing";
 import { normalizeCounty, TEXAS_COUNTIES } from "./lib/counties";
-import { dollars } from "./lib/wallet";
+import { dollars, hasLoadedMoney } from "./lib/wallet";
 
 // A company's standing bids and what they won. See lib/awards.ts for how a
 // new lead is awarded.
@@ -110,9 +110,10 @@ export const setStandingDef = mutationDef({
     // A bid is only placed when the balance can pay it. Lowering is always
     // allowed, so a bid the balance fell below (after a win, say) can be
     // brought back under it; that bid stays but is paused until it's covered.
+    // A company that has never loaded money sets its bids first: they wait, unable to win, until the balance lands.
     const balance = organization.walletBalanceCents ?? 0;
     const raising = !existing || amountCents > existing.amountCents;
-    if (raising && amountCents > balance)
+    if (raising && amountCents > balance && (await hasLoadedMoney(ctx, organizationId)))
       fail(
         "INVALID",
         `Your balance is ${dollars(balance)}. Add funds to bid ${dollars(amountCents)}.`,

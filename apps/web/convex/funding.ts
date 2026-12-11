@@ -15,7 +15,7 @@ import { siteUrl } from "./delivery";
 import { tellStaff } from "./notify";
 import { FUNDING_TIERS, MIN_FUNDING_CENTS, bonusFor } from "./lib/funding";
 import { createCheckoutSession } from "./lib/stripe";
-import { stripeOn, stripeSecrets } from "./lib/keys";
+import { stripeOn, stripeSecrets, textsOn } from "./lib/keys";
 import { dollars, pricingFor, postTransaction, typicalLeadCents } from "./lib/wallet";
 
 // Funding links: the page a company pays through to load its lead balance.
@@ -304,19 +304,33 @@ export const fulfill = internalMutation({
     // Stripe always sends amount_total; the stored amount is only a last resort.
     const amountCents = amountTotal ?? request.amountCents ?? 0;
     const result = await credit(ctx, request, { sessionId, amountCents, method: method ?? "Stripe", paymentIntentId, payerName, payerEmail });
-    // A bank payment cleared days after it was made: the company hears it landed.
-    if (result.credited && request.bankProcessingAt) {
-      await ctx.scheduler.runAfter(0, internal.notify.company, {
-        organizationId: request.organizationId,
-        subject: "Your bank payment landed on your lead balance",
-        lines: [`${dollars(result.amountCents)}${result.bonusCents ? ` plus a ${dollars(result.bonusCents)} bonus` : ""} is now on your lead balance.`, "Set your bids, and new leads in your county come straight to you."],
-        path: "/bids",
-        button: "Set your bids",
-      });
-    }
+    // The company hears the money landed and what happens next: its bids are live, or it sets them now.
+    if (result.credited) await tellLanded(ctx, request, result.amountCents, result.bonusCents ?? 0);
     return result;
   },
 });
+
+/** "Your payment landed": a bank payment days after it was made, a card payment at once. Says what happens next. */
+async function tellLanded(ctx: MutationCtx, request: Doc<"fundingRequests">, amountCents: number, bonusCents: number) {
+  const organization = await ctx.db.get(request.organizationId);
+  const bids = await ctx.db
+    .query("standingBids")
+    .withIndex("by_organization", (q) => q.eq("organizationId", request.organizationId))
+    .collect();
+  const live = bids.filter((b) => b.amountCents <= (organization?.walletBalanceCents ?? 0));
+  const counties = [...new Set(live.map((b) => b.county))];
+  const where = counties.length ? `${counties.join(" and ")} County` : organization?.leadCounty ? `${organization.leadCounty} County` : "your county";
+  const paid = `${dollars(amountCents)}${bonusCents ? ` plus a ${dollars(bonusCents)} bonus` : ""} is now on your lead balance.`;
+  await ctx.scheduler.runAfter(0, internal.notify.company, {
+    organizationId: request.organizationId,
+    subject: request.bankProcessingAt ? "Your bank payment landed on your lead balance" : "Your lead balance is loaded",
+    lines: live.length
+      ? [paid, `Your bids in ${where} are live: the next confirmed lead there comes straight to you by ${(await textsOn(ctx)) ? "text and email" : "email"}.`]
+      : [paid, `Set your bids for ${where}, and new leads there come straight to you.`],
+    path: live.length ? "/leads" : "/bids?setup=1",
+    button: live.length ? "Open your leads" : "Set your bids",
+  });
+}
 
 /** Stripe started a bank (ACH) payment: the link waits for it to clear instead of reading as unpaid. */
 export const bankStarted = internalMutation({

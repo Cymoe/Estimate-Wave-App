@@ -27,6 +27,11 @@ export interface WalletSummary {
   /** Bids another company took the lead from since the company last looked at its bids. */
   outbidBids?: number;
   leadTrades?: string[];
+  /** A lead buyer approved from an application: the county it applied for, and that it only buys leads. */
+  leadCounty?: string | null;
+  buyerOnly?: boolean;
+  /** Whether money has ever landed. Until it has, bids can be saved first and wait for it. */
+  everFunded?: boolean;
   /** Whether a lead alert text can reach anyone: an owner's or admin's mobile, else the company phone. */
   hasMobile?: boolean;
   /** Where the alert text would go, and who is looking. */
@@ -110,6 +115,10 @@ export function bidStatus(wallet: WalletSummary): {
   const balance = wallet.balanceCents;
   const covered = leadsCovered(wallet);
   if (bids === 0) {
+    // Never funded: bids first (they're saved and wait), then the money that switches them on.
+    if (balance <= 0 && wallet.everFunded === false) {
+      return { tone: 'warn', text: 'Two steps to start winning leads: set your bids, then load your balance.', action: 'bids' };
+    }
     if (balance <= 0) {
       return { tone: 'warn', text: 'Two steps to start winning leads: add funds, then set your bids.', action: 'fund', alsoBids: true };
     }
@@ -131,6 +140,14 @@ export function bidStatus(wallet: WalletSummary): {
     balance <= 0
       ? `Your balance is ${money(0)}, so ${bids === 1 ? 'it' : 'they'} can't win leads.`
       : `${bids === 1 ? "It's" : "They're"} higher than your ${money(balance)} balance, so ${bids === 1 ? 'it' : 'they'} can't win leads.`;
+  if (paused === bids && wallet.everFunded === false) {
+    return {
+      tone: 'warn',
+      text: `${bids === 1 ? 'Your bid is' : 'Your bids are'} saved. Load your balance and ${bids === 1 ? 'it switches' : 'they switch'} on: the next lead ${bids === 1 ? 'it wins' : 'they win'} is yours.`,
+      action: 'fund',
+      alsoBids: true,
+    };
+  }
   if (paused === bids) {
     return {
       tone: 'warn',

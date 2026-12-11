@@ -4056,6 +4056,9 @@ describe("funding links and the lead feed", () => {
       } finally {
         vi.useRealTimers();
       }
+      // Each payment that landed told the company so; the lost one reached staff.
+      expect(emails.filter((e) => e.subject === "Webb Leads: Your lead balance is loaded")).toHaveLength(3);
+      emails.splice(0, emails.length, ...emails.filter((e) => e.subject.startsWith("Webb Leads Ops")));
       expect(emails).toHaveLength(1);
       expect(emails[0].subject).toBe("Webb Leads Ops: A Stripe payment matched no payment link: cs_lost");
       expect(emails[0].text).toContain("$5,000.00");
@@ -4531,13 +4534,17 @@ describe("standing bids and instant awards", () => {
     await expect(standing(mio, "Narnia", "landscaping", 250)).rejects.toThrow(/isn't a Texas county/);
     await expect(standing(mio, "Midland", "", 250)).rejects.toThrow(/service type/);
     await expect(standing(mio, "Midland", "landscaping", 150)).rejects.toThrow(/start at \$200/);
-    // No balance: the bid isn't placed at all.
-    await expect(standing(broke, "Midland", "landscaping", 250)).rejects.toThrow("Your balance is $0.00. Add funds to bid $250.00.");
+    // A company that has never loaded money sets its bids first: they're saved, but can't win until money lands.
+    await standing(broke, "Howard", "landscaping", 250);
     expect(
-      await broke.as.query(api.bids.listStanding, {
-        organizationId: broke.organizationId,
-      }),
-    ).toEqual([]);
+      (await broke.as.query(api.bids.listStanding, { organizationId: broke.organizationId })).map((x) => [x.county, x.amountCents, x.funded]),
+    ).toEqual([["Howard", 25000, false]]);
+    expect(await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).toMatchObject({ everFunded: false, standingBids: 1 });
+    await admin.as.mutation(api.marketplace.recordTopUp, { organizationId: broke.organizationId, amount: 500 });
+    expect((await broke.as.query(api.bids.listStanding, { organizationId: broke.organizationId }))[0]).toMatchObject({ funded: true });
+    expect(await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).toMatchObject({ everFunded: true });
+    // Once money has landed, a bid still has to fit the balance.
+    await expect(standing(broke, "Ector", "landscaping", 600)).rejects.toThrow("Your balance is $500.00. Add funds to bid $600.00.");
     await expect(
       soco.as.mutation(api.bids.setStanding, {
         organizationId: mio.organizationId,

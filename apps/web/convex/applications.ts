@@ -295,6 +295,8 @@ export const approve = mutation({
       ownerEmail: row.email,
       phone: row.phone,
       leadTrades: row.trades,
+      leadCounty: row.county,
+      buyerOnly: true,
     });
     await ctx.db.patch(id, { status: "approved", decidedAt: nowIso(), decidedBy: user._id, organizationId });
     await ctx.scheduler.runAfter(0, internal.applications.notifyApplicant, { id });

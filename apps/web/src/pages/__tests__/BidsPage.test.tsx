@@ -607,6 +607,26 @@ describe('Bids', () => {
     expect(document.body.querySelector('[data-no-trades]')?.textContent).toContain('First, pick your trades');
   });
 
+  it("a lead buyer's setup link opens the dialog on the county they applied for, and saves at $0 before any money has landed", async () => {
+    balanceCents = 0;
+    walletExtra = { leadCounty: 'Midland', everFunded: false, buyerOnly: true };
+    await render('/bids?setup=1');
+    expect(dialog()?.textContent).toContain('Midland County');
+    expect(dialog()?.textContent).toContain('switch on when you load your balance');
+    expect(byText('Add funds to place bid')).toBeUndefined();
+    await act(async () => byText('Start bidding')!.click());
+    await flush();
+    expect(setStanding).toHaveBeenCalledWith('o2', 'Midland', 'landscaping', 200);
+    expect(document.body.textContent).toContain('saved. Load your balance and new leads there go to you');
+
+    // Once money has landed, a bid above the balance goes to Add funds as before.
+    document.body.innerHTML = '';
+    jest.clearAllMocks();
+    walletExtra = { leadCounty: 'Midland', everFunded: true };
+    await render('/bids?setup=1');
+    expect(byText('Add funds to place bid')).toBeDefined();
+  });
+
   it('says nothing about the shared balance when no bid is covered', async () => {
     balanceCents = 0;
     standing = [{ id: 'sb1', county: 'Midland', jobType: 'landscaping', amountCents: 25000, funded: false, leading: false, contested: false }];

@@ -24,6 +24,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { FEATURES } from '../../config/features';
 import { WalletTile } from '../market/WalletTile';
+import { useWallet } from '../../lib/live';
 import { planLabel, usePlan } from '../market/plan';
 import { ProgressRing } from '../projects/ProgressRing';
 
@@ -74,6 +75,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const { user, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { plan, active: planActive } = usePlan(selectedOrg.id || undefined);
+  const buyerOnly = Boolean(useWallet<{ buyerOnly?: boolean }>(selectedOrg.id || undefined)?.buyerOnly);
   // "Add another company": owners apply for it (Webb Leads approves); the platform owner adds it in Ops.
   const [addingCompany, setAddingCompany] = useState(false);
   const addCompany = () => {
@@ -314,6 +316,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </NavLink>
+            {/* A company that only buys leads doesn't see the FieldQuote tools (Outreach, Estimates, Price Book, Projects). */}
+            {!buyerOnly && (
+            <>
             {/* Outreach: mailing lists from the county roll, asked for in plain words. Pro. */}
             <NavLink
               to="/outreach"
@@ -389,8 +394,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </NavLink>
 
+            </>
+            )}
             {/* Projects */}
-            {FEATURES.projects && (
+            {FEATURES.projects && !buyerOnly && (
             <NavLink
               to="/projects"
               className={({ isActive }) =>
@@ -421,7 +428,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
 
           {/* Recent Projects Section */}
-          {FEATURES.projects && !isSidebarCollapsed && (
+          {FEATURES.projects && !buyerOnly && !isSidebarCollapsed && (
             <div>
               {/* Projects without padding */}
               <div className="mb-2">

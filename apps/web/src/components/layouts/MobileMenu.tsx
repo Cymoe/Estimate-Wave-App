@@ -9,6 +9,7 @@ import { isStaff, isSuperAdmin } from '../../lib/roles';
 // Loaded when opened: it pulls in the application form and its backend calls.
 const AddCompanyDialog = lazy(() => import('../settings/AddCompanyDialog').then((m) => ({ default: m.AddCompanyDialog })));
 import { WalletTile } from '../market/WalletTile';
+import { useWallet } from '../../lib/live';
 import { planLabel, usePlan } from '../market/plan';
 import { NO_TRADES_LABEL } from '../settings/tradesLabels';
 
@@ -33,6 +34,7 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   const [accountOpen, setAccountOpen] = useState(false);
   const [addingCompany, setAddingCompany] = useState(false);
   const { plan, active: planActive } = usePlan(selectedOrg.id || undefined);
+  const buyerOnly = Boolean(useWallet<{ buyerOnly?: boolean }>(selectedOrg.id || undefined)?.buyerOnly);
   const dim = planActive ? '' : ' opacity-40 grayscale';
 
   // Slides in from the left and back out, over a dim that fades.
@@ -196,6 +198,9 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
             <span>Webb Report</span>
           </NavLink>
 
+          {/* A company that only buys leads doesn't see the FieldQuote tools. */}
+          {!buyerOnly && (
+          <>
           <NavLink
             to="/outreach"
             onClick={onClose}
@@ -255,6 +260,8 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
             <NavShapeMark shape="pricebook" className="w-5 h-5 shrink-0" />
             <span>Price Book</span>
           </NavLink>
+          </>
+          )}
         </nav>
 
         {/* User Section: the balance always in view; the account's own items behind a tap on the name, as on the desktop sidebar. */}

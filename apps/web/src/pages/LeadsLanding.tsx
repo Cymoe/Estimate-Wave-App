@@ -69,7 +69,7 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
   }, [target]);
   // Sign-in sent back an error (Google refused, a link expired): say it instead of a blank page.
   const authError = searchParams.get('error') ?? searchParams.get('error_description');
-  const signInTitle = !next ? 'Sign in' : /^\/leads\?(.*&)?lead=/.test(next) ? 'Sign in to see your lead' : 'Sign in to get back where you were';
+  const signInTitle = !next ? 'Sign in' : /^\/leads\?(.*&)?lead=/.test(next) ? 'Sign in to see your lead' : next === '/leads' ? 'Sign in to Webb Leads' : 'Sign in to get back where you were';
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-white">

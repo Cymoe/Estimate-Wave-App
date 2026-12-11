@@ -8,7 +8,7 @@ import { fail, logActivity, nowIso, pick, requireMember, requireMemberOrStaff, r
 import { mutationDef, queryDef } from "./lib/actor";
 import { createOrganization } from "./lib/organizations";
 import { deleteOrganization } from "./lib/cleanup";
-import { auctionFor, leadPriceCents, pricingFor, postTransaction, dollars, typicalLeadCents } from "./lib/wallet";
+import { auctionFor, hasLoadedMoney, leadPriceCents, pricingFor, postTransaction, dollars, typicalLeadCents } from "./lib/wallet";
 import { MIN_START_CENTS, fillTimeMs, priceAt, pricingFor as pricingFrom } from "./lib/auction";
 import { tellCompany } from "./notify";
 import { requireSameWorld, sameWorld, sellLead } from "./lib/sales";
@@ -567,6 +567,8 @@ export async function createCompanyFor(
     city?: unknown;
     state?: unknown;
     leadTrades?: unknown;
+    leadCounty?: string;
+    buyerOnly?: boolean;
   },
 ): Promise<Id<"organizations">> {
   const name = typeof data?.name === "string" ? data.name.trim() : "";
@@ -590,6 +592,8 @@ export async function createCompanyFor(
         )
       : [],
     walletBalanceCents: 0,
+    ...(data.leadCounty ? { leadCounty: data.leadCounty } : {}),
+    ...(data.buyerOnly ? { buyerOnly: true } : {}),
   });
   if (ownerEmail) await addOwner(ctx, organizationId, ownerEmail);
   await logActivity(ctx, {
@@ -1069,6 +1073,7 @@ export const walletDef = queryDef({
       .query("standingBids")
       .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
       .collect();
+    const everFunded = await hasLoadedMoney(ctx, organizationId);
     // The trades the company does, plus any it has a standing bid for.
     const wanted = new Set([...trades, ...standingBids.map((b) => b.jobType)]);
     // Where a lead alert text would go, worked out the way delivery.recipients
@@ -1091,6 +1096,11 @@ export const walletDef = queryDef({
     return {
       balanceCents: organization.walletBalanceCents ?? 0,
       leadTrades: trades,
+      // A lead buyer's first run (BuyerSetup): where it applied to buy, that it only buys leads, and whether money
+      // has ever landed (bids saved before that wait for it).
+      leadCounty: organization.leadCounty ?? null,
+      buyerOnly: Boolean(organization.buyerOnly),
+      everFunded,
       hasMobile: mobiles > 0 || Boolean(companyPhone),
       alerts,
       // What a typical lead costs this company, for "about N leads".

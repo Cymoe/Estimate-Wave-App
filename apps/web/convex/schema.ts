@@ -764,6 +764,10 @@ export default defineSchema({
     // The one list bids, the Marketplace, the Vault and the Price Book read;
     // the company sets it (industries.setForOrganization).
     leadTrades: v.optional(v.array(v.string())),
+    // A lead buyer approved from an application: the county it applied for (its bids start there), and that it
+    // only buys leads, so the app shows it Webb Leads and not the FieldQuote tools.
+    leadCounty: v.optional(v.string()),
+    buyerOnly: v.optional(v.boolean()),
     // The county the company's Outreach lists are of (outreach.setCounty); absent means Midland.
     outreachCounty: v.optional(v.string()),
     // How many of the company's free Outreach phone lookups (lib/outreach.ts FREE_LOOKUPS) it has used.

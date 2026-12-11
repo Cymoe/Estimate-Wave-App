@@ -235,3 +235,43 @@ describe("test companies", () => {
     await expect(t.mutation(internal.funnel.clearTestCompany, { organizationId: owner.organizationId })).rejects.toThrow(/TEST/);
   });
 });
+
+describe("a lead buyer's first run", () => {
+  test("approval keeps the county and marks the company a lead buyer; bids wait for money; the payment email says what's next", async () => {
+    const { t, owner, id } = await world();
+    const calls: Call[] = [];
+    fakeFetch(calls);
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("SITE_URL", "https://app.example");
+    const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
+    expect(await t.run((ctx) => ctx.db.get(organizationId))).toMatchObject({ leadCounty: "Midland", buyerOnly: true });
+    const ana = await signIn(t, organizationId);
+    const asAna = t.withIdentity({ subject: `${ana}|s` });
+    expect(await asAna.query(api.marketplace.wallet, { organizationId })).toMatchObject({ leadCounty: "Midland", buyerOnly: true, everFunded: false, standingBids: 0 });
+    // Bids before money: saved, waiting.
+    await asAna.mutation(api.bids.setStanding, { organizationId, county: "Midland", jobType: "painting", amount: 300 });
+    expect((await asAna.query(api.bids.listStanding, { organizationId }))[0]).toMatchObject({ county: "Midland", funded: false });
+    // The card payment lands: the email says the Midland bid is live.
+    const token = await owner.as.mutation(api.funding.createLink, { organizationId });
+    const request = await t.run(async (ctx) => (await ctx.db.query("fundingRequests").collect()).find((r) => r.token === token)!);
+    await t.run((ctx) => ctx.db.patch(request._id, { status: "submitted", stripeSessionId: "cs_first", amountCents: 500000 }));
+    calls.length = 0;
+    vi.useFakeTimers();
+    expect(await t.mutation(internal.funding.fulfill, { sessionId: "cs_first", amountTotal: 500000 })).toMatchObject({ credited: true });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const email = calls.map((c) => c.body as { subject?: string; text?: string }).find((b) => b?.subject === "Webb Leads: Your lead balance is loaded")!;
+    expect(email.text).toContain("$5,000.00 is now on your lead balance.");
+    expect(email.text).toContain("Your bids in Midland County are live");
+    expect(email.text).toContain("Open your leads: https://app.example/leads");
+    expect((await asAna.query(api.bids.listStanding, { organizationId }))[0]).toMatchObject({ funded: true, leading: true });
+  });
+
+  test("companies approved before the flags existed get their county and buyer mark from the backfill, once", async () => {
+    const { t, owner, id } = await world();
+    const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
+    await t.run((ctx) => ctx.db.patch(organizationId, { leadCounty: undefined, buyerOnly: undefined }));
+    expect(await t.mutation(internal.funnel.backfillBuyers, {})).toEqual({ marked: 1 });
+    expect(await t.run((ctx) => ctx.db.get(organizationId))).toMatchObject({ leadCounty: "Midland", buyerOnly: true });
+    expect(await t.mutation(internal.funnel.backfillBuyers, {})).toEqual({ marked: 0 });
+  });
+});

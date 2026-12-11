@@ -413,6 +413,25 @@ export const testCompany = internalQuery({
  * Run from the deploy workflow: takes a test company out of the numbers. Its money, payment links, application,
  * memberships and invites go; the company is switched off. Refuses any company not named "TEST …".
  */
+/**
+ * Companies approved before the county and buyer-only flags existed: each approved application's company gets the
+ * county it applied for and buyerOnly, so its bids start there and its sidebar is the lead buyer's. Run once.
+ */
+export const backfillBuyers = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const approved = (await ctx.db.query("companyApplications").collect()).filter((a) => a.status === "approved" && a.organizationId);
+    let marked = 0;
+    for (const a of approved) {
+      const organization = await ctx.db.get(a.organizationId!);
+      if (!organization || (organization.buyerOnly && organization.leadCounty)) continue;
+      await ctx.db.patch(organization._id, { buyerOnly: true, leadCounty: organization.leadCounty ?? a.county });
+      marked++;
+    }
+    return { marked };
+  },
+});
+
 export const clearTestCompany = internalMutation({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {

@@ -9,6 +9,8 @@ jest.mock('../../../contexts/AuthContext', () => ({
 }));
 jest.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'dark', toggleTheme: () => undefined }) }));
 jest.mock('../../market/WalletTile', () => ({ WalletTile: () => null }));
+let wallet: { buyerOnly?: boolean } | undefined;
+jest.mock('../../../lib/live', () => ({ useWallet: () => wallet }));
 jest.mock('../../market/plan', () => ({ usePlan: () => ({ plan: null, active: true }), planLabel: () => 'Pro plan' }));
 
 import { Sidebar } from '../Sidebar';
@@ -40,9 +42,20 @@ async function render(collapsed: boolean, overrides: Record<string, unknown> = {
 
 afterEach(() => {
   document.body.innerHTML = '';
+  wallet = undefined;
 });
 
 describe('the right nav', () => {
+  it('shows a company that only buys leads the Webb Leads tiles, not the FieldQuote tools', async () => {
+    let nav = await render(false);
+    for (const href of ['/outreach', '/work', '/price-book', '/projects']) expect(nav.querySelector(`a[href="${href}"]`)).not.toBeNull();
+    document.body.innerHTML = '';
+    wallet = { buyerOnly: true };
+    nav = await render(false);
+    for (const href of ['/outreach', '/work', '/price-book', '/projects']) expect(nav.querySelector(`a[href="${href}"]`)).toBeNull();
+    for (const href of ['/leads', '/bids']) expect(nav.querySelector(`a[href="${href}"]`)).not.toBeNull();
+  });
+
   it('stacks the tiles in one column when closed: no tile spans two columns', async () => {
     const nav = await render(true);
     const grid = nav.querySelector('a[href="/leads"]')!.parentElement!;

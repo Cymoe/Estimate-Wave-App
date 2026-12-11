@@ -138,7 +138,8 @@ const BidsPage: React.FC = () => {
   }, [organizationId, standing]);
   // The blue + button's "Bid" opens /bids?new=1, once the page knows whether there are trades to bid on.
   useEffect(() => {
-    if (params.get('new') !== '1' || !standing || !wallet) return;
+    // ?setup=1 comes from a lead buyer's setup card and the "balance loaded" email: the same dialog.
+    if ((params.get('new') !== '1' && params.get('setup') !== '1') || !standing || !wallet) return;
     if (!noTrades) setAdding(true);
     setParams({}, { replace: true });
   }, [params, setParams, standing, wallet, noTrades]);
@@ -233,6 +234,8 @@ const BidsPage: React.FC = () => {
           organizationId={organizationId}
           trades={trades}
           preferredTrades={wallet?.leadTrades ?? []}
+          startCounty={wallet?.leadCounty ?? null}
+          beforeFunds={wallet?.everFunded === false}
           balance={balance}
           standing={standing ?? []}
           firstTime={standing?.length === 0}
@@ -714,6 +717,8 @@ function AddBidDialog({
   organizationId,
   trades,
   preferredTrades,
+  startCounty,
+  beforeFunds,
   balance,
   standing,
   firstTime,
@@ -725,6 +730,10 @@ function AddBidDialog({
   organizationId: string;
   trades: Trade[];
   preferredTrades: string[];
+  /** The county a lead buyer applied for: the dialog starts on it. */
+  startCounty?: string | null;
+  /** Money has never landed: bids are saved anyway and switch on when it does. */
+  beforeFunds?: boolean;
   balance: number;
   /** Bids already placed, so rows prefill and show where they stand. */
   standing: StandingBid[];
@@ -747,7 +756,7 @@ function AddBidDialog({
     countyList.current?.children[active]?.scrollIntoView?.({ block: 'nearest' });
   }, [active]);
   // One county at a time; bids in another county are a second visit.
-  const [county, setCounty] = useState<string | null>(null);
+  const [county, setCounty] = useState<string | null>(() => (firstTime && startCounty ? startCounty : null));
   // One amount per trade; a trade with no entry isn't being bid on.
   // The company's trades start on at the minimum; bids already placed here fill their rows.
   const startingBids = () =>
@@ -755,6 +764,12 @@ function AddBidDialog({
   const [bids, setBids] = useState<Record<string, string>>(startingBids);
   // Rows the company has set by hand; a bid already placed never overwrites those.
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
+  // Opened straight from a link (?setup=1, ?new=1), the dialog can beat the trade list: its rows start once it lands.
+  useEffect(() => {
+    if (trades.length === 0) return;
+    setBids((b) => (Object.keys(b).length > 0 ? b : startingBids()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trades]);
   const setBid = (id: string, value: string) => {
     setTouched((t) => new Set(t).add(id));
     setBids((b) => ({ ...b, [id]: value }));
@@ -844,7 +859,7 @@ function AddBidDialog({
   // A bid is only placed when the balance covers it. Lowering one already placed always goes through.
   // Which rows ask for more than the balance can place (lowering one already placed is fine).
   const amountCents = (id: string) => Math.round(Number(bids[id]) * 100);
-  const tooHigh = (id: string) => amountCents(id) > balance && amountCents(id) > (placed(id)?.amountCents ?? 0);
+  const tooHigh = (id: string) => !beforeFunds && amountCents(id) > balance && amountCents(id) > (placed(id)?.amountCents ?? 0);
   const over = amountsOk ? live.filter((t) => tooHigh(t.id)) : [];
   const affordable = amountsOk && over.length === 0;
   const covers = amountsOk && top > 0 ? Math.floor(balance / (top * 100)) : 0;
@@ -868,7 +883,11 @@ function AddBidDialog({
         rows.every((t) => cents(t) === cents(rows[0])) ? `${lead}${money(cents(rows[0]))}` : `${lead}the price you set for each`;
       if (firstTime) {
         // The first bids get the one line that explains how winning works; it stays until dismissed.
-        onNotify(`You're set: new ${join(added.map((t) => t.name))} leads in ${where} go to you the moment they come in,${priced(added, ' at ')}, while your bid is the highest.`);
+        onNotify(
+          beforeFunds
+            ? `You're set: your ${join(added.map((t) => t.name))} ${added.length === 1 ? 'bid' : 'bids'} in ${where}${priced(added, ' at ')} ${added.length === 1 ? 'is' : 'are'} saved. Load your balance and new leads there go to you the moment they come in, while your bid is the highest.`
+            : `You're set: new ${join(added.map((t) => t.name))} leads in ${where} go to you the moment they come in,${priced(added, ' at ')}, while your bid is the highest.`,
+        );
       } else if (updated.length === 0) {
         onNotify(`${added.length === 1 ? 'Bid' : 'Bids'} added: ${join(added.map((t) => t.name))} in ${where}${priced(added, ' at ')}.`);
       } else if (added.length === 0) {
@@ -909,7 +928,9 @@ function AddBidDialog({
               ? over.length === 1
                 ? `${over[0].name} at ${money(amountCents(over[0].id))} is more than your ${money(balance)} balance.`
                 : `${over.length} bids are more than your ${money(balance)} balance.`
-              : `Balance ${money(balance)} covers about ${covers} lead${covers === 1 ? '' : 's'} at your top bid. You pay your bid only when you win a lead.`}
+              : beforeFunds
+                ? 'Your bids are saved now and switch on when you load your balance. You pay your bid only when you win a lead.'
+                : `Balance ${money(balance)} covers about ${covers} lead${covers === 1 ? '' : 's'} at your top bid. You pay your bid only when you win a lead.`}
       </p>
       <div className="flex items-center gap-2 ml-auto">
         <button type="button" onClick={onClose} className={secondary}>

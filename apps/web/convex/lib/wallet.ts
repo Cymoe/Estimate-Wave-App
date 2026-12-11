@@ -114,3 +114,13 @@ export async function postTransaction(
   await refreshStandingFor(ctx, organizationId);
   return after;
 }
+
+/** Whether money has ever been loaded onto the company's balance (a top-up, by card, bank or by hand). */
+export async function hasLoadedMoney(ctx: Pick<QueryCtx, "db">, organizationId: Id<"organizations">): Promise<boolean> {
+  const rows = await ctx.db
+    .query("walletTransactions")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+    .collect();
+  return rows.some((t) => t.type === "top_up");
+}
+
