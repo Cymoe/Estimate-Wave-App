@@ -475,6 +475,7 @@ export const outreachWho = v.union(
   v.literal("likely_seller"),
   v.literal("active_buyer"),
   v.literal("flipper"),
+  v.literal("land"),
   v.literal("custom"),
 );
 
@@ -494,6 +495,9 @@ export const outreachDefinition = v.object({
   streets: v.optional(v.array(v.string())),
   deedWithinDays: v.optional(v.number()),
   ownedForDays: v.optional(v.number()),
+  // who land: only lots, or only rural land; and at least this many acres of land in all.
+  land: v.optional(v.union(v.literal("lot"), v.literal("rural"))),
+  minAcres: v.optional(v.number()),
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
@@ -1008,6 +1012,8 @@ export default defineSchema({
     buildingValueCents: v.optional(v.number()),
     // "2021-10-11": roughly when the owner bought it.
     deedDate: v.optional(v.string()),
+    // Land only (use codes C, D, E, O; Midland's district roll): its acres, this owner's share where it is split.
+    acres: v.optional(v.number()),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
     // everything an owner holds can be listed. "" when there is none; absent until filed (parcels:fileOwners).
@@ -1375,6 +1381,17 @@ export default defineSchema({
     industrialValueCents: v.optional(v.number()),
     industrialDeed: v.optional(v.string()),
     industrialRecent: v.optional(v.number()),
+    // Land with no home or business on it (lib/parcels.ts isLandUse), counted apart from `parcels`: how many pieces,
+    // how many of them lots and how many rural, the most valuable, the acres in all and of the rural land, and the
+    // newest and the oldest deed among them.
+    land: v.optional(v.number()),
+    lots: v.optional(v.number()),
+    rural: v.optional(v.number()),
+    landValueCents: v.optional(v.number()),
+    landAcres: v.optional(v.number()),
+    ruralAcres: v.optional(v.number()),
+    landDeed: v.optional(v.string()),
+    landSince: v.optional(v.string()),
     // Who they bought those buildings from, the newest purchases first, where the deed history has been read.
     storageFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),
     industrialFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),

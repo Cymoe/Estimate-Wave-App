@@ -4409,6 +4409,13 @@ describe("the weekly run", () => {
       });
       expect(shown.length).toBeGreaterThan(0);
       expect(shown.every(Boolean)).toBe(true);
+      // More ads live than the target: that stops the weekly run, not an ad asked for here. It waits for Approve like any other.
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query("adSettings").take(1))[0];
+        if (row) await ctx.db.patch(row._id, { liveTarget: 1 });
+        else await ctx.db.insert("adSettings", { weeklyEnabled: false, hooksPerWeek: 3, liveTarget: 1, updatedAt: new Date().toISOString() });
+        for (const c of await ctx.db.query("adCreatives").collect()) await ctx.db.patch(c._id, { status: "live" });
+      });
       // On camera: the script is written, no voice is made, and each size waits for the take.
       const voiced = to(calls, "elevenlabs").length;
       expect(await settle(() => owner.as.mutation(api.ads.createVideoAd, { service: "cabinets", kind: "oncamera" }))).toEqual({ made: 1, kind: "On camera" });

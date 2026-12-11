@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { Check, X } from "lucide-react";
+import { Check, Globe, MessageCircle, MoreHorizontal, Share2, ThumbsUp, X } from "lucide-react";
 import { usePanel } from "./ui";
 
 /**
@@ -55,12 +55,14 @@ export const Studio: React.FC<{
             {help && <p className="sr-only">{help}</p>}
             {children}
           </section>
-          <aside
+{preview && (
+                    <aside
             aria-label="Preview"
             className="md:w-[360px] lg:w-[400px] flex-none md:overflow-y-auto border-t md:border-t-0 md:border-l border-[#2A2A2A] bg-[#0d0d0d] p-5 sm:p-6 md:pt-14"
           >
             {preview}
           </aside>
+          )}
         </div>
         <footer className="flex flex-wrap items-center gap-3 px-5 py-3 border-t border-[#2A2A2A]">
           <p className="flex-[1_1_280px] text-xs text-gray-400">
@@ -207,7 +209,7 @@ export interface PreviewPicks {
   /** A clip the app already made with AI from one of these photos: what an AI effects ad looks like, for real. */
   aiClip?: { url?: string; poster?: string };
   /** A finished ad of this kind and this work the app already made: the card and the preview play it, as it is. */
-  made?: { url?: string; poster?: string; text?: string; opener?: boolean };
+  made?: { url?: string; poster?: string; text?: string; opener?: boolean; /** A real ad of the kind, but of other work than the one picked. */ other?: boolean };
   /** How many different examples there are to step through with "Show another". */
   choices: number;
 }
@@ -357,6 +359,48 @@ const Creator: React.FC = () => (
   </svg>
 );
 
+/**
+ * A stand-in picture for the cartoon animation story ads, which are not built yet (the owner, Dec 2026): a drawn
+ * paint can with a face, so the Coming soon card shows the kind of thing it will be. A drawing, not a made ad.
+ */
+export const CartoonSoon: React.FC = () => (
+  <svg viewBox="0 0 400 300" aria-hidden="true" preserveAspectRatio="xMidYMid meet" className="w-full h-full bg-[#14224f]" data-testid="cartoon-soon">
+    <defs>
+    <linearGradient id="cs-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1b2f6b"/><stop offset="1" stopColor="#0f1c42"/></linearGradient>
+    <linearGradient id="cs-can" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#c9ced8"/><stop offset="0.45" stopColor="#f4f6fa"/><stop offset="1" stopColor="#9aa2b1"/></linearGradient>
+    <linearGradient id="cs-paint" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#6f8f6a"/><stop offset="0.5" stopColor="#9dbb95"/><stop offset="1" stopColor="#5d7c59"/></linearGradient>
+    <radialGradient id="cs-glow" cx="0.5" cy="0.55" r="0.6"><stop offset="0" stopColor="#f2c043" stopOpacity="0.35"/><stop offset="1" stopColor="#f2c043" stopOpacity="0"/></radialGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#cs-sky)"/>
+  <rect width="400" height="300" fill="url(#cs-glow)"/>
+  <ellipse cx="200" cy="262" rx="150" ry="14" fill="#0a1330"/>
+    <g fill="#f2c043"><path d="M70 60l4 10 10 4-10 4-4 10-4-10-10-4 10-4z"/><path d="M330 90l3 7 7 3-7 3-3 7-3-7-7-3 7-3z"/><path d="M95 190l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></g>
+    <path d="M138 128c-34-70 158-70 124 0" fill="none" stroke="#9aa2b1" strokeWidth="6" strokeLinecap="round"/>
+    <g stroke="#0a1330" strokeWidth="9" strokeLinecap="round"><path d="M178 246v14"/><path d="M222 246v14"/></g>
+  <g fill="#f2c043"><ellipse cx="172" cy="262" rx="14" ry="7"/><ellipse cx="228" cy="262" rx="14" ry="7"/></g>
+    <path d="M136 130h128v104c0 10-28 18-64 18s-64-8-64-18z" fill="url(#cs-can)"/>
+  <ellipse cx="200" cy="130" rx="64" ry="18" fill="url(#cs-paint)"/>
+  <ellipse cx="200" cy="130" rx="64" ry="18" fill="none" stroke="#8b93a3" strokeWidth="4"/>
+    <path d="M150 138c0 18 4 30 10 30s9-10 9-22c6 4 12 26 20 26s10-18 10-26l-49-8z" fill="url(#cs-paint)"/>
+    <g>
+    <ellipse cx="180" cy="188" rx="15" ry="18" fill="#fff"/><ellipse cx="222" cy="188" rx="15" ry="18" fill="#fff"/>
+    <circle cx="184" cy="191" r="8" fill="#0f1c42"/><circle cx="226" cy="191" r="8" fill="#0f1c42"/>
+    <circle cx="187" cy="187" r="3" fill="#fff"/><circle cx="229" cy="187" r="3" fill="#fff"/>
+    <path d="M184 216q17 16 34 0" fill="none" stroke="#0f1c42" strokeWidth="5" strokeLinecap="round"/>
+    <ellipse cx="164" cy="210" rx="8" ry="5" fill="#f2a0a0" opacity="0.7"/><ellipse cx="238" cy="210" rx="8" ry="5" fill="#f2a0a0" opacity="0.7"/>
+  </g>
+    <path d="M136 190q-30 6-36-22" fill="none" stroke="#0a1330" strokeWidth="8" strokeLinecap="round"/>
+  <path d="M264 190q26-4 40-40" fill="none" stroke="#0a1330" strokeWidth="8" strokeLinecap="round"/>
+  <circle cx="100" cy="166" r="8" fill="#f2c043"/>
+    <g transform="rotate(-18 310 120)">
+    <path d="M306 152v-26h30v-16" fill="none" stroke="#c9ced8" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round"/>
+    <rect x="292" y="84" width="74" height="26" rx="13" fill="url(#cs-paint)"/>
+    <rect x="292" y="84" width="74" height="9" rx="4.5" fill="#fff" opacity="0.25"/>
+  </g>
+  <circle cx="304" cy="150" r="8" fill="#f2c043"/>
+  </svg>
+);
+
 const Chip: React.FC<{ children: React.ReactNode; className?: string }> = ({
   children,
   className = "",
@@ -390,7 +434,7 @@ type PostProps = {
  * the small copy on each kind's card: the name and the picture only, drawn smaller.
  */
 export const PostCard: React.FC<
-  PostProps & { placement?: Placement; mini?: boolean }
+  PostProps & { placement?: Placement; mini?: boolean; /** The ad's picture alone, filling its box: no page name, text or button around it (a gallery tile). */ bare?: boolean }
 > = ({
   brand,
   service,
@@ -402,6 +446,7 @@ export const PostCard: React.FC<
   picks = { trio: [], choices: 0 },
   placement = "feed",
   mini,
+  bare,
 }) => {
   const sample = (service && SERVICE_SAMPLES[service.key]) ?? {
     text: service
@@ -499,13 +544,16 @@ export const PostCard: React.FC<
             />
           )}
           {videoKind === "oncamera" && <Creator />}
-          <Chip className={chipAt}>
-            {videoKind === "effects"
-              ? "AI effects"
-              : videoKind === "oncamera"
-                ? "Your creator on camera"
-                : videoLabel}
-          </Chip>
+{/* A gallery tile carries its name along the bottom: no chip repeating it. */}
+          {!bare && (
+                      <Chip className={chipAt}>
+              {videoKind === "effects"
+                ? "AI effects"
+                : videoKind === "oncamera"
+                  ? "Your creator on camera"
+                  : videoLabel}
+            </Chip>
+          )}
         </div>
       )
     ) : layout === "pair" ? (
@@ -544,31 +592,68 @@ export const PostCard: React.FC<
       </span>
     </div>
   );
+  const moves = (
+    <style>
+      {
+        "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.15) translate(-3%,-2%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow2{0%{opacity:0;transform:scale(1)}6.0%{opacity:1}50.0%{opacity:1;transform:scale(1.12)}56.0%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow3{0%{opacity:0;transform:scale(1)}4.0%{opacity:1}33.3%{opacity:1;transform:scale(1.12)}37.3%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow4{0%{opacity:0;transform:scale(1)}3.0%{opacity:1}25.0%{opacity:1;transform:scale(1.12)}28.0%,100%{opacity:0;transform:scale(1.12)}}"
+      }
+    </style>
+  );
+  if (bare)
+    return (
+      <div className="relative w-full h-full overflow-hidden pointer-events-none">
+        {picture}
+        {moves}
+      </div>
+    );
+  const words = made?.url && made.text ? made.text : sample.text;
+  const avatar = (size: string) => (
+    <span
+      className={`${adFont} ${size} flex-none rounded-full flex items-center justify-center`}
+      style={{ background: NAVY, color: GOLD }}
+    >
+      {mark}
+    </span>
+  );
   return (
     <>
       <div
-        className={`bg-white text-[#1c1e21] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${mini ? "w-[270px] pointer-events-none" : reels ? "w-[270px]" : "w-full max-w-[270px]"}`}
+        className={`bg-white text-[#050505] rounded-lg overflow-hidden shadow-xl shadow-black/40 mx-auto ${mini ? "w-[270px] pointer-events-none" : reels ? "w-[270px]" : "w-full max-w-[300px]"}`}
       >
         {!reels && (
           <>
-            <div className="flex items-center gap-2.5 px-4 py-3">
-              <span
-                className={`${adFont} w-10 h-10 flex items-center justify-center text-lg`}
-                style={{ background: NAVY, color: GOLD }}
-              >
-                {mark}
+            <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+              {avatar("w-10 h-10 text-base")}
+              <span className="flex flex-col min-w-0 flex-1 leading-tight">
+                <b className="text-[15px] truncate">{brand}</b>
+                <span className="flex items-center gap-1 text-[13px] text-[#65676b]">
+                  Sponsored
+                  {!mini && (
+                    <>
+                      <span aria-hidden>·</span>
+                      <Globe className="w-3 h-3" aria-hidden />
+                    </>
+                  )}
+                </span>
               </span>
-              <span className="flex flex-col">
-                <b className="text-[15px]">{brand}</b>
-                <span className="text-[13px] text-[#65676b]">Sponsored</span>
-              </span>
+              {!mini && (
+                <span className="flex items-center gap-3 text-[#65676b]" aria-hidden>
+                  <MoreHorizontal className="w-5 h-5" />
+                  <X className="w-5 h-5" />
+                </span>
+              )}
             </div>
             {!mini && (
-              <div className="px-4 pb-3">
-                <p className="text-[15px] leading-snug line-clamp-4">
-                  {made?.url && made.text ? made.text : sample.text}
-                </p>
-              </div>
+              <p className="px-3 pb-2.5 text-[15px] leading-snug">
+                {words.length > 110 ? (
+                  <>
+                    {words.slice(0, 110).replace(/\s+\S*$/, "")}…{" "}
+                    <span className="text-[#65676b] font-semibold">See more</span>
+                  </>
+                ) : (
+                  words
+                )}
+              </p>
             )}
           </>
         )}
@@ -579,23 +664,28 @@ export const PostCard: React.FC<
           {!reels && band}
           {reels && (
             <>
-              <div className="absolute inset-x-0 top-0 p-3 flex items-center gap-2 bg-gradient-to-b from-black/50 to-transparent">
-                <span
-                  className={`${adFont} w-7 h-7 flex items-center justify-center text-xs`}
-                  style={{ background: NAVY, color: GOLD }}
-                >
-                  {mark}
-                </span>
-                <b className="text-white text-[13px]">{brand} · Sponsored</b>
+              <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/40 to-transparent" />
+              <div
+                className="absolute right-2 bottom-28 flex flex-col items-center gap-4 text-white [filter:drop-shadow(0_1px_2px_#000)]"
+                aria-hidden
+              >
+                <ThumbsUp className="w-6 h-6" />
+                <MessageCircle className="w-6 h-6" />
+                <Share2 className="w-6 h-6" />
+                <MoreHorizontal className="w-6 h-6" />
               </div>
-              <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-12 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
-                <span className="text-white text-[13px] leading-snug line-clamp-3 [text-shadow:0_1px_2px_#000]">
-                  {made?.url && made.text ? made.text : sample.text}
+              <div className="absolute inset-x-0 bottom-0 px-3 pb-3 pt-14 flex flex-col gap-2 bg-gradient-to-t from-black/75 to-transparent">
+                <div className="flex items-center gap-2">
+                  {avatar("w-8 h-8 text-xs")}
+                  <span className="flex flex-col leading-tight min-w-0">
+                    <b className="text-white text-[13px] truncate">{brand}</b>
+                    <span className="text-white/80 text-[11px]">Sponsored</span>
+                  </span>
+                </div>
+                <span className="text-white text-[13px] leading-snug line-clamp-2 pr-8 [text-shadow:0_1px_2px_#000]">
+                  {words}
                 </span>
-                <span
-                  className="text-center font-bold text-sm py-2.5"
-                  style={{ background: GOLD, color: NAVY }}
-                >
+                <span className="text-center font-semibold text-sm py-2 rounded-md bg-white/90 text-[#050505]">
                   Get quote
                 </span>
               </div>
@@ -603,19 +693,32 @@ export const PostCard: React.FC<
           )}
         </div>
         {!reels && !mini && (
-          <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#f0f2f5]">
-            <b className="text-base">{service?.label ?? "Your ad"}</b>
-            <span className="bg-[#e4e6eb] px-4 py-2.5 font-semibold text-[15px]">
-              Get quote
-            </span>
-          </div>
+          <>
+            <div className="flex items-center justify-between gap-3 px-3 py-2.5 bg-[#f0f2f5]">
+              <span className="flex flex-col min-w-0 leading-tight">
+                <span className="text-[11px] uppercase tracking-wide text-[#65676b]">
+                  Form on Facebook
+                </span>
+                <b className="text-[15px] line-clamp-2">
+                  {sample.head || service?.label || "Your ad"}
+                </b>
+              </span>
+              <span className="flex-none bg-[#e4e6eb] rounded-md px-3 py-2 font-semibold text-[14px]">
+                Get quote
+              </span>
+            </div>
+            <div
+              className="flex items-center justify-around px-2 py-2 border-t border-[#ced0d4] text-[#65676b] text-[13px] font-semibold"
+              aria-hidden
+            >
+              <span className="flex items-center gap-1.5"><ThumbsUp className="w-4 h-4" />Like</span>
+              <span className="flex items-center gap-1.5"><MessageCircle className="w-4 h-4" />Comment</span>
+              <span className="flex items-center gap-1.5"><Share2 className="w-4 h-4" />Share</span>
+            </div>
+          </>
         )}
       </div>
-      <style>
-        {
-          "@keyframes studioDrift{from{transform:scale(1)}to{transform:scale(1.15) translate(-3%,-2%)}}@keyframes studioTurn{0%,35%{opacity:1}55%,90%{opacity:0}100%{opacity:1}}@keyframes studioShow2{0%{opacity:0;transform:scale(1)}6.0%{opacity:1}50.0%{opacity:1;transform:scale(1.12)}56.0%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow3{0%{opacity:0;transform:scale(1)}4.0%{opacity:1}33.3%{opacity:1;transform:scale(1.12)}37.3%,100%{opacity:0;transform:scale(1.12)}}@keyframes studioShow4{0%{opacity:0;transform:scale(1)}3.0%{opacity:1}25.0%{opacity:1;transform:scale(1.12)}28.0%,100%{opacity:0;transform:scale(1.12)}}"
-        }
-      </style>
+      {moves}
     </>
   );
 };
@@ -671,7 +774,9 @@ export const AdPreview: React.FC<
       {post.medium === "video" && post.picks?.made?.url
         ? post.picks.made.opener
           ? "A scene from an AI effects ad, one of the clips you picked. A new ad gets its own, made from your real job photos."
-          : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
+          : post.picks.made.other
+            ? "A real ad of this kind the app already made, of other work. A new one is made from your photos of this work, with its own words."
+            : "A real ad of this kind the app already made of this work. A new one gets its own words and photos."
         : "Your real photos and clips from the Library. The words are a sample: the app writes the real ones, and picks the photos, when you create the ads."}
     </p>
   </div>
@@ -693,73 +798,57 @@ type PickProps = {
 };
 
 /**
- * One choice as a card: a small picture of the post above, then its name and what it is. The name is the card's first
- * span (tests read it); the picture shows above it.
+ * One choice as a gallery tile (the owner, Dec 2026: "a gallery where they are all touching, the rectangles they are,
+ * with the title only"): the picture fills the tile and its name sits along the bottom; no description. The name is
+ * the tile's first span (tests read it). Tiles touch: the grid that holds them has no gap.
  */
 export const PickCard: React.FC<
   PickProps & { picture: React.ReactNode; plain?: boolean }
-> = ({
-  plain,
-  label,
-  blurb,
-  meta,
-  note,
-  checked,
-  disabled,
-  onPick,
-  picture,
-}) => (
+> = ({ plain, label, note, checked, disabled, onPick, picture }) => (
   <button
     type="button"
     role="radio"
     aria-checked={checked}
     disabled={disabled}
     onClick={onPick}
-    className={`relative flex flex-col text-left rounded-lg border overflow-hidden disabled:opacity-45 disabled:cursor-not-allowed ${checked ? "bg-[#1A1A1A] border-[#e2b350] ring-1 ring-[#e2b350]" : "border-[#2A2A2A] bg-[#161616] enabled:hover:border-[#444]"}`}
+    className={`group relative block text-left overflow-hidden bg-[#0d0d0d] disabled:cursor-not-allowed ${plain ? "aspect-[4/3]" : "aspect-[4/5]"}`}
   >
-    <span className="order-2 px-3 pt-2.5 text-sm font-medium text-gray-100 leading-snug line-clamp-3">
-      {label}
-    </span>
-    {plain ? (
-      <div aria-hidden="true" className="order-1 aspect-[4/3] bg-[#0d0d0d]">
-        {picture}
-      </div>
-    ) : (
-      <div
-        aria-hidden="true"
-        className="order-1 flex justify-center bg-[#0d0d0d] py-3 overflow-hidden"
-      >
-        <div style={{ zoom: 0.62 }}>{picture}</div>
-      </div>
-    )}
-    {blurb && (
-      <span className="order-3 px-3 pt-1 text-xs text-gray-400 line-clamp-3">
-        {blurb}
+    <div className="absolute inset-x-0 bottom-0 z-10 px-3 pt-8 pb-2.5 bg-gradient-to-t from-black/85 via-black/55 to-transparent [text-shadow:0_1px_2px_#000]">
+      <span className="block text-sm font-semibold text-white leading-snug">
+        {label}
       </span>
-    )}
-    {meta && (
-      <span className="order-4 px-3 pt-1 text-xs text-gray-500">{meta}</span>
-    )}
-    {note && (
-      <span className="order-5 px-3 pt-1 text-xs text-amber-200/80">
-        {note}
-      </span>
-    )}
-    <span className="order-6 pb-3" />
+      {note && (
+        <span className="block pt-0.5 text-xs text-amber-200">{note}</span>
+      )}
+    </div>
+    <div
+      aria-hidden="true"
+      className={`absolute inset-0 ${disabled ? "opacity-45" : "transition-opacity group-enabled:group-hover:opacity-90"}`}
+    >
+      {picture}
+    </div>
+    {/* The pick: a gold edge inside the tile, so neighbours that touch are not pushed apart. */}
     <i
       aria-hidden="true"
-      className={`absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center border-2 ${checked ? "bg-[#e2b350] border-[#e2b350] text-black" : "border-[#555] bg-black/40"}`}
-    >
-      {checked && <Check className="w-4 h-4" strokeWidth={3} />}
-    </i>
+      className={`absolute inset-0 z-10 pointer-events-none ${checked ? "ring-[3px] ring-inset ring-[#e2b350]" : "ring-1 ring-inset ring-black/40"}`}
+    />
+    {checked && (
+      <i
+        aria-hidden="true"
+        className="absolute top-2 right-2 z-10 w-6 h-6 rounded-full flex items-center justify-center bg-[#e2b350] text-black"
+      >
+        <Check className="w-4 h-4" strokeWidth={3} />
+      </i>
+    )}
   </button>
 );
 
 /** A kind of ad as a card: a small copy of the post it makes, from the Library's own photos. `plain` shows the photo alone. */
 export const KindCard: React.FC<
-  PostProps & PickProps & { plain?: boolean }
+  PostProps & PickProps & { plain?: boolean; /** A drawing shown in place of the photo, on a plain card. */ art?: React.ReactNode }
 > = ({
   plain,
+  art,
   label,
   blurb,
   meta,
@@ -779,7 +868,9 @@ export const KindCard: React.FC<
     onPick={onPick}
     plain={plain}
     picture={
-      plain ? (
+      art ? (
+        art
+      ) : plain ? (
         // The photo as it is: the topic step shows the work, not a made-up ad of it.
         <Pic
           src={post.picks?.photo ?? post.picks?.after ?? post.picks?.trio[0]}
@@ -787,7 +878,7 @@ export const KindCard: React.FC<
           className="w-full h-full"
         />
       ) : (
-        <PostCard {...post} mini />
+        <PostCard {...post} bare />
       )
     }
   />

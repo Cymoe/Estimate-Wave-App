@@ -7,7 +7,10 @@
 // still says who bought since. Pure: finding the files, reading their rows, and what makes an account a parcel.
 //
 // The roll also carries each owner's date of birth. It is never read here.
-import { addressKey, codeFromBuildings, isCommercialUse, isCompanyOwner, isMultifamilyUse, isResidentialUse, looseKey, ownerOccupied, ownerOf, streetKey, type DeedRow, type ParcelRow } from "./parcels";
+import { addressKey, codeFromBuildings, isCommercialUse, isCompanyOwner, isLandUse, isMultifamilyUse, isResidentialUse, looseKey, ownerOccupied, ownerOf, streetKey, type DeedRow, type ParcelRow } from "./parcels";
+
+/** Bumped when what the import keeps from the files changes (2: land, with its acres): the same files are then read again. */
+export const ROLL_VERSION = 2;
 
 export const DISTRICT_ROLL = {
   source: "midland-district-roll",
@@ -57,6 +60,11 @@ export function rollDate(value: string | undefined, now = Date.now()): string | 
   return `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
 }
 
+/** How long a legal description is kept: enough to say the lot and block, or the section and survey. */
+const LEGAL_KEEP = 70;
+/** "BLK:  094, LOT:  034, ADDN: WILSHIRE PARK" → "BLK 094, LOT 034, ADDN WILSHIRE PARK": the district's legal description as a line to read. */
+export const legalLine = (legal: string) => squash(legal.toUpperCase().replace(/:\s*/g, " ").replace(/\s+,/g, ",")).slice(0, LEGAL_KEEP).trim();
+
 /** One account as the roll has it, before it's known whether it is a parcel to keep. */
 export type RollAccount = {
   cadId: string;
@@ -69,8 +77,11 @@ export type RollAccount = {
   site?: string;
   /** The address starts with a house number. */
   numbered: boolean;
-  /** The state's property-type code ("A1" a house, "F1" commercial, "C1" a vacant lot). */
+  /** The state's property-type code ("A1" a house, "F1" commercial, "C1" a vacant lot, "D1" farm and ranch land). */
   stateCode: string;
+  /** Land only: this account's acres (its share of them, where the ownership is split) and how the district describes where it is. */
+  acres?: number;
+  legal?: string;
   marketCents?: number;
   buildingCents?: number;
   deedDate?: string;
@@ -120,6 +131,10 @@ export function rollAccount(line: string, columns: Record<string, number>, now =
   const building = dollars("imphs") + dollars("impnonhs");
   const second = [ownerOf(get("xname").toUpperCase()) ?? also].map((x) => (x ? own(x) : x))[0];
   const ownerId = get("ownerid");
+  // Farm and ranch land has its code under the productivity value, and often no other.
+  const stateCode = [get("ptdimpnonhs"), get("ptdimphs"), get("ptdlndnonhs"), get("ptdlndhs"), get("ptdprd")].find(Boolean)?.toUpperCase() ?? "";
+  const acres = isLandUse(stateCode) ? Math.round((Number(get("divacres")) || Number(get("legalacres")) || 0) * 1000) / 1000 : 0;
+  const legal = isLandUse(stateCode) ? legalLine(get("legal")) : "";
   return {
     cadId,
     ...(ownerId ? { ownerId } : {}),
@@ -129,7 +144,9 @@ export function rollAccount(line: string, columns: Record<string, number>, now =
     mailing,
     ...(site ? { site } : {}),
     numbered: Boolean(site && number),
-    stateCode: [get("ptdimpnonhs"), get("ptdimphs"), get("ptdlndnonhs"), get("ptdlndhs")].find(Boolean)?.toUpperCase() ?? "",
+    stateCode,
+    ...(acres > 0 ? { acres } : {}),
+    ...(legal ? { legal } : {}),
     ...(cents(building + dollars("lndhs") + dollars("lndnonhs") + dollars("prdmkt")) ? { marketCents: cents(building + dollars("lndhs") + dollars("lndnonhs") + dollars("prdmkt")) } : {}),
     ...(cents(building) ? { buildingCents: cents(building) } : {}),
     ...(rollDate(get("deeddate"), now) ? { deedDate: rollDate(get("deeddate"), now) } : {}),
@@ -176,13 +193,14 @@ const DWELLINGS = ["RES", "RES2", "MH"];
 /**
  * What an account is kept as: its state code when that is a home, apartments or a commercial building; for any other
  * code (a house on farm land is filed as the farm, some accounts have no code), a home when there is a dwelling
- * built on it. Vacant land, and land with only a barn or a shed, isn't kept.
+ * built on it. Failing that, land under its own code: a vacant lot, farm and ranch land, rural acreage, a builder's
+ * lots, with or without a barn or a shed. Anything else (a utility's property, an account with no code) isn't kept.
  */
 export function keptUse(account: Pick<RollAccount, "stateCode" | "buildingCents">, buildings: string[]): string | undefined {
   const code = account.stateCode;
   if (isResidentialUse(code) || isMultifamilyUse(code) || isCommercialUse(code)) return code;
-  if (!account.buildingCents) return undefined;
-  return codeFromBuildings(buildings.filter((b) => DWELLINGS.includes(b)).map((b) => (b === "RES2" ? "RES" : b)));
+  const home = account.buildingCents ? codeFromBuildings(buildings.filter((b) => DWELLINGS.includes(b)).map((b) => (b === "RES2" ? "RES" : b))) : undefined;
+  return home ?? (isLandUse(code) ? code : undefined);
 }
 
 export type RollParcel = {
@@ -199,10 +217,17 @@ export type RollParcel = {
 /** How many building types are kept for a property. */
 const BUILDINGS_KEEP = 16;
 
+/** Where a piece of land is, as a row shows it: its street when the district has one, else its legal description, else its account number. */
+export const landSite = (a: Pick<RollAccount, "cadId" | "site" | "legal">) => a.site ?? a.legal ?? `Parcel ${a.cadId}`;
+
 /**
- * The roll's accounts as parcels: the ones worth keeping (keptUse) that have a street. One owner's accounts at one
- * address, each a share of the property (two half-interest accounts at 200 S Norman), are one parcel under the
- * lowest account number, its values added up.
+ * The roll's accounts as parcels: the ones worth keeping (keptUse). A building needs a street; land doesn't (much of
+ * it has none), and is then shown by its legal description. One owner's accounts at one address, each a share of the
+ * property (two half-interest accounts at 200 S Norman), are one parcel under the lowest account number, its values
+ * added up; so are one owner's shares of one piece of land.
+ *
+ * Land without a house number is keyed by its account, never by its street: "COUNTY RD 1150" is a mile of separate
+ * tracts, and none of them is the address a permit or a code case on that road is about.
  */
 export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string) => string[], deedsFor: (cadId: string) => DeedRow[]): RollParcel[] {
   const out: RollParcel[] = [];
@@ -210,13 +235,17 @@ export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string
   for (const a of [...accounts].sort((x, y) => x.cadId.localeCompare(y.cadId))) {
     const buildings = [...new Set(buildingsOf(a.cadId))].sort();
     const useCode = keptUse(a, buildings);
-    if (!useCode || !a.site) continue;
-    const share = a.interest < 1 ? `${a.ownerId ?? a.owner}|${addressKey(a.site)}` : undefined;
+    const land = isLandUse(useCode);
+    if (!useCode || (!a.site && !land)) continue;
+    const site = land ? landSite(a) : a.site!;
+    const keyed = !land || a.numbered;
+    const share = a.interest < 1 ? `${a.ownerId ?? a.owner}|${land ? `land|${a.legal ?? a.cadId}` : addressKey(site)}` : undefined;
     const first = share ? shared.get(share) : undefined;
     if (first) {
       first.accounts.push(a.cadId);
       first.row.marketValueCents = (first.row.marketValueCents ?? 0) + (a.marketCents ?? 0) || undefined;
       first.row.buildingValueCents = (first.row.buildingValueCents ?? 0) + (a.buildingCents ?? 0) || undefined;
+      if (land) first.row.acres = Math.round(((first.row.acres ?? 0) + (a.acres ?? 0)) * 1000) / 1000 || undefined;
       first.buildings = [...new Set([...first.buildings, ...buildings])].sort().slice(0, BUILDINGS_KEEP);
       continue;
     }
@@ -224,20 +253,22 @@ export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string
       row: {
         cadId: a.cadId,
         useCode,
-        siteAddress: a.site,
-        addressKey: addressKey(a.site),
-        looseKey: looseKey(a.site),
-        ...(streetKey(a.site) ? { street: streetKey(a.site) } : {}),
+        siteAddress: site,
+        addressKey: keyed ? addressKey(site) : `cad:${a.cadId}`,
+        looseKey: keyed ? looseKey(site) : `cad:${a.cadId}`,
+        ...(a.site && streetKey(a.site) ? { street: streetKey(a.site) } : {}),
         owner: a.owner,
         ...(a.owner2 ? { owner2: a.owner2 } : {}),
         mailing: a.mailing,
-        ownerOccupied: a.homestead || (a.numbered && ownerOccupied(a.site, a.mailing.address)),
+        // Nobody lives on land with no home on it.
+        ownerOccupied: !land && (a.homestead || (a.numbered && ownerOccupied(site, a.mailing.address))),
         companyOwned: isCompanyOwner(a.owner),
         ...(a.marketCents ? { marketValueCents: a.marketCents } : {}),
         ...(a.buildingCents ? { buildingValueCents: a.buildingCents } : {}),
         ...(a.deedDate ? { deedDate: a.deedDate } : {}),
-        homestead: a.homestead,
-        ...(a.over65 ? { over65: true } : {}),
+        ...(land && a.acres ? { acres: a.acres } : {}),
+        homestead: !land && a.homestead,
+        ...(a.over65 && !land ? { over65: true } : {}),
       },
       deeds: deedsFor(a.cadId),
       ...(a.ownerId ? { ownerId: a.ownerId } : {}),

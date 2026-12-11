@@ -348,6 +348,57 @@ describe("grouping the roll into owners", () => {
     expect(guessDefinition("who are the most active buyers")?.definition.who).toBe("active_buyer");
   });
 
+  test("land is its own lists: lots and rural land, by pieces, acres and deeds, and it changes no other list", () => {
+    const tx = { address: "PO BOX 5", city: "MIDLAND", state: "TX", zip: "79702" };
+    const dallas = { address: "1 MAIN ST", city: "DALLAS", state: "TX", zip: "75201" };
+    const roll = [
+      // A company with three vacant lots and nothing else.
+      parcel("l1", { owner: "LOT HOLDINGS LLC", companyOwned: true, mailing: tx, useCode: "C1", siteAddress: "2 B ST", acres: 0.25, marketValueCents: 4_000_000, deedDate: "2025-06-01", ownerOccupied: false }),
+      parcel("l2", { owner: "LOT HOLDINGS LLC", companyOwned: true, mailing: tx, useCode: "C1", siteAddress: "4 B ST", acres: 0.25, marketValueCents: 5_000_000, deedDate: "2019-01-01", ownerOccupied: false }),
+      parcel("l3", { owner: "LOT HOLDINGS LLC", companyOwned: true, mailing: tx, useCode: "O1", siteAddress: "6 B ST", acres: 0.5, marketValueCents: 3_000_000, ownerOccupied: false }),
+      // A family with a section of pasture, a smaller tract and the home they live in.
+      parcel("r1", { owner: "RANCHER JOE", mailing: dallas, useCode: "D1", siteAddress: "ALL, SEC 17, BLK 39-T3S", acres: 640, marketValueCents: 19_200_000, deedDate: "1998-03-03", ownerOccupied: false }),
+      parcel("r2", { owner: "RANCHER JOE", mailing: dallas, useCode: "E4", siteAddress: "500 E COUNTY RD 140", acres: 40, marketValueCents: 30_000_000, deedDate: "2010-01-01", ownerOccupied: false }),
+      parcel("r3", { owner: "RANCHER JOE", mailing: dallas, useCode: "A1", siteAddress: "9 HOME ST", marketValueCents: 50_000_000, deedDate: "2015-05-05", ownerOccupied: true }),
+      // The city holds land too, and sells none.
+      parcel("c1", { owner: "CITY OF MIDLAND", companyOwned: true, mailing: tx, useCode: "C1", siteAddress: "1 PARK", acres: 9, ownerOccupied: false }),
+    ];
+    const by = Object.fromEntries(new OwnerGrouper(new AddressCounter().addAll(roll).candidates()).addAll(roll).finish(NOW).owners.map((o) => [o.name, o]));
+    const lots = by["Lot Holdings LLC"];
+    // Land is counted apart: no property among `parcels`, no value, no deed the other lists read.
+    expect(lots).toMatchObject({ parcels: 0, totalValueCents: 0, land: 3, lots: 3, landAcres: 1, landValueCents: 5_000_000, landDeed: "2025-06-01", landSince: "2018-04-02" });
+    expect(lots.rural ?? lots.latestDeed).toBeUndefined();
+    expect(facetsOf(lots, NOW).map((f) => f.facet).sort()).toEqual(["acres", "land", "land_buyer", "lot"]);
+    const joe = by["Rancher Joe"];
+    expect(joe).toMatchObject({ parcels: 1, residential: 1, totalValueCents: 50_000_000, latestDeed: "2015-05-05", land: 2, rural: 2, landAcres: 680, ruralAcres: 680, landSince: "1998-03-03" });
+    // His home's lists are what they were; the land adds its own.
+    expect(facetsOf(joe, NOW).map((f) => f.facet).sort()).toEqual(["acres", "homeowner", "land", "land_long", "rural"]);
+    expect(facetsOf(by["City Of Midland"] ?? Object.values(by).find((o) => /city/i.test(o.name))!, NOW).map((f) => f.facet)).toEqual([]);
+    // Each cut reads the facet sorted the way it filters.
+    const def = (over: Record<string, unknown>) => ({ county: "Midland", who: "land" as const, ...over });
+    expect([def({}), def({ land: "lot" }), def({ land: "rural" }), def({ minAcres: 10 }), def({ deedWithinDays: 365 }), def({ ownedForDays: 7305 }), def({ land: "rural", minAcres: 100 })].map(facetFor)).toEqual(["land", "lot", "rural", "acres", "land_buyer", "land_long", "rural"]);
+    expect(matches(lots, def({ land: "lot", minParcels: 3 }), "lot", NOW)).toBe(true);
+    expect(matches(lots, def({ land: "rural" }), "land", NOW)).toBe(false);
+    expect(matches(lots, def({ minAcres: 10 }), "acres", NOW)).toBe(false);
+    expect(underFloor(lots, def({ minAcres: 10 }), "acres")).toBe(true);
+    expect(matches(joe, def({ minAcres: 10 }), "acres", NOW)).toBe(true);
+    expect(matches(joe, def({ ownedForDays: 7305 }), "land_long", NOW)).toBe(true);
+    expect(matches(joe, def({ deedWithinDays: 365 }), "land_buyer", NOW)).toBe(false);
+    expect(matches(lots, def({ deedWithinDays: 365 }), "land_buyer", NOW)).toBe(NOW - Date.parse("2025-06-01") <= 365 * 86_400_000);
+    // The row shows the land the list is about, and says why in a line.
+    expect(propertyFor(joe, "rural")?.address).toBe("ALL, SEC 17, BLK 39-T3S");
+    expect(propertyFor(lots, "lot")?.address).toBe("4 B ST");
+    expect(why(lots, "lot")).toBe("3 vacant lots, 1 acre in all, the most valuable worth $50,000; last bought Jun 2025");
+    expect(why(joe, "rural")).toBe("2 rural tracts, 680 acres in all, the most valuable worth $300K; last bought Jan 2010");
+    expect(why(joe, "land_long")).toContain("held since Mar 1998");
+    // What people ask for, in their words.
+    expect(guessDefinition("vacant land owners")?.definition).toEqual({ county: "Midland", who: "land" });
+    expect(guessDefinition("owners of vacant lots")?.definition).toEqual({ county: "Midland", who: "land", land: "lot" });
+    expect(guessDefinition("ranch owners with 100+ acres")).toMatchObject({ definition: { who: "land", land: "rural", minAcres: 100 }, title: "Ranch and farm land owners with 100+ acres, Midland" });
+    expect(definitionFromArgs({ who: "land", land: "rural", min_acres: 10 })).toEqual({ county: "Midland", who: "land", land: "rural", minAcres: 10 });
+    expect(() => definitionFromArgs({ who: "investor", min_acres: 10 })).toThrow("who land");
+  });
+
   test("past owners of storage and industrial buildings: everyone the deed history shows sold one, with what, to whom and when", () => {
     const ko = { useCode: "F1", kind: "storage" as const, owner: "KOSF II MIDLAND LLC" };
     const sold = new SellerGrouper().addAll([
@@ -708,6 +759,7 @@ async function addParcels(t: ReturnType<typeof setup>, rows: Condensed[]) {
         companyOwned: r.companyOwned,
         marketValueCents: r.marketValueCents,
         deedDate: r.deedDate,
+        acres: r.acres,
         importedAt: "2026-11-01T07:20:00.000Z",
       });
     }
@@ -5844,5 +5896,44 @@ describe("everything an owner holds", () => {
     const other = await proCompany(t, "other@roof.example");
     await expect(other.as.query(api.outreach.properties, { organizationId: other.organizationId, contactId: mine.id as never })).rejects.toThrow();
     vi.useRealTimers();
+  });
+
+  test("a land list reads the land owners off the roll; a texting export leaves out anyone on the Do Not Call lists", async () => {
+    const t = setup();
+    const dallas = { address: "1 MAIN ST", city: "DALLAS", state: "TX", zip: "75201" };
+    await addParcels(t, [
+      parcel("r1", { owner: "RANCHER JOE", mailing: dallas, useCode: "D1", siteAddress: "ALL, SEC 17, BLK 39-T3S", street: undefined, acres: 640, marketValueCents: 19_200_000, ownerOccupied: false }),
+      parcel("r2", { owner: "RANCHER JOE", mailing: dallas, useCode: "E4", siteAddress: "500 E COUNTY RD 140", street: "COUNTY RD 140", acres: 40, marketValueCents: 30_000_000, ownerOccupied: false }),
+      parcel("l1", { owner: "LOT HOLDINGS LLC", companyOwned: true, useCode: "C1", siteAddress: "2 B ST", street: "B ST", acres: 0.25, marketValueCents: 4_000_000, ownerOccupied: false, mailing: { address: "PO BOX 5", city: "MIDLAND", state: "TX", zip: "79702" } }),
+      parcel("h1", { owner: "COLE JANE" }),
+    ]);
+    await rebuild(t);
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    const co = await proCompany(t);
+    const org = co.organizationId;
+    const names = async (definition: Record<string, unknown>) => {
+      await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "land", ...definition } as never });
+      return (await co.as.query(api.outreach.contacts, { organizationId: org })).rows;
+    };
+    const rural = await names({ land: "rural", minAcres: 100 });
+    expect(rural.map((r) => [r.name, r.properties, r.property?.address, r.why])).toEqual([["Rancher Joe", 2, "All, Sec 17, Blk 39-T3s", "2 rural tracts, 680 acres in all, the most valuable worth $300K; last bought Apr 2018"]]);
+    // Everything they hold, land and all, with its acres.
+    const held = await co.as.query(api.outreach.properties, { organizationId: org, contactId: rural[0].id as never });
+    expect(held.rows.map((r) => [r.useCode, r.acres])).toEqual([["E4", 40], ["D1", 640]]);
+    // Every land owner: the lot company too, and never the homeowner.
+    expect((await names({})).map((r) => r.name).sort()).toEqual(["Lot Holdings LLC", "Rancher Joe"]);
+    // The investor list is what it was before land: a company whose only holding is a lot isn't on it.
+    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
+    expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows.some((r) => r.kinds.includes("investor"))).toBe(false);
+
+    // A number someone asked us not to call again is not texted either; one that can't be read as a number isn't used.
+    await t.run(async (ctx) => {
+      await ctx.db.insert("doNotCall", { phone: "4325550400", list: "asked", addedAt: "2026-11-01T00:00:00.000Z" });
+    });
+    expect(await co.as.query(api.outreach.textBlocked, { organizationId: org, phones: ["4325550100", "(432) 555-0400", "12"] })).toEqual({ blocked: ["(432) 555-0400", "12"] });
+    // Another company can't ask through this one.
+    const other = await proCompany(t, "other@roof.example");
+    await expect(other.as.query(api.outreach.textBlocked, { organizationId: org, phones: [] })).rejects.toThrow();
   });
 });

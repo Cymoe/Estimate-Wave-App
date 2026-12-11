@@ -81,6 +81,18 @@ export const GROUPS: Array<{ heading: string; presets: Preset[] }> = [
     ],
   },
   {
+    heading: 'Land',
+    presets: [
+      { label: 'Vacant lot owners', blurb: 'Empty lots in town, and builders\' unsold lots', needsRecords: true, definition: { county: COUNTY, who: 'land', land: 'lot' }, explanation: `Owners of vacant lots (nothing built on them yet), whoever holds the most first, with the acres and when they last bought one. Cities, schools and churches are left out. ${NO_PHONES}` },
+      { label: 'Ranch and farm land owners', blurb: 'Pasture, farm land and rural acreage', needsRecords: true, definition: { county: COUNTY, who: 'land', land: 'rural' }, explanation: `Owners of farm, ranch and other rural land with no home on it, most acres first. Land with no street address is shown by its legal description. ${NO_PHONES}` },
+      { label: 'Land owners with 10+ acres', blurb: 'Anyone holding ten acres or more of open land', needsRecords: true, definition: { county: COUNTY, who: 'land', minAcres: 10 }, explanation: `Owners holding 10 acres or more of land with nothing to live or work in on it, most acres first. ${NO_PHONES}` },
+      { label: 'Owners of 3+ land parcels', blurb: 'Developers, land bankers and families with several pieces', needsRecords: true, definition: { county: COUNTY, who: 'land', minParcels: 3 }, explanation: `Owners of three or more pieces of land, most pieces first. ${NO_PHONES}` },
+      { label: 'Out-of-state land owners', blurb: 'Land here, mail goes to another state', needsRecords: true, definition: { county: COUNTY, who: 'land', outOfState: true }, explanation: `Land owners whose tax bill goes outside Texas, most pieces first: often inherited or bought to hold. ${NO_PHONES}` },
+      { label: 'Land held 20+ years', blurb: 'Bought long ago and still sitting', needsRecords: true, definition: { county: COUNTY, who: 'land', ownedForDays: 7305 }, explanation: `Owners who have held a piece of land for twenty years or more, longest first. ${NO_PHONES}` },
+      { label: 'Recent land buyers', blurb: 'Bought land in the last year, often about to build', needsRecords: true, definition: { county: COUNTY, who: 'land', deedWithinDays: 365 }, explanation: `Owners who took the deed to land in the last year, newest first: fences, pads, clearing and new builds follow. ${NO_PHONES}` },
+    ],
+  },
+  {
     heading: 'People who bring work',
     presets: [
       { label: 'Contractors pulling permits', blurb: 'Busy companies on recent permits, with their phones', needsRecords: true, definition: { county: COUNTY, who: 'contractor' }, explanation: 'Companies named on permits in the last 180 days, busiest first; the phone and email on their permits come along free.' },

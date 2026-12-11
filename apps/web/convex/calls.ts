@@ -52,7 +52,7 @@ async function currentUpload(ctx: Ctx, list: DncList) {
 }
 
 /** Each list's current upload, when it falls due, and whether calling is allowed on it. */
-async function listsState(ctx: Ctx) {
+export async function listsState(ctx: Ctx) {
   return await Promise.all(
     DNC_LISTS.map(async (list) => {
       const upload = await currentUpload(ctx, list);
@@ -183,7 +183,7 @@ export const addDoNotCall = mutation({
 // ---- Before a call ----
 
 /** Why a number is on a Do Not Call list (the current uploads, or our own), or nothing. */
-async function onDoNotCall(ctx: Ctx, phone: string, lists: Awaited<ReturnType<typeof listsState>>) {
+export async function onDoNotCall(ctx: Ctx, phone: string, lists: Awaited<ReturnType<typeof listsState>>) {
   const listed = await ctx.db
     .query("doNotCall")
     .withIndex("by_phone", (q) => q.eq("phone", phone))

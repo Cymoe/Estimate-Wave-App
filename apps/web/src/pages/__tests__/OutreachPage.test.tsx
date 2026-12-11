@@ -625,7 +625,7 @@ describe('the Outreach page', () => {
     await render();
     const empty = document.body.querySelector('[data-testid="outreach-empty"]')!;
     const cards = Array.from(empty.querySelectorAll('[data-testid="starter-list"]'));
-    expect(cards).toHaveLength(31);
+    expect(cards).toHaveLength(38);
     expect(cards[3].textContent).toBe('Shopping center ownersOwners of commercial buildings, biggest holdings first');
     // A card opens the sheet straight to that list's count and first look.
     await act(async () => (cards[3] as HTMLButtonElement).click());
@@ -674,7 +674,7 @@ describe('the Outreach page', () => {
       ['Taylor County, TX (Abilene)Coming soon', 'true'],
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
-    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(31);
+    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(38);
     // Just the title: no paragraph of explanation under it.
     expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
     clearPage();
@@ -876,9 +876,9 @@ describe('the Outreach page', () => {
     // The CSV: the first number's line in its own column, the others' in brackets.
     const { outreachCsv } = await import('../../components/outreach/outreachCsv');
     const csv = outreachCsv(contacts.rows as never);
-    expect(csv.split('\n')[0]).toContain('Phone,Phone type,Phone line,DNC,Other phones');
-    expect(csv.split('\n')[1]).toContain('(432) 555-0100,mobile,personal,,(432) 555-0199 (work)');
-    expect(csv.split('\n')[2]).toContain('(432) 555-0300,landline,work,yes,');
+    expect(csv.split('\n')[0]).toContain('Phone,Phone type,Phone line,DNC,Litigator,Other phones');
+    expect(csv.split('\n')[1]).toContain('(432) 555-0100,mobile,personal,,,(432) 555-0199 (work)');
+    expect(csv.split('\n')[2]).toContain('(432) 555-0300,landline,work,yes,,');
   });
 
   it("the + button's Outreach list asks in plain words, shows the count and a preview, and Save opens the list", async () => {
@@ -893,6 +893,7 @@ describe('the Outreach page', () => {
       ['Storage and industrial6 lists', 'false'],
       ['Buyers and sellers5 lists', 'false'],
       ['Homeowners8 lists', 'false'],
+      ['Land7 lists', 'false'],
       ['People who bring work4 lists', 'false'],
     ]);
     const chips = () => Array.from(dialog.querySelectorAll('[aria-label="Ready-made lists"] [role="group"]')).map((g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('button')).map((b) => b.textContent)]);

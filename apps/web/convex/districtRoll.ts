@@ -7,7 +7,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
-import { DISTRICT_ROLL, WEB_BUILDINGS, WEB_SALES, buildingRow, deedsOf, isRollTable, rollAccount, rollColumns, rollLinks, rollParcels, saleRow, type RollAccount, type RollParcel } from "./lib/districtRoll";
+import { DISTRICT_ROLL, ROLL_VERSION, WEB_BUILDINGS, WEB_SALES, buildingRow, deedsOf, isRollTable, rollAccount, rollColumns, rollLinks, rollParcels, saleRow, type RollAccount, type RollParcel } from "./lib/districtRoll";
 import type { DeedRow } from "./lib/parcels";
 import { linesEach, zipEntries, zipEntry, type ZipEntry } from "./lib/zip";
 
@@ -64,7 +64,7 @@ async function run(ctx: ActionCtx, again: boolean): Promise<Result> {
     const links = rollLinks(await page.text());
     if (!links.roll || !links.web) throw new Error(`the district's Open Records page has no ${links.roll ? "web file" : "certified roll"} linked`);
     // The same files as last time (their links and sizes): nothing new in them, and nothing is downloaded.
-    files = `${links.roll} (${await sizeOf(links.roll)} bytes) + ${links.web} (${await sizeOf(links.web)} bytes)`;
+    files = `v${ROLL_VERSION}: ${links.roll} (${await sizeOf(links.roll)} bytes) + ${links.web} (${await sizeOf(links.web)} bytes)`;
     const last = await ctx.runQuery(internal.permits.sourceState, { source: DISTRICT_ROLL.source });
     if (!again && last && !last.error && last.lastAppliedAt === files) return { skipped: true, files };
     // The web file first: what is built on each account, and who conveyed it at each sale.
