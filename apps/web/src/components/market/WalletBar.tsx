@@ -5,7 +5,8 @@ import { Link } from 'react-router-dom';
 import { Gavel, X } from 'lucide-react';
 import { fundingAPI } from '../../lib/api';
 import { useWallet } from '../../lib/live';
-import { WalletHistory, money, planLabel, type PlanSummary } from './wallet';
+import { WalletHistory, money } from './wallet';
+import type { ToolsSummary } from './tools';
 import { prettyPhone } from '../../../convex/lib/phone';
 import { FUNDING_TIERS, MIN_FUNDING_CENTS } from '../../../convex/lib/funding';
 
@@ -41,7 +42,9 @@ export interface WalletSummary {
     viewerRole: 'owner' | 'admin' | 'member' | 'staff';
     viewerHasMobile: boolean;
   };
-  plan?: PlanSummary | null;
+  /** The tools that come with the leads, and the real money loaded so far toward the minimum that unlocks them. */
+  tools?: ToolsSummary;
+  loadedCents?: number;
   olderLeads?: number;
   /** No Stripe key on the deployment: Add funds loads play money. */
   playMoney?: boolean;
@@ -246,14 +249,14 @@ export const WalletBar: React.FC<{ organizationId?: string }> = ({ organizationI
 
   return (
     <>
-      {((wallet.availableLeads ?? 0) > 0 || (wallet.plan?.active && (wallet.olderLeads ?? 0) > 0)) && (
+      {((wallet.availableLeads ?? 0) > 0 || (wallet.tools?.unlocked && (wallet.olderLeads ?? 0) > 0)) && (
         <p className="mb-4 text-sm text-gray-400 flex flex-wrap gap-x-4">
           {(wallet.availableLeads ?? 0) > 0 && (
             <Link to="/marketplace" className="text-[#9cc3ea] underline underline-offset-2 [@media(hover:hover)]:hover:text-white">
               {wallet.availableLeads} new lead{wallet.availableLeads === 1 ? '' : 's'} in the Marketplace
             </Link>
           )}
-          {wallet.plan?.active && (wallet.olderLeads ?? 0) > 0 && (
+          {wallet.tools?.unlocked && (wallet.olderLeads ?? 0) > 0 && (
             <Link to="/vault" className="text-[#9cc3ea] underline underline-offset-2 [@media(hover:hover)]:hover:text-white">
               {wallet.olderLeads} lead{wallet.olderLeads === 1 ? '' : 's'} in the Vault
             </Link>
@@ -428,15 +431,15 @@ export function WalletDrawer({
               <p className="text-lg text-white">{money(wallet.spentCents)}</p>
               <p className="text-xs text-gray-500">{wallet.leadsBought} leads</p>
             </div>
-            <Link to="/plan" onClick={close} className="border border-[#2A2A2A] rounded p-3 hover:bg-[#1A1A1A]">
-              <p className="text-xs text-gray-500">Pro plan</p>
-              <p className="text-lg text-white">{planLabel(wallet.plan)}</p>
+            <div className="border border-[#2A2A2A] rounded p-3" data-testid="wallet-tools">
+              <p className="text-xs text-gray-500">Estimates, Price Book & more</p>
+              <p className="text-lg text-white">{wallet.tools?.unlocked ? 'Included' : 'Locked'}</p>
               <p className="text-xs text-gray-500">
-                {wallet.plan?.status === 'active'
-                  ? `${money(wallet.plan.monthlyCents)} on ${new Date(wallet.plan.nextChargeAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`
-                  : 'Tap for details'}
+                {wallet.tools?.unlocked
+                  ? 'No monthly fee'
+                  : `${money(Math.min(wallet.loadedCents ?? 0, wallet.tools?.minimumCents ?? 500000))} of ${money(wallet.tools?.minimumCents ?? 500000)} loaded`}
               </p>
-            </Link>
+            </div>
           </section>
           <section className="border border-[#2A2A2A] rounded p-4 text-sm text-gray-300">
             <button type="button" onClick={onAddFunds} className="w-full mb-3 px-4 py-2.5 rounded bg-[#336699] text-white font-medium">

@@ -9,9 +9,8 @@ jest.mock('../../../contexts/AuthContext', () => ({
 }));
 jest.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'dark', toggleTheme: () => undefined }) }));
 jest.mock('../../market/WalletTile', () => ({ WalletTile: () => null }));
-let wallet: { buyerOnly?: boolean } | undefined;
-jest.mock('../../../lib/live', () => ({ useWallet: () => wallet }));
-jest.mock('../../market/plan', () => ({ usePlan: () => ({ plan: null, active: true }), planLabel: () => 'Pro plan' }));
+let toolsOn = true;
+jest.mock('../../market/tools', () => ({ useTools: () => ({ wallet: null, tools: null, unlocked: toolsOn, loading: false }) }));
 
 import { Sidebar } from '../Sidebar';
 import { orgInitials } from '../orgInitials';
@@ -42,18 +41,21 @@ async function render(collapsed: boolean, overrides: Record<string, unknown> = {
 
 afterEach(() => {
   document.body.innerHTML = '';
-  wallet = undefined;
+  toolsOn = true;
 });
 
 describe('the right nav', () => {
-  it('shows a company that only buys leads the Webb Leads tiles, not the FieldQuote tools', async () => {
+  it('shows every company the tools, dimmed while they are locked and clear once unlocked', async () => {
+    const tools = ['/vault', '/outreach', '/work', '/price-book', '/projects'];
     let nav = await render(false);
-    for (const href of ['/outreach', '/work', '/price-book', '/projects']) expect(nav.querySelector(`a[href="${href}"]`)).not.toBeNull();
+    for (const href of tools) expect(nav.querySelector(`a[href="${href}"]`)!.className).not.toContain('opacity-40');
+    expect(nav.textContent).not.toContain('Tools locked');
     document.body.innerHTML = '';
-    wallet = { buyerOnly: true };
+    toolsOn = false;
     nav = await render(false);
-    for (const href of ['/outreach', '/work', '/price-book', '/projects']) expect(nav.querySelector(`a[href="${href}"]`)).toBeNull();
-    for (const href of ['/leads', '/bids']) expect(nav.querySelector(`a[href="${href}"]`)).not.toBeNull();
+    // Locked tools stay in the nav (tapping one shows how to unlock), dimmed; the lead pages never dim.
+    for (const href of tools) expect(nav.querySelector(`a[href="${href}"]`)!.className).toContain('opacity-40');
+    for (const href of ['/leads', '/bids', '/marketplace']) expect(nav.querySelector(`a[href="${href}"]`)!.className).not.toContain('opacity-40');
   });
 
   it('stacks the tiles in one column when closed: no tile spans two columns', async () => {

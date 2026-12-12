@@ -13,7 +13,6 @@ import { listOrder } from '../../convex/lib/outreach';
 import type { FunctionReference } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
-import type { PlanSummary } from '../components/market/wallet';
 import { convex } from './convex';
 import { withId } from './withId';
 
@@ -1001,10 +1000,8 @@ export const marketplaceAPI = {
   setCompanyOwner: (organizationId: string, email: string) => run('mutation', api.marketplace.setCompanyOwner, { organizationId, email }),
   setCompanyTrades: (organizationId: string, leadTrades: string[]) =>
     run('mutation', api.marketplace.setCompanyTrades, { organizationId, leadTrades }),
-  setPlan: (
-    organizationId: string,
-    changes: { status?: 'trial' | 'active' | 'past_due' | 'cancelled'; monthlyCents?: number; claimsIncluded?: number; extraClaimCents?: number },
-  ) => run('mutation', api.marketplace.setPlan, defined({ organizationId, ...changes })),
+  /** The owner gives a company the tools by hand, or takes them back. */
+  setToolsUnlocked: (organizationId: string, on: boolean) => run('mutation', api.marketplace.setToolsUnlocked, { organizationId, on }),
   recordTopUp: (organizationId: string, payment: { amount: number; bonus?: number; method?: string; note?: string }) =>
     run('mutation', api.marketplace.recordTopUp, defined({ organizationId, ...payment })),
   prices: () => run('query', api.marketplace.listLeadPrices, {}),
@@ -1026,14 +1023,9 @@ export const walletAPI = {
   cancelBid: (bidId: string) => run('mutation', api.marketplace.cancelBid, { bidId }),
   bids: (organizationId: string) => run('query', api.marketplace.bids, { organizationId }),
   requestCredit: (leadId: string, reason: string, note?: string) => run('mutation', api.marketplace.requestCredit, defined({ leadId, reason, note })),
-  /** Older leads: Marketplace leads nobody bought in a week, for companies on the plan. */
+  /** Older leads: Marketplace leads nobody bought in a week, for companies with the tools. */
   olderLeads: (organizationId: string) => run('query', api.marketplace.olderLeads, { organizationId }),
   claim: (leadId: string, organizationId: string) => run('mutation', api.marketplace.claim, { leadId, organizationId }),
-  /** The monthly plan, paid from the lead balance. */
-  ensurePlan: (organizationId: string) => run('mutation', api.marketplace.ensurePlan, { organizationId }),
-  startPlan: (organizationId: string): Promise<PlanSummary & { chargedCents: number }> =>
-    run('mutation', api.marketplace.startPlan, { organizationId }),
-  cancelPlan: (organizationId: string) => run('mutation', api.marketplace.cancelPlan, { organizationId }),
 };
 
 /** The intake queue: leads on their way in, before staff confirm and list them. */

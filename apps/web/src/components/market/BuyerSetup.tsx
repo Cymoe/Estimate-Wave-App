@@ -5,6 +5,7 @@ import { usersAPI } from '../../lib/api';
 import { useLeadChannels } from '../../lib/live';
 import { FUNDING_TIERS } from '../../../convex/lib/funding';
 import { fundErrorText, openFundingPage, type WalletSummary } from './WalletBar';
+import { TOOLS_LINE } from './tools';
 
 /**
  * A lead buyer's first run, at the top of Leads: set your bids (they wait), load your balance (they switch on),
@@ -71,6 +72,7 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
       <section aria-label="You're live" className="mb-4 border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-emerald-200">
           You’re live in {county}. The next confirmed lead your bids win lands here{texts ? ', and by text and email' : ' and by email'}.
+          {wallet?.tools?.unlocked ? ` Your account now includes ${TOOLS_LINE}.` : ''}
         </p>
         <button type="button" onClick={close} className="text-sm text-emerald-200 underline">
           Got it
@@ -109,7 +111,7 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
     },
     fund: {
       title: 'Load your balance',
-      text: `${tiers}. Pay by card or bank. It never expires, and your bids switch on the moment it lands.`,
+      text: `${tiers}. Pay by card or bank. It never expires, and your bids switch on the moment it lands.${wallet?.tools?.unlocked ? '' : ` Loading $5,000 also unlocks ${TOOLS_LINE}.`}`,
       action: (
         <button type="button" onClick={fund} className={`px-3 py-1.5 text-sm ${next === 'fund' ? 'bg-[#336699] hover:bg-[#2a5580] text-white' : 'border border-[#336699] text-[#cfe2f5]'}`}>
           Load your balance

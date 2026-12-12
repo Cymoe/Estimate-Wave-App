@@ -14,7 +14,7 @@ import { computeSlots } from "./demand";
 import { listStandingDef } from "./bids";
 
 // The Webb Report for one company: a county's week in permits, demand
-// and lead sales, with the company's own week on top for the Pro plan.
+// and lead sales, with the company's own week on top once the tools are unlocked.
 // Read through the Claude / ChatGPT connector (webb_report).
 
 async function tradeNames(ctx: QueryCtx) {

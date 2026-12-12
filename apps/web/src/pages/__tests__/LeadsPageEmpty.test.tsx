@@ -74,6 +74,22 @@ describe('an empty Leads page', () => {
     expect(labels).toEqual(expect.arrayContaining(['Add funds', 'Set your bids', 'Add your first lead']));
   });
 
+  it('points a company that signed in without applying to the application, with no bid or funding line', async () => {
+    wallet = { ...base, leadTrades: [] };
+    const c = await render();
+    const line = c.querySelector('[data-testid="walk-in-apply"]')!;
+    expect(line.textContent).toBe('Want leads sent to you? Apply to buy leads →');
+    expect(line.querySelector('a')!.getAttribute('href')).toBe('/apply');
+    expect(c.textContent).not.toContain('Two steps to start winning leads');
+    expect(c.textContent).not.toContain('pick your trades');
+    // Not for a company the owner set up to buy leads, or one with the tools.
+    for (const w of [{ ...base, leadTrades: ['roofing'] }, { ...base, leadTrades: [], tools: { unlocked: true } }, { ...base, leadTrades: [], buyerOnly: true, leadCounty: 'Midland' }]) {
+      document.body.innerHTML = '';
+      wallet = w;
+      expect((await render()).querySelector('[data-testid="walk-in-apply"]')).toBeNull();
+    }
+  });
+
   it('keeps the plain empty state once bids are set', async () => {
     wallet = { ...base, leadTrades: ['roofing'], standingBids: 2 };
     const container = await render();
@@ -94,6 +110,8 @@ describe("a lead buyer's first run", () => {
     expect(steps(c)).toEqual([['bids', 'false'], ['fund', 'false'], ['mobile', 'false']]);
     expect(c.querySelector('a[href="/bids?setup=1"]')?.textContent).toBe('Set your bids');
     expect(card.textContent).toContain('$5,000, $7,500 (+5%), $10,000 (+10%)');
+    // Loading the balance is also what unlocks the tools.
+    expect(card.textContent).toContain('Loading $5,000 also unlocks Estimates, the Price Book, Projects, Outreach and the Vault.');
     // The setup card replaces the status line, and a buyer gets no CRM buttons.
     expect(c.textContent).not.toContain('Two steps to start winning leads');
     expect(c.textContent).not.toContain('Add sample leads');
@@ -117,6 +135,12 @@ describe("a lead buyer's first run", () => {
     wallet = { ...buyer, standingBids: 1, everFunded: true, balanceCents: 500000, alerts: { ...buyer.alerts, viewerHasMobile: true } };
     c = await render();
     expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).toContain('You’re live in Midland County');
+    expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).not.toContain('now includes');
+    // Once the tools are unlocked, the line names them.
+    document.body.innerHTML = '';
+    wallet = { ...(wallet as object), tools: { unlocked: true } };
+    c = await render();
+    expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).toContain('Your account now includes Estimates, the Price Book, Projects, Outreach and the Vault.');
     await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Got it')!.click());
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
     document.body.innerHTML = '';

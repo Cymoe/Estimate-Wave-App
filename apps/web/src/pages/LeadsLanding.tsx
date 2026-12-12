@@ -6,7 +6,6 @@ import { applicationsAPI } from '../lib/api';
 import { useLeadChannels } from '../lib/live';
 import { AuthButtons } from '../components/auth/AuthButtons';
 import { Dialog } from '../components/ops/ui';
-import { DEFAULT_PLAN } from '../../convex/lib/plan';
 import { FUNDING_TIERS, MIN_FUNDING_CENTS, bonusFor } from '../../convex/lib/funding';
 
 /**
@@ -39,16 +38,17 @@ const WAYS = [
     id: 'vault',
     n: '03',
     name: 'The Vault',
-    short: 'Leads a week old or more, included with the Pro plan.',
+    short: 'Leads a week old or more, $15 each, once your account is funded.',
     long:
-      'A lead that sits unsold for a week moves to the Vault. They are not fresh, and we say so, but a homeowner who asked for a quote last week is still a homeowner who wants the work done. Pro plan companies claim them from their included claims.',
+      'A lead that sits unsold for a week moves to the Vault. They are not fresh, and we say so, but a homeowner who asked for a quote last week is still a homeowner who wants the work done. Once you have loaded $5,000 the Vault is open to you, at $15 a claim from your balance.',
   },
   {
-    id: 'plan',
+    id: 'tools',
     n: '04',
-    name: 'Pro plan',
-    short: `${money(DEFAULT_PLAN.monthlyCents)} a month from your balance, ${DEFAULT_PLAN.claimsIncluded} Vault claims included.`,
-    long: `${money(DEFAULT_PLAN.monthlyCents)} a month, paid from your lead balance, opens the Vault: ${DEFAULT_PLAN.claimsIncluded} claims included every month and ${money(DEFAULT_PLAN.extraClaimCents)} each after that. Bids and the Marketplace work the same with or without it.`,
+    name: 'The tools',
+    short: 'Estimates, Price Book, Projects and Outreach, included with a funded account.',
+    long:
+      'Winning the lead is half the job. Once you have loaded $5,000, your account includes the tools to work it: write and send estimates, keep your prices in the Price Book, track the job in Projects and reach builders with Outreach. No monthly fee, and they stay yours after the balance is spent.',
   },
 ] as const;
 
@@ -304,7 +304,7 @@ function ApplySection() {
           <p className="font-mono text-xs text-emerald-400 mb-2">Join the Webb Leads Network</p>
           <h2 className="font-condensed font-bold uppercase text-3xl md:text-5xl tracking-tight">Get leads in your county</h2>
           <p className="mt-3 text-white/70">
-            Tell us your trade and county. We call you within one business day, set up your account and send a link to load your balance. No contract, no monthly fee unless you want the Pro plan.
+            Tell us your trade and county. We call you within one business day, set up your account and send a link to load your balance. No contract and no monthly fee. A funded account includes the estimating tools.
           </p>
         </div>
 

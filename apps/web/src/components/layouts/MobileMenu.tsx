@@ -9,8 +9,7 @@ import { isStaff, isSuperAdmin } from '../../lib/roles';
 // Loaded when opened: it pulls in the application form and its backend calls.
 const AddCompanyDialog = lazy(() => import('../settings/AddCompanyDialog').then((m) => ({ default: m.AddCompanyDialog })));
 import { WalletTile } from '../market/WalletTile';
-import { useWallet } from '../../lib/live';
-import { planLabel, usePlan } from '../market/plan';
+import { useTools } from '../market/tools';
 import { NO_TRADES_LABEL } from '../settings/tradesLabels';
 
 interface MobileMenuProps {
@@ -33,8 +32,9 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   const [orgDropdownOpen, setOrgDropdownOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [addingCompany, setAddingCompany] = useState(false);
-  const { plan, active: planActive } = usePlan(selectedOrg.id || undefined);
-  const buyerOnly = Boolean(useWallet<{ buyerOnly?: boolean }>(selectedOrg.id || undefined)?.buyerOnly);
+  // The tools that come with the leads: locked until the company has loaded the lead minimum.
+  const { unlocked: toolsOn, loading: toolsLoading } = useTools(selectedOrg.id || undefined);
+  const planActive = toolsOn || toolsLoading;
   const dim = planActive ? '' : ' opacity-40 grayscale';
 
   // Slides in from the left and back out, over a dim that fades.
@@ -198,9 +198,6 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
             <span>Webb Report</span>
           </NavLink>
 
-          {/* A company that only buys leads doesn't see the FieldQuote tools. */}
-          {!buyerOnly && (
-          <>
           <NavLink
             to="/outreach"
             onClick={onClose}
@@ -260,8 +257,6 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
             <NavShapeMark shape="pricebook" className="w-5 h-5 shrink-0" />
             <span>Price Book</span>
           </NavLink>
-          </>
-          )}
         </nav>
 
         {/* User Section: the balance always in view; the account's own items behind a tap on the name, as on the desktop sidebar. */}
@@ -281,7 +276,7 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
               <div className="text-white font-medium truncate">
                 {user?.name || user?.email || 'You'}
               </div>
-              <div className="text-gray-400 text-sm">{planLabel(plan)}</div>
+              <div className="text-gray-400 text-sm">{planActive ? '' : 'Tools locked'}</div>
             </div>
             <ChevronRight className={`h-4 w-4 text-gray-400 transition-transform ${accountOpen ? 'rotate-90' : ''}`} />
           </button>
@@ -309,16 +304,6 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
               className="w-full text-left p-3 hover:bg-[#333333] rounded-[4px] transition-colors text-gray-300"
             >
               <span>Company settings</span>
-            </button>
-
-            <button
-              onClick={() => {
-                navigate('/plan');
-                onClose();
-              }}
-              className="w-full text-left p-3 hover:bg-[#333333] rounded-[4px] transition-colors text-gray-300"
-            >
-              <span>Pro plan</span>
             </button>
 
             <a

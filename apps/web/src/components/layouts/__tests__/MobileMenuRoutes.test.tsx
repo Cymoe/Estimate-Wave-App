@@ -6,7 +6,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user', email: 'ana@basin.example' }, signOut: jest.fn() }) }));
 jest.mock('../../market/WalletTile', () => ({ WalletTile: () => null }));
-jest.mock('../../market/plan', () => ({ usePlan: () => ({ plan: null, active: true }), planLabel: () => 'Pro plan' }));
+let toolsOn = true;
+jest.mock('../../market/tools', () => ({ useTools: () => ({ wallet: null, tools: null, unlocked: toolsOn, loading: false }) }));
 
 import { MobileMenu } from '../MobileMenu';
 
@@ -53,13 +54,12 @@ describe('the phone menu', () => {
     expect(document.body.textContent).not.toContain('Sign Out');
   });
 
-  it('reaches Company settings and the Pro plan page, not routes that no longer exist', async () => {
+  it('reaches Company settings, with no plan page (the tools come with the leads), not routes that no longer exist', async () => {
     await open();
     await act(async () => account().click());
     await act(async () => tap('Company settings').click());
     expect(path).toBe('/settings/organization');
-    await act(async () => tap('Pro plan').click());
-    expect(path).toBe('/plan');
+    expect(document.body.textContent).not.toContain('Pro plan');
   });
 
   it('names the pages as the desktop sidebar does: Estimates and Projects, no Services (a redirect, not a page)', async () => {

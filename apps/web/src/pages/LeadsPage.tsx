@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { lastSeen, remember } from '../lib/lastSeen';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { CalendarClock, CalendarDays, Download, FileSpreadsheet, Kanban, MoreVertical, Plus, Search, Trash2, UserPlus } from 'lucide-react';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -180,6 +180,10 @@ const LeadsPage: React.FC = () => {
   const buyer = Boolean(wallet?.buyerOnly);
   const channels = useLeadChannels<{ texts: boolean }>();
   const settingUp = setupShowing(wallet, Boolean(channels?.texts), organizationId);
+  // A company that signed in without applying: nobody set it up to buy leads, it never loaded money and has no
+  // tools. Point it to apply instead of asking for bids and funds.
+  const walkIn =
+    Boolean(wallet) && !wallet?.buyerOnly && !wallet?.everFunded && !wallet?.tools?.unlocked && !(wallet?.standingBids ?? 0) && !(wallet?.leadTrades?.length ?? 0);
   // Opened again, the last copy shows at once and refreshes quietly.
   const listKey = organizationId ? `leads:${organizationId}` : null;
   const [leads, setLeads] = useState<Lead[]>(() => lastSeen<Lead[]>(listKey) ?? []);
@@ -442,7 +446,16 @@ const LeadsPage: React.FC = () => {
           )}
         </div>
         <BuyerSetup organizationId={organizationId} wallet={wallet} />
-        {!settingUp && <WalletBar organizationId={organizationId} />}
+        {walkIn ? (
+          <p className="mb-4 text-sm text-gray-300" data-testid="walk-in-apply">
+            Want leads sent to you?{' '}
+            <Link to="/apply" className="text-[#7fb0e0] underline underline-offset-2">
+              Apply to buy leads →
+            </Link>
+          </p>
+        ) : (
+          !settingUp && <WalletBar organizationId={organizationId} />
+        )}
         {elsewhere && (
           <p role="alert" className="mb-4 px-4 py-3 border border-amber-500/40 bg-amber-500/10 text-sm text-amber-200">
             {elsewhere}
