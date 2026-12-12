@@ -19,7 +19,7 @@ let noCompanies = false;
 let demoBids = false;
 const removeCompany = jest.fn(async (_id: string) => undefined);
 const setCompanyOwner = jest.fn(async (_id: string, _email: string) => 'invited');
-const setPlan = jest.fn(async () => undefined);
+const setToolsUnlocked = jest.fn(async (_id: string, _on: boolean) => undefined);
 
 let staffInvites: Array<{ id: string; email: string; role?: string; createdAt: string }> = [];
 const inviteStaff = jest.fn(async (email: string, role = 'staff') => {
@@ -137,17 +137,8 @@ jest.mock('../../../lib/live', () => ({
               wonCount: 1,
               pendingCredits: 0,
               fundingLink: { status: 'submitted', amountCents: 500000, createdAt: '2026-10-20T00:00:00Z' },
-              plan: {
-                status: 'active',
-                active: true,
-                monthlyCents: 9900,
-                claimsIncluded: 10,
-                extraClaimCents: 1500,
-                claimsLeft: 8,
-                nextClaimCents: 0,
-                periodStart: '2026-10-01T00:00:00Z',
-                nextChargeAt: '2026-11-01T00:00:00Z',
-              },
+              loadedCents: 500000,
+              tools: { unlocked: true, by: 'funded', at: '2026-10-02T00:00:00Z', claimCents: 1500, minimumCents: 500000 },
             },
             {
               id: 'o3',
@@ -213,7 +204,7 @@ jest.mock('../../../lib/api', () => ({
     assign: (...args: unknown[]) => assign(...(args as [])),
     removeCompany: (id: string) => removeCompany(id),
     setCompanyOwner: (id: string, email: string) => setCompanyOwner(id, email),
-    setPlan: (id: string, changes: unknown) => setPlan(id, changes),
+    setToolsUnlocked: (id: string, on: boolean) => setToolsUnlocked(id, on),
     removeLead: (id: string) => removeLead(id),
     creditLead: (id: string, reason: string, note?: string) => creditLead(id, reason, note),
   },
@@ -444,7 +435,7 @@ describe('Lead Market', () => {
     expect(summary()).toBe('1 lead for sale in the Marketplace · $170.00 sold in 30 days');
     await open('Companies');
     expect(heading()).toBe('Companies');
-    expect(summary()).toBe('3 companies · $510.00 in lead balances · 1 Pro');
+    expect(summary()).toBe('3 companies · $510.00 in lead balances · 1 with the tools');
     await open('Demand');
     expect(heading()).toBe('Demand');
     expect(summary()).toBe('0 of 0 worth running ads');
@@ -578,8 +569,8 @@ describe('Lead Market', () => {
     expect(heading('Balance').getAttribute('aria-sort')).toBe('none');
     // The won-jobs column says it counts all time, unlike the 30-day columns beside it.
     expect(heading('Jobs won, all time')).toBeDefined();
-    // A paying Pro plan comes before no plan; companies with the same plan go A to Z.
-    await tapHeading('Plan');
+    // A company with the tools comes before the locked ones; those go A to Z.
+    await tapHeading('Tools');
     expect(names()).toEqual(['Peak Roofing', 'Ace Painting', 'Broke Roofing']);
     // The totals stay at the bottom, whatever the order.
     expect(table().querySelector('tfoot [data-testid="companies-totals"]')).not.toBeNull();
@@ -774,7 +765,7 @@ describe('Lead Market', () => {
     );
     await flush();
     expect(document.body.querySelector('[data-testid="ops-summary"]')!.textContent).toBe(
-      '3 companies · $510.00 in lead balances (play money) · 1 Pro',
+      '3 companies · $510.00 in lead balances (play money) · 1 with the tools',
     );
     expect(document.body.querySelector('[data-testid="companies-totals"]')!.textContent).toContain('play money');
   });
@@ -985,7 +976,7 @@ describe('Lead Market', () => {
     expect(panel.querySelector('[role="status"]')!.textContent).toBe('Credited $285.00 back to Peak Roofing for Dana Reyes.');
   });
 
-  it('totals the companies table: cash held, leads and spend this month, plan mix and value won', async () => {
+  it('totals the companies table: cash held, leads and spend this month, who has the tools and value won', async () => {
     await render(<LeadMarketPage />);
     await act(async () =>
       Array.from(document.body.querySelectorAll('[role="tab"]'))
@@ -994,7 +985,7 @@ describe('Lead Market', () => {
     );
     await flush();
     const cells = Array.from(document.body.querySelectorAll('[data-testid="companies-totals"] td')).map((td) => td.textContent);
-    expect(cells).toEqual(['Total3 companies', '$510.00', '2', '$170.00', '1 Pro · 2 no plan', '$12,000.00']);
+    expect(cells).toEqual(['Total3 companies', '$510.00', '2', '$170.00', '1 unlocked · 2 locked', '$12,000.00']);
   });
 
   it('lets the owner invite staff from the Companies tab', async () => {
@@ -1162,23 +1153,30 @@ describe('loading the balance and buying leads', () => {
     await act(async () => byText('Companies')!.click());
     await flush();
     const row = (name: string) => Array.from(document.body.querySelectorAll('tr')).find((r) => r.textContent?.includes(name))!;
-    expect(row('Peak Roofing').textContent).toContain('Pro plan');
-    expect(row('Ace Painting').textContent).toContain('No plan');
+    expect(row('Peak Roofing').textContent).toContain('Unlocked');
+    expect(row('Ace Painting').textContent).toContain('Locked · $0.00 of $5,000.00');
     await act(async () => row('Peak Roofing').click());
     await flush();
     expect(byText('Remove this empty company')).toBeUndefined();
     expect(document.body.querySelector('[data-testid="company-owners"]')?.textContent).toBe('pat@peak.example');
     // How far the last payment link got.
     expect(document.body.querySelector('[data-testid="link-status"]')?.textContent).toBe("Payment link: they're at checkout for $5,000.00");
-    // The plan section: status, claims left, and a one-tap comp.
-    const planSection = document.body.querySelector('[data-testid="plan-section"]')!;
-    expect(planSection.textContent).toContain('8 of 10 claims left');
-    await act(async () => (planSection.querySelector('button') as HTMLButtonElement).click());
+    // The tools section: a funded company has them, and the owner can take them away by hand.
+    let toolsSection = document.body.querySelector('[data-testid="tools-section"]')!;
+    expect(toolsSection.textContent).toContain('Unlocked');
+    expect(toolsSection.querySelector('button')!.textContent).toBe('Lock the tools');
+    await act(async () => (toolsSection.querySelector('button') as HTMLButtonElement).click());
     await flush();
-    expect(setPlan).toHaveBeenCalledWith('o2', { status: 'active', monthlyCents: 0 });
+    expect(setToolsUnlocked).toHaveBeenCalledWith('o2', false);
     await act(async () => (document.body.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await act(async () => row('Ace Painting').click());
     await flush();
+    // A company that never loaded the minimum is locked; the owner can unlock it by hand (a friend, a demo).
+    toolsSection = document.body.querySelector('[data-testid="tools-section"]')!;
+    expect(toolsSection.textContent).toContain('Locked · $0.00 of $5,000.00');
+    await act(async () => (toolsSection.querySelector('button') as HTMLButtonElement).click());
+    await flush();
+    expect(setToolsUnlocked).toHaveBeenCalledWith('o3', true);
     const email = document.body.querySelector('input[aria-label="Owner\'s email"]') as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
     await act(async () => {

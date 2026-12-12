@@ -80,7 +80,7 @@ const base = {
 };
 
 describe('the Webb Report page', () => {
-  it('free: the numbers, with who is building, addresses and your week held back for Pro', async () => {
+  it('free: the numbers, with who is building, addresses and your week held back until the tools unlock', async () => {
     report = { ...base, pro: false };
     const page = await render();
     expect(get).toHaveBeenCalledWith('o1', { county: undefined, trade: undefined });
@@ -89,7 +89,7 @@ describe('the Webb Report page', () => {
     expect(page.textContent).toContain('Leads win at $320.00 (2 funded bids)');
     expect(page.textContent).toContain('2 lead(s) sold, up 100% on last week (1). Half sold within the hour of listing.');
     expect(page.querySelector('[data-testid="report-pro-teaser"]')).not.toBeNull();
-    expect(page.textContent).toContain('12 builders and contractors pulled permits; Pro names them, with their phone and email.');
+    expect(page.textContent).toContain('12 builders and contractors pulled permits; the full report names them, with their phone and email.');
     expect(page.querySelectorAll('[data-testid="report-locked"]').length).toBeGreaterThanOrEqual(3);
     expect(page.querySelector('[data-testid="report-builders"]')).toBeNull();
     expect(page.textContent).toContain('Every permit with its address, builder and value, filterable by trade and 7, 30 or 90 days.');
@@ -151,7 +151,7 @@ describe('the Webb Report page', () => {
     expect(get).toHaveBeenLastCalledWith('o1', { county: 'Ector', trade: 'roofing' });
   });
 
-  it('the courthouse auction: counts for everyone, who bought on Pro', async () => {
+  it('the courthouse auction: counts for everyone, who bought once the tools unlock', async () => {
     const auction = {
       next: { date: '2026-11-03', posted: 14 },
       last: { date: '2026-10-06', posted: 13, sold: 9, backToLender: 4, cancelled: 0 },
@@ -160,7 +160,7 @@ describe('the Webb Report page', () => {
     report = { ...base, pro: false, auction };
     let page = await render();
     expect(page.querySelector('[data-testid="auction-next"]')!.textContent).toBe('Nov 3: 14 homes posted · Oct 6: 9 sold, 4 back to the lender');
-    expect(page.textContent).toContain('9 homes were bought at auction in the last 4 months; Pro lists them with who bought.');
+    expect(page.textContent).toContain('9 homes were bought at auction in the last 4 months; the full report lists them with who bought.');
     expect(page.querySelector('[data-testid="auction-bought"]')).toBeNull();
     document.body.innerHTML = '';
 

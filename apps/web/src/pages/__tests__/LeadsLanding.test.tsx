@@ -65,8 +65,12 @@ describe('lead-buyer landing page', () => {
     const text = document.body.textContent!;
     expect(document.body.querySelector('h1')!.textContent).toBe('Stop wondering where your next job is coming from.');
     expect(text).toContain('painters, landscapers, concrete crews, builders, remodelers & lighting companies in West Texas');
-    for (const way of ['Standing bids', 'Marketplace', 'The Vault', 'Pro plan']) expect(text).toContain(way);
-    expect(text).toContain('$99 a month');
+    for (const way of ['Standing bids', 'Marketplace', 'The Vault', 'The tools']) expect(text).toContain(way);
+    // No monthly plan: the estimating tools come with a funded account.
+    expect(text).not.toContain('$99');
+    expect(text).not.toContain('Pro plan');
+    expect(text).toContain('Estimates, Price Book, Projects and Outreach, included with a funded account.');
+    expect(text).toContain('No contract and no monthly fee. A funded account includes the estimating tools.');
     expect(text).toContain('Load a balance of $5,000 or more');
     expect(text).toContain('Load $10,000 and we add $1,000 (10% bonus)');
     expect(text).toContain('Our team confirms it by phone');

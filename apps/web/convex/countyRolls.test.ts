@@ -185,7 +185,7 @@ describe("Odessa and Lubbock, synced and listed", () => {
     const co = await signUp(t, "owner@roof.example");
     await t.run(async (ctx) => {
       await ctx.db.patch(co.organizationId, {
-        plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+        toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       });
     });
     const org = co.organizationId;
@@ -270,7 +270,7 @@ describe("Odessa and Lubbock, synced and listed", () => {
     const co = await signUp(t, "owner@roof.example");
     await t.run(async (ctx) => {
       await ctx.db.patch(co.organizationId, {
-        plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+        toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       });
     });
     const org = co.organizationId;

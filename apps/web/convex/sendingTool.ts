@@ -86,7 +86,7 @@ export const check = query({
   },
 });
 
-/** Who may use the tool for a company (its admin, on the Pro plan, Webb Leads staff), and who the starter emails are from. */
+/** Who may use the tool for a company (its admin, with the tools unlocked, Webb Leads staff), and who the starter emails are from. */
 export const gate = internalQuery({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }): Promise<{ userId: Id<"users">; sender: Sender }> => {

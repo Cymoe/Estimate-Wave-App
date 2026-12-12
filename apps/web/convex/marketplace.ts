@@ -8,7 +8,7 @@ import { fail, logActivity, nowIso, pick, requireMember, requireMemberOrStaff, r
 import { mutationDef, queryDef } from "./lib/actor";
 import { createOrganization } from "./lib/organizations";
 import { deleteOrganization } from "./lib/cleanup";
-import { auctionFor, leadPriceCents, pricingFor, postTransaction, dollars, typicalLeadCents } from "./lib/wallet";
+import { auctionFor, hasLoadedMoney, leadPriceCents, pricingFor, postTransaction, dollars, typicalLeadCents } from "./lib/wallet";
 import { MIN_START_CENTS, fillTimeMs, priceAt, pricingFor as pricingFrom } from "./lib/auction";
 import { tellCompany } from "./notify";
 import { requireSameWorld, sameWorld, sellLead } from "./lib/sales";
@@ -17,7 +17,8 @@ import { listLead } from "./lib/awards";
 import { deleteDemoIntake } from "./intake";
 import { dropBidsOutsideTrades, outbidUnseen } from "./lib/standing";
 import { knownTrades } from "./industries";
-import { OLDER_AFTER_DAYS, type Plan, claimPrice, claimsLeft, nextMonth, planIsActive, trialPlan } from "./lib/plan";
+import { OLDER_AFTER_DAYS } from "./lib/plan";
+import { VAULT_CLAIM_CENTS, loadedCents, toolsSummary, toolsUnlocked } from "./lib/tools";
 import { countyForTown, normalizeCounty, TEXAS_COUNTIES } from "./lib/counties";
 
 // The Lead Market: leads the platform collects and sells, one company per
@@ -326,16 +327,6 @@ async function applyCredit(ctx: MutationCtx, lead: Doc<"leads"> & { marketplaceL
       marketplaceLeadId: lead.marketplaceLeadId,
       note: `Credit: ${lead.name}`,
     });
-  // A bad Vault lead gives its claim back to this month's allowance.
-  if (lead.wonVia === "claim") {
-    const organization = await ctx.db.get(lead.organizationId);
-    const plan = organization?.plan;
-    if (plan && lead.createdAt >= plan.periodStart && plan.claimsThisPeriod > 0)
-      await ctx.db.patch(lead.organizationId, {
-        plan: { ...plan, claimsThisPeriod: plan.claimsThisPeriod - 1 },
-        updatedAt: now,
-      });
-  }
   await ctx.db.patch(lead.marketplaceLeadId, {
     status: "credited",
     updatedAt: now,
@@ -491,7 +482,8 @@ export const companiesOverview = query({
           phone: org.phone,
           city: org.city,
           leadTrades: org.leadTrades ?? [],
-          plan: org.plan ? planSummary(org.plan, Date.now()) : null,
+          tools: toolsSummary(org),
+          loadedCents: await loadedCents(ctx, org),
           balanceCents: org.walletBalanceCents ?? 0,
           leads30d: recent.length,
           spent30dCents: recent.filter((l) => l.status !== "credited").reduce((sum, l) => sum + (l.priceCents ?? 0), 0),
@@ -567,6 +559,8 @@ export async function createCompanyFor(
     city?: unknown;
     state?: unknown;
     leadTrades?: unknown;
+    leadCounty?: string;
+    buyerOnly?: boolean;
   },
 ): Promise<Id<"organizations">> {
   const name = typeof data?.name === "string" ? data.name.trim() : "";
@@ -590,6 +584,8 @@ export async function createCompanyFor(
         )
       : [],
     walletBalanceCents: 0,
+    ...(data.leadCounty ? { leadCounty: data.leadCounty } : {}),
+    ...(data.buyerOnly ? { buyerOnly: true } : {}),
   });
   if (ownerEmail) await addOwner(ctx, organizationId, ownerEmail);
   await logActivity(ctx, {
@@ -723,227 +719,20 @@ export const setCompanyTrades = mutation({
   },
 });
 
-/**
- * An admin sets or changes a company's plan: its status (making it active
- * starts a fresh period with no charge, so "comp" is active at $0), the
- * monthly price, the claims included and the price of an extra claim.
- */
-export const setPlan = mutation({
-  args: {
-    organizationId: v.id("organizations"),
-    status: v.optional(v.union(v.literal("trial"), v.literal("active"), v.literal("past_due"), v.literal("cancelled"))),
-    monthlyCents: v.optional(v.number()),
-    claimsIncluded: v.optional(v.number()),
-    extraClaimCents: v.optional(v.number()),
-  },
-  handler: async (ctx, { organizationId, status, ...changes }) => {
+/** The owner gives a company the tools by hand (their own shop, a demo, a friend), or takes them back. */
+export const setToolsUnlocked = mutation({
+  args: { organizationId: v.id("organizations"), on: v.boolean() },
+  handler: async (ctx, { organizationId, on }) => {
     await requireSuperAdmin(ctx);
     const org = await ctx.db.get(organizationId);
     if (org === null) fail("NOT_FOUND", "Company not found");
     const now = nowIso();
-    let plan: Plan = { ...(org.plan ?? trialPlan(now)) };
-    for (const [key, value] of Object.entries(changes))
-      if (value !== undefined) {
-        if (!Number.isInteger(value) || value < 0) fail("INVALID", "Enter a whole number of cents, zero or more");
-        plan = { ...plan, [key]: value };
-      }
-    if (status && status !== plan.status) {
-      plan.status = status;
-      if (status === "active" || status === "trial") {
-        plan.periodStart = now;
-        plan.nextChargeAt = status === "active" ? nextMonth(now) : trialPlan(now).nextChargeAt;
-        plan.claimsThisPeriod = 0;
-      }
-    }
-    await ctx.db.patch(organizationId, { plan, updatedAt: now });
-    return planSummary(plan, Date.now());
+    await ctx.db.patch(organizationId, on ? { toolsUnlockedAt: org.toolsUnlockedAt ?? now, toolsUnlockedBy: org.toolsUnlockedBy ?? "owner", updatedAt: now } : { toolsUnlockedAt: undefined, toolsUnlockedBy: undefined, updatedAt: now });
+    return toolsSummary((await ctx.db.get(organizationId))!);
   },
 });
 
 // ---- The company's side ----
-
-/** The plan as pages show it. */
-export function planSummary(plan: Plan, nowMs: number) {
-  return {
-    status: plan.status,
-    active: planIsActive(plan, nowMs),
-    monthlyCents: plan.monthlyCents,
-    claimsIncluded: plan.claimsIncluded,
-    extraClaimCents: plan.extraClaimCents,
-    claimsLeft: claimsLeft(plan),
-    nextClaimCents: claimPrice(plan),
-    periodStart: plan.periodStart,
-    nextChargeAt: plan.nextChargeAt,
-  };
-}
-
-/** The company's owner, else any member: who a server-posted charge is recorded under. */
-async function billingUserFor(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
-  const members = await ctx.db
-    .query("memberships")
-    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-    .collect();
-  return (members.find((m) => m.role === "owner") ?? members[0])?.userId;
-}
-
-/**
- * Charges one month of the plan from the balance and opens a fresh period.
- * Returns false (and marks the plan past due) when the balance can't cover it.
- */
-async function chargePlan(ctx: MutationCtx, org: Doc<"organizations">, plan: Plan, createdBy: Id<"users"> | undefined) {
-  const now = nowIso();
-  if (plan.monthlyCents > 0) {
-    if (!createdBy || (org.walletBalanceCents ?? 0) < plan.monthlyCents) {
-      await ctx.db.patch(org._id, {
-        plan: { ...plan, status: "past_due" },
-        updatedAt: now,
-      });
-      // Said once, when it pauses; the daily retry stays quiet.
-      if (plan.status !== "past_due" && !org.isSample)
-        await tellCompany(ctx, org._id, {
-          subject: "Your Pro plan is paused",
-          lines: [
-            `Your Pro plan is paused: ${dollars(plan.monthlyCents)} could not come off your lead balance (${dollars(org.walletBalanceCents ?? 0)}).`,
-            "Estimates, the Price Book, Projects and the Vault are locked until it's paid. Add funds and it resumes on its own.",
-          ],
-          path: "/plan",
-          button: "Add funds",
-        });
-      return false;
-    }
-    await postTransaction(ctx, org._id, {
-      type: "plan",
-      amountCents: -plan.monthlyCents,
-      createdBy,
-      note: "Pro plan",
-      isSample: org.isSample || undefined,
-    });
-  }
-  await ctx.db.patch(org._id, {
-    plan: {
-      ...plan,
-      status: "active",
-      periodStart: now,
-      nextChargeAt: nextMonth(now),
-      claimsThisPeriod: 0,
-    },
-    updatedAt: now,
-  });
-  return true;
-}
-
-/** Daily: every active (or past due) plan whose fee is due gets charged. */
-export const chargePlans = internalMutation({
-  args: {},
-  handler: async (ctx) => {
-    const nowMs = Date.now();
-    const orgs = (await ctx.db.query("organizations").order("desc").take(500)).filter((o) => o.isActive && o.plan);
-    let charged = 0;
-    let pastDue = 0;
-    for (const org of orgs) {
-      const plan = org.plan!;
-      if (plan.status !== "active" && plan.status !== "past_due") continue;
-      if (Date.parse(plan.nextChargeAt) > nowMs) continue;
-      if (await chargePlan(ctx, org, plan, await billingUserFor(ctx, org._id))) charged++;
-      else pastDue++;
-    }
-    return { charged, pastDue };
-  },
-});
-
-/**
- * Gives a company its 30-day trial the first time it opens something the
- * plan covers. Returns the plan either way.
- */
-export const ensurePlan = mutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, { organizationId }) => {
-    const { organization } = await requireMember(ctx, organizationId);
-    let plan = organization.plan;
-    if (!plan) {
-      const now = nowIso();
-      plan = trialPlan(now);
-      await ctx.db.patch(organizationId, { plan, updatedAt: now });
-    }
-    return planSummary(plan, Date.now());
-  },
-});
-
-/**
- * A company starts (or restarts) the plan. A period that is already paid
- * for, or a trial still running, is not charged again: the plan turns on
- * and the next fee stays on the date it already had. Otherwise this
- * month's fee comes off the balance now and a fresh period opens with the
- * full claim allowance. Returns the plan with what was charged.
- */
-export const startPlan = mutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, { organizationId }) => {
-    const { user, organization } = await requireMember(ctx, organizationId, "admin");
-    const nowMs = Date.now();
-    const now = nowIso();
-    const plan = organization.plan ?? trialPlan(now);
-    if (plan.status === "active") return { ...planSummary(plan, nowMs), chargedCents: 0 };
-    // A company with no plan yet pays now, as the button says; one on a
-    // running trial or a paid month does not pay twice.
-    const paidUp =
-      organization.plan !== undefined && (plan.status === "cancelled" || plan.status === "trial") && Date.parse(plan.nextChargeAt) > nowMs;
-    let started: Plan;
-    let chargedCents = 0;
-    if (paidUp) {
-      started = { ...plan, status: "active" };
-    } else {
-      if (plan.monthlyCents > 0) {
-        // Fails with "Balance too low" when the balance can't cover it.
-        await postTransaction(ctx, organizationId, {
-          type: "plan",
-          amountCents: -plan.monthlyCents,
-          createdBy: user._id,
-          note: "Pro plan",
-        });
-        chargedCents = plan.monthlyCents;
-      }
-      started = {
-        ...plan,
-        status: "active",
-        periodStart: now,
-        nextChargeAt: nextMonth(now),
-        claimsThisPeriod: 0,
-      };
-    }
-    await ctx.db.patch(organizationId, { plan: started, updatedAt: now });
-    await logActivity(ctx, {
-      organizationId,
-      userId: user._id,
-      action: "plan_started",
-      resourceType: "organization",
-      resourceId: organizationId,
-      details: { monthlyCents: plan.monthlyCents, chargedCents },
-    });
-    return { ...planSummary(started, nowMs), chargedCents };
-  },
-});
-
-/** Stops the plan at the end of the paid period. */
-export const cancelPlan = mutation({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, { organizationId }) => {
-    const { user, organization } = await requireMember(ctx, organizationId, "admin");
-    const plan = organization.plan;
-    if (!plan) fail("INVALID", "There's no plan to cancel");
-    const now = nowIso();
-    const cancelled: Plan = { ...plan, status: "cancelled" };
-    await ctx.db.patch(organizationId, { plan: cancelled, updatedAt: now });
-    await logActivity(ctx, {
-      organizationId,
-      userId: user._id,
-      action: "plan_cancelled",
-      resourceType: "organization",
-      resourceId: organizationId,
-    });
-    return planSummary(cancelled, Date.now());
-  },
-});
 
 /** Looks up trade names by slug, once each. */
 /** What companies see of a confirmation: the date and the line, not who called. */
@@ -969,7 +758,7 @@ function tradeNamer(ctx: QueryCtx | MutationCtx) {
 
 /**
  * The Older leads pool: Marketplace leads nobody bought in a week. Only a
- * company on the plan sees the rows; everyone else gets the count in their
+ * company with the tools (it has loaded the lead minimum) sees the rows; everyone else gets the count in their
  * trades, so the page can say what they're missing.
  */
 export const olderLeadsDef = queryDef({
@@ -984,9 +773,9 @@ export const olderLeadsDef = queryDef({
       .order("desc")
       .take(200);
     const matches = (lead: Doc<"marketplaceLeads">) => Boolean(lead.jobType && trades.includes(lead.jobType));
-    const plan = organization.plan ? planSummary(organization.plan, nowMs) : null;
+    const tools = toolsSummary(organization);
     const count = trades.length ? older.filter(matches).length : older.length;
-    if (!plan?.active) return { locked: true as const, count, plan, leads: [] };
+    if (!tools.unlocked) return { locked: true as const, count, tools, leads: [] };
     const tradeName = tradeNamer(ctx);
     const leads = await Promise.all(
       older.map(async (lead) => ({
@@ -1006,17 +795,14 @@ export const olderLeadsDef = queryDef({
     return {
       locked: false as const,
       count,
-      plan,
+      tools,
       leads: leads.sort((a, b) => Number(b.matchesTrades) - Number(a.matchesTrades) || Number(Boolean(b.verified)) - Number(Boolean(a.verified))),
     };
   },
 });
 export const olderLeads = query(olderLeadsDef);
 
-/**
- * A company on the plan claims an older lead: it's theirs alone, included
- * while the month's allowance lasts, then at the extra-claim price.
- */
+/** A company with the tools claims an older lead for the flat claim price: it's theirs alone. */
 export const claimDef = mutationDef({
   args: {
     leadId: v.id("marketplaceLeads"),
@@ -1024,18 +810,15 @@ export const claimDef = mutationDef({
   },
   handler: async (ctx, { leadId, organizationId }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
-    const plan = organization.plan;
-    if (!plan || !planIsActive(plan, Date.now())) fail("FORBIDDEN", "The Vault is part of the Pro plan");
+    if (!toolsUnlocked(organization)) fail("FORBIDDEN", "The Vault comes with a funded Webb Leads account");
     const lead = await ctx.db.get(leadId);
     if (lead === null || lead.status !== "older") fail("INVALID", "Someone just claimed this lead");
     requireSameWorld(organization, lead);
     const sale = await sellLead(ctx, user._id, leadId, organizationId, {
-      priceCents: claimPrice(plan),
+      priceCents: VAULT_CLAIM_CENTS,
       via: "claim",
     });
-    const used: Plan = { ...plan, claimsThisPeriod: plan.claimsThisPeriod + 1 };
-    await ctx.db.patch(organizationId, { plan: used, updatedAt: nowIso() });
-    return { ...sale, claimsLeft: claimsLeft(used) };
+    return sale;
   },
 });
 export const claim = mutation(claimDef);
@@ -1069,6 +852,7 @@ export const walletDef = queryDef({
       .query("standingBids")
       .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
       .collect();
+    const everFunded = await hasLoadedMoney(ctx, organizationId);
     // The trades the company does, plus any it has a standing bid for.
     const wanted = new Set([...trades, ...standingBids.map((b) => b.jobType)]);
     // Where a lead alert text would go, worked out the way delivery.recipients
@@ -1091,6 +875,11 @@ export const walletDef = queryDef({
     return {
       balanceCents: organization.walletBalanceCents ?? 0,
       leadTrades: trades,
+      // A lead buyer's first run (BuyerSetup): where it applied to buy, that it only buys leads, and whether money
+      // has ever landed (bids saved before that wait for it).
+      leadCounty: organization.leadCounty ?? null,
+      buyerOnly: Boolean(organization.buyerOnly),
+      everFunded,
       hasMobile: mobiles > 0 || Boolean(companyPhone),
       alerts,
       // What a typical lead costs this company, for "about N leads".
@@ -1106,8 +895,10 @@ export const walletDef = queryDef({
       // No Stripe key and a sample company: Add funds loads play money, and the button says so.
       playMoney: !(await stripeOn(ctx)) && Boolean(organization.isSample),
       ...roi,
-      plan: organization.plan ? planSummary(organization.plan, Date.now()) : null,
-      // Older leads it could claim on the plan (all of them when it has no trades yet).
+      // The tools that come with the leads, and how far the company is from the minimum that unlocks them.
+      tools: toolsSummary(organization),
+      loadedCents: await loadedCents(ctx, organization),
+      // Older leads it could claim (all of them when it has no trades yet).
       olderLeads: (
         await ctx.db
           .query("marketplaceLeads")
@@ -1588,18 +1379,8 @@ export async function seedDemoData(ctx: MutationCtx, user: Doc<"users">) {
       walletBalanceCents: 0,
       isSample: true,
     });
-    // Every other demo company is on the plan for free; the rest let its
-    // plan lapse, so the locked and open states both show.
-    await ctx.db.patch(id, {
-      plan:
-        i % 2 === 0
-          ? { ...trialPlan(nowIso()), status: "active", monthlyCents: 0 }
-          : {
-              ...trialPlan(nowIso()),
-              status: "cancelled",
-              nextChargeAt: new Date(Date.now() - DAY_MS).toISOString(),
-            },
-    });
+    // Every other demo company has the tools; the rest don't, so the locked and open states both show.
+    if (i % 2 === 0) await ctx.db.patch(id, { toolsUnlockedAt: nowIso(), toolsUnlockedBy: "owner" });
     if (company.payment > 0) {
       await postTransaction(ctx, id, {
         type: "top_up",

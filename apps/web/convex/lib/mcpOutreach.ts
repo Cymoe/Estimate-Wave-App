@@ -4,7 +4,7 @@ import { buildRows, createDef, listsDef } from "../outreach";
 import { DEFINITION_SCHEMA, WHO_GUIDE, WHO_LABEL, definitionFromArgs, shortMoney } from "./outreach";
 import { fail } from "./access";
 import type { Connection, Tool, ToolResult } from "./mcpTools";
-import { planIsActive } from "./plan";
+import { toolsUnlocked } from "./tools";
 
 // Not from mcpTools: this file loads while mcpTools is still loading.
 const app = (path: string) => `${siteUrl()}${path}`;
@@ -18,13 +18,13 @@ const app = (path: string) => `${siteUrl()}${path}`;
 type Args = Record<string, unknown>;
 
 const locked = (): ToolResult => ({
-  text: `Outreach lists are part of the Pro plan. Start it at ${app("/plan")}.`,
+  text: `Outreach lists come with a funded Webb Leads account: load your lead balance at ${app("/leads")}.`,
   data: { locked: true },
 });
 
 async function pro(ctx: MutationCtx, connection: Connection): Promise<boolean> {
   const organization = await ctx.db.get(connection.organizationId);
-  return Boolean(organization?.plan && planIsActive(organization.plan, Date.now()));
+  return toolsUnlocked(organization);
 }
 
 const mailLine = (m: { address?: string; city?: string; state?: string; zip?: string }) =>

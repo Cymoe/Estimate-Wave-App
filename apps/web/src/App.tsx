@@ -34,12 +34,11 @@ import RealEstateOpsPage from './pages/RealEstateOpsPage';
 import RecruitingOpsPage from './pages/RecruitingOpsPage';
 import BidsPage from './pages/BidsPage';
 import MarketplacePage from './pages/MarketplacePage';
-import PlanPage from './pages/PlanPage';
 import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
 import ConnectionsPage from './pages/ConnectionsPage';
-import { PlanGate, PlanLockPreview } from './components/market/plan';
+import { ToolsGate } from './components/market/tools';
 import FundAccountPage from './pages/FundAccountPage';
 import JobApplyPage from './pages/JobApplyPage';
 import HiresPage from './pages/HiresPage';
@@ -283,9 +282,9 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate>
+              <ToolsGate>
                 <ConnectionsPage />
-              </PlanGate>
+              </ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -297,34 +296,17 @@ function AppRoutes() {
           element={
             <ProtectedRoute>
               <DashboardLayout fullWidth={true}>
-                <PlanGate>
+                <ToolsGate>
                   <OutreachPage />
-                </PlanGate>
+                </ToolsGate>
               </DashboardLayout>
             </ProtectedRoute>
           }
         />
       ))}
-      <Route
-        path="/plan"
-        element={
-          <ProtectedRoute>
-            <DashboardLayout fullWidth={true}>
-              <PlanPage />
-            </DashboardLayout>
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/plan/lock-preview"
-        element={
-          <ProtectedRoute>
-            <DashboardLayout fullWidth={true}>
-              <PlanLockPreview />
-            </DashboardLayout>
-          </ProtectedRoute>
-        }
-      />
+      {/* The old monthly plan's pages: there is no plan any more, so old links land on Leads. */}
+      <Route path="/plan" element={<Navigate to="/leads" replace />} />
+      <Route path="/plan/lock-preview" element={<Navigate to="/leads" replace />} />
       <Route
         path="/marketplace"
         element={
@@ -384,7 +366,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><Work /></PlanGate>
+              <ToolsGate><Work /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -421,7 +403,7 @@ function AppRoutes() {
           <ProtectedRoute>
             {FEATURES.projects ? (
               <DashboardLayout fullWidth={true}>
-                <PlanGate><ProjectsPage /></PlanGate>
+                <ToolsGate><ProjectsPage /></ToolsGate>
               </DashboardLayout>
             ) : (
               <HomeRedirect />
@@ -455,7 +437,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout>
-              <PlanGate><EditEstimatePage /></PlanGate>
+              <ToolsGate><EditEstimatePage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -516,7 +498,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -526,7 +508,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -536,7 +518,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }

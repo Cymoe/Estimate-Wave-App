@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { lastSeen, remember } from '../lib/lastSeen';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { createPortal } from 'react-dom';
 import { CalendarClock, CalendarDays, Download, FileSpreadsheet, Kanban, MoreVertical, Plus, Search, Trash2, UserPlus } from 'lucide-react';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -11,7 +11,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { LeadsCalendar } from '../components/leads/LeadsCalendar';
 import { LeadDrawer } from '../components/leads/LeadDrawer';
 import { WalletBar, WalletPill, openFundingPage, type WalletSummary } from '../components/market/WalletBar';
-import { useWallet } from '../lib/live';
+import { useLeadChannels, useWallet } from '../lib/live';
+import { BuyerSetup, setupShowing } from '../components/market/BuyerSetup';
 import { leadTag } from '../components/market/leadRoute';
 import { STATUSES, type Lead, type LeadStatus, type Trade } from '../components/leads/leadTypes';
 import { appointmentDay, formatAppointmentShort, toLocalInput } from '../utils/appointments';
@@ -175,6 +176,14 @@ const LeadsPage: React.FC = () => {
   // A company in the Lead Market that hasn't set bids yet is told where its leads will come from.
   const wallet = useWallet<WalletSummary>(organizationId);
   const buysLeads = (wallet?.leadTrades?.length ?? 0) > 0 && (wallet?.standingBids ?? 0) === 0;
+  // A company that only buys leads: a setup card instead of the status line, and none of the FieldQuote prompts.
+  const buyer = Boolean(wallet?.buyerOnly);
+  const channels = useLeadChannels<{ texts: boolean }>();
+  const settingUp = setupShowing(wallet, Boolean(channels?.texts), organizationId);
+  // A company that signed in without applying: nobody set it up to buy leads, it never loaded money and has no
+  // tools. Point it to apply instead of asking for bids and funds.
+  const walkIn =
+    Boolean(wallet) && !wallet?.buyerOnly && !wallet?.everFunded && !wallet?.tools?.unlocked && !(wallet?.standingBids ?? 0) && !(wallet?.leadTrades?.length ?? 0);
   // Opened again, the last copy shows at once and refreshes quietly.
   const listKey = organizationId ? `leads:${organizationId}` : null;
   const [leads, setLeads] = useState<Lead[]>(() => lastSeen<Lead[]>(listKey) ?? []);
@@ -436,7 +445,17 @@ const LeadsPage: React.FC = () => {
             </div>
           )}
         </div>
-        <WalletBar organizationId={organizationId} />
+        <BuyerSetup organizationId={organizationId} wallet={wallet} />
+        {walkIn ? (
+          <p className="mb-4 text-sm text-gray-300" data-testid="walk-in-apply">
+            Want leads sent to you?{' '}
+            <Link to="/apply" className="text-[#7fb0e0] underline underline-offset-2">
+              Apply to buy leads →
+            </Link>
+          </p>
+        ) : (
+          !settingUp && <WalletBar organizationId={organizationId} />
+        )}
         {elsewhere && (
           <p role="alert" className="mb-4 px-4 py-3 border border-amber-500/40 bg-amber-500/10 text-sm text-amber-200">
             {elsewhere}
@@ -448,6 +467,12 @@ const LeadsPage: React.FC = () => {
           <div className="flex flex-col items-center justify-center py-24 text-center">
             <UserPlus className="w-12 h-12 mb-4 text-gray-600" />
             <h2 className="text-lg font-semibold mb-2">No leads yet</h2>
+            {buyer ? (
+              <p className="text-sm text-gray-300 max-w-md" data-testid="buyer-empty">
+                Leads your bids win land here, with the homeowner’s name, phone and the job{wallet?.leadCounty ? ` in ${wallet.leadCounty} County` : ''}.
+              </p>
+            ) : (
+            <>
             {buysLeads && (
               <>
                 <p className="text-sm text-gray-300 max-w-md mb-4">
@@ -477,6 +502,8 @@ const LeadsPage: React.FC = () => {
                   Add sample leads
                 </button>
             </div>
+            </>
+            )}
           </div>
         ) : (
           <>

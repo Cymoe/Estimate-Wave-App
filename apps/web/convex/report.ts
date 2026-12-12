@@ -6,7 +6,7 @@ import { queryDef } from "./lib/actor";
 import { normalizeCounty } from "./lib/counties";
 import { MIDLAND } from "./lib/permits";
 import { recentAuctions } from "./lib/foreclosures";
-import { planIsActive } from "./lib/plan";
+import { toolsUnlocked } from "./lib/tools";
 import { isContractor } from "./lib/energov";
 import { DAY_MS, STREET_DAYS, hotStreets, isNewHome, median, weekWindow, type Report } from "./lib/report";
 import { sameWorld } from "./lib/sales";
@@ -14,7 +14,7 @@ import { computeSlots } from "./demand";
 import { listStandingDef } from "./bids";
 
 // The Webb Report for one company: a county's week in permits, demand
-// and lead sales, with the company's own week on top for the Pro plan.
+// and lead sales, with the company's own week on top once the tools are unlocked.
 // Read through the Claude / ChatGPT connector (webb_report).
 
 async function tradeNames(ctx: QueryCtx) {
@@ -79,7 +79,7 @@ export const reportDef = queryDef({
     const { organization } = await requireMember(ctx, organizationId);
     const now = Date.now();
     const week = weekWindow(now);
-    const pro = Boolean(organization.plan && planIsActive(organization.plan, now));
+    const pro = toolsUnlocked(organization);
     const myTrades = organization.leadTrades ?? [];
     const myBids = await ctx.db
       .query("standingBids")

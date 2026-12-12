@@ -2,6 +2,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { fail, nowIso } from "./access";
 import { refreshStandingFor } from "./standing";
+import { unlockIfFunded } from "./tools";
 import {
   type Auction,
   type Pricing,
@@ -112,5 +113,17 @@ export async function postTransaction(
   });
   // A balance going up or down can move who leads where this company bids.
   await refreshStandingFor(ctx, organizationId);
+  // Real money in: once the lead minimum has been loaded, the tools are the company's for good.
+  if (entry.type === "top_up") await unlockIfFunded(ctx, organizationId);
   return after;
 }
+
+/** Whether money has ever been loaded onto the company's balance (a top-up, by card, bank or by hand). */
+export async function hasLoadedMoney(ctx: Pick<QueryCtx, "db">, organizationId: Id<"organizations">): Promise<boolean> {
+  const rows = await ctx.db
+    .query("walletTransactions")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+    .collect();
+  return rows.some((t) => t.type === "top_up");
+}
+
