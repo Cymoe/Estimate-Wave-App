@@ -688,7 +688,7 @@ describe("the Webb Report", () => {
   test("Pro: where homes are going up, this week's permits in the company's trades, and its own week", async () => {
     const { t, roofer } = await market();
     await t.run(async (ctx) => {
-      await ctx.db.patch(roofer.organizationId, { plan: proPlan() });
+      await ctx.db.patch(roofer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" });
     });
     const { accessToken } = await connect(t, roofer);
     const report = await tool(t, accessToken, "webb_report");
@@ -754,7 +754,7 @@ describe("the Webb Report", () => {
     expect(JSON.stringify(free.data)).not.toContain("Betenbough");
 
     await t.run(async (ctx) => {
-      await ctx.db.patch(roofer.organizationId, { plan: proPlan() });
+      await ctx.db.patch(roofer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" });
     });
     const pro = await tool(t, accessToken, "webb_report");
     expect(pro.text).toContain("Who's building new homes (last 30 days):");

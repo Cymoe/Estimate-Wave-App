@@ -15,7 +15,7 @@ afterEach(() => {
 async function company(t: ReturnType<typeof setup>, email = "jo@webbroofing.example", role: "staff" | null = "staff") {
   const co = await signUp(t, email, role ? { role } : {});
   await t.run(async (ctx) => {
-    await ctx.db.patch(co.organizationId, { plan: PLAN, name: "Webb Roofing", phone: "432-555-0100", address: "1 Main St", city: "Midland", state: "TX", zip: "79701" });
+    await ctx.db.patch(co.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z", name: "Webb Roofing", phone: "432-555-0100", address: "1 Main St", city: "Midland", state: "TX", zip: "79701" });
     await ctx.db.patch(co.userId, { name: "Jo Webb" });
   });
   return co;

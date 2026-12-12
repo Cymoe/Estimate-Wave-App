@@ -211,7 +211,7 @@ export const notifyApplicant = internalAction({
         ? `It's already in your Webb Leads account: sign in as usual and pick ${a.companyName} in the company list.`
         : `Sign in with this address (${a.email}): Continue with Google, or have us email you a code. Your company is set up and waiting.`,
       pay
-        ? `Then load your lead balance so the next confirmed lead in ${a.county} County can be yours: ${tiers}. It never expires.`
+        ? `Then load your lead balance so the next confirmed lead in ${a.county} County can be yours: ${tiers}. It never expires, and it includes the tools to work your leads: Estimates, Price Book, Projects, Outreach and the Vault.`
         : "We'll call you about loading your lead balance, so the next confirmed lead in your county can be yours.",
       `When a lead is yours it is ${notice.texts ? "texted and emailed" : "emailed"} to you right away.`,
     ];

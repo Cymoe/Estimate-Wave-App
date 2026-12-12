@@ -7,14 +7,6 @@ const crons = cronJobs();
 // until someone claims them.
 crons.hourly("age leads", { minuteUTC: 7 }, internal.marketplace.ageLeads, {});
 
-// Monthly plan fees come out of lead balances as they fall due.
-crons.daily(
-  "charge plans",
-  { hourUTC: 9, minuteUTC: 12 },
-  internal.marketplace.chargePlans,
-  {},
-);
-
 // A sold lead with no "Got it" after 15 minutes during hours gets staff an email, once.
 crons.interval("chase Got it", { minutes: 5 }, internal.delivery.escalateOverdue, {});
 

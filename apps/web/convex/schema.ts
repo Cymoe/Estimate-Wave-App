@@ -772,13 +772,17 @@ export default defineSchema({
     // only buys leads, so the app shows it Webb Leads and not the FieldQuote tools.
     leadCounty: v.optional(v.string()),
     buyerOnly: v.optional(v.boolean()),
+    // The tools that come with the leads (Estimates, Price Book, Projects, Outreach, the Vault): unlocked for good
+    // once the company has loaded the lead minimum, or by the owner by hand (lib/tools.ts).
+    toolsUnlockedAt: v.optional(v.string()),
+    toolsUnlockedBy: v.optional(v.union(v.literal("funded"), v.literal("owner"))),
     // The county the company's Outreach lists are of (outreach.setCounty); absent means Midland.
     outreachCounty: v.optional(v.string()),
     // How many of the company's free Outreach phone lookups (lib/outreach.ts FREE_LOOKUPS) it has used.
     outreachFreeUsed: v.optional(v.number()),
     // When owners were last removed from the company's Outreach (a list deleted, leftovers cleared): an open page reads its view again.
     outreachRemovedAt: v.optional(v.string()),
-    // The monthly plan (Estimates, Price Book, Projects, Older leads).
+    // The old $99 monthly plan. Retired: nothing reads it (lib/tools.ts decides access); kept so old rows validate.
     plan: v.optional(planFields),
     // Demo company added from the Lead Market; removable in one click.
     isSample: v.optional(v.boolean()),

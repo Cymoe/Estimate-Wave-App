@@ -79,7 +79,7 @@ import { MIDLAND_PARCELS, SELF_STORAGE_NAICS, addressKey, isStorageOutlet, outle
 import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
-import { planIsActive } from "./lib/plan";
+import { toolsUnlocked } from "./lib/tools";
 import { WHO_RUNS_IT } from "./lib/research";
 import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
@@ -745,10 +745,10 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
 
 // ---- A company's lists ----
 
-/** A member of a company on an active Pro plan. */
+/** A member of a company that has the tools (it has loaded the lead minimum, or the owner unlocked it). */
 export async function requirePro(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const member = await requireMember(ctx, organizationId);
-  if (!member.organization.plan || !planIsActive(member.organization.plan, Date.now())) fail("FORBIDDEN", "Outreach is part of the Pro plan");
+  if (!toolsUnlocked(member.organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
   return member;
 }
 
@@ -1020,7 +1020,7 @@ export const refreshLists = internalMutation({
       if (!changed.some((at) => at !== undefined && at > since)) continue;
       if (!onPlan.has(l.organizationId)) {
         const organization = await ctx.db.get(l.organizationId);
-        onPlan.set(l.organizationId, Boolean(organization?.plan && planIsActive(organization.plan, Date.now())));
+        onPlan.set(l.organizationId, toolsUnlocked(organization));
       }
       if (!onPlan.get(l.organizationId)) continue;
       await ctx.scheduler.runAfter(due * REFRESH_SPACING_MS, internal.outreach.refreshList, { listId: l._id });
@@ -2841,7 +2841,7 @@ export const enrich = mutation({
   },
   handler: async (ctx, { organizationId, contactIds, fields = ["person", "phone", "email"], question }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
-    if (!organization.plan || !planIsActive(organization.plan, Date.now())) fail("FORBIDDEN", "Outreach is part of the Pro plan");
+    if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
     const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[] }> = [];
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);

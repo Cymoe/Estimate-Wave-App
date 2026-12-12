@@ -266,12 +266,32 @@ describe("a lead buyer's first run", () => {
     expect((await asAna.query(api.bids.listStanding, { organizationId }))[0]).toMatchObject({ funded: true, leading: true });
   });
 
-  test("companies approved before the flags existed get their county and buyer mark from the backfill, once", async () => {
+  test("the move to tools-with-leads: the backfill marks buyers and unlocks funded, comped and paying companies, dry first, once", async () => {
     const { t, owner, id } = await world();
     const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
     await t.run((ctx) => ctx.db.patch(organizationId, { leadCounty: undefined, buyerOnly: undefined }));
-    expect(await t.mutation(internal.funnel.backfillBuyers, {})).toEqual({ marked: 1 });
+    const plan = (monthlyCents: number, status: "active" | "trial") => ({ monthlyCents, claimsIncluded: 10, extraClaimCents: 1500, status, periodStart: ago(5), nextChargeAt: ago(-25), claimsThisPeriod: 0 });
+    const make = async (email: string, name: string, patch: Record<string, unknown>) => {
+      const who = await signUp(t, email);
+      await t.run((ctx) => ctx.db.patch(who.organizationId, { name, ...patch }));
+      return who;
+    };
+    const comped = await make("goodfit@example.com", "GoodFit Painting", { plan: plan(0, "active") });
+    const paying = await make("pays@example.com", "Pays Monthly", { plan: plan(9900, "active") });
+    const trial = await make("trial@example.com", "On Trial", { plan: plan(9900, "trial") });
+    const funded = await make("funded@example.com", "Funded Roofing", {});
+    await t.run((ctx) => ctx.db.insert("walletTransactions", { organizationId: funded.organizationId, type: "top_up", amountCents: 500000, balanceAfterCents: 500000, method: "Check", createdBy: funded.userId, createdAt: ago(40) }));
+
+    // Dry: says what it would do, writes nothing.
+    const expected = { buyers: 1, unlocked: { funded: ["Funded Roofing"], comped: ["GoodFit Painting"], paying: ["Pays Monthly"] } };
+    expect(await t.mutation(internal.funnel.backfillTools, { dry: true })).toEqual({ dry: true, ...expected });
+    expect(await t.run((ctx) => ctx.db.get(comped.organizationId))).not.toHaveProperty("toolsUnlockedAt");
+    expect(await t.mutation(internal.funnel.backfillTools, {})).toEqual({ dry: false, ...expected });
     expect(await t.run((ctx) => ctx.db.get(organizationId))).toMatchObject({ leadCounty: "Midland", buyerOnly: true });
-    expect(await t.mutation(internal.funnel.backfillBuyers, {})).toEqual({ marked: 0 });
+    const by = async (who: typeof comped) => (await t.run((ctx) => ctx.db.get(who.organizationId)))?.toolsUnlockedBy;
+    expect([await by(funded), await by(comped), await by(paying), await by(trial)]).toEqual(["funded", "owner", "owner", undefined]);
+    // The approved company itself has loaded nothing: a buyer, tools still locked.
+    expect((await t.run((ctx) => ctx.db.get(organizationId)))?.toolsUnlockedAt).toBeUndefined();
+    expect(await t.mutation(internal.funnel.backfillTools, {})).toEqual({ dry: false, buyers: 0, unlocked: { funded: [], comped: [], paying: [] } });
   });
 });

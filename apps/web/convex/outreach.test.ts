@@ -771,7 +771,7 @@ async function proCompany(t: ReturnType<typeof setup>, email = "owner@roof.examp
   const co = await signUp(t, email);
   await t.run(async (ctx) => {
     await ctx.db.patch(co.organizationId, {
-      plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+      toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       // Its free phone lookups are used up, so the tests below are of paid ones; the free ones have a test of their own.
       outreachFreeUsed: FREE_LOOKUPS,
     });
@@ -1439,8 +1439,8 @@ describe("a company's lists", () => {
     await expect(other.as.mutation(api.outreach.setStatus, { organizationId: other.organizationId, contactId: oak.id, status: "done" })).rejects.toThrow(/No such contact/);
     await expect(other.as.mutation(api.outreach.sendToLeads, { organizationId: other.organizationId, contactId: city.id })).rejects.toThrow(/No such contact/);
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.query(api.outreach.lists, { organizationId: free.organizationId })).rejects.toThrow(/Pro plan/);
-    await expect(free.as.query(api.outreach.preview, { organizationId: free.organizationId, definition: { county: "Midland", who: "wealthy" } })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.query(api.outreach.lists, { organizationId: free.organizationId })).rejects.toThrow(/funded Webb Leads account/);
+    await expect(free.as.query(api.outreach.preview, { organizationId: free.organizationId, definition: { county: "Midland", who: "wealthy" } })).rejects.toThrow(/funded Webb Leads account/);
 
     // Dropping a list untags its contacts; one on no other list goes with it, unless it holds your work (a lead, a status, a note, a lookup).
     await co.as.mutation(api.outreach.remove, { organizationId: org, listId: saved.listId });
@@ -5335,7 +5335,7 @@ describe("pulling a list from Claude or the office line", () => {
     const free = await signUp(t, "owner@free.example");
     const freeConn = await connection(t, free);
     expect(await runTool(t, freeConn, "pull_outreach_list", { who: "commercial" })).toEqual({
-      text: "Outreach lists are part of the Pro plan. Start it at https://app.example/plan.",
+      text: "Outreach lists come with a funded Webb Leads account: load your lead balance at https://app.example/leads.",
       data: { locked: true },
     });
     expect((await runTool(t, freeConn, "list_outreach_lists")).data).toEqual({ locked: true });
@@ -5466,7 +5466,7 @@ describe("asking in plain words", () => {
     const ops = await signUp(t, "ops@webb.example", { role: "staff" });
     await t.run(async (ctx) => {
       await ctx.db.patch(ops.organizationId, {
-        plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+        toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       });
     });
     const seen = await ops.as.action(api.outreach.interpret, { organizationId: ops.organizationId, request: "Property managers" });
@@ -5477,7 +5477,7 @@ describe("asking in plain words", () => {
     expect(await co.as.action(api.outreach.interpret, { organizationId: co.organizationId, request: "landlords" })).toMatchObject({ ok: true, definition: { who: "investor" }, count: 3 });
     // Off the plan: refused before any call.
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.action(api.outreach.interpret, { organizationId: free.organizationId, request: "investors" })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.action(api.outreach.interpret, { organizationId: free.organizationId, request: "investors" })).rejects.toThrow(/funded Webb Leads account/);
   });
 });
 
@@ -5576,7 +5576,7 @@ describe("lists that keep themselves up to date", () => {
     // A company off the plan: its lists are left alone.
     await addParcels(t, [parcel("33", { owner: "GARFIELD SHOPS LLC", companyOwned: true, ownerOccupied: false, useCode: "F1", siteAddress: "33 GARFIELD ST", street: "GARFIELD ST", marketValueCents: 80_000_000, mailing: { address: "3 OAK ST", city: "AUSTIN", state: "TX", zip: "78701" } })]);
     await rebuild(t);
-    await t.run(async (ctx) => ctx.db.patch(org, { plan: undefined }));
+    await t.run(async (ctx) => ctx.db.patch(org, { toolsUnlockedAt: undefined }));
     later(24 * 11 + 2);
     expect(await check()).toEqual({ due: 0, done: true });
   });
@@ -5650,7 +5650,7 @@ describe("the owners a page at a time", () => {
     // A list that's gone (or another company's) has no owners; and it's all for Pro members.
     expect((await co.as.query(api.outreach.contactsPage, { organizationId: org, listId: investor.listId })).rows).toEqual([]);
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.query(api.outreach.contactsPage, { organizationId: free.organizationId })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.query(api.outreach.contactsPage, { organizationId: free.organizationId })).rejects.toThrow(/funded Webb Leads account/);
   });
 });
 

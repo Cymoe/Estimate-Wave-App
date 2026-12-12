@@ -324,9 +324,16 @@ async function tellLanded(ctx: MutationCtx, request: Doc<"fundingRequests">, amo
   await ctx.scheduler.runAfter(0, internal.notify.company, {
     organizationId: request.organizationId,
     subject: request.bankProcessingAt ? "Your bank payment landed on your lead balance" : "Your lead balance is loaded",
-    lines: live.length
-      ? [paid, `Your bids in ${where} are live: the next confirmed lead there comes straight to you by ${(await textsOn(ctx)) ? "text and email" : "email"}.`]
-      : [paid, `Set your bids for ${where}, and new leads there come straight to you.`],
+    lines: [
+      paid,
+      live.length
+        ? `Your bids in ${where} are live: the next confirmed lead there comes straight to you by ${(await textsOn(ctx)) ? "text and email" : "email"}.`
+        : `Set your bids for ${where}, and new leads there come straight to you.`,
+      // The tools come with the leads: said on the payment that unlocked them (within the last minute), not on every reload.
+      ...(organization?.toolsUnlockedBy === "funded" && organization.toolsUnlockedAt && Date.now() - Date.parse(organization.toolsUnlockedAt) < 60_000
+        ? ["Your account now includes Estimates, the Price Book, Projects, Outreach and the Vault, at no extra cost."]
+        : []),
+    ],
     path: live.length ? "/leads" : "/bids?setup=1",
     button: live.length ? "Open your leads" : "Set your bids",
   });

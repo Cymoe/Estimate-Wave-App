@@ -117,7 +117,7 @@ const PLAN = { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, st
 async function company(t: ReturnType<typeof setup>) {
   const co = await signUp(t, "jo@webbroofing.example");
   await t.run(async (ctx) => {
-    await ctx.db.patch(co.organizationId, { plan: PLAN, name: "Webb Roofing", phone: "432-555-0100" });
+    await ctx.db.patch(co.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z", name: "Webb Roofing", phone: "432-555-0100" });
     await ctx.db.patch(co.userId, { name: "Jo Webb" });
   });
   return co;

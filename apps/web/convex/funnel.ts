@@ -8,6 +8,8 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { keysRow, stripeOn, textVia, textsOn } from "./lib/keys";
 import { hasKey, seal } from "./lib/secretBox";
+import { MIN_FUNDING_CENTS } from "./lib/funding";
+import { loadedCents, toolsUnlocked } from "./lib/tools";
 import { sendEmail, siteUrl } from "./delivery";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -414,21 +416,41 @@ export const testCompany = internalQuery({
  * memberships and invites go; the company is switched off. Refuses any company not named "TEST …".
  */
 /**
- * Companies approved before the county and buyer-only flags existed: each approved application's company gets the
- * county it applied for and buyerOnly, so its bids start there and its sidebar is the lead buyer's. Run once.
+ * The one-off move to "the tools come with the leads". Run with dry: true first to see the counts.
+ * - Companies approved from an application get the county they applied for and the buyer mark.
+ * - The tools are unlocked for every company that already earned them: it has loaded the lead minimum in real
+ *   money, the owner comped it on the old plan (active at $0, e.g. the owner's own shop), or it was paying the old
+ *   $99 plan (kept, and named in the result so the owner sees who).
  */
-export const backfillBuyers = internalMutation({
-  args: {},
-  handler: async (ctx) => {
+export const backfillTools = internalMutation({
+  args: { dry: v.optional(v.boolean()) },
+  handler: async (ctx, { dry }) => {
     const approved = (await ctx.db.query("companyApplications").collect()).filter((a) => a.status === "approved" && a.organizationId);
-    let marked = 0;
+    let buyers = 0;
     for (const a of approved) {
       const organization = await ctx.db.get(a.organizationId!);
       if (!organization || (organization.buyerOnly && organization.leadCounty)) continue;
-      await ctx.db.patch(organization._id, { buyerOnly: true, leadCounty: organization.leadCounty ?? a.county });
-      marked++;
+      if (!dry) await ctx.db.patch(organization._id, { buyerOnly: true, leadCounty: organization.leadCounty ?? a.county });
+      buyers++;
     }
-    return { marked };
+    const now = nowIso();
+    const unlocked = { funded: [] as string[], comped: [] as string[], paying: [] as string[] };
+    for (const organization of await ctx.db.query("organizations").collect()) {
+      if (!organization.isActive || organization.isSample || toolsUnlocked(organization)) continue;
+      const plan = organization.plan;
+      const why =
+        (await loadedCents(ctx, organization)) >= MIN_FUNDING_CENTS
+          ? ("funded" as const)
+          : plan?.status === "active" && plan.monthlyCents === 0
+            ? ("comped" as const)
+            : plan?.status === "active"
+              ? ("paying" as const)
+              : null;
+      if (!why) continue;
+      unlocked[why].push(organization.name);
+      if (!dry) await ctx.db.patch(organization._id, { toolsUnlockedAt: now, toolsUnlockedBy: why === "funded" ? "funded" : "owner" });
+    }
+    return { dry: Boolean(dry), buyers, unlocked };
   },
 });
 

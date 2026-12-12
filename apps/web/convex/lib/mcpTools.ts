@@ -9,7 +9,7 @@ import { reportText } from "./report";
 import { siteUrl } from "../delivery";
 import { fail, getOwned, logActivity } from "./access";
 import { priceAt } from "./auction";
-import { claimPrice, planIsActive } from "./plan";
+import { VAULT_CLAIM_CENTS } from "./tools";
 import { centralDay } from "./oauth";
 import { dollars, leadPriceCents } from "./wallet";
 import { ESTIMATING_TOOLS } from "./mcpEstimating";
@@ -200,7 +200,7 @@ export const TOOLS: Tool[] = [
         balance: dollars(wallet.balanceCents),
         playMoney: wallet.playMoney || undefined,
         trades,
-        plan: wallet.plan ? { status: wallet.plan.status, active: wallet.plan.active } : null,
+        tools: { unlocked: wallet.tools.unlocked, loaded: dollars(wallet.loadedCents), minimum: dollars(wallet.tools.minimumCents) },
         standingBids: wallet.standingBids,
         pausedBids: wallet.pausedBids,
         openBuyOrders: wallet.openBids,
@@ -214,7 +214,7 @@ export const TOOLS: Tool[] = [
       const lines = [
         `${organization.name}: balance ${dollars(wallet.balanceCents)}${wallet.playMoney ? " (play money: payments aren't switched on yet)" : ""}.`,
         `Trades: ${trades.join(", ") || "none picked yet"}.`,
-        `Plan: ${wallet.plan ? (wallet.plan.active ? "Pro, active (the Vault is open)" : `Pro, ${wallet.plan.status}`) : "none (the Vault needs the Pro plan)"}.`,
+        `Tools (Estimates, Price Book, Projects, Outreach, the Vault): ${wallet.tools.unlocked ? "unlocked" : `locked until ${dollars(wallet.tools.minimumCents)} has been loaded (${dollars(wallet.loadedCents)} so far)`}.`,
         `${wallet.standingBids} standing bid(s)${wallet.pausedBids ? `, ${wallet.pausedBids} paused because the balance is below them` : ""}; ${wallet.openBids} open buy order(s).`,
         `${wallet.availableLeads} lead(s) for sale in the Marketplace in your trades; ${wallet.olderLeads} in the Vault.`,
         spending
@@ -690,14 +690,14 @@ export const TOOLS: Tool[] = [
     run: async (ctx, connection, args) => {
       const leadId = idOf(ctx, "marketplaceLeads", args, "lead_id");
       const organization = (await ctx.db.get(connection.organizationId))!;
-      const priceCents = organization.plan && planIsActive(organization.plan, Date.now()) ? claimPrice(organization.plan) : 0;
+      const priceCents = organization.toolsUnlockedAt ? VAULT_CLAIM_CENTS : 0;
       await spend(ctx, connection, priceCents);
       const sale = await claimDef.handler(ctx, { leadId, organizationId: connection.organizationId });
       await logSpend(ctx, connection, "claimed_lead", sale.orgLeadId, priceCents);
       return await bought(
         ctx,
         sale.orgLeadId,
-        `${priceCents ? `Claimed for ${dollars(priceCents)}` : "Claimed, included in the plan"}; ${sale.claimsLeft} included claim(s) left this month.`,
+        `Claimed for ${dollars(priceCents)}.`,
       );
     },
   },
