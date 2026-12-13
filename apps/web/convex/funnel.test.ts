@@ -71,7 +71,8 @@ describe("approval", () => {
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const email = calls.map((c) => c.body as { subject?: string; text?: string; html?: string }).find((b) => b?.subject === "Basin Paint Co. is approved on Webb Leads")!;
     const token = await t.run(async (ctx) => (await ctx.db.query("fundingRequests").collect()).find((r) => r.organizationId === organizationId)!.token);
-    expect(email.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    expect(email.text).toMatch(/Sign in: https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect(email.text).not.toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
     expect(email.text).toContain(`Load your balance: https://app.example/fund/${token}`);
     expect(email.text).toContain("$5,000, $7,500 (+$375 bonus), $10,000 (+$1,000 bonus)");
     expect(email.text).toContain("it is emailed to you right away");
@@ -139,9 +140,13 @@ describe("the funnel", () => {
     await t.run((ctx) => ctx.db.patch(id, { decidedAt: ago(2) }));
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 1, sent: 1 });
     const mail = calls.find((c) => (c.body as { subject?: string })?.subject === "Basin Paint Co.'s Webb Leads account is ready")!;
-    expect((mail.body as { text: string }).text).toContain("https://app.example/lead-buyers?next=%2Fleads");
+    // The email carries a one-tap sign-in link; the text keeps the plain sign-in page.
+    expect((mail.body as { text: string }).text).toMatch(/https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect((mail.body as { text: string }).text).toContain("No password needed.");
     const text = calls.find((c) => c.url.includes("twilio.com"))!;
     expect(String(text.body)).toContain("To=%2B14325550199");
+    expect(decodeURIComponent(String(text.body).replace(/\+/g, " "))).toContain("or sign in here: https://app.example/lead-buyers?next=%2Fleads");
+    expect(String(text.body)).not.toContain("enter%3Ft");
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 0, sent: 0 }); // same day: once
     await t.run((ctx) => ctx.db.patch(id, { decidedAt: ago(5) }));
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 1, sent: 1 });

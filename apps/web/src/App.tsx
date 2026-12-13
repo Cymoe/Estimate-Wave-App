@@ -18,6 +18,7 @@ import { EstimateContractView } from './components/contracts/EstimateContractVie
 import { SharedServiceOption } from './pages/SharedServiceOption';
 // Packages page removed as part of simplification
 import LeadsLanding from './pages/LeadsLanding';
+import EnterPage from './pages/EnterPage';
 import GrowthPage from './pages/GrowthPage';
 import { SiteByHost, SitePreview, isSiteHost } from './site/SiteRoot';
 import ConnectAssistant from './pages/ConnectAssistant';
@@ -202,6 +203,8 @@ function AppRoutes() {
       <Route path="/site/:slug/*" element={<SitePreview />} />
       {/* The Webb Leads lead marketplace page, with its sign-in: moved here from / (Dec 2026). /leads is the app's own Leads page. */}
       <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding />} />
+      {/* The one-tap sign-in link in a lead buyer's approval email. */}
+      <Route path="/enter" element={<EnterPage />} />
       <Route path="/auth/callback" element={<Callback />} />
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />

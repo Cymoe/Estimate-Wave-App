@@ -1972,6 +1972,19 @@ export default defineSchema({
     acceptedAt: v.optional(v.string()),
   }).index("by_email", ["email"]),
 
+  // A one-tap sign-in link sent to an approved lead buyer (signInLinks.ts). Only the hash is kept; works once.
+  signInLinks: defineTable({
+    tokenHash: v.string(),
+    email: v.string(),
+    expiresAt: v.string(),
+    createdAt: v.string(),
+    usedAt: v.optional(v.string()),
+    // Asked for from the "expired" page, which is limited per day.
+    resent: v.optional(v.boolean()),
+  })
+    .index("by_token", ["tokenHash"])
+    .index("by_email", ["email", "createdAt"]),
+
   // A lead on its way in: from a Facebook form, a call or a staff entry.
   // Nothing is listed (and sold) until staff confirm it with the homeowner.
   intakeLeads: defineTable({

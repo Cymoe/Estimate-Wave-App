@@ -28,6 +28,8 @@ interface AuthContextType {
     name?: string;
     code?: string;
   }) => Promise<{ signingIn: boolean }>;
+  /** The one-tap link from a lead buyer's approval email. False for a link that is used, expired or unknown. */
+  signInWithLink: (token: string) => Promise<boolean>;
   signOut: () => Promise<void>;
 }
 
@@ -67,6 +69,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return { signingIn: result.signingIn };
   };
 
+  const signInWithLink: AuthContextType['signInWithLink'] = async (token) => (await signIn('buyer-link', { token })).signingIn;
+
   const signOut = async () => {
     await convexSignOut();
     window.location.href = '/';
@@ -78,6 +82,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     isLoading,
     signInWithGoogle,
     signInWithPassword,
+    signInWithLink,
     signOut,
   };
 

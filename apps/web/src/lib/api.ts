@@ -1837,6 +1837,12 @@ export const fundingAPI = {
 };
 
 /** Applications from the landing page: companies that want to buy leads. */
+/** The one-tap sign-in link in a lead buyer's approval email. */
+export const signInLinksAPI = {
+  /** Asks for a new link to replace a used or expired one. Always answers the same. */
+  resend: (token: string): Promise<{ sent: true }> => run('mutation', api.signInLinks.resend, { token }),
+};
+
 export const applicationsAPI = {
   options: (): Promise<{ trades: Array<{ slug: string; name: string }>; counties: string[]; westTexas: string[] }> =>
     run('query', api.applications.options, {}),
