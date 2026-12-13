@@ -155,6 +155,15 @@ describe("a lead buyer's first run", () => {
     // The bid status line is back under the card: the first half no longer stands in for it.
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
 
+    // Loaded the balance before setting bids: what's left of the first half, then the steps the balance unlocked.
+    document.body.innerHTML = '';
+    wallet = { ...funded, standingBids: 0, work: { prices: false, estimate: false, sent: false, won: false } };
+    c = await render();
+    card = c.querySelector('[data-testid="buyer-setup"]')!;
+    expect(card.querySelector('h2')!.textContent).toBe('Your balance is loaded. Finish setting up in Midland County, then win the job.');
+    expect(steps(c)).toEqual([['bids', 'false'], ['fund', 'true'], ['mobile', 'true'], ['prices', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
+    expect(card.querySelector('[data-step="bids"] a')!.textContent).toBe('Set your bids');
+
     // Each step ticks itself off from what the company has really done.
     document.body.innerHTML = '';
     wallet = { ...funded, work: { prices: true, estimate: true, sent: false, won: false } };

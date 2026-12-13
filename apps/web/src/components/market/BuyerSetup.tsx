@@ -89,7 +89,10 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
   const [, setTick] = useState(0);
   const phase = setupPhase(wallet, texts, organizationId);
   if (!phase || !organizationId) return null;
-  const steps = phase === 'win' ? winSteps(wallet)! : setupSteps(wallet, texts)!;
+  // A buyer who loaded the balance before finishing the first half (no bids yet, say) sees what is left of it,
+  // followed by the win-the-job steps the balance has unlocked.
+  const unlocked = winSteps(wallet);
+  const steps = phase === 'win' ? unlocked! : [...setupSteps(wallet, texts)!, ...(unlocked ?? [])];
   const county = wallet?.leadCounty ? `${wallet.leadCounty} County` : 'your county';
 
   if (phase === 'done') {
@@ -211,7 +214,11 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
     <section aria-label="Get set up" className="mb-4 border border-[#336699]/50 bg-[#336699]/10" data-testid="buyer-setup" data-phase={phase}>
       <div className="px-4 pt-3 flex items-start justify-between gap-3">
         <h2 className="text-sm font-semibold text-white">
-          {phase === 'win' ? `You’re live in ${county}. Now win the job.` : `Get set up to win leads in ${county}`}
+          {phase === 'win'
+            ? `You’re live in ${county}. Now win the job.`
+            : unlocked
+              ? `Your balance is loaded. Finish setting up in ${county}, then win the job.`
+              : `Get set up to win leads in ${county}`}
         </h2>
         {phase === 'win' && (
           <button type="button" onClick={hide} className="text-xs text-gray-400 underline shrink-0">
