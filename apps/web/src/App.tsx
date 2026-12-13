@@ -19,6 +19,7 @@ import { SharedServiceOption } from './pages/SharedServiceOption';
 // Packages page removed as part of simplification
 import LeadsLanding from './pages/LeadsLanding';
 import EnterPage from './pages/EnterPage';
+import SignInPage from './pages/SignInPage';
 import GrowthPage from './pages/GrowthPage';
 import { SiteByHost, SitePreview, isSiteHost } from './site/SiteRoot';
 import ConnectAssistant from './pages/ConnectAssistant';
@@ -119,7 +120,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (!session || !user) {
     // Remember where they were going, so sign-in brings them back to it.
     const here = `${location.pathname}${location.search}`;
-    return <Navigate to={here === '/' ? '/' : `/?next=${encodeURIComponent(here)}`} replace />;
+    return <Navigate to={here === '/' ? '/' : `/sign-in?next=${encodeURIComponent(here)}`} replace />;
   }
 
   // Staff have no company of their own: Ops is their whole app (and Calls, to make calls).
@@ -181,12 +182,14 @@ function AppRoutes() {
     if (user && session && !isLoading) {
       return <HomeRedirect />;
     }
-    // A sign-in on its way (a protected page sent them here with ?next=, or sign-in came back with an error): the
-    // Webb Leads page, which opens sign-in and says what went wrong. Otherwise the crew page (GrowthPage); the lead
-    // marketplace page is also at /lead-buyers.
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('next') || params.has('error') || params.has('error_description')) return <LeadsLanding />;
+    // A sign-in on its way (an older link with ?next=, or sign-in came back with an error): the sign-in page, which
+    // says what went wrong. Otherwise the crew page (GrowthPage); the lead marketplace page is at /lead-buyers.
+    if (signInBound()) return <Navigate to={{ pathname: '/sign-in', search: window.location.search }} replace />;
     return <GrowthPage />;
+  };
+  const signInBound = () => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('next') || params.has('error') || params.has('error_description');
   };
 
   return (
@@ -202,7 +205,9 @@ function AppRoutes() {
       {/* A company website's preview, before its domain points here. */}
       <Route path="/site/:slug/*" element={<SitePreview />} />
       {/* The Webb Leads lead marketplace page, with its sign-in: moved here from / (Dec 2026). /leads is the app's own Leads page. */}
-      <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding />} />
+      <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : signInBound() ? <Navigate to={{ pathname: '/sign-in', search: window.location.search }} replace /> : <LeadsLanding />} />
+      {/* The one place to sign in: Google, or an email and a 6-digit code. */}
+      <Route path="/sign-in" element={<SignInPage />} />
       {/* The one-tap sign-in link in a lead buyer's approval email. */}
       <Route path="/enter" element={<EnterPage />} />
       <Route path="/auth/callback" element={<Callback />} />
