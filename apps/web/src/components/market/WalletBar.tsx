@@ -33,8 +33,8 @@ export interface WalletSummary {
   buyerOnly?: boolean;
   /** Whether money has ever landed. Until it has, bids can be saved first and wait for it. */
   everFunded?: boolean;
-  /** The estimating half of a lead buyer's setup: own prices, a first estimate, one sent, a job won. */
-  work?: { prices: boolean; estimate: boolean; sent: boolean; won: boolean };
+  /** The estimating half of a lead buyer's setup: own prices, a first lead, a visit booked, a first estimate, one sent, a job won. */
+  work?: { prices: boolean; lead?: boolean; visit?: boolean; estimate: boolean; sent: boolean; won: boolean };
   /** Whether a lead alert text can reach anyone: an owner's or admin's mobile, else the company phone. */
   hasMobile?: boolean;
   /** Where the alert text would go, and who is looking. */

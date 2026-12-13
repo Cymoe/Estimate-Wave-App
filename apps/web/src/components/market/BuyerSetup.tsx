@@ -10,12 +10,12 @@ import { TOOLS_LINE } from './tools';
 /**
  * A lead buyer's first run, at the top of Leads, in two halves. First, get the leads: set your bids (they wait),
  * load your balance (they switch on), add your mobile (lead texts). Then, once the balance has unlocked the tools,
- * win the job: set your prices, build your first estimate, send it, win the job. Each step ticks itself off from
+ * win the job: set your prices, get your first lead, book the visit, build the estimate, send it, win the job. Each step ticks itself off from
  * the wallet. The second half can be hidden; once every step is done the card says so, once, and goes away.
  */
 
 export interface SetupStep {
-  key: 'bids' | 'fund' | 'mobile' | 'prices' | 'estimate' | 'send' | 'won';
+  key: 'bids' | 'fund' | 'mobile' | 'prices' | 'lead' | 'visit' | 'estimate' | 'send' | 'won';
   done: boolean;
 }
 
@@ -25,6 +25,8 @@ export function winSteps(wallet: WalletSummary | null | undefined): SetupStep[] 
   const work = wallet.work;
   return [
     { key: 'prices', done: Boolean(work?.prices) },
+    { key: 'lead', done: Boolean(work?.lead) },
+    { key: 'visit', done: Boolean(work?.visit) },
     { key: 'estimate', done: Boolean(work?.estimate) },
     { key: 'send', done: Boolean(work?.sent) },
     { key: 'won', done: Boolean(work?.won) },
@@ -167,9 +169,23 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
         </Link>
       ),
     },
+    lead: {
+      title: 'Get your first lead',
+      text: `The next confirmed lead your bids win lands on this page${texts ? ', and by text and email' : ' and by email'}. You can also buy one in the Marketplace.`,
+      action: (
+        <Link to="/marketplace" className={secondary}>
+          See the Marketplace
+        </Link>
+      ),
+    },
+    visit: {
+      title: 'Call the homeowner and book the visit',
+      text: 'Open the lead, call them the same day, and set the appointment on it.',
+      action: null,
+    },
     estimate: {
-      title: 'Build your first estimate',
-      text: 'Open a lead and tap Create estimate, or start one from Estimates.',
+      title: 'Build the estimate',
+      text: 'After the visit, open the lead and tap Create estimate. Your Price Book fills in the numbers.',
       action: (
         <Link to="/work" className={next === 'estimate' ? primary : secondary}>
           Go to Estimates
@@ -228,7 +244,7 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
       </div>
       {phase === 'win' && (
         <p className="px-4 text-xs text-gray-400">
-          The next confirmed lead your bids win lands here{texts ? ', and by text and email' : ' and by email'}. These tools came with your balance.
+          From your first lead to your first job. These tools came with your balance.
         </p>
       )}
       <ol className="divide-y divide-[#2A2A2A]">

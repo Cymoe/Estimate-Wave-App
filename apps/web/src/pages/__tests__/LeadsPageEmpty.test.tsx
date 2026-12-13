@@ -142,33 +142,37 @@ describe("a lead buyer's first run", () => {
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
   });
 
-  it('once the balance unlocks the tools, walks them on to winning the job: prices, estimate, send, win', async () => {
+  it('once the balance unlocks the tools, walks them on to winning the job: prices, first lead, the visit, estimate, send, win', async () => {
     const funded = { ...buyer, standingBids: 1, everFunded: true, balanceCents: 500000, tools: { unlocked: true }, alerts: { ...buyer.alerts, viewerHasMobile: true } };
-    wallet = { ...funded, work: { prices: false, estimate: false, sent: false, won: false } };
+    wallet = { ...funded, work: { prices: false, lead: false, visit: false, estimate: false, sent: false, won: false } };
     let c = await render();
     let card = c.querySelector('[data-testid="buyer-setup"]')!;
     expect(card.getAttribute('data-phase')).toBe('win');
     expect(card.querySelector('h2')!.textContent).toBe('You’re live in Midland County. Now win the job.');
-    expect(steps(c)).toEqual([['prices', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
+    expect(steps(c)).toEqual([['prices', 'false'], ['lead', 'false'], ['visit', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
     expect(card.querySelector('[data-step="prices"] a')!.getAttribute('href')).toBe('/price-book');
     expect(card.querySelector('[data-step="estimate"] a')!.getAttribute('href')).toBe('/work');
+    // The estimate comes after a lead and a visit, not before them.
+    expect(card.querySelector('[data-step="lead"]')!.textContent).toContain('Get your first lead');
+    expect(card.querySelector('[data-step="lead"] a')!.getAttribute('href')).toBe('/marketplace');
+    expect(card.querySelector('[data-step="visit"]')!.textContent).toContain('Call the homeowner and book the visit');
     // The bid status line is back under the card: the first half no longer stands in for it.
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
 
     // Loaded the balance before setting bids: what's left of the first half, then the steps the balance unlocked.
     document.body.innerHTML = '';
-    wallet = { ...funded, standingBids: 0, work: { prices: false, estimate: false, sent: false, won: false } };
+    wallet = { ...funded, standingBids: 0, work: { prices: false, lead: false, visit: false, estimate: false, sent: false, won: false } };
     c = await render();
     card = c.querySelector('[data-testid="buyer-setup"]')!;
     expect(card.querySelector('h2')!.textContent).toBe('Your balance is loaded. Finish setting up in Midland County, then win the job.');
-    expect(steps(c)).toEqual([['bids', 'false'], ['fund', 'true'], ['mobile', 'true'], ['prices', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
+    expect(steps(c)).toEqual([['bids', 'false'], ['fund', 'true'], ['mobile', 'true'], ['prices', 'false'], ['lead', 'false'], ['visit', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
     expect(card.querySelector('[data-step="bids"] a')!.textContent).toBe('Set your bids');
 
     // Each step ticks itself off from what the company has really done.
     document.body.innerHTML = '';
-    wallet = { ...funded, work: { prices: true, estimate: true, sent: false, won: false } };
+    wallet = { ...funded, work: { prices: true, lead: true, visit: false, estimate: false, sent: false, won: false } };
     c = await render();
-    expect(steps(c)).toEqual([['prices', 'true'], ['estimate', 'true'], ['send', 'false'], ['won', 'false']]);
+    expect(steps(c)).toEqual([['prices', 'true'], ['lead', 'true'], ['visit', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
 
     // Hide puts it away for good on this device.
     await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Hide')!.click());
@@ -180,7 +184,7 @@ describe("a lead buyer's first run", () => {
     // All four done: one closing line, once.
     window.localStorage.clear();
     document.body.innerHTML = '';
-    wallet = { ...funded, work: { prices: true, estimate: true, sent: true, won: true } };
+    wallet = { ...funded, work: { prices: true, lead: true, visit: true, estimate: true, sent: true, won: true } };
     c = await render();
     expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
     expect(c.querySelector('[aria-label="You\'re live"]')!.textContent).toContain('You’re all set: bids live in Midland County, prices in, and your first job won.');
