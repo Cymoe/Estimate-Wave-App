@@ -12,7 +12,7 @@ import { LeadsCalendar } from '../components/leads/LeadsCalendar';
 import { LeadDrawer } from '../components/leads/LeadDrawer';
 import { WalletBar, WalletPill, openFundingPage, type WalletSummary } from '../components/market/WalletBar';
 import { useLeadChannels, useWallet } from '../lib/live';
-import { BuyerSetup, setupShowing } from '../components/market/BuyerSetup';
+import { BuyerSetup, setupPhase } from '../components/market/BuyerSetup';
 import { leadTag } from '../components/market/leadRoute';
 import { STATUSES, type Lead, type LeadStatus, type Trade } from '../components/leads/leadTypes';
 import { appointmentDay, formatAppointmentShort, toLocalInput } from '../utils/appointments';
@@ -179,7 +179,10 @@ const LeadsPage: React.FC = () => {
   // A company that only buys leads: a setup card instead of the status line, and none of the FieldQuote prompts.
   const buyer = Boolean(wallet?.buyerOnly);
   const channels = useLeadChannels<{ texts: boolean }>();
-  const settingUp = setupShowing(wallet, Boolean(channels?.texts), organizationId);
+  // The first half of the setup card (bids, balance) stands in for the bid status line; the second half (prices,
+  // estimates) sits above it.
+  const phase = setupPhase(wallet, Boolean(channels?.texts), organizationId);
+  const settingUp = phase === 'start' || phase === 'done';
   // A company that signed in without applying: nobody set it up to buy leads, it never loaded money and has no
   // tools. Point it to apply instead of asking for bids and funds.
   const walkIn =

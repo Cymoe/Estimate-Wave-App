@@ -55,7 +55,15 @@ export const keys = query({
 });
 
 /** For the public pages: whether lead alerts are texted as well as emailed. */
-export const channels = query({ args: {}, handler: async (ctx) => ({ texts: await textsOn(ctx), payments: await stripeOn(ctx) }) });
+export const channels = query({
+  args: {},
+  handler: async (ctx) => ({
+    texts: await textsOn(ctx),
+    payments: await stripeOn(ctx),
+    // Whether "Sign in with Google" can work: its client ID and secret are saved on the deployment.
+    google: Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET),
+  }),
+});
 
 export const ownerOnly = internalQuery({
   args: {},

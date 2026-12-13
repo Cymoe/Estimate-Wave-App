@@ -4506,7 +4506,7 @@ describe("standing bids and instant awards", () => {
   const results = (who: { as: any; organizationId: any }) => who.as.query(api.bids.results, { organizationId: who.organizationId });
 
   test("a standing bid needs a real county, a trade, $200 or more and a balance that covers it", async () => {
-    const { admin, mio, soco, broke } = await market();
+    const { t, admin, mio, soco, broke } = await market();
     await expect(standing(mio, "Narnia", "landscaping", 250)).rejects.toThrow(/isn't a Texas county/);
     await expect(standing(mio, "Midland", "", 250)).rejects.toThrow(/service type/);
     await expect(standing(mio, "Midland", "landscaping", 150)).rejects.toThrow(/start at \$200/);
@@ -4519,6 +4519,29 @@ describe("standing bids and instant awards", () => {
     await admin.as.mutation(api.marketplace.recordTopUp, { organizationId: broke.organizationId, amount: 500 });
     expect((await broke.as.query(api.bids.listStanding, { organizationId: broke.organizationId }))[0]).toMatchObject({ funded: true });
     expect(await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).toMatchObject({ everFunded: true });
+    // The second half of the setup card reads what the company has really done with the tools: nothing yet,
+    // then a price of its own, an estimate built, one sent, and a job won.
+    const work = async () => (await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).work;
+    expect(await work()).toEqual({ prices: false, estimate: false, sent: false, won: false });
+    const stamp = new Date().toISOString();
+    const estimateId = await t.run(async (ctx) => {
+      const code = await ctx.db.insert("costCodes", { code: "LS200", name: "Landscape Installation", industry_id: "landscaping", is_active: true, created_at: stamp, updated_at: stamp });
+      // A shared catalog price is not the company's own.
+      await ctx.db.insert("lineItems", { cost_code_id: code, is_active: true, created_at: stamp, updated_at: stamp, name: "Sod", unit: "sqft", base_price: 2 });
+      return await ctx.db.insert("estimates", {
+        organizationId: broke.organizationId, userId: broke.userId, estimateNumber: "EST-1", status: "draft", issueDate: "2026-12-02",
+        subtotal: 900, taxRate: 0, taxAmount: 0, totalAmount: 900, items: [], createdAt: stamp, updatedAt: stamp,
+      });
+    });
+    expect(await work()).toEqual({ prices: false, estimate: true, sent: false, won: false });
+    await t.run(async (ctx) => {
+      const code = (await ctx.db.query("costCodes").collect())[0]._id;
+      await ctx.db.insert("lineItems", { cost_code_id: code, organization_id: broke.organizationId, is_active: true, created_at: stamp, updated_at: stamp, name: "Sod, ours", unit: "sqft", base_price: 3 });
+      await ctx.db.patch(estimateId, { status: "sent", sentAt: stamp });
+    });
+    expect(await work()).toEqual({ prices: true, estimate: true, sent: true, won: false });
+    await t.run((ctx) => ctx.db.patch(estimateId, { status: "accepted" }));
+    expect(await work()).toEqual({ prices: true, estimate: true, sent: true, won: true });
     // Once money has landed, a bid still has to fit the balance.
     await expect(standing(broke, "Ector", "landscaping", 600)).rejects.toThrow("Your balance is $500.00. Add funds to bid $600.00.");
     await expect(

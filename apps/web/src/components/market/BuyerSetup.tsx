@@ -8,14 +8,40 @@ import { fundErrorText, openFundingPage, type WalletSummary } from './WalletBar'
 import { TOOLS_LINE } from './tools';
 
 /**
- * A lead buyer's first run, at the top of Leads: set your bids (they wait), load your balance (they switch on),
- * add your mobile (lead texts). Each step ticks itself off from the wallet; once all are done the card says the
- * company is live, once, and goes away.
+ * A lead buyer's first run, at the top of Leads, in two halves. First, get the leads: set your bids (they wait),
+ * load your balance (they switch on), add your mobile (lead texts). Then, once the balance has unlocked the tools,
+ * win the job: set your prices, build your first estimate, send it, win the job. Each step ticks itself off from
+ * the wallet. The second half can be hidden; once every step is done the card says so, once, and goes away.
  */
 
 export interface SetupStep {
-  key: 'bids' | 'fund' | 'mobile';
+  key: 'bids' | 'fund' | 'mobile' | 'prices' | 'estimate' | 'send' | 'won';
   done: boolean;
+}
+
+/** The second half: what a company does with a lead once it has one. Null until the tools are unlocked. */
+export function winSteps(wallet: WalletSummary | null | undefined): SetupStep[] | null {
+  if (!wallet?.buyerOnly || !wallet.tools?.unlocked) return null;
+  const work = wallet.work;
+  return [
+    { key: 'prices', done: Boolean(work?.prices) },
+    { key: 'estimate', done: Boolean(work?.estimate) },
+    { key: 'send', done: Boolean(work?.sent) },
+    { key: 'won', done: Boolean(work?.won) },
+  ];
+}
+
+/**
+ * Which part of the setup is on screen: 'start' (bids, balance, mobile), 'win' (the estimating steps), 'done' (the
+ * one-time closing line), or null when there is nothing to show.
+ */
+export function setupPhase(wallet: WalletSummary | null | undefined, texts: boolean, organizationId?: string): 'start' | 'win' | 'done' | null {
+  const steps = setupSteps(wallet, texts);
+  if (!steps || !organizationId) return null;
+  if (steps.some((s) => !s.done)) return 'start';
+  const win = winSteps(wallet);
+  if (win && win.some((s) => !s.done)) return read(hiddenKey(organizationId)) ? null : 'win';
+  return read(seenKey(organizationId)) ? null : 'done';
 }
 
 /** The steps a lead buyer still has, in order. Null for a company that isn't a lead buyer. */
@@ -31,19 +57,25 @@ export function setupSteps(wallet: WalletSummary | null | undefined, texts: bool
 }
 
 const seenKey = (organizationId: string) => `buyer-setup-live:${organizationId}`;
-const readSeen = (organizationId: string) => {
+const hiddenKey = (organizationId: string) => `buyer-setup-win-hidden:${organizationId}`;
+function read(key: string) {
   try {
-    return window.localStorage.getItem(seenKey(organizationId)) === '1';
+    return window.localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
+}
+const remember = (key: string) => {
+  try {
+    window.localStorage.setItem(key, '1');
+  } catch {
+    /* the card just shows again next time */
+  }
 };
 
-/** Whether the card is on screen: steps left, or all done and "you're live" not yet seen. */
+/** Whether the card is on screen at all. */
 export function setupShowing(wallet: WalletSummary | null | undefined, texts: boolean, organizationId?: string): boolean {
-  const steps = setupSteps(wallet, texts);
-  if (!steps || !organizationId) return false;
-  return steps.some((s) => !s.done) || !readSeen(organizationId);
+  return setupPhase(wallet, texts, organizationId) !== null;
 }
 
 const tiers = FUNDING_TIERS.map((t) => `$${(t.amountCents / 100).toLocaleString('en-US')}${t.bonusPercent ? ` (+${t.bonusPercent}%)` : ''}`).join(', ');
@@ -55,24 +87,23 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [, setTick] = useState(0);
-  const steps = setupSteps(wallet, texts);
-  if (!steps || !organizationId || !setupShowing(wallet, texts, organizationId)) return null;
+  const phase = setupPhase(wallet, texts, organizationId);
+  if (!phase || !organizationId) return null;
+  const steps = phase === 'win' ? winSteps(wallet)! : setupSteps(wallet, texts)!;
   const county = wallet?.leadCounty ? `${wallet.leadCounty} County` : 'your county';
 
-  if (steps.every((s) => s.done)) {
+  if (phase === 'done') {
     const close = () => {
-      try {
-        window.localStorage.setItem(seenKey(organizationId), '1');
-      } catch {
-        /* the card just shows again next time */
-      }
+      remember(seenKey(organizationId));
       setTick((n) => n + 1);
     };
+    const won = Boolean(winSteps(wallet));
     return (
       <section aria-label="You're live" className="mb-4 border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-emerald-200">
-          You’re live in {county}. The next confirmed lead your bids win lands here{texts ? ', and by text and email' : ' and by email'}.
-          {wallet?.tools?.unlocked ? ` Your account now includes ${TOOLS_LINE}.` : ''}
+          {won
+            ? `You’re all set: bids live in ${county}, prices in, and your first job won.`
+            : `You’re live in ${county}. The next confirmed lead your bids win lands here${texts ? ', and by text and email' : ' and by email'}.`}
         </p>
         <button type="button" onClick={close} className="text-sm text-emerald-200 underline">
           Got it
@@ -99,6 +130,12 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
       setBusy(false);
     }
   };
+  const primary = 'px-3 py-1.5 text-sm bg-[#336699] hover:bg-[#2a5580] text-white';
+  const secondary = 'px-3 py-1.5 text-sm border border-[#336699] text-[#cfe2f5]';
+  const hide = () => {
+    remember(hiddenKey(organizationId));
+    setTick((n) => n + 1);
+  };
   const body: Record<SetupStep['key'], { title: string; text: string; action: React.ReactNode }> = {
     bids: {
       title: `Set your bids in ${county}`,
@@ -117,6 +154,38 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
           Load your balance
         </button>
       ),
+    },
+    prices: {
+      title: 'Set your prices',
+      text: 'Put your own rates in the Price Book, so an estimate takes minutes on site.',
+      action: (
+        <Link to="/price-book" className={next === 'prices' ? primary : secondary}>
+          Open the Price Book
+        </Link>
+      ),
+    },
+    estimate: {
+      title: 'Build your first estimate',
+      text: 'Open a lead and tap Create estimate, or start one from Estimates.',
+      action: (
+        <Link to="/work" className={next === 'estimate' ? primary : secondary}>
+          Go to Estimates
+        </Link>
+      ),
+    },
+    send: {
+      title: 'Send it to the homeowner',
+      text: 'They get a link to read it and sign. You see when they open it.',
+      action: (
+        <Link to="/work" className={next === 'send' ? primary : secondary}>
+          Go to Estimates
+        </Link>
+      ),
+    },
+    won: {
+      title: 'Win your first job',
+      text: 'It ticks off when the homeowner signs, or when you mark the lead won.',
+      action: null,
     },
     mobile: {
       title: 'Add your mobile for lead texts',
@@ -139,8 +208,22 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
     },
   };
   return (
-    <section aria-label="Get set up" className="mb-4 border border-[#336699]/50 bg-[#336699]/10" data-testid="buyer-setup">
-      <h2 className="px-4 pt-3 text-sm font-semibold text-white">Get set up to win leads in {county}</h2>
+    <section aria-label="Get set up" className="mb-4 border border-[#336699]/50 bg-[#336699]/10" data-testid="buyer-setup" data-phase={phase}>
+      <div className="px-4 pt-3 flex items-start justify-between gap-3">
+        <h2 className="text-sm font-semibold text-white">
+          {phase === 'win' ? `You’re live in ${county}. Now win the job.` : `Get set up to win leads in ${county}`}
+        </h2>
+        {phase === 'win' && (
+          <button type="button" onClick={hide} className="text-xs text-gray-400 underline shrink-0">
+            Hide
+          </button>
+        )}
+      </div>
+      {phase === 'win' && (
+        <p className="px-4 text-xs text-gray-400">
+          The next confirmed lead your bids win lands here{texts ? ', and by text and email' : ' and by email'}. These tools came with your balance.
+        </p>
+      )}
       <ol className="divide-y divide-[#2A2A2A]">
         {steps.map((s, i) => (
           <li key={s.key} className="px-4 py-3 flex flex-wrap items-center gap-3" data-step={s.key} data-done={s.done ? 'true' : 'false'}>

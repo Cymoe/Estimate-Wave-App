@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { EmailSignInForm } from "./EmailSignInForm";
+import { useLeadChannels } from "../../lib/live";
 
 export const AuthButtons = () => {
   const { user, signInWithGoogle, signOut } = useAuth();
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showEmail, setShowEmail] = useState(false);
+  // Google sign-in only shows once its keys are saved on the server; until then the button would dead-end at Google.
+  const google = useLeadChannels<{ google?: boolean }>()?.google !== false;
 
   const handleGoogleLogin = async () => {
     setError(null);
@@ -36,7 +39,7 @@ export const AuthButtons = () => {
           <p className="text-sm text-red-700">{error}</p>
         </div>
       )}
-      {!user ? (
+      {!user && google ? (
         <button
           onClick={handleGoogleLogin}
           disabled={isSigningIn}
@@ -59,9 +62,9 @@ export const AuthButtons = () => {
           <button
             onClick={() => setShowEmail(!showEmail)}
             data-testid="email-signin"
-            className="text-sm text-gray-600 hover:text-gray-900 whitespace-nowrap"
+            className={google ? 'text-sm text-gray-600 hover:text-gray-900 whitespace-nowrap' : 'px-4 py-2 text-white bg-blue-600 hover:bg-blue-700 transition-colors rounded-full whitespace-nowrap'}
           >
-            or use email
+            {google ? 'or use email' : 'Sign in with email'}
           </button>
           {showEmail && (
             <div className="absolute right-0 mt-2 w-72 p-4 bg-white border border-gray-200 rounded-lg shadow-xl z-50 text-left">

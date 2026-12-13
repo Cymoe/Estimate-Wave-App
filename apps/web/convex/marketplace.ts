@@ -853,6 +853,18 @@ export const walletDef = queryDef({
       .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
       .collect();
     const everFunded = await hasLoadedMoney(ctx, organizationId);
+    // The second half of a lead buyer's setup (BuyerSetup): prices of its own in the Price Book, a first estimate
+    // built, one sent to the homeowner, and a first job won.
+    const ownPrice = await ctx.db
+      .query("lineItems")
+      .withIndex("by_organization", (q) => q.eq("organization_id", organizationId))
+      .first();
+    const estimates = await ctx.db
+      .query("estimates")
+      .withIndex("by_organization_and_issue_date", (q) => q.eq("organizationId", organizationId))
+      .take(200);
+    const estimateSent = estimates.some((e) => Boolean(e.sentAt) || Boolean(e.lastEmailedAt) || Boolean(e.firstOpenedAt) || Boolean(e.signedAt) || e.status !== "draft");
+    const estimateWon = estimates.some((e) => e.status === "accepted" || Boolean(e.signedAt) || Boolean(e.approvedAt));
     // The trades the company does, plus any it has a standing bid for.
     const wanted = new Set([...trades, ...standingBids.map((b) => b.jobType)]);
     // Where a lead alert text would go, worked out the way delivery.recipients
@@ -880,6 +892,7 @@ export const walletDef = queryDef({
       leadCounty: organization.leadCounty ?? null,
       buyerOnly: Boolean(organization.buyerOnly),
       everFunded,
+      work: { prices: ownPrice !== null, estimate: estimates.length > 0, sent: estimateSent, won: estimateWon || roi.wonCount > 0 },
       hasMobile: mobiles > 0 || Boolean(companyPhone),
       alerts,
       // What a typical lead costs this company, for "about N leads".
