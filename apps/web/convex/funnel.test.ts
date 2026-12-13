@@ -183,7 +183,7 @@ describe("payments and texts keys", () => {
     expect(JSON.stringify(row)).not.toContain("sk_test_1234567890abcdef");
     expect(JSON.stringify(row)).not.toContain("whsec_test");
     expect(await owner.as.query(api.funnel.keys, {})).toMatchObject({ stripe: { on: true, hint: "cdef", webhook: true }, twilio: { on: false } });
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: true });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: true, google: false });
 
     // A real company's pay link now opens Stripe Checkout with the stored key.
     const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
@@ -196,7 +196,7 @@ describe("payments and texts keys", () => {
     await owner.as.action(api.funnel.saveStripeKey, { key: "sk_test_1234567890abcdef" });
     expect(calls.some((c) => c.url.endsWith("/webhook_endpoints/we_1") && c.init?.method === "DELETE")).toBe(true);
     await owner.as.mutation(api.funnel.removeStripeKey, {});
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: false });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: false, google: false });
     const company = await signUp(t, "painter@elsewhere.example");
     await expect(company.as.action(api.funnel.saveStripeKey, { key: "sk_test_1234567890abcdef" })).rejects.toThrow();
   });
@@ -210,7 +210,12 @@ describe("payments and texts keys", () => {
     await expect(owner.as.action(api.funnel.saveTwilio, { sid: "nope", token: "b".repeat(32), from: "432 555 0000" })).rejects.toThrow(/Account SID/);
     await owner.as.action(api.funnel.saveTwilio, { sid, token: "b".repeat(32), from: "(432) 555-0000" });
     expect(calls[0].url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${sid}.json`);
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: true, payments: false });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: true, payments: false, google: false });
+    // Google sign-in only counts as on with both of its keys saved.
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    expect((await t.query(api.funnel.channels, {})).google).toBe(false);
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    expect((await t.query(api.funnel.channels, {})).google).toBe(true);
     const { textVia } = await import("./lib/keys");
     const result = await t.action(async (ctx) => await textVia(ctx, "+14325550199", "hello"));
     expect(result.status).toBe("sent");

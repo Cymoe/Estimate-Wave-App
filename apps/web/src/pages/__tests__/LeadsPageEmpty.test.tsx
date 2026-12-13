@@ -135,16 +135,47 @@ describe("a lead buyer's first run", () => {
     wallet = { ...buyer, standingBids: 1, everFunded: true, balanceCents: 500000, alerts: { ...buyer.alerts, viewerHasMobile: true } };
     c = await render();
     expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).toContain('You’re live in Midland County');
-    expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).not.toContain('now includes');
-    // Once the tools are unlocked, the line names them.
-    document.body.innerHTML = '';
-    wallet = { ...(wallet as object), tools: { unlocked: true } };
-    c = await render();
-    expect(c.querySelector('[aria-label="You\'re live"]')?.textContent).toContain('Your account now includes Estimates, the Price Book, Projects, Outreach and the Vault.');
     await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Got it')!.click());
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
     document.body.innerHTML = '';
     c = await render();
+    expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
+  });
+
+  it('once the balance unlocks the tools, walks them on to winning the job: prices, estimate, send, win', async () => {
+    const funded = { ...buyer, standingBids: 1, everFunded: true, balanceCents: 500000, tools: { unlocked: true }, alerts: { ...buyer.alerts, viewerHasMobile: true } };
+    wallet = { ...funded, work: { prices: false, estimate: false, sent: false, won: false } };
+    let c = await render();
+    let card = c.querySelector('[data-testid="buyer-setup"]')!;
+    expect(card.getAttribute('data-phase')).toBe('win');
+    expect(card.querySelector('h2')!.textContent).toBe('You’re live in Midland County. Now win the job.');
+    expect(steps(c)).toEqual([['prices', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
+    expect(card.querySelector('[data-step="prices"] a')!.getAttribute('href')).toBe('/price-book');
+    expect(card.querySelector('[data-step="estimate"] a')!.getAttribute('href')).toBe('/work');
+    // The bid status line is back under the card: the first half no longer stands in for it.
+    expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
+
+    // Each step ticks itself off from what the company has really done.
+    document.body.innerHTML = '';
+    wallet = { ...funded, work: { prices: true, estimate: true, sent: false, won: false } };
+    c = await render();
+    expect(steps(c)).toEqual([['prices', 'true'], ['estimate', 'true'], ['send', 'false'], ['won', 'false']]);
+
+    // Hide puts it away for good on this device.
+    await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Hide')!.click());
+    expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
+    document.body.innerHTML = '';
+    c = await render();
+    expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
+
+    // All four done: one closing line, once.
+    window.localStorage.clear();
+    document.body.innerHTML = '';
+    wallet = { ...funded, work: { prices: true, estimate: true, sent: true, won: true } };
+    c = await render();
+    expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
+    expect(c.querySelector('[aria-label="You\'re live"]')!.textContent).toContain('You’re all set: bids live in Midland County, prices in, and your first job won.');
+    await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Got it')!.click());
     expect(c.querySelector('[aria-label="You\'re live"]')).toBeNull();
   });
 
