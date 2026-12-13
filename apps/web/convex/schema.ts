@@ -1985,6 +1985,16 @@ export default defineSchema({
     .index("by_token", ["tokenHash"])
     .index("by_email", ["email", "createdAt"]),
 
+  // A 6-digit sign-in code emailed to an address (signInCodes.ts). Only the hash is kept; works once, for 15 minutes.
+  signInCodes: defineTable({
+    email: v.string(),
+    hash: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    tries: v.number(),
+    usedAt: v.optional(v.number()),
+  }).index("by_email", ["email", "createdAt"]),
+
   // A lead on its way in: from a Facebook form, a call or a staff entry.
   // Nothing is listed (and sold) until staff confirm it with the homeowner.
   intakeLeads: defineTable({

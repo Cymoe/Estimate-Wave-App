@@ -13,7 +13,6 @@ jest.mock('../../lib/api', () => ({
 }));
 let channels: { texts: boolean } | undefined = { texts: true };
 jest.mock('../../lib/live', () => ({ useLeadChannels: () => channels }));
-jest.mock('../../components/auth/AuthButtons', () => ({ AuthButtons: () => <div data-testid="auth-buttons">Sign in with Google</div> }));
 
 import LeadsLanding from '../LeadsLanding';
 
@@ -112,28 +111,10 @@ describe('lead-buyer landing page', () => {
     expect(document.body.querySelector('[role="status"]')!.textContent).toContain("You're already on the list");
   });
 
-  it('opens sign-in straight away when an alert link sent a signed-out person here', async () => {
-    await render(undefined, `/?next=${encodeURIComponent('/leads?lead=abc&ack=1')}`);
-    const dialog = document.body.querySelector('[role="dialog"]')!;
-    expect(dialog.textContent).toContain('Sign in to see your lead');
-    expect(dialog.textContent).toContain('Sign in with Google');
-    document.body.innerHTML = '';
-    await render(undefined, `/?next=${encodeURIComponent('/bids')}`);
-    expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain('Sign in to get back where you were');
-    document.body.innerHTML = '';
-    await render();
-    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
-  });
-
-  it('says so when sign-in came back with an error', async () => {
-    await render(undefined, '/?error=OAuthAccountNotLinked');
-    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("Sign-in didn't work: OAuthAccountNotLinked. Try again, or continue with Google.");
-  });
-
-  it('opens on the form from /apply, and Sign in opens the sign-in dialog', async () => {
+  it('opens on the form from /apply, and Sign in is a link to the sign-in page, not a popup', async () => {
     await render('apply');
     expect(document.getElementById('apply')!.scrollIntoView).toHaveBeenCalled();
-    await act(async () => byText('Sign in')!.click());
-    expect(document.body.querySelector('[role="dialog"]')!.textContent).toContain('Sign in with Google');
+    expect(Array.from(document.body.querySelectorAll('a[href="/sign-in"]')).map((a) => a.textContent?.trim())).toEqual(['Sign in']);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 });

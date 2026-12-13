@@ -55,7 +55,7 @@ describe('the one-tap sign-in page', () => {
     signInWithLink.mockImplementation(async () => false);
     await open('/enter?t=old&next=%2Fleads');
     expect(document.body.textContent).toContain('This sign-in link has already been used or has expired');
-    expect(document.body.querySelector('a[href="/lead-buyers?next=%2Fleads"]')!.textContent).toBe('Sign in another way');
+    expect(document.body.querySelector('a[href="/sign-in?next=%2Fleads"]')!.textContent).toBe('Sign in another way');
     await act(async () => button('Email me a new link')!.click());
     await flush();
     expect(resend).toHaveBeenCalledWith('old');

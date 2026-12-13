@@ -134,7 +134,7 @@ describe("the one-tap sign-in link", () => {
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const mail = emails.find((e) => e.subject === "Basin Paint Co. is approved on Webb Leads")!;
     expect(mail.text).toContain("sign in as usual and pick Basin Paint Co. in the company list");
-    expect(mail.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    expect(mail.text).toContain("Sign in: https://app.example/sign-in?next=%2Fleads");
     expect(mail.text).not.toContain("/enter?t=");
     expect(await t.run((ctx) => ctx.db.query("signInLinks").collect())).toHaveLength(0);
   });

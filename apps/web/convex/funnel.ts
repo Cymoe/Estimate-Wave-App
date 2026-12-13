@@ -21,8 +21,8 @@ export const NUDGE_DAYS: Record<Exclude<Stage, "live">, number> = { sign_in: 2, 
 /** The reminders for a step go out this many days after the company reached it: two at most. */
 export const REMIND_AT_DAYS = [2, 5];
 
-/** Where an approved company's applicant signs in: the lead buyers' page, with the sign-in open. */
-export const signInLink = (site = siteUrl()) => `${site}/lead-buyers?next=%2Fleads`;
+/** Where an approved company's applicant signs in: the sign-in page, then their leads. */
+export const signInLink = (site = siteUrl()) => `${site}/sign-in?next=%2Fleads`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Keys

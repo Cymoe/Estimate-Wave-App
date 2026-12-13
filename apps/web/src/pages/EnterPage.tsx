@@ -88,7 +88,7 @@ const EnterPage: React.FC = () => {
               </>
             )}
             <p className="text-sm">
-              <Link to={`/lead-buyers?next=${encodeURIComponent(next)}`} className="text-[#336699] underline">
+              <Link to={`/sign-in?next=${encodeURIComponent(next)}`} className="text-[#336699] underline">
                 Sign in another way
               </Link>
             </p>

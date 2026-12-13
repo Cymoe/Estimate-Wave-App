@@ -3,8 +3,6 @@ import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight } from 'lucide-react';
 import { growthAPI, type GrowthApplicationForm } from '../lib/api';
 import { useGrowthPage } from '../lib/live';
-import { AuthButtons } from '../components/auth/AuthButtons';
-import { Dialog } from '../components/ops/ui';
 
 /**
  * The home page for signed-out visitors (and /growth): the crew that books a painting company's estimates, paid per
@@ -113,8 +111,6 @@ function ApplyForm() {
 export const GrowthPage: React.FC = () => {
   const data = useGrowthPage<GrowthPageData>();
   const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
-  // Sign-in opens here, on the first page (the owner, Dec 2026): nobody is sent to a second page to find it.
-  const [signIn, setSignIn] = useState(false);
   const handle = (h: string | null, site: 'instagram' | 'tiktok') =>
     h ? (
       <a href={site === 'instagram' ? `https://www.instagram.com/${h}/` : `https://www.tiktok.com/@${h}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-full border border-[#ffffff]/15 px-4 py-2 hover:border-[#34d399]/60">
@@ -129,9 +125,9 @@ export const GrowthPage: React.FC = () => {
             Webb Leads<span className="text-[#34d399]">.</span>
           </span>
           <span className="flex items-center gap-4">
-            <button type="button" onClick={() => setSignIn(true)} className="text-[#f3f4f6]/60 hover:text-[#ffffff]">
+            <Link to="/sign-in" className="text-[#f3f4f6]/60 hover:text-[#ffffff]">
               Sign in
-            </button>
+            </Link>
             <button type="button" onClick={() => go('apply')} className="font-medium bg-[#34d399] text-[#000000] rounded-full px-4 py-1.5 hover:bg-[#6ee7b7]">
               Apply
             </button>
@@ -247,14 +243,6 @@ export const GrowthPage: React.FC = () => {
           </Link>
         </div>
       </footer>
-      {signIn && (
-        <Dialog title="Sign in" onClose={() => setSignIn(false)}>
-          <p className="text-sm text-gray-400 mb-4">Use the email your account is under: continue with Google, or your email and password.</p>
-          <div className="bg-white rounded-lg p-4">
-            <AuthButtons />
-          </div>
-        </Dialog>
-      )}
     </div>
   );
 };
