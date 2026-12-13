@@ -11,7 +11,7 @@ import { TOOLS_LINE } from './tools';
  * A lead buyer's first run, at the top of Leads, in two halves. First, get the leads: set your bids (they wait),
  * load your balance (they switch on), add your mobile (lead texts). Then, once the balance has unlocked the tools,
  * win the job: set your prices, get your first lead, book the visit, build the estimate, send it, win the job. Each step ticks itself off from
- * the wallet. The second half can be hidden; once every step is done the card says so, once, and goes away.
+ * the wallet. The second half can be hidden (a small line brings it back); once every step is done the card says so, once, and goes away.
  */
 
 export interface SetupStep {
@@ -67,6 +67,13 @@ function read(key: string) {
     return false;
   }
 }
+const forget = (key: string) => {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    /* nothing was stored */
+  }
+};
 const remember = (key: string) => {
   try {
     window.localStorage.setItem(key, '1');
@@ -90,6 +97,22 @@ export const BuyerSetup: React.FC<{ organizationId?: string; wallet: WalletSumma
   const [error, setError] = useState<string | null>(null);
   const [, setTick] = useState(0);
   const phase = setupPhase(wallet, texts, organizationId);
+  // Hidden with steps still to do: one quiet line that brings the card back, so Hide is never a dead end.
+  const left = winSteps(wallet);
+  if (!phase && organizationId && left && left.some((s) => !s.done) && read(hiddenKey(organizationId))) {
+    const show = () => {
+      forget(hiddenKey(organizationId));
+      setTick((n) => n + 1);
+    };
+    return (
+      <p className="mb-4 text-xs text-gray-400" data-testid="buyer-setup-hidden">
+        Setup: {left.filter((s) => s.done).length} of {left.length} steps done.{' '}
+        <button type="button" onClick={show} className="underline text-[#9cc3ea]">
+          Show steps
+        </button>
+      </p>
+    );
+  }
   if (!phase || !organizationId) return null;
   // A buyer who loaded the balance before finishing the first half (no bids yet, say) sees what is left of it,
   // followed by the win-the-job steps the balance has unlocked.
