@@ -174,12 +174,16 @@ describe("a lead buyer's first run", () => {
     c = await render();
     expect(steps(c)).toEqual([['prices', 'true'], ['lead', 'true'], ['visit', 'false'], ['estimate', 'false'], ['send', 'false'], ['won', 'false']]);
 
-    // Hide puts it away for good on this device.
+    // Hide puts it away on this device, leaving one line that brings it back.
     await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Hide')!.click());
     expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
     document.body.innerHTML = '';
     c = await render();
     expect(c.querySelector('[data-testid="buyer-setup"]')).toBeNull();
+    expect(c.querySelector('[data-testid="buyer-setup-hidden"]')!.textContent).toBe('Setup: 2 of 6 steps done. Show steps');
+    await act(async () => Array.from(c.querySelectorAll('button')).find((b) => b.textContent === 'Show steps')!.click());
+    expect(c.querySelector('[data-testid="buyer-setup"]')).not.toBeNull();
+    expect(c.querySelector('[data-testid="buyer-setup-hidden"]')).toBeNull();
 
     // All four done: one closing line, once.
     window.localStorage.clear();
