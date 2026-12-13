@@ -5479,9 +5479,11 @@ describe("landing page applications", () => {
     const toAna = emails.find((e) => e.subject.startsWith("Basin Paint Co. is approved"))!;
     expect(toAna.to).toEqual(["ana@basinpaint.example"]);
     expect(toAna.text).toContain("Ana, Basin Paint Co. is approved to buy painting leads in Midland County.");
-    expect(toAna.text).toContain("Sign in with this address (ana@basinpaint.example): Continue with Google, or have us email you a code.");
-    // Sign in lands on the lead buyers' page with sign-in open; no Stripe yet, so no pay link and a call instead.
-    expect(toAna.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    // A new buyer's Sign in button is a one-tap link: no password, no code, good once for a week.
+    expect(toAna.text).toContain("Tap Sign in below and you're in. No password needed. The button works once, for 7 days.");
+    expect(toAna.text).toMatch(/Sign in: https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect(toAna.text).not.toContain("email you a code");
+    // No Stripe yet, so no pay link and a call instead.
     expect(toAna.text).toContain("We'll call you about loading your lead balance");
     expect(toAna.text).not.toContain("/fund/");
     const company = await t.run((ctx) => ctx.db.get(organizationId));

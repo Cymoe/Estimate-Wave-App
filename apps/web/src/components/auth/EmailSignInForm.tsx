@@ -224,6 +224,9 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
       >
         {flow === 'signIn' ? "New here? Create an account" : 'Already have an account? Sign in'}
       </button>
+      <p className="text-xs text-gray-500 text-center" data-testid="buyer-link-hint">
+        Approved to buy leads? Use the Sign in button in your approval email: no password needed.
+      </p>
     </form>
   );
 };

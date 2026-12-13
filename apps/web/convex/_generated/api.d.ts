@@ -52,6 +52,7 @@ import type * as content_trends from "../content/trends.js";
 import type * as sites_sites from "../sites/sites.js";
 import type * as effects from "../effects.js";
 import type * as funnel from "../funnel.js";
+import type * as signInLinks from "../signInLinks.js";
 import type * as lib_keys from "../lib/keys.js";
 import type * as content_tables from "../content/tables.js";
 import type * as leadAgent_agent from "../leadAgent/agent.js";
@@ -141,6 +142,7 @@ declare const fullApi: ApiFromModules<{
   "sites/sites": typeof sites_sites;
   effects: typeof effects;
   funnel: typeof funnel;
+  signInLinks: typeof signInLinks;
   "lib/keys": typeof lib_keys;
   "content/tables": typeof content_tables;
   "leadAgent/agent": typeof leadAgent_agent;

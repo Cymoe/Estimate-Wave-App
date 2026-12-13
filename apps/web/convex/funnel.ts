@@ -11,6 +11,7 @@ import { hasKey, seal } from "./lib/secretBox";
 import { MIN_FUNDING_CENTS } from "./lib/funding";
 import { loadedCents, toolsUnlocked } from "./lib/tools";
 import { sendEmail, siteUrl } from "./delivery";
+import { LINK_DAYS } from "./signInLinks";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -337,9 +338,9 @@ export function reminderFor(stage: Exclude<Stage, "live">, r: { firstName: strin
   if (stage === "sign_in")
     return {
       subject: `${r.companyName}'s Webb Leads account is ready`,
-      lines: [`${r.firstName}, ${r.companyName} is set up on Webb Leads and waiting for you.`, `Sign in with ${r.email}: Continue with Google, or have us email you a code.`],
+      lines: [`${r.firstName}, ${r.companyName} is set up on Webb Leads and waiting for you.`, `Tap Sign in below and you're in. No password needed. The button works once, for ${LINK_DAYS} days.`],
       label: "Sign in",
-      text: `Webb Leads: ${r.companyName} is set up and waiting. Sign in with ${r.email}: ${link}`,
+      text: `Webb Leads: ${r.companyName} is set up and waiting. Check your email (${r.email}) for your sign-in link, or sign in here: ${signInLink()}`,
     };
   if (stage === "fund")
     return {
@@ -366,7 +367,8 @@ export const remind = internalAction({
       const stage = r.stage as Exclude<Stage, "live">;
       const link =
         stage === "sign_in"
-          ? signInLink()
+          ? // One tap and they're in. The text keeps the plain page: a one-time link is easily burned by a preview.
+            await ctx.runMutation(internal.signInLinks.create, { email: r.email })
           : stage === "fund"
             ? `${siteUrl()}/fund/${await ctx.runMutation(internal.funding.linkFor, { organizationId: r.organizationId, createdBy: r.decidedBy })}`
             : `${siteUrl()}/bids`;
