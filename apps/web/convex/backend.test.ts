@@ -905,6 +905,12 @@ describe("delivery", () => {
     let rows = await va.as.query(api.delivery.recent, {});
     expect(rows[0]).toMatchObject({ name: "Dana Reyes", companyName: "Peak Roofing", priceCents: 25000, wonVia: "bid", credited: false });
     expect(rows[0].acknowledgedAt).toBeUndefined();
+    // The setup card's "Get your first lead" ticks off now; "book the visit" once an appointment is set on it.
+    const work = async () => (await co.as.query(api.marketplace.wallet, { organizationId: co.organizationId })).work;
+    expect(await work()).toMatchObject({ lead: true, visit: false, estimate: false });
+    await t.run((ctx) => ctx.db.patch(rows[0].orgLeadId!, { appointmentAt: "2026-12-20T15:00:00.000Z" }));
+    expect(await work()).toMatchObject({ lead: true, visit: true });
+    await t.run((ctx) => ctx.db.patch(rows[0].orgLeadId!, { appointmentAt: undefined }));
     expect(rows[0].deliveries.map((d) => [d.channel, d.status])).toEqual([
       ["email", "skipped"],
       ["sms", "skipped"],
@@ -4522,7 +4528,7 @@ describe("standing bids and instant awards", () => {
     // The second half of the setup card reads what the company has really done with the tools: nothing yet,
     // then a price of its own, an estimate built, one sent, and a job won.
     const work = async () => (await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).work;
-    expect(await work()).toEqual({ prices: false, estimate: false, sent: false, won: false });
+    expect(await work()).toEqual({ prices: false, lead: false, visit: false, estimate: false, sent: false, won: false });
     const stamp = new Date().toISOString();
     const estimateId = await t.run(async (ctx) => {
       const code = await ctx.db.insert("costCodes", { code: "LS200", name: "Landscape Installation", industry_id: "landscaping", is_active: true, created_at: stamp, updated_at: stamp });
@@ -4533,15 +4539,15 @@ describe("standing bids and instant awards", () => {
         subtotal: 900, taxRate: 0, taxAmount: 0, totalAmount: 900, items: [], createdAt: stamp, updatedAt: stamp,
       });
     });
-    expect(await work()).toEqual({ prices: false, estimate: true, sent: false, won: false });
+    expect(await work()).toEqual({ prices: false, lead: false, visit: false, estimate: true, sent: false, won: false });
     await t.run(async (ctx) => {
       const code = (await ctx.db.query("costCodes").collect())[0]._id;
       await ctx.db.insert("lineItems", { cost_code_id: code, organization_id: broke.organizationId, is_active: true, created_at: stamp, updated_at: stamp, name: "Sod, ours", unit: "sqft", base_price: 3 });
       await ctx.db.patch(estimateId, { status: "sent", sentAt: stamp });
     });
-    expect(await work()).toEqual({ prices: true, estimate: true, sent: true, won: false });
+    expect(await work()).toEqual({ prices: true, lead: false, visit: false, estimate: true, sent: true, won: false });
     await t.run((ctx) => ctx.db.patch(estimateId, { status: "accepted" }));
-    expect(await work()).toEqual({ prices: true, estimate: true, sent: true, won: true });
+    expect(await work()).toEqual({ prices: true, lead: false, visit: false, estimate: true, sent: true, won: true });
     // Once money has landed, a bid still has to fit the balance.
     await expect(standing(broke, "Ector", "landscaping", 600)).rejects.toThrow("Your balance is $500.00. Add funds to bid $600.00.");
     await expect(
