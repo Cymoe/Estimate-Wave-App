@@ -94,6 +94,13 @@ describe("the sending tool's rules", () => {
     expect(leadFor({ email: "c@x.com", name: "X", city: "Midland", openingLine: "I saw the\n permit." }).custom_fields.opening_line).toBe("I saw the permit.");
   });
 
+  test("the Midland campaign includes the contractor question and address", () => {
+    const steps = starterSequence({ name: "Jo Webb", company: "Webb", trades: [], city: "Midland", postal: "1 Main St" }, true);
+    expect(steps[0].subject).toBe("Preventative maintenance in Midland");
+    expect(steps[0].body).toContain("get on your list of contractors?");
+    expect(steps.every(step => step.body.includes("1 Main St"))).toBe(true);
+  });
+
   test("the starter emails: three steps, the fill-ins, the sender and the postal address", () => {
     const steps = starterSequence({ name: "Jo Webb", company: "Webb Roofing", trades: ["Roofing"], phone: "432-555-0100", city: "Midland", postal: "1 Main St, Midland, TX 79701" });
     expect(steps.map((s) => s.delayDays)).toEqual([0, 3, 7]);

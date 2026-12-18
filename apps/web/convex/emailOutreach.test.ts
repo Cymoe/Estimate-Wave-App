@@ -484,6 +484,21 @@ describe("checking saved addresses", () => {
 });
 
 describe("the company's own template", () => {
+  test("Midland drafts personalize the greeting without replacing the company template", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    const id = await owner(t, organizationId, "a");
+    const { midland } = await as.query(api.emailOutreach.template, { organizationId });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, { organizationId, contactIds: [id], useTemplate: true, campaignTemplate: midland });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.status).toBe("review");
+    expect(view.owners[0].emails).toHaveLength(3);
+    expect(view.owners[0].emails[0].body).toContain("Hey Robert,");
+    expect(view.owners[0].emails[0].body).toContain("get on your list of contractors?");
+    expect((await as.query(api.emailOutreach.template, { organizationId })).saved).toBe(false);
+  });
+
   test("starts as the starter emails, refuses a fill-in that doesn't exist, and fills each owner's drafts", async () => {
     const t = setup();
     const co = await company(t);
