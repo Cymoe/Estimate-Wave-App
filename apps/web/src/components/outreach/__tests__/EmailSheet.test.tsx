@@ -17,7 +17,7 @@ const api = {
   connect: jest.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?x=1'),
   disconnect: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
-  template: jest.fn(async (): Promise<import("../../../lib/api").EmailTemplate> => ({ midland: { subject: 'Property maintenance in Midland', body: 'Hey {{first_name}}', followUps: ['One', 'Two'] }, subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
+  template: jest.fn(async (): Promise<import("../../../lib/api").EmailTemplate> => ({ midland: { subject: 'Preventative maintenance in Midland', body: 'Hey {{first_name}}', followUps: ['One', 'Two'] }, subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
   saveTemplate: jest.fn(async () => null),
 };
 let toolStatus = { connected: false, tool: 'Smartlead', fillIns: ['first_name', 'property_address', 'opening_line'] };
@@ -228,10 +228,10 @@ describe('writing from your own template', () => {
   it('uses Midland copy only for the selected batch', async () => {
     mailbox = connected;
     await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
-    await act(async () => button('Midland maintenance').click());
+    await act(async () => button('Preventative Maintenance').click());
     await act(async () => button('Write 2 drafts').click());
     expect(api.saveTemplate).not.toHaveBeenCalled();
-    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], true, true, { subject: 'Property maintenance in Midland', body: 'Hey {{first_name}}', followUps: ['One', 'Two'] });
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], true, true, { subject: 'Preventative maintenance in Midland', body: 'Hey {{first_name}}', followUps: ['One', 'Two'] });
   });
 
   it('shows Midland on older deployments and protects the saved template on cancel', async () => {
@@ -240,7 +240,7 @@ describe('writing from your own template', () => {
     const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
     try {
       await show(<EmailSheet open senderName="Myles Webb" organizationId="o1" contactIds={['r1', 'r2']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
-      await act(async () => button('Midland maintenance').click());
+      await act(async () => button('Preventative Maintenance').click());
       expect(document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Email"]')?.value).toContain("I'm Myles");
       await act(async () => button('Write 2 drafts').click());
       expect(confirm).toHaveBeenCalled();

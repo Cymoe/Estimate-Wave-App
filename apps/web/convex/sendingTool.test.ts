@@ -96,7 +96,7 @@ describe("the sending tool's rules", () => {
 
   test("the Midland campaign includes the contractor question and address", () => {
     const steps = starterSequence({ name: "Jo Webb", company: "Webb", trades: [], city: "Midland", postal: "1 Main St" }, true);
-    expect(steps[0].subject).toBe("Property maintenance in Midland");
+    expect(steps[0].subject).toBe("Preventative maintenance in Midland");
     expect(steps[0].body).toContain("get on your list of contractors?");
     expect(steps.every(step => step.body.includes("1 Main St"))).toBe(true);
   });

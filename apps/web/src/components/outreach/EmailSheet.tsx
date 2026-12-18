@@ -222,7 +222,7 @@ export const EmailSheet: React.FC<{
                         onClick={() => setMode(m)}
                         className={`min-h-[44px] px-3 text-sm ${mode === m ? 'bg-[#336699] text-white font-medium' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'} disabled:opacity-40`}
                       >
-                        {m === 'template' ? 'Your template' : m === 'midland' ? 'Midland maintenance' : 'AI writes each one'}
+                        {m === 'template' ? 'Your template' : m === 'midland' ? 'Preventative Maintenance' : 'AI writes each one'}
                       </button>
                     ))}
                   </div>
@@ -437,8 +437,11 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
         )}
         {picked === NEW && (
           <label className="flex gap-2 text-sm text-gray-300">
-            <input type="checkbox" checked={midland} onChange={(e) => setMidland(e.target.checked)} />
-            Midland maintenance · Contractor list introduction for owners with 5+ properties
+            <input type="checkbox" checked={midland} onChange={(e) => {
+              setMidland(e.target.checked);
+              if (e.target.checked && !name.trim()) setName("Preventative Maintenance");
+            }} />
+            Preventative Maintenance · Contractor list introduction for owners with 5+ properties
           </label>
         )}
         {picked === NEW && <p className="text-xs text-gray-500">It starts as a draft with three starter emails. Edit them in {tool.tool}, then start it there.</p>}

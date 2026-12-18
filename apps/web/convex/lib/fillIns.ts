@@ -91,7 +91,7 @@ export function midlandMaintenance(s: Sender): Template {
   const intro = me ? `I'm ${me}, and we` : "We";
   const sign = [me, s.company, s.phone].filter(Boolean).join("\n");
   return {
-    subject: "Property maintenance in Midland",
+    subject: "Preventative maintenance in Midland",
     body: `Hey {{first_name}},
 
 I wanted to introduce myself. ${intro} handle painting, make-readies, preventative maintenance and general repairs here in Midland.
