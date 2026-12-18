@@ -1,3 +1,4 @@
+import { midlandMaintenance } from '../../../convex/lib/fillIns';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
@@ -18,6 +19,7 @@ type Checked = { count: number; sample: number; skipped: string[]; left?: EmailL
  * within its daily limit. Closing before approving throws the drafts away.
  */
 export const EmailSheet: React.FC<{
+  senderName?: string;
   open: boolean;
   organizationId: string;
   /** The owners on the page now; the ones that can't be emailed are counted and left out. */
@@ -26,26 +28,31 @@ export const EmailSheet: React.FC<{
   returnTo: string;
   onClose: () => void;
   onScheduled: (line: string) => void;
-}> = ({ open, organizationId, contactIds, returnTo, onClose, onScheduled }) => {
+}> = ({ open, senderName, organizationId, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
   // Who writes: the company's own template, filled in for each owner, or the AI, one email at a time.
-  const [mode, setMode] = useState<'template' | 'ai'>('template');
+  const [mode, setMode] = useState<'template' | 'midland' | 'ai'>('template');
   const [saved, setSaved] = useState<EmailTemplate | null>(null);
-  const [tpl, setTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
+  const [companyTpl, setCompanyTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
   const [campaignId, setCampaignId] = useState<string | null>(null);
   const [campaign, setCampaign] = useState<EmailCampaign | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, dialog] = useConfirm();
   // undefined while it's being asked; null when it couldn't be read (the Gmail route stands in).
+  const [midlandTpl, setMidlandTpl] = useState<typeof companyTpl>(null);
+  const [tpl, setTpl] = mode === 'midland' ? [midlandTpl, setMidlandTpl] as const : [companyTpl, setCompanyTpl] as const;
   const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
 
   useEffect(() => {
     if (!open) return;
+    setMode('template');
+    setCompanyTpl(null);
+    setMidlandTpl(null);
     setTool(undefined);
     let live = true;
     sendingToolAPI.status(organizationId).then(
@@ -69,7 +76,10 @@ export const EmailSheet: React.FC<{
     emailAPI.template(organizationId).then(
       (t) => {
         setSaved(t);
-        setTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
+        // A preview can run against the previous Convex deployment.
+        const m = t.midland ?? midlandMaintenance({ name: senderName ?? '', company: '', city: 'Midland', trades: [] });
+        setMidlandTpl(m ? { subject: m.subject, body: m.body, first: m.followUps[0], second: m.followUps[1] } : null);
+        setCompanyTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
       },
       // Without it, the AI route still works.
       () => setMode('ai'),
@@ -90,17 +100,22 @@ export const EmailSheet: React.FC<{
       setBusy(false);
     }
   };
+  const legacyMidland = mode === 'midland' && !saved?.midland;
   const write = () =>
     act(async () => {
-      const mine = mode === 'template' && tpl !== null;
+      if (legacyMidland && !window.confirm('This version of Outreach saves the Midland emails as your company template before drafting. Replace the company template and continue?')) return;
+      const mine = (mode === 'template' || legacyMidland) && tpl !== null;
       if (mine) {
         const changed = !saved?.saved || tpl.subject !== saved.subject || tpl.body !== saved.body || tpl.first !== (saved.followUps[0] ?? '') || tpl.second !== (saved.followUps[1] ?? '');
         if (changed) {
           await emailAPI.saveTemplate(organizationId, { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] });
+          if (legacyMidland) setCompanyTpl(tpl);
           setSaved({ ...(saved ?? { fillIns: [] }), subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second], saved: true });
         }
       }
-      const r = await emailAPI.start(organizationId, ids, followUps, mine);
+      const r = mode === 'midland' && !legacyMidland && tpl
+        ? await emailAPI.start(organizationId, ids, followUps, true, { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] })
+        : await emailAPI.start(organizationId, ids, followUps, mine);
       if (r.campaignId) setCampaignId(r.campaignId);
       else setError('None of these owners can be emailed.');
     });
@@ -196,22 +211,22 @@ export const EmailSheet: React.FC<{
               {checked.sample > 0 && <p className="text-sm text-gray-500">{checked.sample} have sample addresses: their emails go through the steps but aren&apos;t really sent.</p>}
               {checked.count > 0 && (
                 <>
-                  <div className="grid grid-cols-2 border border-[#333333]" role="radiogroup" aria-label="Who writes the emails">
-                    {(['template', 'ai'] as const).map((m) => (
+                  <div className="grid grid-cols-3 border border-[#333333]" role="radiogroup" aria-label="Who writes the emails">
+                    {(['template', 'midland', 'ai'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         role="radio"
                         aria-checked={mode === m}
-                        disabled={m === 'template' && tpl === null}
+                        disabled={(m === 'template' && !companyTpl) || (m === 'midland' && !midlandTpl)}
                         onClick={() => setMode(m)}
                         className={`min-h-[44px] px-3 text-sm ${mode === m ? 'bg-[#336699] text-white font-medium' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'} disabled:opacity-40`}
                       >
-                        {m === 'template' ? 'Your template' : 'AI writes each one'}
+                        {m === 'template' ? 'Your template' : m === 'midland' ? 'Midland maintenance' : 'AI writes each one'}
                       </button>
                     ))}
                   </div>
-                  {mode === 'template' && tpl && (
+                  {mode !== 'ai' && tpl && (
                     <div className="space-y-3" data-testid="email-template">
                       <TemplateField label="Subject" value={tpl.subject} onChange={(subject) => setTpl({ ...tpl, subject })} />
                       <TemplateField label="Email" rows={9} value={tpl.body} onChange={(body) => setTpl({ ...tpl, body })} />
@@ -233,11 +248,11 @@ export const EmailSheet: React.FC<{
                       <span className="block text-xs text-gray-500">They stop as soon as the owner replies.</span>
                     </span>
                   </label>
-                  <button type="button" disabled={busy} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
+                  <button type="button" disabled={busy || (mode !== 'ai' && !tpl)} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
                     {busy ? 'Starting…' : `Write ${Math.min(checked.count, 100)} ${checked.count === 1 ? 'draft' : 'drafts'}`}
                   </button>
                   <p className="text-xs text-gray-500">
-                    {mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
+                    {legacyMidland ? 'Review your signature. This version saves the Midland emails as your company template when you write drafts. You will be asked to confirm.' : mode === 'midland' ? 'For Midland owners with 5+ properties. Edits apply only to this batch. Review drafts before sending.' : mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
                   </p>
                 </>
               )}
@@ -296,6 +311,7 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
   const [checked, setChecked] = useState<ToolCheck | null>(null);
   const [campaigns, setCampaigns] = useState<ToolCampaign[] | null>(null);
   const [picked, setPicked] = useState('');
+  const [midland, setMidland] = useState(false);
   const [name, setName] = useState('');
   const [made, setMade] = useState<{ name: string; mailboxes: number; todo: string[] } | null>(null);
   const [includeUnsure, setIncludeUnsure] = useState(false);
@@ -344,7 +360,8 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
   };
   const create = () =>
     act(async () => {
-      const c = await sendingToolAPI.newCampaign(organizationId, name);
+      const c = midland ? await sendingToolAPI.newCampaign(organizationId, name, true) : await sendingToolAPI.newCampaign(organizationId, name);
+      setMidland(false);
       setCampaigns((list) => [{ id: c.id, name: c.name, status: 'DRAFTED' }, ...(list ?? [])]);
       setPicked(String(c.id));
       setMade({ name: c.name, mailboxes: c.mailboxes, todo: c.todo ?? [] });
@@ -417,6 +434,12 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
               {busy ? 'Creating…' : 'Create'}
             </button>
           </div>
+        )}
+        {picked === NEW && (
+          <label className="flex gap-2 text-sm text-gray-300">
+            <input type="checkbox" checked={midland} onChange={(e) => setMidland(e.target.checked)} />
+            Midland maintenance · Contractor list introduction for owners with 5+ properties
+          </label>
         )}
         {picked === NEW && <p className="text-xs text-gray-500">It starts as a draft with three starter emails. Edit them in {tool.tool}, then start it there.</p>}
         {made && campaign?.name === made.name && (

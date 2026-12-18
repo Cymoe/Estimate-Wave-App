@@ -83,3 +83,30 @@ export function starterTemplate(s: Sender): Template {
     ],
   };
 }
+
+/** A campaign option, independent of the company's saved template. */
+export function midlandMaintenance(s: Sender): Template {
+  const name = s.name.trim();
+  const me = name && name !== s.company ? name.split(/\s+/)[0] : "";
+  const intro = me ? `I'm ${me}, and we` : "We";
+  const sign = [me, s.company, s.phone].filter(Boolean).join("\n");
+  return {
+    subject: "Property maintenance in Midland",
+    body: `Hey {{first_name}},
+
+I wanted to introduce myself. ${intro} handle painting, make-readies, preventative maintenance and general repairs here in Midland.
+
+We can help with anything from a few touch-ups between tenants to getting an entire property ready to rent again.
+
+I'm sure you probably already have a few people you work with, but we'd love to be an option for you as well, even if it's just as a backup.
+
+Is there anything you'd need from us to get on your list of contractors?
+
+Thanks,
+${sign}`,
+    followUps: [
+      `Hey {{first_name}},\n\nJust following up on my note about getting on your contractor list. If you need insurance information or references, I'm happy to send them over.\n\nThanks,\n${me || s.company}`,
+      `Hey {{first_name}},\n\nIf your regular crew ever gets backed up and you need a hand getting a place ready for the next tenant, feel free to reach out.\n\nThanks,\n${sign}`,
+    ],
+  };
+}

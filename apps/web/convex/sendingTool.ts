@@ -162,14 +162,14 @@ export const campaigns = action({
  * Nothing is sent until it's started there.
  */
 export const newCampaign = action({
-  args: { organizationId: v.id("organizations"), name: v.string() },
-  handler: async (ctx, { organizationId, name }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
+  args: { organizationId: v.id("organizations"), name: v.string(), midland: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, name, midland }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
     const { userId, sender }: { userId: Id<"users">; sender: Sender } = await ctx.runQuery(internal.sendingTool.gate, { organizationId });
     const title = name.trim().slice(0, 120);
     if (!title) throw new Error("Give the campaign a name");
     const tool = sendingTool();
     const id = await tool.createCampaign(title);
-    await tool.saveSequences(id, starterSequence(sender));
+    await tool.saveSequences(id, starterSequence(sender, midland));
     // The campaign and its emails exist now. The rest can each be set by hand in Smartlead, so a step that fails is
     // said, not fatal: the campaign isn't left half-made and unseen.
     const todo: string[] = [];

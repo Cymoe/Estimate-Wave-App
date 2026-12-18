@@ -14,7 +14,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { fail, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
-import { FILL_INS, badFillIns, fill, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
+import { FILL_INS, badFillIns, fill, midlandMaintenance, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
@@ -222,26 +222,32 @@ export const template = query({
   handler: async (ctx, { organizationId }) => {
     const { user, organization } = await requireMember(ctx, organizationId);
     const saved = await savedTemplate(ctx, organizationId);
-    const t = saved ?? starterTemplate(await senderOf(ctx, organization, user));
-    return { subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+    const sender = await senderOf(ctx, organization, user);
+    const t = saved ?? starterTemplate(sender);
+    return { midland: midlandMaintenance(sender), subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
   },
 });
 
 const TEMPLATE_MAX = { subject: 150, body: 4000, followUp: 2000 };
+
+function validateTemplate(t: TemplateText): TemplateText {
+  const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
+  const body = t.body.trim();
+  const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
+  if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
+  if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
+  if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
+  const bad = badFillIns([subject, body, ...followUps].join("\n"));
+  if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+  return { subject, body, followUps };
+}
 
 /** Saves the company's template. A fill-in that doesn't exist is refused by name, so no email goes out with "{{frist_name}}" in it. */
 export const saveTemplate = mutation({
   args: { organizationId: v.id("organizations"), subject: v.string(), body: v.string(), followUps: v.array(v.string()) },
   handler: async (ctx, { organizationId, ...t }) => {
     const { user } = await requireMember(ctx, organizationId, "admin");
-    const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
-    const body = t.body.trim();
-    const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
-    if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
-    if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
-    if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
-    const bad = badFillIns([subject, body, ...followUps].join("\n"));
-    if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+    const { subject, body, followUps } = validateTemplate(t);
     const row = await savedTemplate(ctx, organizationId);
     const next = { subject, body, followUps, updatedBy: user._id, updatedAt: nowIso() };
     if (row) await ctx.db.patch(row._id, next);
@@ -323,11 +329,11 @@ export const check = query({
 /** "Email these": a batch of drafts, written in the background; the drawer watches them land. */
 export const start = mutation({
   /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false }) => {
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()), campaignTemplate: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })) },
+  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false, campaignTemplate }) => {
     const { user } = await requirePro(ctx, organizationId);
     await requireMember(ctx, organizationId, "admin");
-    const saved = useTemplate ? await savedTemplate(ctx, organizationId) : null;
+    const saved = campaignTemplate ? validateTemplate(campaignTemplate) : useTemplate ? await savedTemplate(ctx, organizationId) : null;
     if (useTemplate && !saved) fail("INVALID", "Save your template first");
     const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
     const picks = all.slice(0, BATCH_MAX);

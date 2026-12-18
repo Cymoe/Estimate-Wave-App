@@ -1866,6 +1866,7 @@ const OutreachPage: React.FC = () => {
       {ownerSheet}
       {organizationId && (
         <EmailSheet
+          senderName={user?.name}
           open={emailIds !== null}
           organizationId={organizationId}
           // Back from connecting Gmail, the drawer opens on the owners the page shows.
