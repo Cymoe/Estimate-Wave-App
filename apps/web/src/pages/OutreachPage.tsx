@@ -1,6 +1,6 @@
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -9,6 +9,7 @@ import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
 import { ListStarter } from '../components/outreach/ListStarter';
 import type { Preset } from '../components/outreach/presets';
+import { SellerResearch } from '../components/outreach/SellerResearch';
 import { ListPicker } from '../components/outreach/ListPicker';
 import { inMoney, rememberList, UNLISTED } from '../components/outreach/listsStore';
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
@@ -22,7 +23,7 @@ import { csvName, download, outreachCsv, textingCsv, textingSummary, textNumbers
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
-import { isStaff } from '../lib/roles';
+import { isSellerResearch, isStaff } from '../lib/roles';
 import { DEFAULT_ROWS, FREE_LOOKUPS, MAX_ROWS, cityOf, listOrder } from '../../convex/lib/outreach';
 import { callOk, isSimulated, mailOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
 import { operatorsOf } from '../components/outreach/operators';
@@ -473,10 +474,18 @@ const LoadingRows: React.FC<{ label: string; rows?: number }> = ({ label, rows =
 );
 
 const OutreachPage: React.FC = () => {
+  const { user } = useAuth();
+  const location = useLocation();
+  // Seller research uses public records and staff permissions, independent of a company's contacts and wallet.
+  return isSellerResearch(user, location) ? <SellerResearch /> : <OutreachLists />;
+};
+
+const OutreachLists: React.FC = () => {
   const { selectedOrg } = useContext(OrganizationContext);
   const organizationId = selectedOrg?.id || undefined;
   const { user } = useAuth();
   const { listId } = useParams<{ listId: string }>();
+  const savedListId = listId === UNLISTED ? undefined : listId;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [lists, setLists] = useState<OutreachListSummary[] | null>(null);
@@ -680,8 +689,6 @@ const OutreachPage: React.FC = () => {
     if (!organizationId) return;
     outreachAPI.tally?.(organizationId).catch(() => {});
     return outreachAPI.watchLists?.(organizationId, (l) => live.current && setLists(keep(l)));
-    // keep reads a ref: the lists are listened to once per company.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organizationId]);
   useEffect(
     () => () => {
@@ -732,18 +739,15 @@ const OutreachPage: React.FC = () => {
       if (live.current) setExtending(false);
     }
   };
+  // A contact can represent different parcels on different lists. Never paint another view's property,
+  // even briefly while the requested list loads.
+  useLayoutEffect(() => {
+    setData(seen.current.get(viewKey) ?? null);
+    setOpen(null);
+  }, [viewKey]);
   useEffect(() => {
     if (!organizationId) return;
     const key = `${organizationId}:${listId ?? 'all'}`;
-    // At once: this list as last seen, or its owners sliced from All in the list's own order, until the server answers.
-    const cached = seen.current.get(key);
-    const all = seen.current.get(`${organizationId}:all`);
-    const def = lists?.find((l) => l.id === listId)?.definition;
-    if (cached) setData(cached);
-    else if (listId && all && def) {
-      const order = listOrder(def);
-      setData({ ...all, rows: all.rows.filter((r) => r.listIds.includes(listId)).sort((a, b) => order.key(b) - order.key(a) || a.name.localeCompare(b.name)) });
-    }
     // The view is read once; after that the server sends only the owners that change (an answer landing, a status set
     // elsewhere), and they're put into the view the page has. Not the whole list again on every change.
     let ended = false;
@@ -778,9 +782,8 @@ const OutreachPage: React.FC = () => {
       if (!base) return;
       if (p.rows.length === 0 && p.balanceCents === base.balanceCents && (p.freeLookups ?? 0) === (base.freeLookups ?? 0)) return;
       takeContacts(key, mergeChanged({ ...base, balanceCents: p.balanceCents, freeLookups: p.freeLookups }, p.rows, viewOf()));
-      // All owners, kept for the first look at the next list opened, follows too.
-      const all = listId ? seen.current.get(allKey) : undefined;
-      if (all) seen.current.set(allKey, mergeChanged(all, p.rows, {}));
+      // A list update can carry a different address from All owners. Refresh that view when it opens.
+      if (savedListId && p.rows.length) seen.current.delete(allKey);
       if (p.rows.length) refreshListsSoon();
       // A long run of changes: listen from the latest, so each answer stays small. Only when that is later than where
       // this feed already listens from: many owners changed in one moment (a send of a hundred) are all still "the
@@ -805,6 +808,7 @@ const OutreachPage: React.FC = () => {
           if (whole === feed && !ended) stopChanges = offWhole;
           else offWhole?.();
         },
+        savedListId,
       );
       // Still the current feed (nothing newer was started while this one answered): keep its stop. Otherwise it's done with.
       if (mine === feed && !ended) stopChanges = off;
@@ -1034,7 +1038,7 @@ const OutreachPage: React.FC = () => {
     try {
       // One of a person's companies joins the lead another of them already made, rather than starting a second.
       const alongside = (sureOperators.get(row.id)?.members ?? []).filter((m) => m.leadId && m.id !== row.id).map((m) => m.id);
-      const leadId = alongside.length ? await outreachAPI.sendToLeads(organizationId, row.id, alongside) : await outreachAPI.sendToLeads(organizationId, row.id);
+      const leadId = await outreachAPI.sendToLeads(organizationId, row.id, alongside, savedListId);
       setData((d) => d && { ...d, rows: d.rows.map((r) => (r.id === row.id ? { ...r, status: 'lead', leadId } : r)) });
       setLists((l) => l && l.map((x) => (row.listIds.includes(x.id) ? { ...x, done: doneOn(x.id, row, 'lead') } : x)));
     } catch (err) {
@@ -1335,7 +1339,7 @@ const OutreachPage: React.FC = () => {
     try {
       const ids = toSend.map((x) => x.id);
       const alongside = alreadySent(toSend);
-      const r = alongside.length ? await outreachAPI.sendManyToLeads(organizationId, ids, alongside) : await outreachAPI.sendManyToLeads(organizationId, ids);
+      const r = await outreachAPI.sendManyToLeads(organizationId, ids, alongside, savedListId);
       setUndoNote(null);
       setSentNote(`${r.leads} new ${r.leads === 1 ? 'lead' : 'leads'} in Leads${r.joined ? `; ${r.joined} joined a related company's lead` : ''}.`);
       void load();
@@ -1440,10 +1444,12 @@ const OutreachPage: React.FC = () => {
   const ownerSheet = (
     <ContactSheet
       row={open}
+      listId={savedListId}
+      isLand={list?.definition.who === 'land'}
       operator={open ? operators.get(open.id) : undefined}
       oneLead={Boolean(open && sureOperators.get(open.id))}
       onOpenOwner={setOpen}
-      county={open ? (lists?.find((l) => open.listIds.includes(l.id))?.definition.county ?? data?.county) : undefined}
+      county={open ? (list?.definition.county ?? lists?.find((l) => open.listIds.includes(l.id))?.definition.county ?? data?.county) : undefined}
       unlockCents={unlockCents}
       researchCents={researchCents}
       researchQuestion={data?.researchQuestion ?? ''}
@@ -1497,6 +1503,9 @@ const OutreachPage: React.FC = () => {
                 Staff <ChevronDown className={`w-3.5 h-3.5 transition-transform ${staffOpen ? 'rotate-180' : ''}`} />
               </button>
               <div className={`${staffOpen ? 'flex' : 'hidden'} md:flex flex-wrap items-baseline gap-x-3`}>
+                <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
+                  Seller filters
+                </Link>
                 <SourcesPanel organizationId={organizationId} />
               </div>
             </div>
@@ -1866,6 +1875,9 @@ const OutreachPage: React.FC = () => {
       {ownerSheet}
       {organizationId && (
         <EmailSheet
+          listId={savedListId}
+          isLand={list?.definition.who === 'land'}
+          senderName={user?.name}
           open={emailIds !== null}
           organizationId={organizationId}
           // Back from connecting Gmail, the drawer opens on the owners the page shows.

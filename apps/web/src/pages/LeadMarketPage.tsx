@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Building2, Check, ChevronDown, ChevronUp, Inbox, Link2, MapPin, Phone, Plus, Send, Tag, Trash2, X } from 'lucide-react';
 import { applicationsAPI, fundingAPI, industriesAPI, leadsAPI, marketplaceAPI, permitsAPI, walletAPI } from '../lib/api';
 import { copyText } from '../components/estimates/estimateActions';
@@ -22,6 +22,7 @@ import {
   usePendingCredits,
   useWallet,
 } from '../lib/live';
+import { DataSourcesCard, LegacyRealEstateRedirect } from '../components/ops/DataSourcesCard';
 import { OpsErrorBoundary } from '../components/ops/OpsErrorBoundary';
 import { isStaff, isSuperAdmin } from '../lib/roles';
 import { TeamCard } from '../components/ops/TeamCard';
@@ -196,10 +197,8 @@ interface CreditRequest {
   requestedAt: string;
 }
 
-type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'website' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
-const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'website', 'calls', 'forsale', 'sold', 'companies', 'prices'];
-/** Tabs that moved to the Real estate side of Ops; old links forward there. */
-const REAL_ESTATE_TABS = ['sellers', 'auction', 'sources'];
+type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'website' | 'calls' | 'sources' | 'forsale' | 'sold' | 'companies' | 'prices';
+const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'website', 'calls', 'sources', 'forsale', 'sold', 'companies', 'prices'];
 /** Old names in links that were already sent (emails, bookmarks) still open the right tab. */
 const OLD_TAB_NAMES: Record<string, Tab> = { delivered: 'sold', inbox: 'forsale', listed: 'forsale' };
 const isTab = (value: string | null): value is Tab => TABS.includes(value as Tab);
@@ -237,6 +236,7 @@ const TAB_TITLES: Record<Tab, string> = {
   content: 'Content',
   website: 'Website',
   calls: 'Calls',
+  sources: 'Data Sources',
   forsale: 'For sale',
   sold: 'Sold',
   companies: 'Companies',
@@ -1216,13 +1216,17 @@ const LeadMarketPage: React.FC = () => {
   // Where you are lives in the address (?tab=…&company=…), so Back works, a
   // refresh keeps the tab, and a link in an email opens the right panel.
   const creating = searchParams.get('new');
-  const tabParam = OLD_TAB_NAMES[searchParams.get('tab') ?? ''] ?? searchParams.get('tab');
+  const requestedTab = searchParams.get('tab');
+  const tabParam = OLD_TAB_NAMES[requestedTab ?? ''] ?? requestedTab;
   const tab: Tab = isTab(tabParam) && (tabParam !== 'prices' || owner) ? tabParam : creating === 'company' ? 'companies' : 'intake';
   const openCompanyId = searchParams.get('company');
   const liveProblems = Object.entries(useLiveErrors());
   const go = (changes: { tab?: Tab; company?: string | null }, { replace = false } = {}) => {
     const next = new URLSearchParams(searchParams);
-    if (changes.tab) next.set('tab', changes.tab);
+    if (changes.tab) {
+      next.set('tab', changes.tab);
+      if (changes.tab !== 'sources') next.delete('source');
+    }
     if (changes.company !== undefined) {
       if (changes.company) next.set('company', changes.company);
       else next.delete('company');
@@ -1359,9 +1363,7 @@ const LeadMarketPage: React.FC = () => {
   if (!staff) {
     return <div className="p-8 text-gray-400">The Ops page is only for Webb Leads staff.</div>;
   }
-  if (REAL_ESTATE_TABS.includes(searchParams.get('tab') ?? '')) {
-    return <Navigate to={`/ops/real-estate?tab=${searchParams.get('tab')}`} replace />;
-  }
+  if (requestedTab === 'sellers' || requestedTab === 'auction') return <LegacyRealEstateRedirect />;
 
   const summary = (() => {
     switch (tab) {
@@ -1389,6 +1391,8 @@ const LeadMarketPage: React.FC = () => {
         const duplicates = rows.filter((r) => r.duplicateOf).length;
         return `${rows.length} to confirm${duplicates > 0 ? ` · ${plural(duplicates, 'possible duplicate')}` : ''}`;
       }
+      case 'sources':
+        return 'Sync public records, upload county lists and record courthouse auction results';
       case 'calls':
         return "Call homeowners from the lists, and how each caller's week went";
       case 'forsale':
@@ -1429,6 +1433,7 @@ const LeadMarketPage: React.FC = () => {
               ['content', 'Content', ''],
               ['website', 'Website', ''],
               ['calls', 'Calls', ''],
+              ['sources', 'Data Sources', ''],
               ['forsale', 'For sale', `${inbox.available.length}`],
               ['sold', 'Sold', counts.overdue > 0 ? `${counts.overdue}` : ''],
               ['companies', 'Companies', `${companies.length}`, applications.length > 0 ? `${applications.length} applied` : ''],
@@ -1477,7 +1482,9 @@ const LeadMarketPage: React.FC = () => {
 
       {/* A tab that crashes stays inside this box: the tabs above keep working. */}
       <OpsErrorBoundary key={tab} onHome={() => go({ tab: 'intake' })}>
-        {loading ? (
+        {tab === 'sources' ? (
+          <DataSourcesCard />
+        ) : loading ? (
           <p className="text-sm text-gray-500">Loading…</p>
         ) : tab === 'intake' ? (
           <IntakeQueue trades={trades} openNew={creating === 'lead'} onCloseNew={closeCreate} onListed={setNotice} />

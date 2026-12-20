@@ -112,8 +112,6 @@ async function sign(body: string, id: string, ts: number) {
   return `v1,${btoa(String.fromCharCode(...mac))}`;
 }
 
-const PLAN = { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active" as const, periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 };
-
 async function company(t: ReturnType<typeof setup>) {
   const co = await signUp(t, "jo@webbroofing.example");
   await t.run(async (ctx) => {
@@ -480,6 +478,115 @@ describe("checking saved addresses", () => {
     expect(r).toMatchObject({ checked: 1, valid: 1, left: 1, stopped: expect.stringContaining("credits") });
     expect((await emailsOf(t, a))![0].verified).toBe(true);
     expect(await emailsOf(t, b)).toEqual([{ email: "b@oakplaza.com", source: "tracerfy" }]);
+  });
+});
+
+describe("drafting from a saved land list", () => {
+  async function mixedOwner() {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const t = setup();
+    const { as, organizationId, userId } = await company(t);
+    await t.run(async (ctx) => {
+      for (const [useCode, siteAddress, marketValueCents] of [
+        ["F1", "1 BUILDING DR", 60_000_000],
+        ["C1", "2 LOT WAY", 2_000_000],
+        ["D1", "3 FARM WAY", 4_000_000],
+      ] as const) {
+        await ctx.db.insert("parcels", {
+          county: "Midland", cadId: useCode, useCode, siteAddress, addressKey: siteAddress, marketValueCents,
+          owner: "TEST TRACTS LLC", ownerOccupied: false, companyOwned: true, mailing: { address: "1 BUILDING DR", city: "MIDLAND", state: "TX" },
+          importedAt: "2026-11-01T00:00:00.000Z",
+        });
+      }
+    });
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect((await t.action(internal.outreachRebuild.rebuild, {})).error).toBeUndefined();
+    await t.finishAllScheduledFunctions(() => {});
+    await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "commercial" } });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "land", land: "lot" } });
+    const contact = await t.run((ctx) => ctx.db.query("outreachContacts").unique());
+    expect(contact?.property?.useCode).toBe("F1");
+    const id = contact!._id;
+    await t.run((ctx) => ctx.db.patch(id, {
+      emails: [{ email: "owner@tracts.invalid", source: "batchdata", verified: true }],
+      research: { question: "What do they own?", answer: "Building on 1 Building Dr", sources: [], at: "2026-11-01" },
+      signals: [{ kind: "code_violation", detail: "Roof damage", date: "2026-11-01", importedAt: "2026-11-02" }],
+    }));
+    const input = { organizationId, listId, contactIds: [id] };
+    return { t, as, organizationId, userId, id, input };
+  }
+
+  test("Gmail and Smartlead use only the selected lot for a shared owner, including replies", async () => {
+    const { t, as, organizationId, id, input } = await mixedOwner();
+    const plan = await t.query(internal.sendingTool.pushPlan, { ...input, includeUnsure: false });
+    expect(plan.owners[0]).toMatchObject({
+      owner: { property: "2 Lot Way", why: expect.stringMatching(/vacant lot/i) },
+      facts: { signals: [], mailing: {}, land: true },
+      listContext: { property: { useCode: "C1" }, totalValueCents: 2_000_000 },
+    });
+    expect(JSON.stringify(plan.owners)).not.toMatch(/Building Dr|Farm Way|Roof damage/i);
+
+    const { land } = await as.query(api.emailOutreach.template, { organizationId });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, { ...input, useTemplate: true, campaignTemplate: land });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.status).toBe("review");
+    expect(view.owners[0].property).toBe("2 Lot Way");
+    expect(view.owners[0].emails).toHaveLength(3);
+    for (const email of view.owners[0].emails) {
+      expect(email.body).toContain("2 Lot Way");
+      expect(email.subject).toContain("2 Lot Way");
+      expect(email.body).not.toMatch(/Building Dr|Farm Way|Roof damage/i);
+    }
+    const message = await t.run((ctx) => ctx.db.get(view.owners[0].emails[0].id));
+    const reply = await t.mutation(internal.emailOutreach.recordReply, { token: message!.replyToken, from: "owner@tracts.invalid", text: "Yes, I can answer questions." });
+    expect(reply.ok).toBe(true);
+    const lead = await t.run((ctx) => ctx.db.query("leads").unique());
+    expect(lead?.address).toBe("2 Lot Way");
+    expect(lead?.notes).toMatch(/vacant lot/i);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.property?.useCode).toBe("F1");
+  });
+
+  test("a parcel that changes hands or becomes a building stops a draft, approval, send or push", async () => {
+    const { t, as, organizationId, userId, input } = await mixedOwner();
+    const lot = await t.run(async (ctx) => {
+      await ctx.db.insert("mailboxes", { organizationId, userId, email: "test@sender.invalid", refreshTokenEnc: "test", dailyCap: 20, connectedAt: "2026-11-01" });
+      await ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" });
+      return (await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", "C1")).unique())!;
+    });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, input);
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.owners[0].emails[0].body).toContain("land at 2 Lot Way");
+    const approve = () => as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    await t.run((ctx) => ctx.db.patch(lot._id, { useCode: "A1" }));
+    await expect(approve()).rejects.toThrow(/no longer matches/);
+    await expect(as.mutation(api.emailOutreach.start, input)).rejects.toThrow(/no longer matches/);
+    await expect(t.query(internal.sendingTool.pushPlan, { ...input, includeUnsure: false })).rejects.toThrow(/no longer matches/);
+    await t.run((ctx) => ctx.db.patch(lot._id, { useCode: "C1" }));
+    expect((await approve()).count).toBe(1);
+    await t.run((ctx) => ctx.db.patch(lot._id, { owner: "NEW OWNER", ownerKey: "NEW OWNER|" }));
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId: view.owners[0].emails[0].id })).toBeNull();
+    expect((await t.run((ctx) => ctx.db.query("outreachEmails").collect())).map((e) => e.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+  });
+
+  test("a foreign or unrelated list is rejected before drafting or preparing a push", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    const other = await signUp(t, "other@example.org");
+    const contactId = await owner(t, organizationId, "elsewhere");
+    for (const org of [organizationId, other.organizationId]) {
+      const listId = await t.run((ctx) => ctx.db.insert("outreachLists", {
+        organizationId: org, title: "Lots", definition: { county: "Midland", who: "land", land: "lot" },
+        rowCount: 0, done: 0, truncated: false, createdBy: other.userId, createdAt: "2026-11-01",
+      }));
+      const args = { organizationId, contactIds: [contactId], listId };
+      await expect(as.mutation(api.emailOutreach.start, args)).rejects.toThrow(/list/);
+      await expect(t.query(internal.sendingTool.pushPlan, { ...args, includeUnsure: false })).rejects.toThrow(/list/);
+    }
+    expect(await t.run((ctx) => ctx.db.query("outreachEmails").collect())).toEqual([]);
   });
 });
 

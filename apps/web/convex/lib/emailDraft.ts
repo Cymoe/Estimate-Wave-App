@@ -4,11 +4,14 @@
 // call fails, a plain template stands in. Nothing here touches the database.
 
 import { callClaude } from "./claude";
+import { fill, landInquiry, valuesFor } from "./fillIns";
 import { subject as subjectOf } from "./research";
 import type { TraceInput } from "./skipTrace";
 
 export type DraftInput = {
   owner: TraceInput;
+  /** Limit the message to the selected land, which can have a legal description instead of a street address. */
+  land?: boolean;
   /** Why they're on the list ("Owns 3 Midland properties, $900K on the roll"). */
   why: string;
   /** The newest public records on the property ("Code violation, Roof in disrepair, Oct 2026"). */
@@ -27,7 +30,8 @@ Rules:
 - Plain, short and specific: 60 to 120 words for the first email, 25 to 60 for each follow-up. No fluff, no hype, no exclamation marks.
 - Greet the person by first name when a person is named; otherwise "Hi there".
 - Say who is writing and why this owner: the property by street address, and the most relevant public fact you're given (a code violation, a permit, a recent purchase, how many buildings they own). Never invent facts, prices, discounts, deadlines or past work.
-- One clear, easy ask: a short call or a free look at the property.
+- For a land inquiry, ask only if they are the right person to talk to about that parcel. Use its street address or legal description as given. Do not assume a building, tenant, damage or construction project.
+- For other property, ask for a short call or a free look at the property.
 - Sign off with the sender's name, company and phone (when given) on separate lines. No postal address or unsubscribe line: the app adds those.
 - The subject is 3 to 7 words, specific to the property, never "Re:" or "Fwd:", no clickbait.
 - A follow-up is a brief, polite nudge in the same thread that adds nothing new it can't back up; the last one may say it's the last note.`;
@@ -52,13 +56,16 @@ const firstName = (input: TraceInput) => {
 };
 const cap = (s?: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : s);
 
+const LAND_NOTE = "Land inquiry. Refer only to the parcel as given. Do not assume a building, tenant, damage or construction project.";
+
 function prompt(d: DraftInput): string {
   return [
     subjectOf(d.owner),
+    d.land ? LAND_NOTE : "",
     `Why they're on the list: ${d.why}`,
     d.signals.length ? `Public records on the property: ${d.signals.join("; ")}` : "",
     d.research ? `What a web search found about them: ${d.research}` : "",
-    `Sender: ${d.sender.name}, ${d.sender.company}${d.sender.trades.length ? ` (${d.sender.trades.join(", ")})` : ""}, ${d.sender.city}, Texas${d.sender.phone ? `, phone ${d.sender.phone}` : ""}`,
+    `Sender: ${d.sender.name}, ${d.sender.company}${!d.land && d.sender.trades.length ? ` (${d.sender.trades.join(", ")})` : ""}, ${d.sender.city}, Texas${d.sender.phone ? `, phone ${d.sender.phone}` : ""}`,
     `Write the first email and ${d.followUps} follow-up${d.followUps === 1 ? "" : "s"}.`,
   ]
     .filter(Boolean)
@@ -72,6 +79,11 @@ export function templateDraft(d: DraftInput): Draft {
   const fact = d.signals[0] ? ` I saw the public record on it (${d.signals[0]}).` : "";
   const work = d.sender.trades.length ? `${d.sender.trades.slice(0, 2).join(" and ").toLowerCase()} work` : "work";
   const sign = [d.sender.name, d.sender.company, d.sender.phone].filter(Boolean).join("\n");
+  if (d.land) {
+    const t = landInquiry(d.sender);
+    const values = valuesFor({ name: d.owner.name, person: d.owner.person?.name, company: d.owner.company, email: "", city: d.owner.property?.city ?? d.sender.city, property: d.owner.property?.address });
+    return { subject: fill(t.subject, values), body: fill(t.body, values), followUps: t.followUps.slice(0, d.followUps).map((f) => fill(f, values)), by: "template" };
+  }
   const body = `Hi ${hi},\n\nI'm ${d.sender.name.split(" ")[0]} with ${d.sender.company}. I'm reaching out about your property${where}.${fact} We do ${work} around ${d.sender.city}, and I'd be glad to take a look if anything's on your list this year.\n\nWould a quick call this week work?\n\n${sign}`;
   const nudges = [
     `Hi ${hi},\n\nJust following up on my note about${where ? ` the property${where}` : " your property"}. Happy to take a quick look whenever it suits you.\n\n${d.sender.name.split(" ")[0]}`,
@@ -115,7 +127,7 @@ Rules:
  * owner (the {{opening_line}} fill-in). Undefined without the assistant or
  * when its answer isn't a plain sentence: a stock line stands in.
  */
-export async function openingLine(d: Pick<DraftInput, "owner" | "why" | "signals" | "research">, ask: typeof callClaude = callClaude, env: Record<string, string | undefined> = process.env): Promise<string | undefined> {
+export async function openingLine(d: Pick<DraftInput, "owner" | "why" | "signals" | "research" | "land">, ask: typeof callClaude = callClaude, env: Record<string, string | undefined> = process.env): Promise<string | undefined> {
   if (!env.ANTHROPIC_API_KEY) return undefined;
   try {
     const { content, stop_reason } = await ask({
@@ -125,7 +137,7 @@ export async function openingLine(d: Pick<DraftInput, "owner" | "why" | "signals
       messages: [
         {
           role: "user",
-          content: [subjectOf(d.owner), `Why they're on the list: ${d.why}`, d.signals.length ? `Public records on the property: ${d.signals.join("; ")}` : "", d.research ? `What a web search found about them: ${d.research}` : ""].filter(Boolean).join("\n"),
+          content: [subjectOf(d.owner), d.land ? LAND_NOTE : "", `Why they're on the list: ${d.why}`, d.signals.length ? `Public records on the property: ${d.signals.join("; ")}` : "", d.research ? `What a web search found about them: ${d.research}` : ""].filter(Boolean).join("\n"),
         },
       ],
     });

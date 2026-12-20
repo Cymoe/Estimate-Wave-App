@@ -10,7 +10,7 @@
 import { addressKey, codeFromBuildings, isCommercialUse, isCompanyOwner, isLandUse, isMultifamilyUse, isResidentialUse, looseKey, ownerOccupied, ownerOf, streetKey, type DeedRow, type ParcelRow } from "./parcels";
 
 /** Bumped when what the import keeps from the files changes (2: land, with its acres): the same files are then read again. */
-export const ROLL_VERSION = 2;
+export const ROLL_VERSION = 3;
 
 export const DISTRICT_ROLL = {
   source: "midland-district-roll",
@@ -267,6 +267,7 @@ export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string
         ...(a.buildingCents ? { buildingValueCents: a.buildingCents } : {}),
         ...(a.deedDate ? { deedDate: a.deedDate } : {}),
         ...(land && a.acres ? { acres: a.acres } : {}),
+        ...(land && a.legal && a.legal !== site ? { legal: a.legal } : {}),
         homestead: !land && a.homestead,
         ...(a.over65 && !land ? { over65: true } : {}),
       },

@@ -313,7 +313,7 @@ describe('the Outreach page', () => {
     contacts = twoContacts();
     await render('/outreach/l1');
     // Listening starts a little before the moment of the read, so nothing in between is missed.
-    expect(watchChanges).toHaveBeenLastCalledWith('o1', '2026-11-05T14:59:50.000Z', expect.any(Function), expect.any(Function));
+    expect(watchChanges).toHaveBeenLastCalledWith('o1', '2026-11-05T14:59:50.000Z', expect.any(Function), expect.any(Function), 'l1');
     const reads = getContacts.mock.calls.length;
     // The server's push: City Of Midland's person found elsewhere, shown with no new read.
     await act(async () => pushContacts({ ...twoContacts(), rows: [contact('r1'), contact('r2', { name: 'City Of Midland', person: { name: 'Sam Ortiz', source: 'tx-comptroller' } })] }));
@@ -506,7 +506,7 @@ describe('the Outreach page', () => {
     await tapCard('Skipped');
     expect(setStatus).toHaveBeenLastCalledWith('o1', 'r1', 'new', '');
     await tapCard('To Leads');
-    expect(sendToLeads).toHaveBeenCalledWith('o1', 'r1');
+    expect(sendToLeads).toHaveBeenCalledWith('o1', 'r1', [], 'l1');
     expect(cardButtons().at(-1)).toBe('In Leads');
     // Once in Leads there is nothing to skip.
     expect(cardButtons()).not.toContain('Skip');
@@ -625,7 +625,7 @@ describe('the Outreach page', () => {
     await render();
     const empty = document.body.querySelector('[data-testid="outreach-empty"]')!;
     const cards = Array.from(empty.querySelectorAll('[data-testid="starter-list"]'));
-    expect(cards).toHaveLength(38);
+    expect(cards).toHaveLength(39);
     expect(cards[3].textContent).toBe('Shopping center ownersOwners of commercial buildings, biggest holdings first');
     // A card opens the sheet straight to that list's count and first look.
     await act(async () => (cards[3] as HTMLButtonElement).click());
@@ -674,7 +674,7 @@ describe('the Outreach page', () => {
       ['Taylor County, TX (Abilene)Coming soon', 'true'],
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
-    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(38);
+    expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(39);
     // Just the title: no paragraph of explanation under it.
     expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
     clearPage();
@@ -893,7 +893,7 @@ describe('the Outreach page', () => {
       ['Storage and industrial6 lists', 'false'],
       ['Buyers and sellers5 lists', 'false'],
       ['Homeowners8 lists', 'false'],
-      ['Land7 lists', 'false'],
+      ['Land8 lists', 'false'],
       ['People who bring work4 lists', 'false'],
     ]);
     const chips = () => Array.from(dialog.querySelectorAll('[aria-label="Ready-made lists"] [role="group"]')).map((g) => [g.getAttribute('aria-label'), ...Array.from(g.querySelectorAll('button')).map((b) => b.textContent)]);
@@ -981,7 +981,7 @@ describe('the Outreach page', () => {
     // The skipped one, the one sent before and the one matching a lead: showing, and not sent again.
     expect(document.body.textContent).toContain("3 showing are already in Leads or skipped, so aren't sent again.");
     await click('Send to Leads');
-    expect(sendManyToLeads).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r7']);
+    expect(sendManyToLeads).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r7'], [], 'l1');
     expect(document.body.querySelector('[data-testid="sent-note"]')!.textContent).toContain("1 new lead in Leads; 1 joined a related company's lead.");
     await click('Open Leads');
     expect(path).toBe('/leads');
@@ -1660,7 +1660,7 @@ describe('the Outreach page', () => {
     await flush();
     expect(getContacts.mock.calls.length).toBe(reads + 1);
     expect(document.body.querySelectorAll('[data-testid="contact-row"]')).toHaveLength(1);
-    expect(watchChanges).toHaveBeenLastCalledWith('o1', '2026-11-05T15:09:50.000Z', expect.any(Function), expect.any(Function));
+    expect(watchChanges).toHaveBeenLastCalledWith('o1', '2026-11-05T15:09:50.000Z', expect.any(Function), expect.any(Function), 'l1');
     // The same stamp again changes nothing.
     await act(async () => pushChanges!({ rows: [], balanceCents: 0, freeLookups: 0, removedAt: '2026-11-05T15:09:00.000Z', reload: false, upTo: '2026-11-05T15:10:00.000Z' }));
     await flush();
@@ -2369,7 +2369,7 @@ describe('the Outreach page', () => {
     // From its sheet, the other company goes to Leads naming the one already there, so the server joins that lead.
     await act(async () => (row('Caddo Plaza') as HTMLElement).click());
     await click('Send to Leads');
-    expect(sendToLeads).toHaveBeenLastCalledWith('o1', 'r6', ['r4']);
+    expect(sendToLeads).toHaveBeenLastCalledWith('o1', 'r6', ['r4'], 'l1');
   });
 
   it('on a phone it is one card per owner too, with how many are related; an owner with nobody to reach is one quiet line and where to mail', async () => {
@@ -2465,7 +2465,7 @@ describe('the Outreach page', () => {
     expect(showAll()!.textContent).toContain('Show who owned it before');
     await act(async () => showAll()!.click());
     await flush();
-    expect(getProperties).toHaveBeenLastCalledWith('o1', 'r1');
+    expect(getProperties).toHaveBeenLastCalledWith('o1', 'r1', 'l1');
     const item = dialog().querySelector('[data-testid="property-list"] li')!;
     // Storage, not just "Commercial".
     expect(item.textContent).toContain('Storage');
@@ -2660,7 +2660,7 @@ describe('the Outreach page', () => {
     };
     await act(async () => (Array.from(listed()!.querySelectorAll('button')).find((b) => b.textContent === 'Try again') as HTMLButtonElement).click());
     await flush();
-    expect(getProperties).toHaveBeenLastCalledWith('o1', 'r2');
+    expect(getProperties).toHaveBeenLastCalledWith('o1', 'r2', 'l1');
     const items = () => Array.from(listed()!.querySelectorAll('li')).map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
     expect(items()).toEqual(['300 N Loraine StCommercial$600K', '12 Elm StApartments$400K', '7 Oak AveHome']);
     // Each address opens in Maps, with the city the roll is for.

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { outreachCsv, textingCsv } from "../src/components/outreach/outreachCsv";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
@@ -8,7 +9,7 @@ import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { personFromResearch, readResearch } from "./lib/research";
-import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
+import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type Definition, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
 import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
 
@@ -392,9 +393,16 @@ describe("grouping the roll into owners", () => {
     expect(why(joe, "rural")).toBe("2 rural tracts, 680 acres in all, the most valuable worth $300K; last bought Jan 2010");
     expect(why(joe, "land_long")).toContain("held since Mar 1998");
     // What people ask for, in their words.
+    expect(guessDefinition("vacant lots with 10+ acres")?.definition).toEqual({ county: "Midland", who: "land", land: "lot", minAcres: 10 });
+    expect(guessDefinition("land owners with 10+ acres")?.definition).toEqual({ county: "Midland", who: "land", minAcres: 10 });
+    expect(guessDefinition("owners of 5+ land parcels")?.definition).toEqual({ county: "Midland", who: "land", minParcels: 5 });
+    expect(guessDefinition("unimproved land owners")?.definition).toMatchObject({ who: "land", unimproved: true });
+    expect(definitionFromArgs({ who: "land", land: "lot", min_parcel_acres: 1, max_parcel_acres: 4, land_owner: "trust", unimproved: true })).toMatchObject({
+      who: "land", land: "lot", minParcelAcres: 1, maxParcelAcres: 4, landOwner: "trust", unimproved: true,
+    });
     expect(guessDefinition("vacant land owners")?.definition).toEqual({ county: "Midland", who: "land" });
     expect(guessDefinition("owners of vacant lots")?.definition).toEqual({ county: "Midland", who: "land", land: "lot" });
-    expect(guessDefinition("ranch owners with 100+ acres")).toMatchObject({ definition: { who: "land", land: "rural", minAcres: 100 }, title: "Ranch and farm land owners with 100+ acres, Midland" });
+    expect(guessDefinition("ranch owners with 100+ acres")).toMatchObject({ definition: { who: "land", land: "rural", minAcres: 100 }, title: "Ranch and farm owners with 100+ acres, Midland" });
     expect(definitionFromArgs({ who: "land", land: "rural", min_acres: 10 })).toEqual({ county: "Midland", who: "land", land: "rural", minAcres: 10 });
     expect(() => definitionFromArgs({ who: "investor", min_acres: 10 })).toThrow("who land");
   });
@@ -1271,6 +1279,211 @@ describe("the owners table", () => {
     expect(await staff.as.query(api.outreach.status, {})).toMatchObject({ parcels: 18, owners: 0 });
     const co = await signUp(t, "owner@roof.example");
     await expect(co.as.query(api.outreach.status, {})).rejects.toThrow(/staff/);
+  });
+});
+
+describe("staff seller filters in Outreach", () => {
+  const base = { county: "Midland", who: "likely_seller" } as const;
+  const both = { ...base, sellerLists: ["probate", "tax_delinquent"] };
+
+  test("selected records and the minimum number of lists must overlap on the same highest-scoring home", async () => {
+    const t = setup();
+    const staff = await proCompany(t);
+    const { organizationId, as } = staff;
+    const split = { owner: "JONES PAT", mailing: { address: "PO BOX 42", city: "MIDLAND", state: "TX" } };
+    const ids = await addParcels(t, [
+      parcel("match", { owner: "DREW ALLEN" }),
+      parcel("pair", { owner: "LEE ANN" }),
+      parcel("other", { owner: "WOOD KEN" }),
+      parcel("first", split),
+      parcel("second", split),
+      parcel("posted", { owner: "COLE JANE" }),
+      parcel("company", { owner: "GREEN HOUSE LLC", companyOwned: true }),
+      parcel("weak", { owner: "RUSSELL MAX" }),
+    ]);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(staff.userId, { role: "staff" });
+      const score = (id: string, score: number, lists: string[]) => ctx.db.insert("distress", {
+        county: "Midland", parcelId: ids[id], score, lists, codeCases: 0, seriousCases: 0, updatedAt: new Date(NOW).toISOString(),
+      });
+      await score("match", 7, [...both.sellerLists, "absentee"]);
+      await score("pair", 6, both.sellerLists);
+      await score("other", 8, ["tax_delinquent", "inherited", "out_of_state"]);
+      await score("first", 4, ["probate", "absentee"]);
+      await score("second", 3, ["tax_delinquent"]);
+      await score("posted", 9, [...both.sellerLists, "pre_foreclosure"]);
+      await score("company", 8, [...both.sellerLists, "mail_returned"]);
+      await score("weak", 1, ["absentee"]);
+    });
+    expect((await rebuild(t)).error).toBeUndefined();
+    const homes = async (definition: Definition) =>
+      (await as.query(api.outreach.preview, { organizationId, definition })).rows.map((row) => row.property?.parcelId);
+    expect(await homes(base)).toEqual([ids.other, ids.match, ids.pair, ids.first]);
+    expect(await homes(both)).toEqual([ids.match, ids.pair]);
+    expect(await homes({ ...base, minSellerLists: 3 })).toEqual([ids.other, ids.match]);
+    const posted = { ...base, sellerLists: ["pre_foreclosure"] };
+    await expect(homes(posted)).rejects.toThrow(/eligible seller records/i);
+    await expect(as.mutation(api.outreach.create, { organizationId, definition: posted })).rejects.toThrow(/eligible seller records/i);
+    const definition = { ...both, minSellerLists: 3 };
+    expect(await homes(definition)).toEqual([ids.match]);
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved.rowCount).toBe(1);
+    expect((await as.query(api.outreach.contactsPage, { organizationId, listId: saved.listId })).rows)
+      .toMatchObject([{ property: { parcelId: ids.match } }]);
+  });
+
+  test("a funded member can still use Likely to sell but cannot request staff filters directly", async () => {
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    expect((await as.query(api.outreach.preview, { organizationId, definition: base })).count).toBe(0);
+    expect((await as.mutation(api.outreach.create, { organizationId, definition: base })).rowCount).toBe(0);
+    for (const definition of [both, { ...base, minSellerLists: 2 }]) {
+      await expect(as.query(api.outreach.preview, { organizationId, definition })).rejects.toThrow(/staff/i);
+      await expect(as.mutation(api.outreach.create, { organizationId, definition })).rejects.toThrow(/staff/i);
+    }
+  });
+});
+
+describe("land lists for an owner who also holds buildings", () => {
+  const lots = { county: "Midland", who: "land", land: "lot" } as const;
+  const commercial = { county: "Midland", who: "commercial" } as const;
+  async function fixture() {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const same = { owner: "MESA TRACTS LLC", companyOwned: true, ownerOccupied: false, mailing: { address: "PO BOX 20", city: "MIDLAND", state: "TX", zip: "79701" } };
+    const ids = await addParcels(t, [
+      parcel("store", { ...same, useCode: "F1", siteAddress: "10 STORE ST", marketValueCents: 60_000_000 }),
+      parcel("home", { ...same, useCode: "A1", siteAddress: "11 HOME ST" }),
+      parcel("small", { ...same, useCode: "C1", siteAddress: "12 PINE ST", marketValueCents: 2_500_000, acres: 1, deedDate: "1999-01-01" }),
+      parcel("big", { ...same, useCode: "O1", siteAddress: "14 PINE ST", marketValueCents: 3_500_000, acres: 2, deedDate: "2016-01-01" }),
+      parcel("farm", { ...same, useCode: "D1", siteAddress: "16 FARM RD", marketValueCents: 10_000_000, acres: 9, deedDate: "2026-10-12" }),
+      parcel("homeOnly", { owner: "JONES MARY" }),
+    ]);
+    await t.run((ctx) => ctx.db.patch(ids.farm, { buildings: ["BARN"], buildingValueCents: 50_000 }));
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect((await rebuild(t)).error).toBeUndefined();
+    return { ...(await proCompany(t)), ids, t };
+  }
+
+  test.each([true, false])("one shared contact keeps each list's property through live updates and exports (land first %s)", async (landFirst) => {
+    const { as, organizationId, ids, t } = await fixture();
+    const create = (definition: Definition) => as.mutation(api.outreach.create, { organizationId, definition });
+    const first = await create(landFirst ? lots : commercial);
+    const second = await create(landFirst ? commercial : lots);
+    const [landList, storeList] = landFirst ? [first, second] : [second, first];
+    const listId = landList.listId;
+    expect([first.added, second.added]).toEqual([1, 0]);
+    const shared = (await as.query(api.outreach.contacts, { organizationId })).rows;
+    expect(shared).toHaveLength(1);
+    const contactId = shared[0].id;
+    await as.mutation(api.outreach.setStatus, { organizationId, contactId, status: "callback", note: "Call Friday" });
+    const expected = {
+      id: contactId, status: "callback", note: "Call Friday",
+      property: { parcelId: ids.big, address: "14 Pine St", valueCents: 3_500_000 },
+      properties: 2, totalValueCents: 6_000_000,
+      why: expect.stringMatching(/2 vacant lots, 3 acres.*35,000/),
+    };
+    const page = await as.query(api.outreach.contactsPage, { organizationId, listId });
+    expect(page.rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.contacts, { organizationId, listId })).rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.changes, { organizationId, listId, since: new Date(NOW - 1000).toISOString() })).rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.contactsPage, { organizationId, listId: storeList.listId })).rows).toMatchObject([
+      { id: contactId, status: "callback", note: "Call Friday", property: { parcelId: ids.store, useCode: "F1" } },
+    ]);
+    const held = await as.query(api.outreach.properties, { organizationId, contactId, listId });
+    expect(held.total).toBe(2);
+    expect(held.rows.map((p) => p.id).sort()).toEqual([ids.big, ids.small].sort());
+    const csv = outreachCsv(page.rows);
+    expect(csv).toContain("14 Pine St");
+    expect(csv).not.toMatch(/Store St|Home St|Farm Rd|Commercial building/i);
+    const row = page.rows[0];
+    const text = textingCsv([{
+      ...row, phones: [{ number: "4325550101", type: "mobile", source: "shared" }],
+      enrichment: { ...row.enrichment, phone: { status: "found", source: "shared" } },
+    }]);
+    expect(text.kept).toBe(1);
+    expect(text.csv).toContain("14 Pine St");
+    const other = await proCompany(t, "elsewhere@example.org");
+    const foreign = await other.as.mutation(api.outreach.create, { organizationId: other.organizationId, definition: lots });
+    await expect(as.query(api.outreach.properties, { organizationId, contactId, listId: foreign.listId })).rejects.toThrow();
+  });
+
+  test("opening the owner checks the current parcel type and improvements between roll rebuilds", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: { ...lots, unimproved: true } });
+    const [owner] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    const held = () => as.query(api.outreach.properties, { organizationId, contactId: owner.id, listId });
+    expect((await held()).total).toBe(2);
+    await t.run((ctx) => ctx.db.patch(ids.small, { useCode: "D1" }));
+    expect(await held()).toMatchObject({ total: 1, rows: [{ id: ids.big }] });
+    await t.run((ctx) => ctx.db.patch(ids.big, { buildings: ["BARN"] }));
+    expect(await held()).toMatchObject({ total: 0, rows: [] });
+  });
+
+  test("sending an existing commercial contact to Leads from a lot list uses the selected land", async () => {
+    const { as, organizationId, t } = await fixture();
+    await as.mutation(api.outreach.create, { organizationId, definition: commercial });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    const [contact] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    const leadId = await as.mutation(api.outreach.sendToLeads, { organizationId, contactId: contact.id, listId });
+    const lead = await t.run((ctx) => ctx.db.get(leadId));
+    expect(lead?.address).toBe("14 Pine St");
+    expect(lead?.notes).not.toMatch(/Store St|Commercial building/i);
+  });
+
+  test("an older land list without a snapshot recovers the right lots from the roll", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    await as.mutation(api.outreach.create, { organizationId, definition: commercial });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    await t.run(async (ctx) => {
+      const member = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", listId)).unique();
+      await ctx.db.patch(member!._id, { snapshot: undefined });
+      for (const o of await ctx.db.query("owners").collect()) await ctx.db.patch(o._id, { landParcels: undefined });
+    });
+    const page = await as.query(api.outreach.contactsPage, { organizationId, listId });
+    expect(page.rows).toMatchObject([{ property: { parcelId: ids.big }, properties: 2, totalValueCents: 6_000_000 }]);
+  });
+
+  test("parcel filters must match on the same tract before counting land, acres and value per owner", async () => {
+    const { as, organizationId, ids } = await fixture();
+    const preview = (filters: Partial<Definition>) => as.query(api.outreach.preview, { organizationId, definition: { ...lots, ...filters } });
+    expect((await preview({ land: undefined })).rows).toMatchObject([{ properties: 3, totalValueCents: 16_000_000 }]);
+    expect((await preview({ minAcres: 3, minParcels: 2, maxParcels: 2, landOwner: "company", landMail: "local", zips: ["79701"] })).rows)
+      .toMatchObject([{ properties: 2, totalValueCents: 6_000_000 }]);
+    expect((await preview({ land: "rural", deedWithinDays: 365 })).rows)
+      .toMatchObject([{ properties: 1, property: { parcelId: ids.farm }, totalValueCents: 10_000_000 }]);
+    // The farm was bought recently, has a barn, and is bigger and more valuable than both lots combined.
+    for (const filters of [
+      { minAcres: 4 }, { minParcels: 3 }, { maxParcels: 1 }, { minValueCents: 4_000_000 },
+      { deedWithinDays: 365 }, { land: "rural", unimproved: true }, { exclusiveLand: true },
+      { landOwner: "individual" }, { landOwner: "trust" }, { landMail: "outside" }, { landArea: "farm" },
+      { minParcelAcres: 2, maxValueCents: 2_500_000 }, { minParcelAcres: 2, ownedForDays: 7305 },
+    ] satisfies Partial<Definition>[]) {
+      expect((await preview(filters)).count, JSON.stringify(filters)).toBe(0);
+    }
+    const cut = { ...lots, maxParcelAcres: 1, minValueCents: 2_500_000, ownedForDays: 7305, unimproved: true, landArea: "pine" };
+    expect((await preview(cut)).rows).toMatchObject([{ properties: 1, property: { parcelId: ids.small }, totalValueCents: 2_500_000 }]);
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: cut });
+    const [saved] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    expect(saved.property?.parcelId).toBe(ids.small);
+    const held = await as.query(api.outreach.properties, { organizationId, listId, contactId: saved.id });
+    expect(held.rows.map((p) => p.id)).toEqual([ids.small]);
+  });
+
+  test("a trust and a person who hold only land can be selected by mailing location and legal description", async () => {
+    const t = setup();
+    const ids = await addParcels(t, [
+      parcel("t", { owner: "JUNIPER FAMILY TRUST", companyOwned: true, ownerOccupied: false, useCode: "C1", mailing: { city: "DALLAS", state: "TX", zip: "75201" } }),
+      parcel("p", { owner: "COLE JANE", ownerOccupied: false, useCode: "C1", mailing: { city: "HOBBS", state: "NM", zip: "88240" } }),
+    ]);
+    await t.run((ctx) => ctx.db.patch(ids.t, { legal: "BLK 12 LOT 3 ADDN BLUE MESA" }));
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const preview = (filters: Partial<Definition>) => as.query(api.outreach.preview, { organizationId, definition: { ...lots, exclusiveLand: true, ...filters } });
+    expect((await preview({ landOwner: "trust", landMail: "texas", landArea: "blue mesa" })).rows).toMatchObject([{ property: { parcelId: ids.t } }]);
+    expect((await preview({ landOwner: "individual", landMail: "outside", zips: ["88240"] })).rows).toMatchObject([{ property: { parcelId: ids.p } }]);
+    expect((await preview({ landOwner: "company" })).count).toBe(0);
   });
 });
 

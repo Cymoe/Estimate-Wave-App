@@ -498,11 +498,32 @@ export const outreachDefinition = v.object({
   // who land: only lots, or only rural land; and at least this many acres of land in all.
   land: v.optional(v.union(v.literal("lot"), v.literal("rural"))),
   minAcres: v.optional(v.number()),
+  sellerLists: v.optional(v.array(v.string())),
+  minSellerLists: v.optional(v.number()),
+  minParcelAcres: v.optional(v.number()),
+  maxParcelAcres: v.optional(v.number()),
+  maxParcels: v.optional(v.number()),
+  landOwner: v.optional(v.union(v.literal("individual"), v.literal("company"), v.literal("trust"))),
+  landMail: v.optional(v.union(v.literal("local"), v.literal("texas"), v.literal("outside"))),
+  landArea: v.optional(v.string()),
+  unimproved: v.optional(v.boolean()),
+  exclusiveLand: v.optional(v.boolean()),
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
 });
 
+/** The appraisal fields needed to match several filters on the same tract. */
+export const landParcel = v.object({
+  parcelId: v.id("parcels"),
+  address: v.string(),
+  useCode: v.string(),
+  valueCents: v.optional(v.number()),
+  acres: v.optional(v.number()),
+  deedDate: v.optional(v.string()),
+  improved: v.optional(v.boolean()),
+  legal: v.optional(v.string()),
+});
 export const outreachProperty = v.object({
   parcelId: v.id("parcels"),
   address: v.string(),
@@ -510,6 +531,16 @@ export const outreachProperty = v.object({
   valueCents: v.optional(v.number()),
   // The deed holder, kept only on a tenant's location (the landlord).
   owner: v.optional(v.string()),
+});
+/** The list's property at the time a campaign was drafted. */
+export const outreachListContext = v.object({
+  listId: v.id("outreachLists"),
+  property: v.optional(outreachProperty),
+  why: v.string(),
+  county: v.string(),
+  land: v.boolean(),
+  properties: v.number(),
+  totalValueCents: v.number(),
 });
 /** A public record on an owner's property, as the owners rebuild keeps it. */
 export const ownerSignal = v.object({
@@ -1018,6 +1049,7 @@ export default defineSchema({
     deedDate: v.optional(v.string()),
     // Land only (use codes C, D, E, O; Midland's district roll): its acres, this owner's share where it is split.
     acres: v.optional(v.number()),
+    legal: v.optional(v.string()),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
     // everything an owner holds can be listed. "" when there is none; absent until filed (parcels:fileOwners).
@@ -1393,6 +1425,7 @@ export default defineSchema({
     rural: v.optional(v.number()),
     landValueCents: v.optional(v.number()),
     landAcres: v.optional(v.number()),
+    landParcels: v.optional(v.array(landParcel)),
     ruralAcres: v.optional(v.number()),
     landDeed: v.optional(v.string()),
     landSince: v.optional(v.string()),
@@ -1612,9 +1645,17 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     listId: v.id("outreachLists"),
     contactId: v.id("outreachContacts"),
+    // A list's own property and totals, separate from an owner's shared contact and lookup history.
+    snapshot: v.optional(v.object({
+      property: outreachProperty,
+      properties: v.number(),
+      totalValueCents: v.number(),
+      why: v.string(),
+    })),
   })
     .index("by_list", ["listId"])
-    .index("by_contact", ["contactId"]),
+    .index("by_contact", ["contactId"])
+    .index("by_list_contact", ["listId", "contactId"]),
 
   // Email outreach (emailOutreach.ts). A company's own Gmail, connected
   // once with Google's send-only permission; the refresh token is sealed
@@ -1720,6 +1761,7 @@ export default defineSchema({
     campaignId: v.id("emailCampaigns"),
     contactId: v.id("outreachContacts"),
     step: v.number(),
+    listContext: v.optional(outreachListContext),
     to: v.string(),
     subject: v.string(),
     body: v.string(),
@@ -1762,6 +1804,7 @@ export default defineSchema({
 
   // One owner sent to a campaign in the sending tool, and how far they've got: what its webhook events are matched to.
   sendLeads: defineTable({
+    listContext: v.optional(outreachListContext),
     organizationId: v.id("organizations"),
     contactId: v.id("outreachContacts"),
     campaignId: v.number(),

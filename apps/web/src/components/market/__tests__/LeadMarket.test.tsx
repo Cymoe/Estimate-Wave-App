@@ -194,6 +194,11 @@ jest.mock('../../../lib/api', () => ({
     myDay: async () => ({ calls: 2, answered: 1, leads: 0, hours: { open: true }, callbacks: [] }),
     list: async () => ({ kind: 'trade_permits', homes: [] }),
   },
+  sellersAPI: {
+    status: async () => ({ source: null, stacked: 0, total: 0 }),
+    recordCounts: async () => [],
+  },
+  foreclosuresAPI: { sale: async () => ({ saleDate: '2026-11-03', saleDates: ['2026-11-03'], homes: [] }) },
   permitsAPI: { status: async () => permitStatus, syncNow: async () => ({ fetched: 0, added: 0, updated: 0 }) },
   marketplaceAPI: {
     prices: async () => ({
@@ -228,6 +233,7 @@ jest.mock('../../../lib/api', () => ({
 }));
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role } }) }));
 
+import { LegacyRealEstateRedirect } from '../../ops/DataSourcesCard';
 import LeadMarketPage from '../../../pages/LeadMarketPage';
 import { WalletBar, WalletPill, bidStatus, type WalletSummary } from '../WalletBar';
 import { WalletTile } from '../WalletTile';
@@ -301,6 +307,7 @@ describe('Lead Market', () => {
       'Content',
       'Website',
       'Calls',
+      'Data Sources',
       'For sale (1)',
       'Sold',
       'Companies (3)',
@@ -416,6 +423,7 @@ describe('Lead Market', () => {
       'Content',
       'Website',
       'Calls',
+      'Data Sources',
       'For sale (1)',
       'Sold',
       'Companies (3)',
@@ -524,18 +532,36 @@ describe('Lead Market', () => {
     expect(document.body.textContent).not.toContain('Do Not Call');
   });
 
-  it('sends old links to the Sellers and Auction tabs over to the Real estate side', async () => {
+  it.each([
+    ['/ops?tab=sellers', '/outreach?sellers=1'],
+    ['/ops/real-estate', '/outreach?sellers=1'],
+    ['/ops/real-estate?tab=sellers', '/outreach?sellers=1'],
+    ['/ops/real-estate?tab=sources', '/ops?tab=sources'],
+    ['/ops/real-estate?tab=auction', '/ops?tab=sources&source=auction'],
+    ['/ops?tab=auction', '/ops?tab=sources&source=auction'],
+    ['/ops?tab=sources', '/ops?tab=sources'],
+  ])('keeps %s working at %s', async (from, to) => {
     const { Routes, Route } = await import('react-router-dom');
+    function Location() {
+      const { pathname, search } = useLocation();
+      return <output>{pathname}{search}</output>;
+    }
     await render(
-      <MemoryRouter initialEntries={['/ops?tab=sellers']}>
+      <MemoryRouter initialEntries={[from]}>
+        <Location />
         <Routes>
           <Route path="/ops" element={<LeadMarketPage />} />
-          <Route path="/ops/real-estate" element={<p data-testid="real-estate">real estate</p>} />
+          <Route path="/ops/real-estate" element={<LegacyRealEstateRedirect />} />
+          <Route path="/outreach" element={<p>Outreach</p>} />
         </Routes>
       </MemoryRouter>,
       false,
     );
-    expect(document.body.querySelector('[data-testid="real-estate"]')).not.toBeNull();
+    expect(document.body.querySelector('output')!.textContent).toBe(to);
+    if (to.startsWith('/ops')) {
+      expect(document.body.querySelector('h1')!.textContent).toBe('Data Sources');
+      expect(document.body.querySelector(to.includes('auction') ? '[data-testid="auction-card"]' : '[aria-label="Upload records"]')).not.toBeNull();
+    }
   });
 
   it('sorts the Companies table by the heading tapped, and tapping again flips it', async () => {

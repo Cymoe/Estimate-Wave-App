@@ -29,11 +29,17 @@ export type Condensed = {
   companyOwned: boolean;
   marketValueCents?: number;
   deedDate?: string;
-  /** Land only: its acres. */
+  /** Land only, for filters that must match on the same parcel. */
   acres?: number;
+  legal?: string;
+  improved?: boolean;
   /** Who the owner bought it from, where the deed history has been read (Midland's storage and industrial parcels). */
   boughtFrom?: string;
 };
+
+/** Kept on land owners so the filter can inspect parcels without scanning the county roll per preview. */
+export type LandParcel = Property & { acres?: number; deedDate?: string; improved?: boolean; legal?: string };
+export const LAND_CACHE_MAX = 512;
 
 /** A property as a row shows it; `owner` rides along only where a lookup from an address needs the deed holder (the tenant list). */
 export type Property = { parcelId: string; address: string; useCode: string; valueCents?: number; owner?: string };
@@ -89,6 +95,7 @@ export type OwnerRow = {
    * newest and the oldest deed among them.
    */
   land?: number;
+  landParcels?: LandParcel[];
   lots?: number;
   rural?: number;
   landValueCents?: number;
@@ -226,6 +233,17 @@ export type Definition = {
   land?: "lot" | "rural";
   /** land: at least this many acres of land in all (of rural land, with land "rural"). */
   minAcres?: number;
+  sellerLists?: string[];
+  minSellerLists?: number;
+  /** Land filters apply to each parcel before the qualifying holdings are counted. */
+  minParcelAcres?: number;
+  maxParcelAcres?: number;
+  maxParcels?: number;
+  landOwner?: "individual" | "company" | "trust";
+  landMail?: "local" | "texas" | "outside";
+  landArea?: string;
+  unimproved?: boolean;
+  exclusiveLand?: boolean;
   /** violation, stalled, contractor: only owners whose records call for one of these trades. */
   trades?: string[];
   /** violation, stalled, contractor: the newest record within this many days. */
@@ -385,7 +403,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 17;
+export const OWNERS_VERSION = 18;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -475,6 +493,7 @@ type Acc = {
   lots?: number;
   rural?: number;
   landMax?: number;
+  landParcels?: LandParcel[];
   landAcres?: number;
   ruralAcres?: number;
   landDeed?: string;
@@ -531,6 +550,9 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
   const land = landKind(p.useCode);
   if (land) {
     acc.land = (acc.land ?? 0) + 1;
+    if (acc.kind === "owner" && acc.land <= LAND_CACHE_MAX) {
+      (acc.landParcels ??= []).push({ ...property(p), acres: p.acres, deedDate: p.deedDate, improved: p.improved, legal: p.legal });
+    }
     acc.landMax = Math.max(acc.landMax ?? 0, v);
     acc.landAcres = (acc.landAcres ?? 0) + (p.acres ?? 0);
     top("land");
@@ -631,6 +653,8 @@ function rowFor(acc: Acc, name: string, company: boolean): OwnerRow {
     ...(acc.land
       ? {
           land: acc.land,
+          // Very large holders are read from the roll's owner index instead of saving a partial portfolio.
+          ...(acc.land === acc.landParcels?.length ? { landParcels: acc.landParcels } : {}),
           ...(acc.lots ? { lots: acc.lots } : {}),
           ...(acc.rural ? { rural: acc.rural } : {}),
           landValueCents: acc.landMax,
@@ -1646,6 +1670,11 @@ export function facetFor(def: Definition): Facet {
       return "flipper";
     case "land":
       // Each cut is read from the facet sorted the way it filters, so the read can stop early.
+      if (def.county !== "Midland") throw new Error("Land records are available in Midland County only.");
+      for (const [min, max] of [[def.minParcelAcres, def.maxParcelAcres], [def.minParcels, def.maxParcels], [def.minValueCents, def.maxValueCents], [def.ownedForDays, def.deedWithinDays]]) {
+        if ([min, max].some((v) => v !== undefined && (!Number.isFinite(v) || v < 0))) throw new Error("Use a nonnegative number for land filters.");
+        if (min !== undefined && max !== undefined && min > max) throw new Error("Check your land filters. A minimum exceeds the maximum.");
+      }
       if (def.deedWithinDays !== undefined && def.deedWithinDays <= BUYER_FACET_DAYS) return "land_buyer";
       if (def.ownedForDays !== undefined && def.ownedForDays >= LAND_LONG_YEARS * 365.25) return "land_long";
       if (def.land === "rural") return "rural";
@@ -1711,7 +1740,9 @@ export function facetValue(row: OwnerRow, facet: Facet): number {
 /** The property shown for a row on a list: the one the facet is about. */
 export function propertyFor(row: OwnerRow, facet: Facet): Property | undefined {
   const pick = { homeowner: "home", long_owned: "home", absentee: "rental", out_of_state: "rental", commercial: "commercial", portfolio: "commercial", multifamily: "multifamily", storage: "storage", industrial: "industrial", storage_seller: "storage", industrial_seller: "industrial", commercial_seller: "commercial", multifamily_seller: "multifamily", home_seller: "home", violation: "signal", stalled: "signal", likely_seller: "seller", land: "land", lot: "lot", rural: "rural", acres: "land", land_buyer: "land", land_long: "land" } as Partial<Record<Facet, string>>;
-  return row.tops[pick[facet] ?? "all"] ?? row.tops.land ?? row.tops.all;
+  const chosen = row.tops[pick[facet] ?? "all"];
+  if (isLandFacet(facet)) return chosen && isLandUse(chosen.useCode) ? chosen : undefined;
+  return chosen ?? row.tops.land ?? row.tops.all;
 }
 
 /** The records a facet is about: violations (and the dilapidated and demolition listings), or stalled permits. */
@@ -1773,8 +1804,65 @@ export const holdings = (row: OwnerRow, facet: Facet) =>
 /** The deed a "bought within" filter reads: on the storage and industrial lists, the newest of those buildings; else the owner's newest of all. */
 export const buyDeed = (row: OwnerRow, facet: Facet) => (facet === "storage" ? row.storageDeed : facet === "industrial" ? row.industrialDeed : isLandFacet(facet) ? row.landDeed : row.latestDeed);
 
+const between = (n: number | undefined, min?: number, max?: number) =>
+  (min === undefined || (n !== undefined && n >= min)) && (max === undefined || (n !== undefined && n <= max));
+
+/** A live parcel and one from the owner index must meet the same criteria. */
+export function landParcelFilter(def: Definition, now: number) {
+  const area = def.landArea?.trim().toUpperCase();
+  const streets = def.streets?.map((s) => streetKey("1 " + s)).filter(Boolean);
+  return (p: LandParcel) => {
+    const kind = landKind(p.useCode);
+    if (!kind || (def.land && def.land !== kind) || (def.unimproved && p.improved)) return false;
+    if (!between(p.acres, def.minParcelAcres, def.maxParcelAcres) || !between(p.valueCents, def.minValueCents, def.maxValueCents)) return false;
+    if (area && !p.address.toUpperCase().includes(area) && !p.legal?.toUpperCase().includes(area)) return false;
+    if (streets?.length && !streets.includes(streetKey(p.address))) return false;
+    if (def.useCodes?.length && !def.useCodes.some((code) => p.useCode.startsWith(code))) return false;
+    const days = p.deedDate ? (now - Date.parse(p.deedDate + "T12:00:00Z")) / DAY_MS : undefined;
+    return between(days, def.ownedForDays, def.deedWithinDays);
+  };
+}
+
+/** Match every property condition on one tract before testing how many pieces the owner holds. */
+export function selectLand(row: OwnerRow, def: Definition, now: number) {
+  if (!row.landParcels?.length || row.kind !== "owner" || def.county !== "Midland" || NOT_INVESTOR.test(row.name.toUpperCase())) return;
+  if (def.exclusiveLand && row.parcels !== 0) return;
+  if (def.companyOwned !== undefined && row.company !== def.companyOwned) return;
+  if (def.outOfState !== undefined && row.outOfState !== def.outOfState) return;
+  if (def.zips?.length && !def.zips.includes((row.mailing.zip ?? "").slice(0, 5))) return;
+  const owner = /\b(?:trust|trustee|trustees|trst|living tr|family tr)\b/i.test(row.name) ? "trust" : row.company ? "company" : "individual";
+  if (def.landOwner && def.landOwner !== owner) return;
+  if (def.landMail) {
+    const city = row.mailing.city?.trim().toUpperCase();
+    const region = row.outOfState ? "outside" : !row.mailing.state?.trim() || !city ? undefined : city === "MIDLAND" ? "local" : "texas";
+    if (def.landMail !== region) return;
+  }
+  const parcels = row.landParcels.filter(landParcelFilter(def, now));
+  if (!parcels.length || !between(parcels.length, def.minParcels, def.maxParcels)) return;
+  const acres = roundAcres(parcels.reduce((sum, p) => sum + (p.acres ?? 0), 0));
+  if (def.minAcres !== undefined && acres < def.minAcres) return;
+  const totalValueCents = parcels.reduce((sum, p) => sum + (p.valueCents ?? 0), 0);
+  const best = parcels.reduce((a, b) => (b.valueCents ?? 0) > (a.valueCents ?? 0) ? b : a);
+  const largest = parcels.reduce((a, b) => (b.acres ?? 0) > (a.acres ?? 0) ? b : a);
+  const dates = parcels.flatMap((p) => p.deedDate ? [p.deedDate] : []).sort();
+  const side = def.land ?? (def.ownedForDays !== undefined ? "land_long" : "land");
+  const selected = {
+    ...row, land: parcels.length, lots: parcels.length, rural: parcels.length,
+    landAcres: acres, ruralAcres: acres, landValueCents: best.valueCents, landSince: dates[0], landDeed: dates.at(-1),
+  };
+  return {
+    parcels, totalValueCents, property: def.land === "rural" ? largest : best,
+    why: why(selected, side, def.county),
+  };
+}
+
 /** The filters a definition adds on top of its facet, plus the wealthy and buyer defaults. */
 export function matches(row: OwnerRow, def: Definition, facet: Facet, now: number): boolean {
+  if (isLandFacet(facet) && row.landParcels) return Boolean(selectLand(row, def, now));
+  if (facet === "likely_seller") {
+    const lists = row.seller?.lists ?? [];
+    if (!likelySeller(row) || lists.length < (def.minSellerLists ?? 1) || def.sellerLists?.some((key) => !lists.includes(key))) return false;
+  }
   const minValue = def.minValueCents ?? (def.who === "wealthy" ? WEALTHY_DEFAULT_CENTS : undefined);
   const v = facetValue(row, facet);
   if (minValue !== undefined && v < minValue) return false;
@@ -2074,7 +2162,15 @@ export const DEFINITION_SCHEMA = {
     deed_within_days: { type: "integer", description: "Bought within this many days." },
     owned_for_years: { type: "number", description: "With who long_owned: in their home at least this many years. With who land: a piece of land held at least this many years." },
     land: { type: "string", enum: ["lot", "rural"], description: "Only with who land: lot keeps owners of vacant lots, rural keeps owners of farm, ranch and rural acreage." },
-    min_acres: { type: "number", description: "Only with who land: at least this many acres of land." },
+    min_acres: { type: "number", description: "Minimum combined acres of qualifying land per owner." },
+    min_parcel_acres: { type: "number", description: "Minimum acreage per individual land parcel." },
+    max_parcel_acres: { type: "number", description: "Maximum acreage per individual land parcel." },
+    max_parcels: { type: "integer", description: "Maximum number of matching land parcels per owner." },
+    land_owner: { type: "string", enum: ["individual", "company", "trust"] },
+    land_mail: { type: "string", enum: ["local", "texas", "outside"], description: "Tax mail to Midland, elsewhere in Texas, or outside Texas." },
+    land_area: { type: "string", description: "Text in the parcel address or legal description, including a subdivision." },
+    unimproved: { type: "boolean", description: "Land only. Exclude all recorded improvements including barns." },
+    exclusive_land: { type: "boolean", description: "Only when asked to exclude owners also holding homes or commercial buildings in the county." },
     trades: { type: "array", items: { type: "string", enum: [...TRADES] }, description: "Only with who violation, stalled, contractor or designer: the trades the work calls for." },
     within_days: { type: "integer", description: "Only with who violation, stalled, contractor or designer: the newest record within this many days." },
     limit: { type: "integer", description: "How many rows at most (1 to 500)." },
@@ -2144,7 +2240,12 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
   const ownedYears = num("owned_for_years");
   const land = str("land");
   if (land !== undefined && land !== "lot" && land !== "rural") throw new Error("land must be lot or rural");
-  if ((land !== undefined || args.min_acres != null) && who !== "land") throw new Error("land and min_acres go with who land");
+  const landFields = ["land", "min_acres", "min_parcel_acres", "max_parcel_acres", "max_parcels", "land_owner", "land_mail", "land_area", "unimproved", "exclusive_land"];
+  if (who !== "land" && landFields.some((name) => args[name] != null)) throw new Error("Land filters go with who land");
+  const landOwner = str("land_owner");
+  const landMail = str("land_mail");
+  if (landOwner !== undefined && landOwner !== "individual" && landOwner !== "company" && landOwner !== "trust") throw new Error("Unknown land owner type");
+  if (landMail !== undefined && landMail !== "local" && landMail !== "texas" && landMail !== "outside") throw new Error("Unknown tax mailing location");
   const def: Definition = {
     county,
     who: who as Who,
@@ -2162,6 +2263,13 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
     ownedForDays: ownedYears === undefined ? undefined : Math.round(ownedYears * 365.25),
     land,
     minAcres: num("min_acres"),
+    minParcelAcres: num("min_parcel_acres"),
+    maxParcelAcres: num("max_parcel_acres"),
+    maxParcels: num("max_parcels"),
+    landArea: str("land_area"),
+    landOwner, landMail,
+    unimproved: bool("unimproved"),
+    exclusiveLand: bool("exclusive_land"),
     trades,
     withinDays: num("within_days"),
     limit: limit === undefined ? undefined : Math.max(1, Math.min(MAX_ROWS, Math.round(limit))),
@@ -2256,10 +2364,13 @@ export function guessDefinition(ask: string, county = "Midland"): { definition: 
     if (years !== undefined) definition.ownedForDays = Math.round(years * 365.25);
   }
   if (definition.who === "land") {
-    if (has(/\branch|\bfarm|pasture|rural|\bacre(s|age)\b/)) definition.land = "rural";
-    else if (has(/\blots?\b/)) definition.land = "lot";
+    if (has(/\blots?\b/)) definition.land = "lot";
+    else if (has(/\branch|\bfarm|pasture|rural|\bacreage\b/)) definition.land = "rural";
     const acres = words.match(/(\d[\d,]*(?:\.\d+)?)\s*\+?\s*(?:or more )?acres?/);
     if (acres) definition.minAcres = Number(acres[1].replace(/,/g, ""));
+    const pieces = words.match(/\b(\d{1,4})\s*(?:\+|or more|and up|plus)?\s*(?:(?:land|vacant|rural) )?(?:parcels|lots|tracts)\b/);
+    if (pieces) definition.minParcels = Number(pieces[1]);
+    if (has(/\bunimproved\b|\bno (?:buildings|improvements)\b/)) definition.unimproved = true;
     if (has(/out[- ]of[- ](state|town)|outside (of )?(texas|the state|tx)\b/)) definition.outOfState = true;
     if (has(/\b(compan(y|ies)|llcs?|corporations?)\b/)) definition.companyOwned = true;
     const years = yearsIn(words);
@@ -2331,6 +2442,17 @@ export function parcelsIn(words: string): number | undefined {
   return undefined;
 }
 
+/** Keep the county visible in the editable 50-character title field. */
+function titleInCounty(name: string, county: string) {
+  const room = 50 - county.length - 2;
+  if (name.length > room) name = name.replace("Ranch and farm land owners", "Ranch and farm owners");
+  if (name.length > room) {
+    const cut = name.slice(0, room - 1);
+    name = (cut.slice(0, cut.lastIndexOf(" ")) || cut).replace(/[, ]+$/, "") + "…";
+  }
+  return `${name}, ${county}`;
+}
+
 /** A list's title when the asker gave none. */
 export function defaultTitle(def: Definition): string {
   const base: Record<Who, string> = {
@@ -2365,6 +2487,11 @@ export function defaultTitle(def: Definition): string {
   };
   // "Company investors with 5+ properties", "Out-of-state investors", "Commercial property owners (companies)".
   let name = base[def.who];
+  if (def.who === "likely_seller" && (def.sellerLists?.length || def.minSellerLists)) {
+    const filters = def.sellerLists?.map((key) => key.replace(/_/g, " ")).join(", ");
+    const threshold = (def.minSellerLists ?? 1) > 1 ? ` (${def.minSellerLists}+ lists)` : "";
+    return titleInCounty(`Likely sellers${threshold}${filters ? ", " + filters : ""}`, def.county);
+  }
   if (def.companyOwned === true) name = def.who === "investor" ? "Company investors" : `${name} (companies)`;
   if (def.companyOwned === false) name = def.who === "investor" ? "Individual investors" : `${name} (individuals)`;
   if (def.outOfState === true && def.who !== "absentee") name = `Out-of-state ${name.charAt(0).toLowerCase()}${name.slice(1)}`;
@@ -2377,7 +2504,18 @@ export function defaultTitle(def: Definition): string {
     if (def.deedWithinDays !== undefined) name = `Recent ${def.land === "lot" ? "lot" : "land"} buyers`;
     if (def.ownedForDays !== undefined) name = `${def.land === "lot" ? "Lots" : "Land"} held ${Math.round(def.ownedForDays / 365.25)}+ years`;
     if (def.minAcres !== undefined) name = `${name} with ${def.minAcres}+ acres`;
-    if (def.minParcels !== undefined) name = `${name} (${def.minParcels}+ parcels)`;
+    const span = (min?: number, max?: number, show = (n: number) => String(n)) =>
+      min === undefined ? `up to ${show(max!)}` : max === undefined ? `${show(min)}+` : `${show(min)}–${show(max)}`;
+    if (def.minParcels !== undefined || def.maxParcels !== undefined) name += ` (${span(def.minParcels, def.maxParcels)} parcels)`;
+    if (def.minParcelAcres !== undefined || def.maxParcelAcres !== undefined) name += `, ${span(def.minParcelAcres, def.maxParcelAcres)} acres each`;
+    if (def.minValueCents !== undefined || def.maxValueCents !== undefined) name += `, ${span(def.minValueCents, def.maxValueCents, shortMoney)} each`;
+    if (def.landArea) name += `, ${def.landArea}`;
+    if (def.landOwner) name += `, ${def.landOwner}`;
+    if (def.landMail) name += `, ${({ local: "Midland mail", texas: "other Texas mail", outside: "out-of-state mail" })[def.landMail]}`;
+    if (def.zips?.length) name += `, mail to ${def.zips.join(", ")}`;
+    if (def.unimproved) name += ", unimproved";
+    if (def.exclusiveLand) name += ", land-only owners";
+    return titleInCounty(name, def.county);
   }
   if (def.who === "long_owned" && def.ownedForDays !== undefined) name = `Homes owned ${Math.round(def.ownedForDays / 365.25)}+ years`;
   // "Landlords with 3+ rental homes": the rentals say it; the properties floor under them doesn't need saying too.

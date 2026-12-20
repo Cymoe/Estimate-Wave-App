@@ -14,7 +14,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query, type 
 import { fail, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
-import { FILL_INS, badFillIns, fill, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
+import { FILL_INS, badFillIns, fill, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
@@ -38,7 +38,7 @@ import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
 import { verifier, type Verdict } from "./lib/skipTrace";
-import { cellFor, cellsOf, isSampleRun, leadFromReply, requirePro } from "./outreach";
+import { cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
 import { siteUrl } from "./delivery";
 
 /** How many owners one batch drafts. */
@@ -222,26 +222,32 @@ export const template = query({
   handler: async (ctx, { organizationId }) => {
     const { user, organization } = await requireMember(ctx, organizationId);
     const saved = await savedTemplate(ctx, organizationId);
-    const t = saved ?? starterTemplate(await senderOf(ctx, organization, user));
-    return { subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+    const sender = await senderOf(ctx, organization, user);
+    const t = saved ?? starterTemplate(sender);
+    return { land: landInquiry(sender), subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
   },
 });
 
 const TEMPLATE_MAX = { subject: 150, body: 4000, followUp: 2000 };
+
+function validateTemplate(t: TemplateText): TemplateText {
+  const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
+  const body = t.body.trim();
+  const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
+  if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
+  if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
+  if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
+  const bad = badFillIns([subject, body, ...followUps].join("\n"));
+  if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+  return { subject, body, followUps };
+}
 
 /** Saves the company's template. A fill-in that doesn't exist is refused by name, so no email goes out with "{{frist_name}}" in it. */
 export const saveTemplate = mutation({
   args: { organizationId: v.id("organizations"), subject: v.string(), body: v.string(), followUps: v.array(v.string()) },
   handler: async (ctx, { organizationId, ...t }) => {
     const { user } = await requireMember(ctx, organizationId, "admin");
-    const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
-    const body = t.body.trim();
-    const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
-    if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
-    if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
-    if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
-    const bad = badFillIns([subject, body, ...followUps].join("\n"));
-    if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+    const { subject, body, followUps } = validateTemplate(t);
     const row = await savedTemplate(ctx, organizationId);
     const next = { subject, body, followUps, updatedBy: user._id, updatedAt: nowIso() };
     if (row) await ctx.db.patch(row._id, next);
@@ -265,7 +271,7 @@ async function fromTemplate(t: TemplateText, to: string, d: DraftInput): Promise
     company: d.owner.company,
     person: d.owner.person?.name,
     property: d.owner.property?.address,
-    city: d.sender.city,
+    city: d.owner.property?.city ?? d.sender.city,
     why: d.why,
     openingLine: uses(all, "opening_line") ? await openingLine(d) : undefined,
   });
@@ -320,17 +326,78 @@ export const check = query({
   },
 });
 
+type ListContext = NonNullable<Doc<"outreachEmails">["listContext"]>;
+
+/** Recheck the selected list on the server before making drafts or handing owners to a sending tool.
+ * Keep the parcel on the draft so later edits to the shared contact cannot change what the email is about. */
+export async function draftContexts(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, listId: Id<"outreachLists"> | undefined, picks: Array<{ contact: Doc<"outreachContacts"> }>) {
+  const contexts = new Map<Id<"outreachContacts">, ListContext>();
+  if (!listId) return contexts;
+  const list = await requireList(ctx, organizationId, listId);
+  const land = list.definition.who === "land";
+  await Promise.all(picks.map(async ({ contact }) => {
+    const scoped = await contactForList(ctx, contact, list);
+    if (!scoped || (land && (!scoped.property?.address || !(await matchingLandParcel(ctx, scoped, list))))) {
+      fail("INVALID", `${contact.name} no longer matches this list. Refresh the list and try again.`);
+    }
+    if (land || scoped.property?.parcelId !== contact.property?.parcelId || scoped.why !== contact.why) {
+      contexts.set(contact._id, {
+        listId, land, county: list.definition.county, property: scoped.property, why: scoped.why,
+        properties: scoped.properties, totalValueCents: scoped.totalValueCents,
+      });
+    }
+  }));
+  return contexts;
+}
+
+/** Project only onto the draft or new lead. The shared contact keeps its original property. */
+function withListContext(contact: Doc<"outreachContacts">, context?: ListContext): Doc<"outreachContacts"> {
+  if (!context) return contact;
+  const { property, why, properties, totalValueCents } = context;
+  return { ...contact, property, why, properties, totalValueCents };
+}
+
+/** A parcel might change hands, be developed or leave the list while a draft or follow-up waits. */
+async function stillLand(ctx: QueryCtx, email: Doc<"outreachEmails">, contact?: Doc<"outreachContacts">) {
+  const context = email.listContext;
+  if (!context?.land) return true;
+  const list = await ctx.db.get(context.listId);
+  if (!list || list.organizationId !== email.organizationId) return false;
+  const c = contact ?? await ctx.db.get(email.contactId);
+  if (!c) return false;
+  return matchingLandParcel(ctx, withListContext(c, context), list);
+}
+
+/** Research, mailing addresses and code cases can describe another property owned by this contact. */
+export function draftFacts(c: Doc<"outreachContacts">, context: ListContext | undefined, city: string): Omit<DraftInput, "sender" | "followUps"> {
+  const address = tidyCase(context ? context.property?.address : c.property?.address);
+  return {
+    owner: {
+      name: c.name,
+      company: c.company,
+      person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: c.person.title, source: c.person.source } : undefined,
+      property: address ? { address, city: context ? cityOf(context.county) : city, state: "TX" } : undefined,
+      mailing: context ? {} : { ...c.mailing, address: tidyCase(c.mailing.address), city: tidyCase(c.mailing.city) },
+    },
+    land: context?.land,
+    why: context?.why ?? c.why,
+    signals: context ? [] : (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
+    research: !context && c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined,
+  };
+}
+
 /** "Email these": a batch of drafts, written in the background; the drawer watches them land. */
 export const start = mutation({
   /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false }) => {
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), listId: v.optional(v.id("outreachLists")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()), campaignTemplate: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })) },
+  handler: async (ctx, { organizationId, contactIds, listId, followUps = true, useTemplate = false, campaignTemplate }) => {
     const { user } = await requirePro(ctx, organizationId);
     await requireMember(ctx, organizationId, "admin");
-    const saved = useTemplate ? await savedTemplate(ctx, organizationId) : null;
+    const saved = campaignTemplate ? validateTemplate(campaignTemplate) : useTemplate ? await savedTemplate(ctx, organizationId) : null;
     if (useTemplate && !saved) fail("INVALID", "Save your template first");
     const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
     const picks = all.slice(0, BATCH_MAX);
+    const contexts = await draftContexts(ctx, organizationId, listId, picks);
     if (picks.length === 0) return { campaignId: null, count: 0, skipped: skippedText(skipped), more: 0 };
     const now = nowIso();
     const campaignId = await ctx.db.insert("emailCampaigns", {
@@ -348,6 +415,7 @@ export const start = mutation({
         organizationId,
         campaignId,
         contactId: p.contact._id,
+        listContext: contexts.get(p.contact._id),
         step: 0,
         to: p.to,
         subject: "",
@@ -378,22 +446,11 @@ export const draftJobs = internalQuery({
     for (const e of emails) {
       const c = await ctx.db.get(e.contactId);
       if (!c) continue;
-      const research = c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined;
       jobs.push({
         emailId: e._id,
         to: e.to,
         input: {
-          owner: {
-            name: c.name,
-            company: c.company,
-            person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: c.person.title, source: c.person.source } : undefined,
-            // The roll's capitals tidied, so a draft says "About 1200 N Garfield St".
-            property: c.property ? { address: tidyCase(c.property.address), city, state: "TX" } : undefined,
-            mailing: { ...c.mailing, address: tidyCase(c.mailing.address), city: tidyCase(c.mailing.city) },
-          },
-          why: c.why,
-          signals: (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
-          research,
+          ...draftFacts(c, e.listContext, city),
           sender: { name: who.name, company: who.company, trades, phone: who.phone, city },
           followUps: campaign.followUps.length,
         },
@@ -472,11 +529,12 @@ export const campaign = query({
     for (const [contactId, list] of byContact) {
       const c = await ctx.db.get(contactId);
       if (!c) continue;
+      const context = list.find((e) => e.step === 0)?.listContext;
       owners.push({
         contactId,
         name: c.person?.name ?? c.name,
         company: c.company,
-        property: tidyCase(c.property?.address),
+        property: tidyCase(context ? context.property?.address : c.property?.address),
         to: list[0].to,
         sample: Boolean(list[0].sample),
         replied: c.email?.state === "replied",
@@ -576,6 +634,9 @@ export const approve = mutation({
     if (emails.some((e) => e.writing)) fail("INVALID", "Still writing; one moment");
     const firsts = emails.filter((e) => e.step === 0);
     if (firsts.length === 0) fail("INVALID", "No emails left in this batch");
+    for (const e of firsts) {
+      if (!(await stillLand(ctx, e))) fail("INVALID", `The parcel ${e.listContext?.property?.address ?? "on this draft"} no longer matches. Remove its owner from this batch before approving.`);
+    }
     const { booked, last } = await bookedDays(ctx, organizationId);
     const times = plan(firsts.length, { now: Date.now(), cap: mailbox.dailyCap, booked, after: last });
     const now = nowIso();
@@ -613,6 +674,11 @@ export const claim = internalMutation({
       await ctx.db.patch(emailId, { status: "cancelled" });
       return null;
     }
+    const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
+    if (!(await stillLand(ctx, first ?? e, contact))) {
+      await dropFromCampaign(ctx, e.campaignId, e.contactId);
+      return null;
+    }
     const mailbox = await liveMailbox(ctx, e.organizationId);
     if (!mailbox) {
       await ctx.db.patch(emailId, { status: "paused" });
@@ -628,7 +694,6 @@ export const claim = internalMutation({
       return null;
     }
     await ctx.db.patch(emailId, { status: "sending" });
-    const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
     const domain = process.env.REPLY_DOMAIN ?? "webbleads.com";
     return {
       mailbox: { id: mailbox._id, email: mailbox.email, name: mailbox.name, refreshTokenEnc: mailbox.refreshTokenEnc, accessToken: mailbox.accessToken, accessExpiresAt: mailbox.accessExpiresAt },
@@ -777,13 +842,14 @@ async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
  * Replied with their words, sent to Leads with the reply, and the contractor
  * is told by email. "Remove me" also opts the address out.
  */
-export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
+export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; listContext?: ListContext; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
   const { contact, words } = a;
   const now = nowIso();
   await stopFor(ctx, contact._id);
   if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
   await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
-  const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, a.by, words);
+  const current = (await ctx.db.get(contact._id))!;
+  const leadId = await leadFromReply(ctx, withListContext(current, a.listContext), a.by, words);
   // The contractor hears at their connected Gmail, or at their own login's address.
   const tell = (await lastMailbox(ctx, contact.organizationId))?.email ?? (await ctx.db.get(a.by))?.email;
   if (tell) {
@@ -823,7 +889,7 @@ export const recordReply = internalMutation({
     if (!contact) return { ok: false as const, why: "owner gone" };
     const words = replyText(text) || "(no text)";
     const campaign = await ctx.db.get(e.campaignId);
-    const leadId = await ownerReplied(ctx, { contact, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
+    const leadId = await ownerReplied(ctx, { contact, listContext: e.listContext, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
     return { ok: true as const, leadId };
   },
 });

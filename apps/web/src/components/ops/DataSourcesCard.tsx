@@ -1,23 +1,50 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { useAuth } from '../contexts/AuthContext';
-import { isStaff } from '../lib/roles';
-import { permitsAPI, sellersAPI } from '../lib/api';
-import { SellersCard } from '../components/ops/SellersCard';
-import { AuctionCard } from '../components/ops/AuctionCard';
-import { secondary } from '../components/ops/ui';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../contexts/AuthContext';
+import { isStaff } from '../../lib/roles';
+import { permitsAPI, sellersAPI } from '../../lib/api';
+import { AuctionCard } from './AuctionCard';
+import { secondary } from './ui';
 
-type Tab = 'sellers' | 'auction' | 'sources';
-const TABS: Array<[Tab, string]> = [
-  ['sellers', 'Sellers'],
-  ['auction', 'Auction'],
-  ['sources', 'Sources'],
-];
-const SUMMARY: Record<Tab, string> = {
-  sellers: 'Motivated-seller lists from Midland and Odessa public records, stacked per home',
-  auction: "Midland's monthly courthouse foreclosure sale, kept by hand",
-  sources: 'Where the lists come from, and when each was last read',
-};
+const SOURCES = '/ops?tab=sources';
+const AUCTION = '/ops?tab=sources&source=auction';
+
+/** The former Real estate screen opened on Sellers by default. */
+export function LegacyRealEstateRedirect() {
+  const [params] = useSearchParams();
+  const tab = params.get('tab');
+  return <Navigate replace to={tab === 'auction' ? AUCTION : tab === 'sources' ? SOURCES : '/outreach?sellers=1'} />;
+}
+
+export function DataSourcesCard() {
+  const { user } = useAuth();
+  const [params] = useSearchParams();
+  const auction = params.get('source') === 'auction';
+  if (!isStaff(user)) return <p>The Ops page is only for Webb Leads staff.</p>;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-3 items-center justify-between">
+        <nav className="inline-flex rounded border border-[#333] overflow-hidden" aria-label="Data sources">
+          {([['Sources', SOURCES, !auction], ['Auction', AUCTION, auction]] as const).map(([label, to, selected]) => (
+            <Link
+              key={to}
+              to={to}
+              aria-current={selected ? 'page' : undefined}
+              className={`px-4 py-2 text-sm ${selected ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <Link to="/outreach?sellers=1" className="text-sm text-[#7fb2e5] underline underline-offset-2">
+          View sellers in Outreach
+        </Link>
+      </div>
+      {auction ? <AuctionCard /> : <SourcesCard />}
+    </div>
+  );
+}
 
 /** The letters asking the county offices for foreclosure, lis pendens, probate, divorce and tax-delinquent records. */
 const RECORDS_REQUESTS = 'https://claude.ai/artifact/5474qEqQ25TmXB2y2WPrar';
@@ -205,7 +232,7 @@ function SourcesCard() {
                 ? `${owners.fetched.toLocaleString()} homes${owners.lastAppliedAt ? ` · newest deed ${new Date(`${owners.lastAppliedAt}T12:00:00`).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}` : ''} · read ${day(owners.syncedAt)}${owners.error ? ` · failed: ${owners.error}` : ''}`
                 : 'Not read yet. The deploy and a weekly job read it.'}
           </span>
-          <span className="block text-xs text-gray-500">Owner, mailing address, value and deed date for every home; who's absentee, out of state, a landlord. Weekly.</span>
+          <span className="block text-xs text-gray-500">Owner, mailing address, value and deed date for every home. Updated weekly.</span>
         </span>
         <button type="button" className={secondary} disabled={busy !== null} onClick={() => run('owners')}>
           {busy === 'owners' ? 'Reading…' : 'Sync owners'}
@@ -234,7 +261,7 @@ function SourcesCard() {
       <section className="border border-dashed border-[#333] rounded p-4" aria-label="By hand">
         <span className="block text-sm font-medium text-white">By hand</span>
         <span className="block text-xs text-gray-500 mt-0.5">
-          The courthouse auction is entered on the Auction tab. Tax-delinquent, probate, lis pendens, divorce and eviction lists go in the upload above.
+          Use Auction above to record courthouse sales. Tax-delinquent, probate, lis pendens, divorce and eviction lists go in the upload above.
         </span>
         <a
           href={RECORDS_REQUESTS}
@@ -252,57 +279,6 @@ function SourcesCard() {
           {note}
         </p>
       )}
-    </div>
-  );
-}
-
-/**
- * The Real estate side of Ops: the motivated-seller lists investors work,
- * the courthouse auction, and where it all comes from. Kept apart from the
- * contractor-leads side; the switch in the Ops top bar goes between them.
- */
-export default function RealEstateOpsPage() {
-  const { user } = useAuth();
-  const [params, setParams] = useSearchParams();
-  const asked = params.get('tab');
-  const tab: Tab = TABS.some(([t]) => t === asked) ? (asked as Tab) : 'sellers';
-  const title = TABS.find(([t]) => t === tab)![1];
-
-  useEffect(() => {
-    const before = document.title;
-    document.title = `${title} · Real estate · Ops · Webb Leads`;
-    return () => {
-      document.title = before;
-    };
-  }, [title]);
-
-  if (!isStaff(user)) return <div className="p-8 text-gray-400">The Ops page is only for Webb Leads staff.</div>;
-
-  return (
-    <div className="px-4 md:px-6 py-5 text-white">
-      <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
-        <div>
-          <p className="text-xs uppercase tracking-wide text-gray-500">Real estate</p>
-          <h1 className="text-xl font-semibold">{title}</h1>
-          <p className="text-sm text-gray-400" data-testid="real-estate-summary">
-            {SUMMARY[tab]}
-          </p>
-        </div>
-        <div className="flex max-w-full rounded border border-[#333] overflow-x-auto" role="tablist" aria-label="Real estate tabs">
-          {TABS.map(([value, label]) => (
-            <button
-              key={value}
-              role="tab"
-              aria-selected={tab === value}
-              onClick={() => setParams({ tab: value })}
-              className={`shrink-0 whitespace-nowrap px-4 py-2 text-sm ${tab === value ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {tab === 'sellers' ? <SellersCard /> : tab === 'auction' ? <AuctionCard /> : <SourcesCard />}
     </div>
   );
 }

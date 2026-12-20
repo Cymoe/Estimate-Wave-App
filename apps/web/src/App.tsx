@@ -3,7 +3,7 @@ import { AppDialogs } from './components/common/AppDialogsHost';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { landingFor, isCaller, isStaff } from './lib/roles';
+import { landingFor, isCaller, isSellerResearch, isStaff } from './lib/roles';
 import { ScrollRestoration } from './components/ScrollRestoration';
 import { PriceBook as PriceBookPage } from './pages/PriceBook';
 // Invoices removed - contractors use QuickBooks for invoicing
@@ -32,7 +32,7 @@ import { FEATURES } from './config/features';
 import LeadsPage from './pages/LeadsPage';
 import LeadMarketPage from './pages/LeadMarketPage';
 import CallsPage from './pages/CallsPage';
-import RealEstateOpsPage from './pages/RealEstateOpsPage';
+import { LegacyRealEstateRedirect } from './components/ops/DataSourcesCard';
 import RecruitingOpsPage from './pages/RecruitingOpsPage';
 import BidsPage from './pages/BidsPage';
 import MarketplacePage from './pages/MarketplacePage';
@@ -123,8 +123,8 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to={here === '/' ? '/' : `/sign-in?next=${encodeURIComponent(here)}`} replace />;
   }
 
-  // Staff have no company of their own: Ops is their whole app (and Calls, to make calls).
-  if (user.role === 'staff' && !user.organizationId && !location.pathname.startsWith('/ops') && location.pathname !== '/calls') {
+  // Staff without a company can still work in Ops, make calls and research sellers.
+  if (user.role === 'staff' && !user.organizationId && !location.pathname.startsWith('/ops') && location.pathname !== '/calls' && !isSellerResearch(user, location)) {
     return <Navigate to="/ops" replace />;
   }
   // Callers: the Calls page is all there is.
@@ -172,6 +172,19 @@ function LeadMarketRedirect() {
 function ProjectEditRedirect() {
   const { id } = useParams();
   return <Navigate to={`/projects/${id}`} replace />;
+}
+
+function OutreachRoute() {
+  const { user } = useAuth();
+  const research = isSellerResearch(user, useLocation());
+  if (research && !user?.organizationId) {
+    return <OpsLayout><OutreachPage /></OpsLayout>;
+  }
+  return (
+    <DashboardLayout fullWidth={true}>
+      {research ? <OutreachPage /> : <ToolsGate><OutreachPage /></ToolsGate>}
+    </DashboardLayout>
+  );
 }
 
 function AppRoutes() {
@@ -303,11 +316,7 @@ function AppRoutes() {
           path={path}
           element={
             <ProtectedRoute>
-              <DashboardLayout fullWidth={true}>
-                <ToolsGate>
-                  <OutreachPage />
-                </ToolsGate>
-              </DashboardLayout>
+              <OutreachRoute />
             </ProtectedRoute>
           }
         />
@@ -340,9 +349,7 @@ function AppRoutes() {
         path="/ops/real-estate"
         element={
           <StaffRoute>
-            <OpsLayout>
-              <RealEstateOpsPage />
-            </OpsLayout>
+            <LegacyRealEstateRedirect />
           </StaffRoute>
         }
       />

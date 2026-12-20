@@ -14,15 +14,15 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isStaff, nowIso, requireMember } from "./lib/access";
-import { tidyCase } from "./lib/addressCase";
 import { openingLine } from "./lib/emailDraft";
 import { isAutoReply, isSampleAddress, replyText } from "./lib/emailOutreach";
 import { apiOrigin } from "./lib/oauth";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open, seal } from "./lib/secretBox";
 import { FILL_INS, LEADS_PER_CALL, leadFor, newWebhookSecret, sendingTool, starterSequence, type Added, type OwnerForTool, type Sender, type ToolEvent } from "./lib/smartlead";
-import { SIGNAL_WORDS, leftOut, optOutAddress, ownerReplied, senderOf, skippedText, sortOut, type LeftOut } from "./emailOutreach";
-import { cellFor, cellsOf, isSampleRun, requirePro } from "./outreach";
+import { draftContexts, draftFacts, leftOut, optOutAddress, ownerReplied, senderOf, skippedText, sortOut, type LeftOut } from "./emailOutreach";
+import { requirePro } from "./outreach";
+import { outreachListContext } from "./schema";
 
 /** How many owners one push takes: what fits in one action with an opening sentence written for each. */
 export const PUSH_MAX = 500;
@@ -67,8 +67,8 @@ async function sortForTool(ctx: QueryCtx | MutationCtx, organizationId: Id<"orga
   for (const p of picks) {
     const address = (p.contact.emails ?? []).find((e) => e.email.trim().toLowerCase() === p.to);
     if (p.sample || isSampleAddress(p.to)) hold("sample", p.contact);
-    else if (address?.verified === true) ready.push({ contact: p.contact, to: p.to });
-    else if (address?.checked) includeUnsure ? ready.push({ contact: p.contact, to: p.to }) : hold("unsure", p.contact, p.to);
+    else if (address?.verified === true || (address?.checked && includeUnsure)) ready.push({ contact: p.contact, to: p.to });
+    else if (address?.checked) hold("unsure", p.contact, p.to);
     else hold("unchecked", p.contact, p.to);
   }
   const texts = [...skippedText(skipped), ...(Object.entries(held) as Array<[NotSent, number]>).map(([why, n]) => NOT_SENT_TEXT[why](n))];
@@ -162,14 +162,14 @@ export const campaigns = action({
  * Nothing is sent until it's started there.
  */
 export const newCampaign = action({
-  args: { organizationId: v.id("organizations"), name: v.string() },
-  handler: async (ctx, { organizationId, name }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
+  args: { organizationId: v.id("organizations"), name: v.string(), land: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, name, land }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
     const { userId, sender }: { userId: Id<"users">; sender: Sender } = await ctx.runQuery(internal.sendingTool.gate, { organizationId });
     const title = name.trim().slice(0, 120);
     if (!title) throw new Error("Give the campaign a name");
     const tool = sendingTool();
     const id = await tool.createCampaign(title);
-    await tool.saveSequences(id, starterSequence(sender));
+    await tool.saveSequences(id, starterSequence(sender, land));
     // The campaign and its emails exist now. The rest can each be set by hand in Smartlead, so a step that fails is
     // said, not fatal: the campaign isn't left half-made and unseen.
     const todo: string[] = [];
@@ -195,28 +195,25 @@ export const newCampaign = action({
   },
 });
 
-type Planned = { contactId: Id<"outreachContacts">; owner: OwnerForTool; facts: { why: string; signals: string[]; research?: string; mailing: Doc<"outreachContacts">["mailing"] } };
+type Planned = { contactId: Id<"outreachContacts">; listContext?: Doc<"sendLeads">["listContext"]; owner: OwnerForTool; facts: { land?: boolean; why: string; signals: string[]; research?: string; mailing: Doc<"outreachContacts">["mailing"] } };
 
 /** The owners a push takes, each with their fill-ins and the facts an opening sentence is written from. */
 export const pushPlan = internalQuery({
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), includeUnsure: v.boolean() },
-  handler: async (ctx, { organizationId, contactIds, includeUnsure }): Promise<{ owners: Planned[]; skipped: string[]; more: number }> => {
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), listId: v.optional(v.id("outreachLists")), includeUnsure: v.boolean() },
+  handler: async (ctx, { organizationId, contactIds, listId, includeUnsure }): Promise<{ owners: Planned[]; skipped: string[]; more: number }> => {
     const org = (await ctx.db.get(organizationId))!;
     const city = cityOf(knownCounty(org.outreachCounty));
     const { ready, skipped } = await sortForTool(ctx, organizationId, contactIds, includeUnsure);
-    const owners = ready.slice(0, PUSH_MAX).map(({ contact: c, to }) => {
-      const cells = cellsOf(c);
-      const person = c.person && !cellFor(cells, "person").simulated ? c.person.name : undefined;
-      const research = c.research && !cellFor(cells, "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined;
+    const picks = ready.slice(0, PUSH_MAX);
+    const contexts = await draftContexts(ctx, organizationId, listId, picks);
+    const owners = picks.map(({ contact: c, to }) => {
+      const listContext = contexts.get(c._id);
+      const { owner, ...facts } = draftFacts(c, listContext, city);
       return {
         contactId: c._id,
-        owner: { email: to, name: c.name, company: c.company, person, property: c.property ? tidyCase(c.property.address) : undefined, city, why: c.why },
-        facts: {
-          why: c.why,
-          signals: (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
-          research,
-          mailing: c.mailing,
-        },
+        listContext,
+        owner: { email: to, name: owner.name, company: owner.company, person: owner.person?.name, property: owner.property?.address, city: owner.property?.city ?? city, why: facts.why },
+        facts: { ...facts, mailing: owner.mailing },
       };
     });
     return { owners, skipped, more: ready.length - owners.length };
@@ -225,12 +222,12 @@ export const pushPlan = internalQuery({
 
 /** The owners the tool took: each kept against the campaign (its events are matched here) and marked as on its way. */
 export const pushed = internalMutation({
-  args: { organizationId: v.id("organizations"), campaignId: v.number(), owners: v.array(v.object({ contactId: v.id("outreachContacts"), email: v.string() })) },
+  args: { organizationId: v.id("organizations"), campaignId: v.number(), owners: v.array(v.object({ contactId: v.id("outreachContacts"), email: v.string(), listContext: v.optional(outreachListContext) })) },
   handler: async (ctx, { organizationId, campaignId, owners }) => {
     const now = nowIso();
     for (const o of owners) {
       const had = await ctx.db.query("sendLeads").withIndex("by_campaign_and_email", (q) => q.eq("campaignId", campaignId).eq("email", o.email)).first();
-      if (!had) await ctx.db.insert("sendLeads", { organizationId, contactId: o.contactId, campaignId, email: o.email, state: "queued", at: now });
+      if (!had) await ctx.db.insert("sendLeads", { organizationId, contactId: o.contactId, listContext: o.listContext, campaignId, email: o.email, state: "queued", at: now });
       const c = await ctx.db.get(o.contactId);
       if (c && c.organizationId === organizationId && c.email?.state !== "replied" && c.email?.state !== "opted_out") await ctx.db.patch(c._id, { email: { state: "scheduled", at: now }, updatedAt: now });
     }
@@ -247,14 +244,15 @@ export const push = action({
   args: {
     organizationId: v.id("organizations"),
     contactIds: v.array(v.id("outreachContacts")),
+    listId: v.optional(v.id("outreachLists")),
     campaignId: v.number(),
     campaignName: v.string(),
     includeUnsure: v.optional(v.boolean()),
     openingLines: v.optional(v.boolean()),
   },
-  handler: async (ctx, { organizationId, contactIds, campaignId, campaignName, includeUnsure = false, openingLines = false }): Promise<{ sent: number; added: Added; skipped: string[]; more: number }> => {
+  handler: async (ctx, { organizationId, contactIds, listId, campaignId, campaignName, includeUnsure = false, openingLines = false }): Promise<{ sent: number; added: Added; skipped: string[]; more: number }> => {
     const { userId }: { userId: Id<"users"> } = await ctx.runQuery(internal.sendingTool.gate, { organizationId });
-    const plan: { owners: Planned[]; skipped: string[]; more: number } = await ctx.runQuery(internal.sendingTool.pushPlan, { organizationId, contactIds, includeUnsure });
+    const plan: { owners: Planned[]; skipped: string[]; more: number } = await ctx.runQuery(internal.sendingTool.pushPlan, { organizationId, contactIds, listId, includeUnsure });
     const added: Added = { uploaded: 0, already: 0, invalid: 0, blocked: 0, unsubscribed: 0, bounced: 0, limit: false };
     if (plan.owners.length === 0) return { sent: 0, added, skipped: plan.skipped, more: plan.more };
     const tool = sendingTool();
@@ -265,6 +263,7 @@ export const push = action({
           plan.owners.slice(i, i + WRITE_TOGETHER).map(async (p) => {
             p.owner.openingLine = await openingLine({
               owner: { name: p.owner.name, company: p.owner.company, person: p.owner.person ? { name: p.owner.person, source: "outreach" } : undefined, property: p.owner.property ? { address: p.owner.property, city: p.owner.city, state: "TX" } : undefined, mailing: p.facts.mailing },
+              land: p.facts.land,
               why: p.facts.why,
               signals: p.facts.signals,
               research: p.facts.research,
@@ -279,7 +278,7 @@ export const push = action({
       const r = await tool.addLeads(campaignId, batch.map((p) => leadFor(p.owner)));
       for (const k of ["uploaded", "already", "invalid", "blocked", "unsubscribed", "bounced"] as const) added[k] += r[k];
       added.limit ||= r.limit;
-      await ctx.runMutation(internal.sendingTool.pushed, { organizationId, campaignId, owners: batch.map((p) => ({ contactId: p.contactId, email: p.owner.email })) });
+      await ctx.runMutation(internal.sendingTool.pushed, { organizationId, campaignId, owners: batch.map((p) => ({ contactId: p.contactId, listContext: p.listContext, email: p.owner.email })) });
       sent += batch.length;
     }
     return { sent, added, skipped: plan.skipped, more: plan.more };
@@ -311,7 +310,7 @@ export const event = internalMutation({
       if (isAutoReply(e.subject)) return { ok: false as const, why: "auto-reply" };
       const campaign = await rowOf(ctx, e.campaignId);
       if (!campaign) return { ok: false as const, why: "unknown campaign" };
-      const leadId = await ownerReplied(ctx, { contact, to: e.email, by: campaign.createdBy, from: e.email, subject: e.subject ?? "your email", words: replyText(e.text ?? "") || "(no text)" });
+      const leadId = await ownerReplied(ctx, { contact, listContext: row.listContext, to: e.email, by: campaign.createdBy, from: e.email, subject: e.subject ?? "your email", words: replyText(e.text ?? "") || "(no text)" });
       await ctx.db.patch(row._id, { state: "replied", at: now });
       return { ok: true as const, leadId };
     }

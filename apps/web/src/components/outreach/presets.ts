@@ -83,6 +83,7 @@ export const GROUPS: Array<{ heading: string; presets: Preset[] }> = [
   {
     heading: 'Land',
     presets: [
+      { label: 'All land owners', blurb: 'Vacant lots, farm and ranch land, and other rural acreage', needsRecords: true, definition: { county: COUNTY, who: 'land' }, explanation: `One contact per owner of vacant lots or rural land. Only their land parcels count. ${NO_PHONES}` },
       { label: 'Vacant lot owners', blurb: 'Empty lots in town, and builders\' unsold lots', needsRecords: true, definition: { county: COUNTY, who: 'land', land: 'lot' }, explanation: `Owners of vacant lots (nothing built on them yet), whoever holds the most first, with the acres and when they last bought one. Cities, schools and churches are left out. ${NO_PHONES}` },
       { label: 'Ranch and farm land owners', blurb: 'Pasture, farm land and rural acreage', needsRecords: true, definition: { county: COUNTY, who: 'land', land: 'rural' }, explanation: `Owners of farm, ranch and other rural land with no home on it, most acres first. Land with no street address is shown by its legal description. ${NO_PHONES}` },
       { label: 'Land owners with 10+ acres', blurb: 'Anyone holding ten acres or more of open land', needsRecords: true, definition: { county: COUNTY, who: 'land', minAcres: 10 }, explanation: `Owners holding 10 acres or more of land with nothing to live or work in on it, most acres first. ${NO_PHONES}` },

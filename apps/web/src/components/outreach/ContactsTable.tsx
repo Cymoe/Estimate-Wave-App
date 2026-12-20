@@ -1144,6 +1144,8 @@ const TryAgain: React.FC<{ cell: OutreachCell; onClick: () => void; disabled: bo
 
 export const ContactSheet: React.FC<{
   row: OutreachContact | null;
+  listId?: string;
+  isLand?: boolean;
   unlockCents: number;
   researchCents: number;
   researchQuestion: string;
@@ -1166,7 +1168,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1489,23 +1491,23 @@ export const ContactSheet: React.FC<{
           </div>
           {row.property && property ? (
             <div className="py-3">
-              <div className={label}>{seller ? 'Sold' : 'Property'}</div>
+              <div className={label}>{isLand ? 'Land parcel' : seller ? 'Sold' : 'Property'}</div>
               <AddressLink address={property} className={link}>
                 <MapPin className="w-4 h-4 shrink-0" /> {tidyCase(row.property.address)}
               </AddressLink>
               <div className="text-sm text-gray-400">
                 {row.property.valueCents ? `Worth ${shortMoney(row.property.valueCents)}${seller ? ' today' : ''}` : ''}
-                {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} properties, ${shortMoney(row.totalValueCents)} in all`}` : ''}
+                {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} ${isLand ? 'matching parcels' : 'properties'}, ${shortMoney(row.totalValueCents)} in all`}` : ''}
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
-              {organizationId && onRecord && (
+              {organizationId && onRecord && !isLand && (
                 <button type="button" onClick={() => navigate(connectionsPath(row.id, row.name, location.pathname))} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
                   <Share2 className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
                 </button>
               )}
               {/* Every owner on Midland's records has a list worth opening: what they hold, who owned it before, and what they sold. */}
               {organizationId && (row.properties > 1 || onRecord || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
-                <OwnerPropertiesList key={row.id} organizationId={organizationId} contactId={row.id} count={row.properties} sold={seller} />
+                <OwnerPropertiesList key={`${listId}:${row.id}`} organizationId={organizationId} contactId={row.id} listId={listId} isLand={isLand} count={row.properties} sold={seller} />
               )}
               {deeds && (
                 <a href={deeds.url} target="_blank" rel="noreferrer" className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="deeds">
@@ -1604,7 +1606,7 @@ const acresWords = (acres: number) => `${acres >= 100 ? Math.round(acres).toLoca
  * Everything an owner holds, in their sheet: their row carries only the most valuable property, so the rest are read
  * from the roll when asked for. Each address opens in Maps.
  */
-const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string; count: number; sold?: boolean }> = ({ organizationId, contactId, count, sold }) => {
+const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string; listId?: string; isLand?: boolean; count: number; sold?: boolean }> = ({ organizationId, contactId, listId, isLand, count, sold }) => {
   const [list, setList] = useState<OwnerProperties | null>(null);
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1623,7 +1625,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
     setBusy(true);
     setFailed(false);
     try {
-      setList(await outreachAPI.properties(organizationId, contactId));
+      setList(await outreachAPI.properties(organizationId, contactId, listId));
     } catch {
       setFailed(true);
     } finally {
@@ -1633,7 +1635,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   if (!shown) {
     return (
       <button type="button" onClick={() => void show()} className={button} data-testid="all-properties">
-        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
+        <ChevronRight className="w-4 h-4 shrink-0" /> {isLand ? `Show ${count} matching ${count === 1 ? 'parcel' : 'parcels'}` : sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
       </button>
     );
   }

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { outreachAPI, type OutreachDefinition, type OutreachPreviewRow } from '../../lib/api';
@@ -7,6 +7,7 @@ import { mailingLine } from './format';
 import { GROUPS, forCounty, type Preset } from './presets';
 import { countyOf, useCounty } from './county';
 import { CountySwitch } from './CountySwitch';
+import { LandFilters } from './LandFilters';
 
 const field = 'w-full bg-[#1A1A1A] border border-[#333333] px-3 text-white text-base md:text-sm focus:outline-none focus:border-[#336699]';
 const primary = 'px-4 py-2 text-sm font-medium bg-[#336699] hover:bg-[#2a5580] text-white disabled:opacity-50';
@@ -36,8 +37,8 @@ export const AskListSheet: React.FC<{
   onClose: () => void;
   /** Save the built list; the page closes the sheet and opens the list once it exists (its first owners in, the rest arriving live). */
   onSave: (definition: OutreachDefinition, title: string) => Promise<void>;
-  /** Opened from a card on the empty page: go straight to that list's count and preview. */
-  start?: { preset: Preset } | null;
+  /** Jump to a preset preview. Staff seller filters use their own county and reopen in place for edits. */
+  start?: { preset: Preset; sellerFilters?: boolean } | null;
   /** The company's working county, from the server. */
   savedCounty?: string;
 }> = ({ open, organizationId, onClose, onSave, start, savedCounty }) => {
@@ -45,8 +46,10 @@ export const AskListSheet: React.FC<{
   /** Which county the lists are of: the company's working county, the same one the empty page's cards use. */
   const [county, setCounty] = useCounty(organizationId, savedCounty);
   const here = countyOf(county);
-  /** A list built from a city's own records, in a county where they aren't connected yet. */
-  const unavailable = (p: Preset) => Boolean(p.needsRecords) && !here.records;
+  const unavailable = (p: Preset) => {
+    if (p.definition.who === 'land') return county === 'Midland' ? undefined : 'Land records are available in Midland County only.';
+    return p.needsRecords && !here.records ? `Not in ${here.label} yet: it needs the city's own records` : undefined;
+  };
   const [preset, setPreset] = useState<string | null>(null);
   /** The one row of ready-made lists that's open; the sheet opens to just the three headings. */
   const [openGroup, setOpenGroup] = useState<string | null>(null);
@@ -58,12 +61,19 @@ export const AskListSheet: React.FC<{
    * The choices or one list. A list picked (here or from a card on the page) takes the sheet at once, with
    * its name and empty rows filling in as the count arrives, instead of the choices flashing first.
    */
-  const [view, setView] = useState<'choose' | 'result' | null>(null);
+  const [view, setView] = useState<'choose' | 'land' | 'result' | null>(null);
+  const [landDraft, setLandDraft] = useState<OutreachDefinition | null>(null);
   const showResult = (view ?? (start ? 'result' : 'choose')) === 'result';
   /** What's being built, named while it counts. */
   const [pending, setPending] = useState('');
   /** Bumped by each new ask and by going back, so a count that arrives late for a list let go is dropped. */
   const asking = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+
+  // The preview replaces a tall filter form, often submitted from the bottom on mobile.
+  useLayoutEffect(() => {
+    if (open) panel.current?.scrollIntoView?.({ block: 'start' });
+  }, [open, view]);
 
   useEffect(() => {
     if (open) return;
@@ -74,14 +84,28 @@ export const AskListSheet: React.FC<{
     setCannot(null);
     setError(null);
     setBusy(null);
+    asking.current++;
+    setLandDraft(null);
     setView(null);
     setPending('');
   }, [open]);
 
+  const editLand = (initial: OutreachDefinition) => {
+    setLandDraft(initial);
+    setError(null);
+    setCannot(null);
+    setView('land');
+  };
+
   /** A ready-made list: the filter runs as written, straight to the count and preview. */
   const pick = async (p: Preset) => {
+    if (unavailable(p)) {
+      setView('choose');
+      return;
+    }
     const mine = ++asking.current;
-    const definition = forCounty(p, county);
+    const definition = start?.sellerFilters ? p.definition : forCounty(p, county);
+    setLandDraft(definition.who === 'land' ? definition : null);
     setPreset(p.label);
     setPending(p.label);
     setView('result');
@@ -97,7 +121,7 @@ export const AskListSheet: React.FC<{
     } catch (err) {
       if (mine !== asking.current) return;
       setError(err instanceof Error ? err.message : "The list couldn't be built");
-      setView('choose');
+      if (!start?.sellerFilters) setView(p.definition.who === 'land' ? 'land' : 'choose');
     } finally {
       if (mine === asking.current) setBusy(null);
     }
@@ -107,6 +131,7 @@ export const AskListSheet: React.FC<{
     if (!ask.trim()) return;
     const mine = ++asking.current;
     setPreset(null);
+    setLandDraft(null);
     setPending(ask.trim());
     setView('result');
     setBusy('build');
@@ -201,15 +226,23 @@ export const AskListSheet: React.FC<{
   // Which county, in so many words, before Save: tap it to count the same list in another.
   const inCounty = built && (
     <span className="text-base font-normal text-gray-400" data-testid="built-county">
-      in <CountySwitch county={built.definition.county} onChange={(name) => void moveTo(name)} size="inline" short disabled={busy !== null} />
+      in {built.definition.who === 'land' || start?.sellerFilters ? `${built.definition.county} County` : <CountySwitch county={built.definition.county} onChange={(name) => void moveTo(name)} size="inline" short disabled={busy !== null} />}
     </span>
   );
 
   return (
     <SlideOutDrawer isOpen={open} onClose={onClose} title="New list" width="lg">
-      <div className="p-6 space-y-5 min-h-full flex flex-col">
+      <div ref={panel} className="p-6 space-y-5 min-h-full flex flex-col">
         {/* Once a list is built it has the sheet to itself: the count, a first look and Save, no scrolling past the choices. */}
-        {!showResult && (
+        {view === 'land' && landDraft && (
+          <LandFilters
+            initial={landDraft}
+            previewError={error}
+            onBack={() => { setError(null); setView('choose'); setOpenGroup('Land'); }}
+            onPreview={(p) => void pick(p)}
+          />
+        )}
+        {!showResult && view !== 'land' && (
           <>
         {/* Which county the lists are of: the company's working county, shared with the empty page. */}
         <div>
@@ -240,14 +273,24 @@ export const AskListSheet: React.FC<{
                   </button>
                   {isOpen && (
                     <div id={id} className="flex flex-wrap gap-2 px-3 pb-3" role="group" aria-label={g.heading}>
+                      {g.heading === 'Land' && (county === 'Midland' ? (
+                        <button
+                          type="button"
+                          onClick={() => editLand({ county, who: 'land' })}
+                          disabled={busy !== null}
+                          className="flex w-full items-center justify-between min-h-[44px] px-3 text-sm text-[#7fb0e0] border border-[#336699] hover:bg-[#336699]/10"
+                        >
+                          Customize land filters <ChevronRight className="w-4 h-4" />
+                        </button>
+                      ) : <p className="text-sm text-gray-400">Land records are available in Midland County only.</p>)}
                       {g.presets.map((p) => (
                         <button
                           key={p.label}
                           type="button"
                           onClick={() => void pick(p)}
-                          disabled={busy !== null || unavailable(p)}
+                          disabled={busy !== null || Boolean(unavailable(p))}
                           aria-pressed={preset === p.label}
-                          title={unavailable(p) ? `Not in ${here.label} yet: it needs the city's own records` : undefined}
+                          title={unavailable(p)}
                           className={`px-3 py-2 text-sm border disabled:opacity-50 ${preset === p.label ? 'border-[#336699] bg-[#336699]/20 text-white' : 'border-[#333333] text-gray-300 hover:bg-[#2A2A2A]'}`}
                         >
                           {p.label}
@@ -291,7 +334,7 @@ export const AskListSheet: React.FC<{
           </>
         )}
 
-        {error && (
+        {error && view !== 'land' && (
           <p className="text-sm text-red-400" role="alert">
             {error}
           </p>
@@ -313,10 +356,12 @@ export const AskListSheet: React.FC<{
             <button
               type="button"
               onClick={() => {
+                if (start?.sellerFilters) return onClose();
                 // Back to the choices as they first were, every row closed and none picked: the list just looked at is let go,
                 // and its count, if still on the way, is dropped.
                 asking.current++;
                 setBuilt(null);
+                setLandDraft(null);
                 setPreset(null);
                 setOpenGroup(null);
                 setBusy(null);
@@ -325,9 +370,11 @@ export const AskListSheet: React.FC<{
               disabled={busy === 'save'}
               className="inline-flex items-center gap-1 text-sm text-[#7fb0e0] hover:text-white"
             >
-              <ChevronLeft className="w-4 h-4" /> Pick a different list
+              <ChevronLeft className="w-4 h-4" /> {start?.sellerFilters ? 'Edit seller filters' : 'Pick a different list'}
             </button>
-            {!built ? (
+            {!built && error && start?.sellerFilters ? (
+              <button type="button" className={quiet} onClick={() => void pick(start.preset)}>Retry preview</button>
+            ) : !built ? (
               // Counting: the list's name and empty rows, so the sheet doesn't jump when the owners arrive.
               <div className="space-y-4" aria-busy="true" data-testid="building">
                 <div className="border border-[#333333] bg-[#1A1A1A] p-4 space-y-2">
@@ -360,6 +407,11 @@ export const AskListSheet: React.FC<{
                 )}
               </p>
               <p className="text-sm text-gray-300">{built.explanation}</p>
+              {landDraft && built.definition.who === 'land' && (
+                <button type="button" onClick={() => editLand(landDraft)} disabled={busy !== null} className="text-sm text-[#7fb0e0] hover:text-white min-h-[40px]">
+                  Edit land filters
+                </button>
+              )}
               {built.note && <p className="text-sm text-gray-400">{built.note}</p>}
               {built.truncated && <p className="text-sm text-amber-300">That's at least how many: the roll was read as far as one ask reaches. Narrow it down (a value, a street or a zip) to count them all.</p>}
             </div>
@@ -375,7 +427,7 @@ export const AskListSheet: React.FC<{
                       <span className="text-gray-400 tabular-nums shrink-0">
                         {r.property || r.properties > 0 ? (
                           <>
-                            {r.properties > 1 ? `${r.properties.toLocaleString('en-US')} properties · ` : ''}
+                            {r.properties > 1 ? `${r.properties.toLocaleString('en-US')} ${built.definition.who === 'land' ? 'parcels' : 'properties'} · ` : ''}
                             {shortMoney(r.properties > 1 ? r.totalValueCents : r.property?.valueCents ?? r.totalValueCents)}
                           </>
                         ) : (
@@ -383,7 +435,14 @@ export const AskListSheet: React.FC<{
                         )}
                       </span>
                     </div>
-                    <div className="text-xs text-gray-500 truncate">{r.property || r.properties > 0 ? mailingLine(r.mailing) : r.why}</div>
+                    {built.definition.who === 'land' || start?.sellerFilters ? (
+                      <>
+                        <div className="text-sm text-gray-300">{r.property?.address}</div>
+                        <div className="text-xs text-gray-400">{r.why}</div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-gray-500 truncate">{r.property || r.properties > 0 ? mailingLine(r.mailing) : r.why}</div>
+                    )}
                   </li>
                 ))}
                 {built.count > built.rows.length && (

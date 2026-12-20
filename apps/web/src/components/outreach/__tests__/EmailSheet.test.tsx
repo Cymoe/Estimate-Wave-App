@@ -172,6 +172,22 @@ describe('emailing owners', () => {
     expect(close).toHaveBeenCalled();
   });
 
+  it('uses a land inquiry only for this batch and passes its saved list to the draft writer', async () => {
+    mailbox = connected;
+    await show(<EmailSheet open organizationId="o1" senderName="Jo Webb" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots?email=1" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    expect(button('Land inquiry').getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelectorAll('[role=radio]')).toHaveLength(3);
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.saveTemplate).not.toHaveBeenCalled();
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], true, true, expect.objectContaining({
+      subject: 'Question about {{property_address}}',
+      body: expect.stringContaining('land at {{property_address}}'),
+    }), 'lots');
+    await act(async () => button('AI writes each one').click());
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.start).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], true, false, undefined, 'lots');
+  });
+
   it('without Gmail: Connect comes first, and Approve says what is missing', async () => {
     mailbox = { ...connected, connected: null };
     const assign = jest.fn();
@@ -323,6 +339,21 @@ describe('sending owners to a campaign in the sending tool', () => {
     expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3'], { id: 6, name: 'Shopping centers' }, { includeUnsure: true, openingLines: true });
     expect(scheduled).toHaveBeenCalledWith('2 owners sent to "Shopping centers" in Smartlead. Emails go once the campaign is started there. Smartlead left out 1 it already had or had blocked.');
     expect(close).toHaveBeenCalled();
+  });
+
+  it('requires choosing a campaign for land and keeps the list when sending to it', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSheet open organizationId="o1" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(button('Send 2 to campaign').disabled).toBe(true);
+    await pick(select, 'new');
+    await type(document.querySelector('[data-testid="new-campaign"] input')!, 'Midland vacant lots');
+    await act(async () => button('Create').click());
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland vacant lots', true);
+    await act(async () => button('Send 2 to campaign').click());
+    expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2'], expect.objectContaining({ id: 77 }), { includeUnsure: false, openingLines: false, listId: 'lots' });
   });
 
   it('Settings says owners go out through the tool', async () => {

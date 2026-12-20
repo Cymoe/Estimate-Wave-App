@@ -39,6 +39,7 @@ export const parcelRow = v.object({
   buildingValueCents: v.optional(v.number()),
   deedDate: v.optional(v.string()),
   acres: v.optional(v.number()),
+  legal: v.optional(v.string()),
   homestead: v.optional(v.boolean()),
   over65: v.optional(v.boolean()),
 });
@@ -65,7 +66,7 @@ export function homesteadChange(
 
 const KEYS = [
   "pin", "useCode", "landUse", "siteAddress", "addressKey", "looseKey", "street", "owner", "owner2", "ownerOccupied",
-  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "acres", "homestead", "over65",
+  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "acres", "legal", "homestead", "over65",
 ] as const;
 /** Whose a parcel is, as Outreach groups the roll, and where its bill goes: what lists an owner's properties ("" for none). */
 export const filing = (p: { owner: string; mailing: Doc<"parcels">["mailing"] }) => ({ ownerKey: OwnerGrouper.keyFor(p) ?? "", mailKey: mailKey(p.mailing) ?? "" });
