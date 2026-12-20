@@ -1471,6 +1471,53 @@ describe("land lists for an owner who also holds buildings", () => {
     expect(held.rows.map((p) => p.id)).toEqual([ids.small]);
   });
 
+  test("acreage counts and loads each owner once across pages, including unindexed older rows", async () => {
+    const t = setup();
+    await addParcels(t, [
+      parcel("one", { owner: "BROWN LEE", ownerOccupied: false, useCode: "C1", acres: 5 }),
+      parcel("two", { owner: "BROWN LEE", ownerOccupied: false, useCode: "C1", acres: 6, mailing: parcel("one").mailing }),
+      parcel("three", { owner: "GRAY JULIA", ownerOccupied: false, useCode: "C1", acres: 10 }),
+      parcel("four", { owner: "BLACK JIM", ownerOccupied: false, useCode: "C1" }),
+    ]);
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const definition = { ...lots, minParcelAcres: 5, maxParcelAcres: 10, limit: 1 };
+    const preview = () => as.query(api.outreach.preview, { organizationId, definition });
+    expect(await preview()).toMatchObject({ count: 1, total: 2, rows: [{ properties: 2 }] });
+    await t.run(async (ctx) => {
+      const first = await ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
+        (q) => q.eq("county", "Midland").eq("facet", "lot")).order("desc").first();
+      await ctx.db.patch(first!._id, { tracts: undefined });
+    });
+    expect(await preview()).toMatchObject({ total: 2, rows: [{ properties: 2 }] });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(await as.mutation(api.outreach.extend, { organizationId, listId })).toMatchObject({ loaded: 1, added: 1, rowCount: 2, total: 2 });
+  });
+
+  test("acreage screens past 3,000 owners, preserving order, tract filters and saved results", async () => {
+    const { as, organizationId, t, ids } = await fixture();
+    const definition = { ...lots, minParcelAcres: 1.25, maxParcelAcres: 2, unimproved: true };
+    const preview = (filters: Partial<Definition> = {}) =>
+      as.query(api.outreach.preview, { organizationId, definition: { ...definition, ...filters } });
+    const seed = await t.run((ctx) => ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
+      (q) => q.eq("county", "Midland").eq("facet", "lot")).first());
+    expect(seed?.tracts?.map((p) => p.acres).sort()).toEqual([1, 2, 9]);
+    // Only compact rows for the ineligible owners should be needed. None of their tracts qualify.
+    for (let start = 0; start < 3000; start += 500) {
+      await t.run(async (ctx) => {
+        for (let i = 0; i < 500; i++) {
+          await ctx.db.insert("ownerFacets", { county: "Midland", ownerId: seed!.ownerId, facet: "lot",
+            sort: seed!.sort + start + i + 1, buildId: seed!.buildId, tracts: [{ acres: 1, useCode: "C1" }] });
+        }
+      });
+    }
+    expect(await preview()).toMatchObject({ total: 1, truncated: false, rows: [{ properties: 1, property: { parcelId: ids.big } }] });
+    expect(await preview({ landArea: "pine", maxParcels: 1 })).toMatchObject({ total: 1, truncated: false });
+    expect((await preview({ landArea: "farm" })).total).toBe(0);
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved).toMatchObject({ rowCount: 1, total: 1, truncated: false, sample: [{ property: { parcelId: ids.big } }] });
+  });
+
   test("a trust and a person who hold only land can be selected by mailing location and legal description", async () => {
     const t = setup();
     const ids = await addParcels(t, [

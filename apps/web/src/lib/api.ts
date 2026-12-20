@@ -10,6 +10,8 @@ import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
+import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
+import type { LandMap } from '../../convex/lib/landMap';
 import type { FunctionReference } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
@@ -1486,6 +1488,7 @@ export type OutreachContact = {
   /** A storage owner's name on the sign ("KO Storage"), when the roll's name is only the LLC behind it. */
   brand?: string;
   kinds: OutreachWho[];
+  hasLandDeal?: boolean;
   listIds: string[];
   status: OutreachRowStatus;
   note?: string;
@@ -1642,7 +1645,7 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
+  rows: Array<{ id: string; cadId?: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;
@@ -1740,6 +1743,22 @@ export const sendingToolAPI = {
   check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
   push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean; listId?: string }): Promise<ToolPush> =>
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
+};
+
+export type LandTarget = { organizationId: string; contactId: string; parcelId: string };
+export type LandTract = {
+  cadId: string; address: string; acres?: number; deedDate?: string; legal?: string;
+  owner: string; mailing: OutreachMailing; returnedMail?: boolean; phone?: string;
+};
+
+export const landAPI = {
+  get: (target: LandTarget): Promise<LandDeal | null> => run('query', api.landDeals.get, target),
+  tract: (target: LandTarget): Promise<LandTract> => run('query', api.landDeals.tract, target),
+  map: (target: LandTarget): Promise<LandMap> => run('action', api.landScreening.map, target),
+  save: (target: LandTarget, version: number, input: LandDealInput, note?: string): Promise<LandDeal> =>
+    run('mutation', api.landDeals.save, defined({ ...target, version, input: defined(input), note })),
+  list: (organizationId: string, cursor?: string): Promise<{ rows: LandDealSummary[]; cursor: string | null }> =>
+    run('query', api.landDeals.list, defined({ organizationId, cursor })),
 };
 
 export const outreachAPI = {

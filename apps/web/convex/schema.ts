@@ -524,6 +524,32 @@ export const landParcel = v.object({
   improved: v.optional(v.boolean()),
   legal: v.optional(v.string()),
 });
+// An owner can be negotiating several tracts at once. A deal follows its tract across lists.
+const landDealTerms = {
+  stage: v.union(v.literal("new"), v.literal("contacted"), v.literal("interested"), v.literal("negotiating"),
+    v.literal("offered"), v.literal("contract"), v.literal("passed")),
+  askingCents: v.optional(v.number()),
+  offerCents: v.optional(v.number()),
+  followUp: v.optional(v.string()),
+};
+
+export const landDealInput = v.object({
+  ...landDealTerms,
+  notes: v.optional(v.string()),
+  comps: v.array(v.object({
+    address: v.string(), acres: v.number(), priceCents: v.number(), soldOn: v.string(), source: v.string(),
+  })),
+  resaleCents: v.optional(v.number()),
+  costsCents: v.optional(v.number()),
+  profitCents: v.optional(v.number()),
+});
+
+export const landDealEvent = v.object({
+  ...landDealTerms,
+  at: v.string(),
+  note: v.optional(v.string()),
+});
+
 export const outreachProperty = v.object({
   parcelId: v.id("parcels"),
   address: v.string(),
@@ -1489,6 +1515,8 @@ export default defineSchema({
     facet: v.string(),
     ownerId: v.id("owners"),
     sort: v.number(),
+    // Land facets only. Missing means read the owner (legacy build or an oversized holding).
+    tracts: v.optional(v.array(v.object({ acres: v.number(), useCode: v.string(), improved: v.optional(v.boolean()) }))),
     buildId: v.string(),
   })
     .index("by_facet_and_sort", ["county", "facet", "sort"])
@@ -1558,6 +1586,20 @@ export default defineSchema({
     updatedAt: v.optional(v.string()),
   }).index("by_list", ["listId"]),
 
+  landDeals: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    parcelId: v.id("parcels"),
+    input: landDealInput,
+    version: v.number(),
+    history: v.array(landDealEvent),
+    followUpOrder: v.string(),
+    updatedAt: v.string(),
+    updatedBy: v.id("users"),
+  })
+    .index("by_owner_parcel", ["organizationId", "contactId", "parcelId"])
+    .index("by_follow_up", ["organizationId", "followUpOrder"]),
+
   // A company's CRM: one row per owner it has pulled, whichever lists put
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
@@ -1581,6 +1623,8 @@ export default defineSchema({
     why: v.string(),
     kinds: v.array(outreachWho),
     listIds: v.array(v.id("outreachLists")),
+    // Keep the contact when its last list goes. Land deals are shared across lists.
+    hasLandDeal: v.optional(v.boolean()),
     // Kept with listIds, the name and the mailing address (outreach.ts filing): how many lists the owner is on, its
     // company family ("NUKA HIVA ALPHA") and its mailing address's key, each indexed.
     onLists: v.optional(v.number()),

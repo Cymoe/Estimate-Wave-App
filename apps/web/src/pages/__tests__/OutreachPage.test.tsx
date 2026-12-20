@@ -143,7 +143,22 @@ const refresh = jest.fn(async () => ({ fetched: 1_240, added: 3, updated: 17 }))
 let authUser: Record<string, unknown> = { id: 'u1', role: 'user' };
 jest.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: authUser }) }));
 jest.mock('../../components/market/WalletBar', () => ({ openFundingPage: jest.fn(async () => undefined), fundErrorText: (e: unknown) => String(e) }));
+const mockLandAPI = {
+  tract: jest.fn(async ({ parcelId }: { parcelId: string }) => ({
+    cadId: parcelId === 'p1' ? 'R000123456' : 'R000123457', owner: 'Oak Plaza LLC',
+    acres: parcelId === 'p1' ? 5 : 6, address: parcelId === 'p1' ? '10 Pine Rd' : '20 Pine Rd',
+    mailing: { address: 'PO BOX 7', city: 'DALLAS', state: 'TX' },
+  })),
+  get: jest.fn(async () => null),
+  map: jest.fn(async () => ({ rings: [], wells: null, pipelines: null, floodZones: null, roads: null, frontageFeet: null })),
+  save: jest.fn(async (_key: unknown, version: number, input: Record<string, unknown>) => ({
+    ...input, history: [], version: version + 1, updatedAt: '2026-11-05T15:00:00Z',
+  })),
+  list: jest.fn(async () => ({ rows: [{ id: 'd1', contactId: 'r1', parcelId: 'p2', cadId: 'R000123457',
+    owner: 'Oak Plaza LLC', address: '20 Pine Rd', acres: 6, stage: 'offered', offerCents: 1100000, followUp: '2024-10-19' }], cursor: null })),
+};
 jest.mock('../../lib/api', () => ({
+  get landAPI() { return mockLandAPI; },
   outreachAPI: {
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
     person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
@@ -180,6 +195,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
 }));
 
 import OutreachPage from '../OutreachPage';
+import { setReadyCounties } from '../../components/outreach/county';
 import ConnectionsPage from '../ConnectionsPage';
 import { openFundingPage } from '../../components/market/WalletBar';
 import { ContactsTable, Live } from '../../components/outreach/ContactsTable';
@@ -265,6 +281,7 @@ const twoContacts = () => ({
 
 afterEach(() => {
   clearPage();
+  setReadyCounties([]);
   jest.clearAllMocks();
   lists = [];
   contacts = { rows: [], coverage: coverage(0, 0, 0, 0), ...money };
@@ -277,6 +294,94 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('filters a saved land list by individual parcel acreage, keeping its other criteria and saving separately', async () => {
+    const definition = { county: 'Midland', who: 'land', land: 'rural', minAcres: 10, maxParcelAcres: 30, companyOwned: true, outOfState: true, streets: ['County Rd 40'] };
+    lists = [{ ...list, title: 'Ranch owners', who: 'land', definition }];
+    contacts = { ...twoContacts(), county: 'Ector', readyCounties: ['Midland', 'Ector'] };
+    await render('/outreach/l1');
+    await click('Filter by acreage');
+    const field = (name: string) => document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+    expect(field('land').value).toBe('rural');
+    expect(field('minAcres').value).toBe('10');
+    expect(field('maxParcelAcres').value).toBe('30');
+    expect(preview).not.toHaveBeenCalled();
+    await act(async () => {
+      type(field('minParcelAcres'), '0.5');
+      type(field('maxParcelAcres'), '');
+    });
+    await click('Preview land owners');
+    const filtered = { county: 'Midland', who: 'land', land: 'rural', minAcres: 10, minParcelAcres: 0.5, companyOwned: true, outOfState: true, streets: ['County Rd 40'] };
+    expect(preview).toHaveBeenLastCalledWith('o1', filtered);
+    expect(create).not.toHaveBeenCalled();
+    await click('Save as new list');
+    expect(create).toHaveBeenCalledWith('o1', filtered, expect.any(String));
+    expect(definition.maxParcelAcres).toBe(30);
+    expect(path).toBe('/outreach/l9');
+  });
+
+  it('works just one matching tract at a time and reopens it from due follow-ups', async () => {
+    lists = [{ ...list, who: 'land', title: 'Land 5–10 acres', definition: { who: 'land', county: 'Midland', minParcelAcres: 5, maxParcelAcres: 10 } }];
+    contacts = { ...twoContacts(), rows: [contact('r1', {
+      company: 'Oak Plaza LLC', kinds: ['land'], properties: 2,
+      property: { parcelId: 'p1', address: '10 Pine Rd', useCode: 'C1' },
+    })] };
+    ownerProperties = { rows: [
+      { id: 'p1', cadId: 'R000123456', acres: 5, address: '10 Pine Rd', useCode: 'C1' },
+      { id: 'p2', cadId: 'R000123457', acres: 6, address: '20 Pine Rd', useCode: 'C1' },
+    ], total: 2, more: false, filed: true, city: 'Midland' };
+    await render('/outreach/l1');
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
+    expect(mockLandAPI.map).not.toHaveBeenCalled();
+    await click('Map & deal');
+    expect(getProperties).toHaveBeenCalledWith('o1', 'r1', 'l1');
+    const key = { organizationId: 'o1', contactId: 'r1', parcelId: 'p1' };
+    expect(mockLandAPI.map).toHaveBeenCalledWith(key);
+    expect(document.body.textContent).toContain('Draft letter');
+    expect(document.body.textContent).toContain('No parcel outline found');
+    expect(document.body.textContent).toContain('Comparable sales and price');
+    const choose = async (selector: string, value: string) => {
+      const el = document.querySelector<HTMLSelectElement>(selector)!;
+      await act(async () => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    };
+    await act(async () => type(document.querySelector<HTMLInputElement>('[name="askingCents"]')!, '18900'));
+    await choose('[aria-label="Land parcel"] select', 'p2');
+    expect(document.querySelector('[role="alertdialog"]')).toBeTruthy();
+    await click('Discard');
+    const second = { ...key, parcelId: 'p2' };
+    expect(mockLandAPI.map).toHaveBeenLastCalledWith(second);
+    expect(document.querySelector<HTMLInputElement>('[name="askingCents"]')!.value).toBe('');
+    await choose('[name="stage"]', 'offered');
+    await act(async () => type(document.querySelector<HTMLInputElement>('[name="offerCents"]')!, '11000'));
+    await click('Save deal');
+    expect(mockLandAPI.save).toHaveBeenCalledWith(second, 0, expect.objectContaining({ stage: 'offered', offerCents: 1100000 }), undefined);
+    expect(document.body.textContent).toContain('Deal saved.');
+    await click('Back to owner');
+    expect(button('Map & deal')).toBeTruthy();
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click();
+      await new Promise((r) => setTimeout(r, 175));
+    });
+    await click('Land deals');
+    await choose('[aria-label="Filter land deals"]', 'due');
+    expect(document.body.textContent).toContain('Follow-up due');
+    await click('Oak Plaza LLC');
+    expect(mockLandAPI.tract).toHaveBeenLastCalledWith(second);
+    expect(mockLandAPI.get).toHaveBeenCalledTimes(3);
+    expect(mockLandAPI.map).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens acreage editing from a plain-language land preview', async () => {
+    const definition = { county: 'Midland', who: 'land', land: 'lot', minParcelAcres: 0.5, maxParcelAcres: 3 };
+    interpret.mockResolvedValueOnce({ ...interpreted, definition, title: 'Vacant lots' });
+    await render('/outreach?new=1');
+    await act(async () => type(document.querySelector('textarea')!, 'vacant lots between 0.5 and 3 acres'));
+    await click('Build');
+    await click('Edit land filters');
+    expect(document.querySelector<HTMLInputElement>('[name="minParcelAcres"]')!.value).toBe('0.5');
+    await click('Preview land owners');
+    expect(preview).toHaveBeenCalledWith('o1', definition);
+  });
+
   it('staff can ask a newly connected source about owners that came back empty, counted first, without asking the sources that missed again', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];

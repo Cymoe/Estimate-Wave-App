@@ -7,6 +7,7 @@ import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource } from '../lib/api';
 import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
+import { LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
 import { ListStarter } from '../components/outreach/ListStarter';
 import type { Preset } from '../components/outreach/presets';
 import { SellerResearch } from '../components/outreach/SellerResearch';
@@ -89,7 +90,7 @@ function withProgress(c: OutreachContacts, narration: Narration): OutreachContac
 /** A lookup someone asked for that hasn't landed yet: the owner stays whatever is deleted, so its answer isn't thrown away. */
 const lookingUp = (r: OutreachContact) => Object.values(r.enrichment).some((c) => c?.status === 'running' && c.requestedBy !== undefined);
 /** Stays whatever is deleted: a lead, a client, or one still being looked up. */
-const alwaysStays = (r: OutreachContact) => Boolean(r.leadId) || r.status === 'client' || lookingUp(r);
+const alwaysStays = (r: OutreachContact) => Boolean(r.hasLandDeal || r.leadId) || r.status === 'client' || lookingUp(r);
 /** Whether an owner holds work of the company's own, as the server decides it. Sample results are made up, so they never count. */
 const workedOn = (r: OutreachContact) =>
   alwaysStays(r) ||
@@ -604,6 +605,9 @@ const OutreachLists: React.FC = () => {
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [savedLand, setSavedLand] = useState<OutreachDefinition | null>(null);
+  const [landView, setLandView] = useState<LandView | null>(null);
+  useEffect(() => { setLandView(null); }, [organizationId, listId]);
   /**
    * Save a built list. The sheet stays open (its button says Saving…) until the new list's name and first owners are
    * read; then, in one render, the sheet closes and the list is on the page whole. A failure stays in the sheet.
@@ -623,6 +627,7 @@ const OutreachLists: React.FC = () => {
     if (c) setData(withProgress(c, narration.current));
     setOpen(null);
     setAsking(false);
+    setSavedLand(null);
     setStart(null);
     navigate(`/outreach/${made.listId}`);
   };
@@ -1446,6 +1451,7 @@ const OutreachLists: React.FC = () => {
       row={open}
       listId={savedListId}
       isLand={list?.definition.who === 'land'}
+      onLand={(contactId, parcelId) => setLandView({ mode: 'owner', selection: { contactId, parcelId, listId: savedListId } })}
       operator={open ? operators.get(open.id) : undefined}
       oneLead={Boolean(open && sureOperators.get(open.id))}
       onOpenOwner={setOpen}
@@ -1670,6 +1676,19 @@ const OutreachLists: React.FC = () => {
       {lists && lists.length > 0 && narrow && !(data && data.rows.length > 0) && (
         <ListPicker lists={lists} currentId={listId} narrow onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />
       )}
+      {(list?.definition.who === 'land' || (!list && (lists?.some((l) => l.who === 'land') || data?.rows.some((r) => r.hasLandDeal)))) && (
+        <div className="flex items-center gap-2 flex-wrap">
+          {list?.definition.who === 'land' && list.definition.county === 'Midland' && (
+            <button type="button" className={chip(true)} onClick={() => setSavedLand(list.definition)}>
+              <SlidersHorizontal className="w-4 h-4" /> Filter by acreage
+            </button>
+          )}
+          <button type="button" className={chip(false)} onClick={() => setLandView({ mode: 'deals' })}>
+            <LayoutList className="w-4 h-4" /> Land deals
+          </button>
+          {list && <span className="text-xs text-gray-400">Open an owner for parcel maps, letters and offers.</span>}
+        </div>
+      )}
       {data && data.rows.length > 0 && list && (
         <p className="text-xs text-gray-500" data-testid="list-line">
           {/* What's done, what it's turned into and when it was made: who it is is in the title, the order under Name. */}
@@ -1872,7 +1891,9 @@ const OutreachLists: React.FC = () => {
           onRetry={(row, field) => void enrich([row.id], [field]).catch(() => {})}
         />
       )}
-      {ownerSheet}
+      {landView
+        ? <LandWorkspace key={organizationId} organizationId={organizationId} view={landView} sender={user?.name} onClose={() => setLandView(null)} />
+        : ownerSheet}
       {organizationId && (
         <EmailSheet
           listId={savedListId}
@@ -1888,12 +1909,14 @@ const OutreachLists: React.FC = () => {
         />
       )}
       <AskListSheet
-        open={asking}
+        open={asking || Boolean(savedLand)}
+        savedLand={savedLand}
         start={start}
         organizationId={organizationId}
         savedCounty={data?.county}
         onClose={() => {
           setAsking(false);
+          setSavedLand(null);
           setStart(null);
         }}
         onSave={saveList}

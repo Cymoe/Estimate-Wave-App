@@ -65,6 +65,8 @@ import {
   matches,
   propertyFor,
   landParcelFilter,
+  matchesTract,
+  qualifyingAcres,
   selectLand,
   underFloor,
   why,
@@ -88,8 +90,9 @@ import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
-/** How many facet rows one list build reads: past this the list is cut and says so. */
+/** Bound full owner reads. An acreage search can screen many more compact rows first. */
 export const SCAN = 3000;
+const TRACT_SCAN = 16_000;
 const PAGE = 2000;
 const DROP_BATCH = 500;
 
@@ -98,7 +101,7 @@ const title = (s: string) => s.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUp
 // ---- The weekly rebuild ----
 
 // A coded dwelling or business overrides a land code, even when the improvement has no assessed value.
-function rollUse(p: Doc<"parcels">) {
+export function rollUse(p: Doc<"parcels">) {
   if (!isLandUse(p.useCode) || !p.buildings?.length) return p.useCode;
   if (p.buildings.some((b) => ["COMM", "OFC", "WHSE"].includes(b))) return "F1";
   if (p.buildings.some((b) => ["RES", "RES2", "MH"].includes(b))) return "A1";
@@ -449,12 +452,15 @@ const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
  * An owner's facet rows made to match `facets`, stamped with this build.
  * Returns how each facet's count moved (a facet gained is +1, one lost -1).
  */
-async function writeFacets(ctx: MutationCtx, ownerId: Id<"owners">, facets: Array<{ facet: string; sort: number }>, buildId: string, county = COUNTY): Promise<Record<string, number>> {
+async function writeFacets(ctx: MutationCtx, ownerId: Id<"owners">, facets: Array<{ facet: string; sort: number }>, buildId: string, county: string, parcels: Doc<"owners">["landParcels"]): Promise<Record<string, number>> {
+  // A parcel with no recorded size cannot satisfy either acreage bound.
+  const tracts = parcels?.flatMap(({ acres, useCode, improved }) => acres === undefined ? [] : [{ acres, useCode, improved }]);
+  const sizes = (facet: string) => isLandFacet(facet as Facet) ? { tracts } : {};
   const delta: Record<string, number> = {};
   const old = await ctx.db.query("ownerFacets").withIndex("by_owner", (q) => q.eq("ownerId", ownerId)).collect();
   const same = old.length === facets.length && facets.every((f) => old.some((o) => o.facet === f.facet && o.sort === f.sort));
   if (same) {
-    for (const o of old) await ctx.db.patch(o._id, { buildId });
+    for (const o of old) await ctx.db.patch(o._id, { buildId, ...sizes(o.facet) });
     return delta;
   }
   for (const o of old) {
@@ -463,7 +469,7 @@ async function writeFacets(ctx: MutationCtx, ownerId: Id<"owners">, facets: Arra
   }
   for (const f of facets) {
     delta[f.facet] = (delta[f.facet] ?? 0) + 1;
-    await ctx.db.insert("ownerFacets", { county, facet: f.facet, ownerId, sort: f.sort, buildId });
+    await ctx.db.insert("ownerFacets", { county, facet: f.facet, ownerId, sort: f.sort, buildId, ...sizes(f.facet) });
   }
   return delta;
 }
@@ -489,7 +495,7 @@ export const upsertOwners = internalMutation({
           updated++;
         }
       }
-      await writeFacets(ctx, ownerId, facets, buildId, county);
+      await writeFacets(ctx, ownerId, facets, buildId, county, owner.landParcels);
     }
     return { added, updated };
   },
@@ -598,7 +604,7 @@ export const refreshSignals = internalMutation({
       const next = withSignal(owner, { kind: s.kind, detail: s.detail, date: s.date }, { parcelId: p._id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents });
       if (next === owner) continue;
       await ctx.db.patch(owner._id, { signals: next.signals, trades: next.trades, latestAt: next.latestAt, tops: next.tops, buildId });
-      const moved = await writeFacets(ctx, owner._id, facetsOf(next as unknown as OwnerRow, now), buildId);
+      const moved = await writeFacets(ctx, owner._id, facetsOf(next as unknown as OwnerRow, now), buildId, COUNTY, owner.landParcels);
       for (const [facet, n] of Object.entries(moved)) delta[facet] = (delta[facet] ?? 0) + n;
       touched.add(owner.key);
       await tellLeads(ctx, owner.key, s);
@@ -722,6 +728,55 @@ async function ownersOf(ctx: QueryCtx | MutationCtx, facetRows: Array<Doc<"owner
 }
 
 /**
+ * Keep the facet's order, but screen by the size of individual tracts before spending
+ * the owner-read budget. Only a page of matches needs full records for an acreage-only
+ * list. Other conditions (e.g. deed date) still need the owner's matching parcels.
+ */
+async function acreageRows(ctx: QueryCtx, def: Definition, facets: Doc<"ownerFacets">[], offset: number, page: number, limit: number, now: number) {
+  const exact = !def.exclusiveLand && !def.landOwner && !def.landMail && !def.zips?.length &&
+    def.companyOwned === undefined && def.outOfState === undefined && !def.landArea && !def.streets?.length &&
+    def.minValueCents === undefined && def.maxValueCents === undefined && def.ownedForDays === undefined && def.deedWithinDays === undefined;
+  const selected: Doc<"ownerFacets">[] = [];
+  let total = 0;
+  let reads = 0;
+  let truncated = facets.length > TRACT_SCAN;
+  const include = (f: Doc<"ownerFacets">) => {
+    if (total >= offset && selected.length < page) selected.push(f);
+    total++;
+  };
+  for (let start = 0; start < Math.min(facets.length, TRACT_SCAN); start += 100) {
+    const batch = facets.slice(start, Math.min(start + 100, TRACT_SCAN));
+    const candidates = batch.filter((f) => {
+      if (!f.tracts) return true; // Old builds and owners whose holdings are too large to cache.
+      const matched = f.tracts.filter((p) => matchesTract(p, def));
+      // Further filtering can reduce the parcel count, so only enforce the maximum on a final selection.
+      return exact ? qualifyingAcres(matched, def) !== undefined : matched.length >= Math.max(1, def.minParcels ?? 1);
+    });
+    const pending = candidates.filter((f) => !exact || !f.tracts);
+    const owners = await ownersOf(ctx, pending, 0, Math.min(pending.length, SCAN - reads));
+    reads += owners.length;
+    let i = 0;
+    for (const f of candidates) {
+      if (exact && f.tracts) include(f);
+      else {
+        if (i >= owners.length) {
+          truncated = true;
+          break;
+        }
+        const owner = owners[i++];
+        if (owner && await landFor(ctx, owner, def, now)) include(f);
+      }
+    }
+    if (owners.length < pending.length) break;
+  }
+  const owners = await ownersOf(ctx, selected, 0, selected.length);
+  const chosen = await Promise.all(owners.map((o) => o && landRow(ctx, o, def, now)));
+  const rows = chosen.filter((r): r is ListRow => r !== null);
+  const count = Math.min(limit, Math.max(0, total - offset));
+  return { rows, count, total, truncated, limited: total - offset >= limit, next: offset + selected.length };
+}
+
+/**
  * The rows a definition picks: its facet read top-down by what it's sorted
  * on, filtered in memory. The first `offset` matches are skipped (a list
  * loading its next page), then up to `want` (at most the limit) are
@@ -747,6 +802,9 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
       .query("ownerFacets")
       .withIndex("by_facet_and_sort", (q) => q.eq("county", def.county).eq("facet", facet))
       .order("desc");
+  if (def.who === "land" && (def.minParcelAcres !== undefined || def.maxParcelAcres !== undefined)) {
+    return acreageRows(ctx, def, await query().take(TRACT_SCAN + 1), offset, page, limit, now);
+  }
   if (!narrows(def)) {
     // Every row of the facet is on the list: the count comes from the rebuild, or from the facet up to the scan cap.
     const sync = await ctx.db.query("permitSources").withIndex("by_source", (q) => q.eq("source", ownersSource(def.county))).unique();
@@ -1385,6 +1443,7 @@ const contactView = (
   why: c.why,
   brand: c.brand,
   kinds: c.kinds,
+  hasLandDeal: c.hasLandDeal,
   listIds: c.listIds,
   status: c.status,
   note: c.note,
@@ -1784,7 +1843,7 @@ export const properties = query({
       const records = await Promise.all(ordered.slice(0, PROPERTIES_MAX).map((p) => ctx.db.get(p.parcelId as Id<"parcels">)));
       const qualifies = landParcelFilter(list.definition, Date.now());
       const rows = records.flatMap((p) => !p || p.retiredAt || p.county !== county || !qualifies(landFromRoll(p)) || OwnerGrouper.keyFor(p) !== c.key ? [] : [{
-        id: p._id, address: tidyCase(p.siteAddress) ?? p.siteAddress, useCode: p.useCode, acres: p.acres,
+        id: p._id, cadId: p.cadId, address: tidyCase(p.siteAddress) ?? p.siteAddress, useCode: p.useCode, acres: p.acres,
         valueCents: p.marketValueCents, deedDate: p.deedDate,
         ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
       }]);
@@ -2670,7 +2729,7 @@ const lookingUp = (c: Doc<"outreachContacts">) => Object.values(cellsOf(c)).some
  * looked up, so the answer it was asked for (and charged for when it lands) isn't thrown away, and a source
  * already asked isn't paid for nothing. It can go once its lookup is done.
  */
-const alwaysStays = (c: Doc<"outreachContacts">, leadGone: boolean) => Boolean(c.clientId) || (Boolean(c.leadId) && !leadGone) || lookingUp(c);
+const alwaysStays = (c: Doc<"outreachContacts">, leadGone: boolean) => Boolean(c.hasLandDeal) || Boolean(c.clientId) || (Boolean(c.leadId) && !leadGone) || lookingUp(c);
 
 /** An owner removed for good, with any lookup narration it left. */
 /**

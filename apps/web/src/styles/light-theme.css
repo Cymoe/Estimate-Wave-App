@@ -166,6 +166,7 @@ html.light .hover\:bg-gray-800:hover { background-color: #F3F4F6; }
 html.light .hover\:bg-white\/10:hover { background-color: rgba(0, 0, 0, 0.050); }
 html.light .hover\:bg-white\/15:hover { background-color: rgba(0, 0, 0, 0.075); }
 html.light .hover\:bg-white\/20:hover { background-color: rgba(0, 0, 0, 0.100); }
+html.light .hover\:bg-white\/5:hover { background-color: rgba(0, 0, 0, 0.025); }
 html.light .hover\:border-\[\#333333\]\/30:hover { border-color: rgba(226, 229, 233, 0.3); }
 html.light .hover\:border-\[\#444444\]:hover { border-color: #D5D9DE; }
 html.light .hover\:border-\[\#555555\]:hover { border-color: #C3C8CF; }

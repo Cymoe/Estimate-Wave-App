@@ -39,12 +39,15 @@ export const AskListSheet: React.FC<{
   onSave: (definition: OutreachDefinition, title: string) => Promise<void>;
   /** Jump to a preset preview. Staff seller filters use their own county and reopen in place for edits. */
   start?: { preset: Preset; sellerFilters?: boolean } | null;
+  /** A saved land list opens the filters directly, in the list's own county. */
+  savedLand?: OutreachDefinition | null;
   /** The company's working county, from the server. */
   savedCounty?: string;
-}> = ({ open, organizationId, onClose, onSave, start, savedCounty }) => {
+}> = ({ open, organizationId, onClose, onSave, start, savedLand, savedCounty }) => {
   const [ask, setAsk] = useState('');
   /** Which county the lists are of: the company's working county, the same one the empty page's cards use. */
-  const [county, setCounty] = useCounty(organizationId, savedCounty);
+  const [workingCounty, setCounty] = useCounty(organizationId, savedCounty);
+  const county = savedLand?.county ?? workingCounty;
   const here = countyOf(county);
   const unavailable = (p: Preset) => {
     if (p.definition.who === 'land') return county === 'Midland' ? undefined : 'Land records are available in Midland County only.';
@@ -62,8 +65,9 @@ export const AskListSheet: React.FC<{
    * its name and empty rows filling in as the count arrives, instead of the choices flashing first.
    */
   const [view, setView] = useState<'choose' | 'land' | 'result' | null>(null);
-  const [landDraft, setLandDraft] = useState<OutreachDefinition | null>(null);
-  const showResult = (view ?? (start ? 'result' : 'choose')) === 'result';
+  const [editedLand, setLandDraft] = useState<OutreachDefinition | null>(null);
+  const landDraft = editedLand ?? savedLand;
+  const screen = view ?? (savedLand ? 'land' : start ? 'result' : 'choose');
   /** What's being built, named while it counts. */
   const [pending, setPending] = useState('');
   /** Bumped by each new ask and by going back, so a count that arrives late for a list let go is dropped. */
@@ -234,15 +238,16 @@ export const AskListSheet: React.FC<{
     <SlideOutDrawer isOpen={open} onClose={onClose} title="New list" width="lg">
       <div ref={panel} className="p-6 space-y-5 min-h-full flex flex-col">
         {/* Once a list is built it has the sheet to itself: the count, a first look and Save, no scrolling past the choices. */}
-        {view === 'land' && landDraft && (
+        {screen === 'land' && landDraft && (
           <LandFilters
             initial={landDraft}
+            fromSavedList={Boolean(savedLand)}
             previewError={error}
-            onBack={() => { setError(null); setView('choose'); setOpenGroup('Land'); }}
+            onBack={savedLand ? onClose : () => { setError(null); setView('choose'); setOpenGroup('Land'); }}
             onPreview={(p) => void pick(p)}
           />
         )}
-        {!showResult && view !== 'land' && (
+        {screen === 'choose' && (
           <>
         {/* Which county the lists are of: the company's working county, shared with the empty page. */}
         <div>
@@ -334,7 +339,7 @@ export const AskListSheet: React.FC<{
           </>
         )}
 
-        {error && view !== 'land' && (
+        {error && screen !== 'land' && (
           <p className="text-sm text-red-400" role="alert">
             {error}
           </p>
@@ -351,12 +356,12 @@ export const AskListSheet: React.FC<{
           </div>
         )}
 
-        {showResult && (
+        {screen === 'result' && (
           <div className="space-y-4 flex-1 flex flex-col" data-testid="built">
             <button
               type="button"
               onClick={() => {
-                if (start?.sellerFilters) return onClose();
+                if (start?.sellerFilters || savedLand) return onClose();
                 // Back to the choices as they first were, every row closed and none picked: the list just looked at is let go,
                 // and its count, if still on the way, is dropped.
                 asking.current++;
@@ -370,7 +375,7 @@ export const AskListSheet: React.FC<{
               disabled={busy === 'save'}
               className="inline-flex items-center gap-1 text-sm text-[#7fb0e0] hover:text-white"
             >
-              <ChevronLeft className="w-4 h-4" /> {start?.sellerFilters ? 'Edit seller filters' : 'Pick a different list'}
+              <ChevronLeft className="w-4 h-4" /> {savedLand ? 'Back to saved list' : start?.sellerFilters ? 'Edit seller filters' : 'Pick a different list'}
             </button>
             {!built && error && start?.sellerFilters ? (
               <button type="button" className={quiet} onClick={() => void pick(start.preset)}>Retry preview</button>
@@ -407,8 +412,8 @@ export const AskListSheet: React.FC<{
                 )}
               </p>
               <p className="text-sm text-gray-300">{built.explanation}</p>
-              {landDraft && built.definition.who === 'land' && (
-                <button type="button" onClick={() => editLand(landDraft)} disabled={busy !== null} className="text-sm text-[#7fb0e0] hover:text-white min-h-[40px]">
+              {built.definition.who === 'land' && built.definition.county === 'Midland' && (
+                <button type="button" onClick={() => editLand(built.definition)} disabled={busy !== null} className="text-sm text-[#7fb0e0] hover:text-white min-h-[40px]">
                   Edit land filters
                 </button>
               )}
@@ -461,7 +466,7 @@ export const AskListSheet: React.FC<{
                 <input id="outreach-title" value={built.title} onChange={(e) => setBuilt({ ...built, title: e.target.value })} className={`${field} min-h-[44px]`} maxLength={50} />
               </div>
               <button type="button" onClick={save} disabled={busy !== null || built.count === 0} className={`${primary} min-h-[44px] shrink-0`}>
-                {busy === 'save' ? 'Saving…' : 'Save list'}
+                {busy === 'save' ? 'Saving…' : savedLand ? 'Save as new list' : 'Save list'}
               </button>
             </div>
               </>

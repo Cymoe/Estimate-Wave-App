@@ -13,6 +13,8 @@ const landLabels = { lot: 'Vacant lots', rural: 'Farm, ranch and rural land' };
 function summary(d: OutreachDefinition) {
   const parts = [d.land ? landLabels[d.land] : 'Vacant lots and rural land'];
   if (d.unimproved) parts.push('no recorded improvements');
+  if (d.streets?.length) parts.push(`streets ${d.streets.join(', ')}`);
+  if (d.useCodes?.length) parts.push(`use codes ${d.useCodes.join(', ')}`);
   if (d.landArea) parts.push(`address or legal description contains “${d.landArea}”`);
   const range = (min: number | undefined, max: number | undefined, unit: string, format: (value: number) => string = String) => {
     if (min === undefined && max === undefined) return;
@@ -21,11 +23,13 @@ function summary(d: OutreachDefinition) {
   };
   range(d.minParcelAcres, d.maxParcelAcres, 'acres per parcel');
   range(d.minValueCents, d.maxValueCents, 'per parcel', (v) => `$${(v / 100).toLocaleString('en-US')}`);
-  if (d.ownedForDays) parts.push(`held ${Math.round(d.ownedForDays / 365.25)}+ years`);
+  if (d.ownedForDays) parts.push(`held ${Number((d.ownedForDays / 365.25).toFixed(2))}+ years`);
   if (d.deedWithinDays) parts.push(`bought in the last ${d.deedWithinDays} days`);
   range(d.minParcels, d.maxParcels, 'matching parcels per owner');
   if (d.minAcres) parts.push(`${d.minAcres}+ acres combined`);
   if (d.landOwner) parts.push(ownerLabels[d.landOwner]);
+  if (d.companyOwned !== undefined) parts.push(d.companyOwned ? 'company-owned' : 'non-company owners');
+  if (d.outOfState !== undefined) parts.push(d.outOfState ? 'mail outside Texas' : 'mail in Texas');
   if (d.landMail) parts.push(`mail to ${mailLabels[d.landMail]}`);
   if (d.zips) parts.push(`mailing ZIP ${d.zips.join(', ')}`);
   if (d.exclusiveLand) parts.push('only land under the same name and tax mailing address in Midland County');
@@ -33,8 +37,9 @@ function summary(d: OutreachDefinition) {
 }
 
 /** The same preview and save as a ready-made list. Parcel criteria run before grouping by owner. */
-export function LandFilters({ initial, previewError, onBack, onPreview }: {
+export function LandFilters({ initial, fromSavedList, previewError, onBack, onPreview }: {
   initial: OutreachDefinition;
+  fromSavedList: boolean;
   previewError: string | null;
   onBack: () => void;
   onPreview: (preset: Preset) => void;
@@ -42,18 +47,27 @@ export function LandFilters({ initial, previewError, onBack, onPreview }: {
   const [error, setError] = useState(previewError);
   const [cleared, setCleared] = useState(0);
   const d = cleared ? blank : initial;
+  const ownerType = d.landOwner ?? (d.companyOwned === undefined ? '' : d.companyOwned ? 'company' : 'individual');
+  const mailType = d.landMail ?? (d.outOfState === undefined ? '' : d.outOfState ? 'outside' : 'inState');
+  const years = d.ownedForDays && Number((d.ownedForDays / 365.25).toFixed(2));
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
     const value = (key: string) => String(fields.get(key) ?? '').trim();
     const def: OutreachDefinition = { ...blank };
+    // Plain-language asks may include filters outside this form or older owner/mail flags.
+    if (d.streets) def.streets = d.streets;
+    if (d.useCodes) def.useCodes = d.useCodes;
+    if (d.limit !== undefined) def.limit = d.limit;
     const land = value('land');
     if (land === 'lot' || land === 'rural') def.land = land;
     const owner = value('landOwner');
-    if (owner === 'individual' || owner === 'company' || owner === 'trust') def.landOwner = owner;
+    if (owner === ownerType && d.companyOwned !== undefined) def.companyOwned = d.companyOwned;
+    if ((def.companyOwned === undefined || d.landOwner) && (owner === 'individual' || owner === 'company' || owner === 'trust')) def.landOwner = owner;
     const mail = value('landMail');
-    if (mail === 'local' || mail === 'texas' || mail === 'outside') def.landMail = mail;
+    if (mail === mailType && d.outOfState !== undefined) def.outOfState = d.outOfState;
+    if ((def.outOfState === undefined || d.landMail) && (mail === 'local' || mail === 'texas' || mail === 'outside')) def.landMail = mail;
     if (value('landArea')) def.landArea = value('landArea');
     if (value('unimproved')) def.unimproved = true;
     if (value('exclusiveLand')) def.exclusiveLand = true;
@@ -67,7 +81,7 @@ export function LandFilters({ initial, previewError, onBack, onPreview }: {
     }
     if (value('minValue')) def.minValueCents = Math.round(Number(value('minValue')) * 100);
     if (value('maxValue')) def.maxValueCents = Math.round(Number(value('maxValue')) * 100);
-    if (value('years')) def.ownedForDays = Math.round(Number(value('years')) * 365.25);
+    if (value('years')) def.ownedForDays = Number(value('years')) === years ? d.ownedForDays : Math.round(Number(value('years')) * 365.25);
     const reversed = (a?: number, b?: number) => a !== undefined && b !== undefined && a > b;
     if (reversed(def.minParcelAcres, def.maxParcelAcres)) return setError('Maximum acres must be at least the minimum acres.');
     if (reversed(def.minValueCents, def.maxValueCents)) return setError('Maximum value must be at least the minimum value.');
@@ -93,23 +107,25 @@ export function LandFilters({ initial, previewError, onBack, onPreview }: {
   return (
     <form aria-label="Land filters" key={cleared} onSubmit={submit} onChange={() => setError('')} className="space-y-4 text-sm text-gray-300">
       <div className="flex justify-between">
-        <button type="button" className={link} onClick={onBack}>← Back to lists</button>
+        <button type="button" className={link} onClick={onBack}>← {fromSavedList ? 'Back to saved list' : 'Back to lists'}</button>
         <button type="button" className={link} onClick={() => { setCleared((n) => n + 1); setError(''); }}>Clear filters</button>
       </div>
       <h3 className="text-lg font-semibold text-white">Land in Midland County</h3>
-      <p>Only matching land parcels appear, even if an owner also has a house or business.</p>
+      <p>{fromSavedList ? 'Start with your saved filters and search current county records. Saving creates a separate list.' : 'Only matching land parcels appear, even if an owner also has a house or business.'}</p>
+      {(d.streets?.length || d.useCodes?.length) ? <p className="text-xs text-gray-400">Also filtering by {[d.streets?.join(', '), d.useCodes?.join(', ')].filter(Boolean).join(' · ')}. Clear filters to remove these.</p> : null}
       <fieldset className="grid min-w-0 grid-cols-2 items-end gap-3">
         <legend className="mb-2 uppercase tracking-wider text-xs text-gray-400">Each parcel</legend>
+        {numeric('minParcelAcres', 'Min acres per parcel', d.minParcelAcres, 'any')}
+        {numeric('maxParcelAcres', 'Max acres per parcel', d.maxParcelAcres, 'any')}
+        <p className="col-span-2 text-xs text-gray-400">Both limits include the number you enter. A size filter skips parcels with no recorded acres. For shared ownership, the county may report only the owner’s share.</p>
         <div className="col-span-2">{select('land', 'Land type', landLabels, d.land)}</div>
         <label className="col-span-2 flex items-center gap-2 min-h-[36px]">
           <input type="checkbox" name="unimproved" className="w-4 h-4 shrink-0" defaultChecked={d.unimproved} />
           Unimproved only (exclude barns and sheds too)
         </label>
-        {numeric('minParcelAcres', 'Min acres', d.minParcelAcres, 'any')}
-        {numeric('maxParcelAcres', 'Max acres', d.maxParcelAcres, 'any')}
         {numeric('minValue', 'Min value ($)', d.minValueCents === undefined ? undefined : d.minValueCents / 100, 0.01)}
         {numeric('maxValue', 'Max value ($)', d.maxValueCents === undefined ? undefined : d.maxValueCents / 100, 0.01)}
-        {numeric('years', 'Min years held', d.ownedForDays && Math.round(d.ownedForDays / 365.25))}
+        {numeric('years', 'Min years held', years, 'any')}
         {numeric('deedWithinDays', 'Bought within (days)', d.deedWithinDays)}
         <label className="col-span-2">Address or legal description contains
           <input name="landArea" defaultValue={d.landArea} placeholder="Street, subdivision or survey" className={field} />
@@ -120,8 +136,8 @@ export function LandFilters({ initial, previewError, onBack, onPreview }: {
         {numeric('minParcels', 'Min matching parcels', d.minParcels)}
         {numeric('maxParcels', 'Max matching parcels', d.maxParcels)}
         {numeric('minAcres', 'Min combined acres', d.minAcres, 'any')}
-        {select('landOwner', 'Owner type', ownerLabels, d.landOwner)}
-        <div className="col-span-2">{select('landMail', 'Mailing location', mailLabels, d.landMail ?? (d.outOfState ? 'outside' : undefined))}</div>
+        {select('landOwner', 'Owner type', ownerLabels, ownerType)}
+        <div className="col-span-2">{select('landMail', 'Mailing location', mailType === 'inState' ? { ...mailLabels, inState: 'In Texas' } : mailLabels, mailType)}</div>
         <label className="col-span-2">Owner mailing ZIP codes
           <input name="zips" defaultValue={d.zips?.join(', ')} placeholder="79701, 79705" className={field} />
         </label>

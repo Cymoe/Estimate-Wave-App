@@ -1146,6 +1146,7 @@ export const ContactSheet: React.FC<{
   row: OutreachContact | null;
   listId?: string;
   isLand?: boolean;
+  onLand?: (contactId: string, parcelId: string) => void;
   unlockCents: number;
   researchCents: number;
   researchQuestion: string;
@@ -1168,7 +1169,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1247,6 +1248,17 @@ export const ContactSheet: React.FC<{
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
         </p>
+        {isLand && row.property && onLand && (
+          <button type="button" className={primary + ' w-full justify-between'} disabled={busy}
+            onClick={() => void run(async () => {
+              if (noteChanged) await onStatus(row, row.status, note);
+              onLand(row.id, row.property!.parcelId);
+            }, 'Couldn’t save your note.')}>
+            <MapPin className="h-4 w-4 shrink-0" /> Map &amp; deal
+            <span className="ml-auto text-xs">{row.properties === 1 ? '1 parcel' : row.properties + ' parcels'}</span>
+            <ChevronRight className="h-4 w-4 shrink-0" />
+          </button>
+        )}
         {operator ? (
           <div className="border-l-2 border-[#336699] pl-3 text-sm" data-testid="operator-sheet">
             <div className="text-white">
@@ -1496,7 +1508,7 @@ export const ContactSheet: React.FC<{
                 <MapPin className="w-4 h-4 shrink-0" /> {tidyCase(row.property.address)}
               </AddressLink>
               <div className="text-sm text-gray-400">
-                {row.property.valueCents ? `Worth ${shortMoney(row.property.valueCents)}${seller ? ' today' : ''}` : ''}
+                {row.property.valueCents ? `${isLand ? 'County value' : 'Worth'} ${shortMoney(row.property.valueCents)}${seller ? ' today' : ''}` : ''}
                 {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} ${isLand ? 'matching parcels' : 'properties'}, ${shortMoney(row.totalValueCents)} in all`}` : ''}
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
@@ -1600,7 +1612,7 @@ const GrowingTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement
 const wordForUse = (code: string) =>
   isCommercialUse(code) ? 'Commercial' : isMultifamilyUse(code) ? 'Apartments' : landKind(code) === 'lot' ? 'Vacant lot' : landKind(code) === 'rural' ? 'Rural land' : 'Home';
 /** "0.34 acres", "12.5 acres", "1,240 acres". */
-const acresWords = (acres: number) => `${acres >= 100 ? Math.round(acres).toLocaleString('en-US') : acres >= 10 ? Math.round(acres * 10) / 10 : Math.round(acres * 100) / 100} ${acres === 1 ? 'acre' : 'acres'}`;
+const acresWords = (acres: number) => `${acres.toLocaleString('en-US', { maximumFractionDigits: 3 })} ${acres === 1 ? 'acre' : 'acres'}`;
 
 /**
  * Everything an owner holds, in their sheet: their row carries only the most valuable property, so the rest are read
