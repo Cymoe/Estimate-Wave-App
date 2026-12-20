@@ -61,8 +61,14 @@ if (process.argv.includes("--wait")) {
     const marker = JSON.stringify(snapshot);
     if (previous !== marker) console.log("Midland sources", marker);
     previous = marker;
+    // A build that read the previous roll may finish just after the new
+    // import. Its lock disappears briefly before the queued rebuild starts.
     if (!snapshot.rebuilding && !roll?.error && !owners?.error &&
-      Number(roll?.rollVersion?.slice(1)) >= 4 && owners?.fieldsVersion >= 20 && owners.syncedAt >= roll.syncedAt) break;
+      Number(roll?.rollVersion?.slice(1)) >= 4 && owners?.fieldsVersion >= 20 &&
+      owners.syncedAt >= roll.syncedAt && owners.fetched >= roll.added + roll.updated) {
+      await sleep(5000);
+      if (JSON.stringify(state()) === marker) break;
+    }
     if (Date.now() >= deadline) throw new Error("Midland import or grouping has not completed cleanly yet.");
     await sleep(30000);
   }
@@ -93,6 +99,10 @@ const parcels = scan('ctx.db.query("parcels").withIndex("by_county_and_address_k
   if (p.rollAt) add("onRoll");
   if(!/^[CDEO][0-9]?$/.test(p.useCode)) continue;
   add("code"+p.useCode);
+  if (/^C/.test(p.useCode)) {
+    add("classC");
+    add("classCAccounts", p.accounts?.length || 1);
+  }
   if(p.buildings?.some(b=>["RES","RES2","MH","COMM","OFC","WHSE"].includes(b))) {add("codedBuilding"); continue;}
   add("land");
   if (!p.ownerKey) add("unfiled");
@@ -101,11 +111,16 @@ const parcels = scan('ctx.db.query("parcels").withIndex("by_county_and_address_k
   if (p.tractAcres && p.tractAcres!==p.acres) add("shared");
   if (p.buildingValueCents || p.buildings?.length || p.useCode==="D2") { add("otherImprovement"); continue; }
   add("bare");
-  if(size>=5 && size<=50) add("bare5to50");
+  if(size>=5 && size<=50) {
+    add("bare5to50");
+    if (!(p.acres>=5 && p.acres<=50)) add("newlyInRangeByTract");
+  } else if (p.acres>=5 && p.acres<=50) add("outOfRangeByTract");
 `);
 console.log("Midland parcels", JSON.stringify(parcels));
 const after = state();
-if (JSON.stringify(before)!==JSON.stringify(after)) console.warn("Midland sources changed during scan", JSON.stringify(after));
+assert.equal(before.rebuilding, false, "A new rebuild started before the audit");
+assert.deepEqual(after, before, "Midland sources changed during the audit");
+assert.equal(before["midland-owners"].fetched, parcels.active, "Owner grouping used a different parcel count");
 
 const counts = {};
 for (const view of ["all", "lot", "rural", "bare", "bare5to50", "outside"]) {
