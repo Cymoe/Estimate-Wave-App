@@ -39,6 +39,7 @@ export const parcelRow = v.object({
   buildingValueCents: v.optional(v.number()),
   deedDate: v.optional(v.string()),
   acres: v.optional(v.number()),
+  tractAcres: v.optional(v.number()),
   legal: v.optional(v.string()),
   homestead: v.optional(v.boolean()),
   over65: v.optional(v.boolean()),
@@ -66,7 +67,7 @@ export function homesteadChange(
 
 const KEYS = [
   "pin", "useCode", "landUse", "siteAddress", "addressKey", "looseKey", "street", "owner", "owner2", "ownerOccupied",
-  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "acres", "legal", "homestead", "over65",
+  "companyOwned", "marketValueCents", "buildingValueCents", "deedDate", "acres", "tractAcres", "legal", "homestead", "over65",
 ] as const;
 /** Whose a parcel is, as Outreach groups the roll, and where its bill goes: what lists an owner's properties ("" for none). */
 export const filing = (p: { owner: string; mailing: Doc<"parcels">["mailing"] }) => ({ ownerKey: OwnerGrouper.keyFor(p) ?? "", mailKey: mailKey(p.mailing) ?? "" });
@@ -764,7 +765,7 @@ export const checkCoverage = internalAction({
       else if (!isResidentialUse(codeFromBuildings(page.buildings))) out.notAHouse++;
       else houses.push({ id, owner: page.owner, ...(page.mailing.city ? { city: page.mailing.city } : {}) });
     }
-    const have = new Set<string>(houses.length ? await ctx.runQuery(internal.parcels.haveParcels, { cadIds: houses.map((h) => h.id) }) : []);
+    const have: Set<string> = new Set(houses.length ? await ctx.runQuery(internal.parcels.haveParcels, { cadIds: houses.map((h) => h.id) }) : []);
     out.houses = houses.length;
     out.inApp = houses.filter((h) => have.has(h.id)).length;
     return { ...out, ...(refused ? { refused: `the district's site refused the read (${refused})` } : {}), lacking: houses.filter((h) => !have.has(h.id)).slice(0, DIFFERENCES_SHOWN) };
@@ -962,6 +963,8 @@ export const upsertRoll = internalMutation({
     let updated = 0;
     for (const { row: read, deeds: fileDeeds, ownerId, buildings, returnedMail, accounts } of rows) {
       const existing = await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", read.cadId)).first();
+      // An overlapping, older import must not put yesterday's assessment back on a parcel.
+      if (existing?.rollAt && existing.rollAt > stamp) continue;
       const live = Boolean(existing?.districtAt && existing.districtAt.slice(0, 10) > fileDate && !((read.deedDate ?? "") > (existing.deedDate ?? "")));
       const row = live && existing ? { ...read, owner: existing.owner, owner2: existing.owner2, mailing: existing.mailing, deedDate: existing.deedDate, ownerOccupied: existing.ownerOccupied, companyOwned: existing.companyOwned } : read;
       const soldSince = live && existing && !sameOwnerName(read, existing.owner);
@@ -972,6 +975,14 @@ export const upsertRoll = internalMutation({
         : homesteadChange(existing, read, Boolean(existing && sameOwnerName(read, existing.owner)), now);
       const fields = {
         ...row,
+        // Spreading a sparse roll row alone would preserve last year's assessment. In
+        // particular, an old building value would still disqualify a now-vacant lot.
+        buildingValueCents: row.buildingValueCents,
+        marketValueCents: row.marketValueCents,
+        acres: row.acres,
+        tractAcres: row.tractAcres,
+        legal: row.legal,
+        street: row.street,
         homestead: home.homestead,
         over65: home.over65,
         homesteadDroppedAt: home.homesteadDroppedAt,
@@ -987,9 +998,7 @@ export const upsertRoll = internalMutation({
         // Mail that came back was to the roll's owner: it says nothing of one who bought since.
         returnedMail: returnedMail && !soldSince ? true : undefined,
         accounts: accounts.length > 1 ? accounts : undefined,
-        // Never back to an older import's stamp: two imports at once (the deploy's and the weekly one) would otherwise
-        // leave the newer one's sweep retiring what the older one wrote last.
-        rollAt: existing?.rollAt && existing.rollAt > stamp ? existing.rollAt : stamp,
+        rollAt: stamp,
         retiredAt: undefined,
         source: undefined,
       };

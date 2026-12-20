@@ -10,7 +10,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -1611,8 +1611,6 @@ const GrowingTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement
 /** What a property is, in a word, from the appraisal district's use code. */
 const wordForUse = (code: string) =>
   isCommercialUse(code) ? 'Commercial' : isMultifamilyUse(code) ? 'Apartments' : landKind(code) === 'lot' ? 'Vacant lot' : landKind(code) === 'rural' ? 'Rural land' : 'Home';
-/** "0.34 acres", "12.5 acres", "1,240 acres". */
-const acresWords = (acres: number) => `${acres.toLocaleString('en-US', { maximumFractionDigits: 3 })} ${acres === 1 ? 'acre' : 'acres'}`;
 
 /**
  * Everything an owner holds, in their sheet: their row carries only the most valuable property, so the rest are read
@@ -1719,9 +1717,9 @@ const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name:
           <AddressLink address={fullAddress(p.address, city, 'TX')} className="text-[15px] text-[#7fb0e0]">
             {p.address}
           </AddressLink>
-          <div className="text-xs text-gray-500 truncate">
+          <div className={`text-xs text-gray-500 ${p.tractAcres ? 'break-words' : 'truncate'}`}>
             {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
-            {p.acres ? ` · ${acresWords(p.acres)}` : ''}
+            {p.acres || p.tractAcres ? ` · ${parcelSize(p)}` : ''}
             {p.owner ? ` · ${p.owner}` : ''}
             {p.cash ? ' · Paid cash' : ''}
           </div>

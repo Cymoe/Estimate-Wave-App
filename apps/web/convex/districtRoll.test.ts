@@ -124,6 +124,28 @@ describe("the appraisal district's certified roll and web file", () => {
     expect(rollDate("12/5/2031 12:00:00 AM", now)).toBeUndefined();
   });
 
+  test("fractional accounts keep the legal tract size separate from each owner's acres", () => {
+    const columns = rollColumns(HEADER.toUpperCase());
+    const half = (id: string, extra: Record<string, string>) => rollAccount(line({
+      id, name: "TEST LAND LLC", ptdimpnonhs: "0", ptdlndnonhs: "C1", legal: "BLOCK 1 LOT 2",
+      interest: "0.5", legalacres: "8", ...extra,
+    }), columns)!;
+    const first = half("R000000001", { divacres: "4" });
+    const second = half("R000000002", { name: "ANOTHER OWNER", divacres: "4" });
+    const separate = rollParcels([first, second], () => [], () => []);
+    expect(separate.map(({ row }) => [row.useCode, row.tractAcres, row.acres])).toEqual([["C1", 8, 4], ["C1", 8, 4]]);
+    const missing = [half("R000000003", {}), half("R000000004", { divacres: "0" })];
+    expect(missing.map((account) => account.acres)).toEqual([4, 4]);
+    expect(rollParcels(missing, () => [], () => [])).toMatchObject([{ row: { acres: 8, tractAcres: 8 } }]);
+    // Don't reconstruct a tract size from a fraction alone or merge different tracts sharing a display prefix.
+    expect(half("R000000005", { divacres: "4", legalacres: "" }).tractAcres).toBeUndefined();
+    const prefix = "BLOCK 1 ".repeat(10);
+    const different = [half("R000000006", { legal: prefix + "LOT 1" }), half("R000000007", { legal: prefix + "LOT 2" })];
+    expect(rollParcels(different, () => [], () => [])).toHaveLength(2);
+    // The improvement code still takes precedence when valid.
+    expect(half("R000000008", { ptdimpnonhs: "A1" })).toMatchObject({ stateCode: "A1" });
+  });
+
   test("buildings and sales are read from the web file, commas in names and all", () => {
     expect(buildingRow("R000231272,1,2,OFC,2013,OFFICE, FRONT")).toEqual({ cadId: "R000231272", code: "OFC" });
     expect(buildingRow("I000000008,1,1,COMM,2000,SHOP")).toBeUndefined();
@@ -264,6 +286,32 @@ describe("Midland's parcels from the district's roll", () => {
     expect(after.R000999999).toMatchObject({ owner: "CLOSED ACCOUNT", landUse: "CWH05", retiredAt: expect.any(String) });
     expect(after.R000999999.kind).toBeUndefined();
     expect(await t.mutation(internal.parcels.upsert, { rows: city({}) })).toEqual({ added: 0, updated: 0 });
+  });
+
+  test("a new assessment clears old improvements and acreage, including on overlapping imports", async () => {
+    const t = setup();
+    const columns = rollColumns(HEADER);
+    const account = (extra: Record<string, string>) => rollAccount(line({
+      id: "R000000011", name: "NEW OWNER", street: "OAK ST", strnum: "4", ...extra,
+    }), columns)!;
+    const write = (stamp: string, extra: Record<string, string>, buildings: string[] = []) => t.mutation(
+      internal.parcels.upsertRoll, { rows: rollParcels([account(extra)], () => buildings, () => []), stamp, fileDate: stamp.slice(0, 10) },
+    );
+    const old = { ptdimpnonhs: "A1", impnonhs: "100000", lndnonhs: "5000" };
+    await write("2026-01-01T00:00:00.000Z", old, ["RES"]);
+    const vacant = { ptdlndnonhs: "C1", legalacres: "10", interest: "0.5", legal: "LOT 1" };
+    await write("2026-02-01T00:00:00.000Z", vacant);
+    await write("2026-01-01T00:00:00.000Z", old, ["RES"]);
+    const lot = (await parcels(t)).R000000011;
+    expect(lot).toMatchObject({ useCode: "C1", buildings: [], acres: 5, tractAcres: 10, legal: "LOT 1" });
+    expect(lot.buildingValueCents).toBeUndefined();
+    expect(lot.marketValueCents).toBeUndefined();
+    expect((await t.query(internal.outreach.parcelPage, {})).rows[0]).toMatchObject({ improved: false });
+    await write("2026-03-01T00:00:00.000Z", { ptdlndnonhs: "C1" });
+    const changed = (await parcels(t)).R000000011;
+    expect(changed.acres).toBeUndefined();
+    expect(changed.tractAcres).toBeUndefined();
+    expect(changed.legal).toBeUndefined();
   });
 
   test("a roll cut short retires nothing; a page without the files is recorded as it went", async () => {

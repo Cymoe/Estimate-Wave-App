@@ -1,6 +1,7 @@
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import type { LandDeal } from '../../../convex/lib/landDeals';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -146,10 +147,10 @@ jest.mock('../../components/market/WalletBar', () => ({ openFundingPage: jest.fn
 const mockLandAPI = {
   tract: jest.fn(async ({ parcelId }: { parcelId: string }) => ({
     cadId: parcelId === 'p1' ? 'R000123456' : 'R000123457', owner: 'Oak Plaza LLC',
-    acres: parcelId === 'p1' ? 5 : 6, address: parcelId === 'p1' ? '10 Pine Rd' : '20 Pine Rd',
+    acres: parcelId === 'p1' ? 4 : 6, tractAcres: parcelId === 'p1' ? 8 : undefined, address: parcelId === 'p1' ? '10 Pine Rd' : '20 Pine Rd',
     mailing: { address: 'PO BOX 7', city: 'DALLAS', state: 'TX' },
   })),
-  get: jest.fn(async () => null),
+  get: jest.fn(async (): Promise<LandDeal | null> => null),
   map: jest.fn(async () => ({ rings: [], wells: null, pipelines: null, floodZones: null, roads: null, frontageFeet: null })),
   save: jest.fn(async (_key: unknown, version: number, input: Record<string, unknown>) => ({
     ...input, history: [], version: version + 1, updatedAt: '2026-11-05T15:00:00Z',
@@ -319,6 +320,22 @@ describe('the Outreach page', () => {
     expect(path).toBe('/outreach/l9');
   });
 
+  it('keeps total land matches visible as the saved list loads and labels partial results', async () => {
+    const land = {
+      ...list, title: 'Vacant lots', who: 'land', definition: { who: 'land', county: 'Midland', land: 'lot' },
+      total: 1800, parcelCount: 2900, rowCount: 500, truncated: true,
+    };
+    lists = [land];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    const matches = () => document.querySelector('[data-testid="land-matches"]')!.textContent;
+    expect(matches()).toContain('2,900+ parcel records · 1,800+ owners · Partial results');
+    expect(document.querySelector('[data-testid="list-total"]')?.textContent).toContain('500 of 1,800+ owners loaded');
+    expect(button('Load the next 500')).toBeTruthy();
+    await act(async () => pushLists!([{ ...land, total: 1900, parcelCount: 3200, truncated: false }]));
+    expect(matches()).toBe('3,200 parcel records · 1,900 owners');
+  });
+
   it('works just one matching tract at a time and reopens it from due follow-ups', async () => {
     lists = [{ ...list, who: 'land', title: 'Land 5–10 acres', definition: { who: 'land', county: 'Midland', minParcelAcres: 5, maxParcelAcres: 10 } }];
     contacts = { ...twoContacts(), rows: [contact('r1', {
@@ -326,13 +343,21 @@ describe('the Outreach page', () => {
       property: { parcelId: 'p1', address: '10 Pine Rd', useCode: 'C1' },
     })] };
     ownerProperties = { rows: [
-      { id: 'p1', cadId: 'R000123456', acres: 5, address: '10 Pine Rd', useCode: 'C1' },
+      { id: 'p1', cadId: 'R000123456', acres: 4, tractAcres: 8, address: '10 Pine Rd', useCode: 'C1' },
       { id: 'p2', cadId: 'R000123457', acres: 6, address: '20 Pine Rd', useCode: 'C1' },
     ], total: 2, more: false, filed: true, city: 'Midland' };
     await render('/outreach/l1');
     await act(async () => document.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
     expect(mockLandAPI.map).not.toHaveBeenCalled();
+    mockLandAPI.get.mockResolvedValueOnce({
+      stage: 'new', version: 1, updatedAt: '2026-11-05T15:00:00Z', history: [],
+      comps: [{ address: 'Nearby', acres: 2, priceCents: 2000000, soldOn: '2025-06-07', source: 'Closing statement' }],
+    });
     await click('Map & deal');
+    expect(document.querySelector('option[value="p1"]')?.textContent).toContain('8 acres total · owner’s share 4 acres');
+    expect(document.body.textContent).toContain('R000123456 · 8 acres total · owner’s share 4 acres');
+    expect(document.body.textContent).toContain('Confirm ownership before making an offer.');
+    expect(document.body.textContent).toContain('$10,000/acre × 4 acres ≈ $40,000');
     expect(getProperties).toHaveBeenCalledWith('o1', 'r1', 'l1');
     const key = { organizationId: 'o1', contactId: 'r1', parcelId: 'p1' };
     expect(mockLandAPI.map).toHaveBeenCalledWith(key);
@@ -349,6 +374,7 @@ describe('the Outreach page', () => {
     await click('Discard');
     const second = { ...key, parcelId: 'p2' };
     expect(mockLandAPI.map).toHaveBeenLastCalledWith(second);
+    expect(document.body.textContent).not.toContain('Confirm ownership before making an offer.');
     expect(document.querySelector<HTMLInputElement>('[name="askingCents"]')!.value).toBe('');
     await choose('[name="stage"]', 'offered');
     await act(async () => type(document.querySelector<HTMLInputElement>('[name="offerCents"]')!, '11000'));
@@ -372,10 +398,11 @@ describe('the Outreach page', () => {
 
   it('opens acreage editing from a plain-language land preview', async () => {
     const definition = { county: 'Midland', who: 'land', land: 'lot', minParcelAcres: 0.5, maxParcelAcres: 3 };
-    interpret.mockResolvedValueOnce({ ...interpreted, definition, title: 'Vacant lots' });
+    interpret.mockResolvedValueOnce({ ...interpreted, definition, title: 'Vacant lots', total: 2, parcelCount: 4 });
     await render('/outreach?new=1');
     await act(async () => type(document.querySelector('textarea')!, 'vacant lots between 0.5 and 3 acres'));
     await click('Build');
+    expect(document.body.textContent).toContain('4 parcel records · 2 owners');
     await click('Edit land filters');
     expect(document.querySelector<HTMLInputElement>('[name="minParcelAcres"]')!.value).toBe('0.5');
     await click('Preview land owners');

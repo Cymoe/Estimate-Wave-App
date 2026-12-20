@@ -8,6 +8,7 @@ import { GROUPS, forCounty, type Preset } from './presets';
 import { countyOf, useCounty } from './county';
 import { CountySwitch } from './CountySwitch';
 import { LandFilters } from './LandFilters';
+import { landTotals } from './listsStore';
 
 const field = 'w-full bg-[#1A1A1A] border border-[#333333] px-3 text-white text-base md:text-sm focus:outline-none focus:border-[#336699]';
 const primary = 'px-4 py-2 text-sm font-medium bg-[#336699] hover:bg-[#2a5580] text-white disabled:opacity-50';
@@ -22,6 +23,7 @@ type Built = {
   count: number;
   /** How many owners the ask reaches; the list holds `count` of them at once. */
   total?: number;
+  parcelCount?: number;
   truncated: boolean;
   limited: boolean;
   rows: OutreachPreviewRow[];
@@ -121,7 +123,7 @@ export const AskListSheet: React.FC<{
     try {
       const got = await outreachAPI.preview(organizationId, definition);
       if (mine !== asking.current) return;
-      setBuilt({ definition, title: defaultTitle(definition), explanation: p.explanation, count: got.count, total: got.total, truncated: got.truncated, limited: got.limited, rows: got.rows });
+      setBuilt({ definition, title: defaultTitle(definition), explanation: p.explanation, ...got });
     } catch (err) {
       if (mine !== asking.current) return;
       setError(err instanceof Error ? err.message : "The list couldn't be built");
@@ -145,7 +147,7 @@ export const AskListSheet: React.FC<{
     try {
       const got = await outreachAPI.interpret(organizationId, ask.trim(), county);
       if (mine !== asking.current) return;
-      if (got.ok) setBuilt({ definition: got.definition, title: got.title, explanation: got.explanation, note: got.note, count: got.count, total: got.total, truncated: got.truncated, limited: got.limited, rows: got.preview });
+      if (got.ok) setBuilt({ definition: got.definition, title: got.title, explanation: got.explanation, note: got.note, count: got.count, total: got.total, parcelCount: got.parcelCount, truncated: got.truncated, limited: got.limited, rows: got.preview });
       else {
         setCannot({ explanation: got.explanation, suggestion: got.suggestion });
         setView('choose');
@@ -182,7 +184,7 @@ export const AskListSheet: React.FC<{
     try {
       const got = await outreachAPI.preview(organizationId, definition);
       if (mine !== asking.current) return;
-      setBuilt({ ...was, definition, title, count: got.count, total: got.total, truncated: got.truncated, limited: got.limited, rows: got.rows });
+      setBuilt({ ...was, definition, title, ...got });
     } catch (err) {
       if (mine !== asking.current) return;
       setError(err instanceof Error ? err.message : "The list couldn't be built");
@@ -204,7 +206,7 @@ export const AskListSheet: React.FC<{
     try {
       const got = await outreachAPI.preview(organizationId, definition);
       if (mine !== asking.current) return;
-      setBuilt({ definition, title, explanation: cannot.explanation, count: got.count, total: got.total, truncated: got.truncated, limited: got.limited, rows: got.rows });
+      setBuilt({ definition, title, explanation: cannot.explanation, ...got });
       setCannot(null);
     } catch (err) {
       if (mine !== asking.current) return;
@@ -227,6 +229,9 @@ export const AskListSheet: React.FC<{
     }
   };
 
+  const land = built?.definition.who === 'land';
+  const totals = built && land ? landTotals(built) : undefined;
+  const owners = built?.total ?? built?.count ?? 0;
   // Which county, in so many words, before Save: tap it to count the same list in another.
   const inCounty = built && (
     <span className="text-base font-normal text-gray-400" data-testid="built-county">
@@ -399,18 +404,18 @@ export const AskListSheet: React.FC<{
               <>
             <div className="border border-[#333333] bg-[#1A1A1A] p-4 space-y-1 animate-appear">
               <p className="text-lg font-semibold text-white">
-                {built.total !== undefined && built.total > built.count ? (
-                  <>
-                    {built.total.toLocaleString('en-US')}
-                    {built.truncated ? '+' : ''} owners {inCounty}
-                    <span className="block text-sm font-normal text-gray-400">The first {built.count.toLocaleString('en-US')} load now, the rest from the saved list.</span>
-                  </>
-                ) : (
-                  <>
-                    {built.count} {built.count === 1 ? 'owner' : 'owners'} {inCounty}
-                  </>
+                {totals ?? `${owners.toLocaleString('en-US')}${built.truncated ? '+' : ''} ${owners === 1 ? 'owner' : 'owners'}`} {inCounty}
+                {!land && owners > built.count && (
+                  <span className="block text-sm font-normal text-gray-400">The first {built.count.toLocaleString('en-US')} load now, the rest from the saved list.</span>
                 )}
               </p>
+              {land && owners > built.rows.length && (
+                <p className="text-sm text-gray-400">
+                  Previewing {built.rows.length.toLocaleString('en-US')} {built.rows.length === 1 ? 'owner' : 'owners'}.{' '}
+                  {owners > built.count ? `Save to load the first ${built.count.toLocaleString('en-US')} owners. Load more from the saved list.` :
+                    'Save the list to load the remaining owners.'}
+                </p>
+              )}
               <p className="text-sm text-gray-300">{built.explanation}</p>
               {built.definition.who === 'land' && built.definition.county === 'Midland' && (
                 <button type="button" onClick={() => editLand(built.definition)} disabled={busy !== null} className="text-sm text-[#7fb0e0] hover:text-white min-h-[40px]">
@@ -418,7 +423,10 @@ export const AskListSheet: React.FC<{
                 </button>
               )}
               {built.note && <p className="text-sm text-gray-400">{built.note}</p>}
-              {built.truncated && <p className="text-sm text-amber-300">That's at least how many: the roll was read as far as one ask reaches. Narrow it down (a value, a street or a zip) to count them all.</p>}
+              {built.truncated && <p className="text-sm text-amber-300">
+                {land ? 'Partial results. The search stopped before checking every owner.' :
+                  "That's at least how many: the roll was read as far as one ask reaches. Narrow it down (a value, a street or a zip) to count them all."}
+              </p>}
             </div>
             {built.rows.length > 0 && (
               // The first look scrolls on its own, so the count above and Save below stay put.
@@ -450,7 +458,7 @@ export const AskListSheet: React.FC<{
                     )}
                   </li>
                 ))}
-                {built.count > built.rows.length && (
+                {!land && built.count > built.rows.length && (
                   <li className="px-3 py-2 text-xs text-gray-500">
                     The first {built.rows.length} of {built.count.toLocaleString('en-US')}: save the list to see them all
                   </li>

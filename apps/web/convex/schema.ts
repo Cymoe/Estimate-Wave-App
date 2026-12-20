@@ -520,6 +520,7 @@ export const landParcel = v.object({
   useCode: v.string(),
   valueCents: v.optional(v.number()),
   acres: v.optional(v.number()),
+  tractAcres: v.optional(v.number()),
   deedDate: v.optional(v.string()),
   improved: v.optional(v.boolean()),
   legal: v.optional(v.string()),
@@ -1075,6 +1076,8 @@ export default defineSchema({
     deedDate: v.optional(v.string()),
     // Land only (use codes C, D, E, O; Midland's district roll): its acres, this owner's share where it is split.
     acres: v.optional(v.number()),
+    // Full legal size of a shared tract when separately recorded by the district.
+    tractAcres: v.optional(v.number()),
     legal: v.optional(v.string()),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
@@ -1515,8 +1518,20 @@ export default defineSchema({
     facet: v.string(),
     ownerId: v.id("owners"),
     sort: v.number(),
-    // Land facets only. Missing means read the owner (legacy build or an oversized holding).
-    tracts: v.optional(v.array(v.object({ acres: v.number(), useCode: v.string(), improved: v.optional(v.boolean()) }))),
+    // landFacts marks a complete set of filterable tracts, even those without recorded acres.
+    // Old acreage-only indexes omit addresses and landFacts until the next rebuild.
+    landFacts: v.optional(v.object({
+      company: v.boolean(), exclusive: v.boolean(),
+      owner: v.union(v.literal("individual"), v.literal("company"), v.literal("trust")),
+      region: v.optional(v.union(v.literal("local"), v.literal("texas"), v.literal("outside"))),
+      zip: v.optional(v.string()),
+    })),
+    tracts: v.optional(v.array(v.object({
+      acres: v.optional(v.number()), tractAcres: v.optional(v.number()),
+      useCode: v.string(), improved: v.optional(v.boolean()),
+      address: v.optional(v.string()), legal: v.optional(v.string()),
+      valueCents: v.optional(v.number()), deedDate: v.optional(v.string()),
+    }))),
     buildId: v.string(),
   })
     .index("by_facet_and_sort", ["county", "facet", "sort"])
@@ -1530,6 +1545,8 @@ export default defineSchema({
     rowCount: v.number(),
     /** How many owners the definition reaches, so the cap is never mistaken for the count; a floor when truncated. */
     total: v.optional(v.number()),
+    // Land only, matching parcel records across all pages, before grouping by owner.
+    parcelCount: v.optional(v.number()),
     done: v.number(),
     truncated: v.boolean(),
     createdBy: v.id("users"),

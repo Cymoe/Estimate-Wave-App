@@ -1,4 +1,4 @@
-import { mailingLine, oneLineAddress } from '../format';
+import { mailingLine, oneLineAddress, parcelSize } from '../format';
 
 describe('addresses on one line', () => {
   it('writes a mailing address as an envelope has it: no comma between the state and the zip', () => {
@@ -18,4 +18,12 @@ describe('addresses on one line', () => {
     expect(oneLineAddress('PO BOX 9')).toBe('PO Box 9');
     expect(oneLineAddress(undefined)).toBeUndefined();
   });
+});
+
+it('distinguishes full parcel size from the recorded ownership share without estimating a missing share', () => {
+  expect(parcelSize({})).toBe('');
+  expect(parcelSize({ acres: 1 })).toBe('1 acre');
+  expect(parcelSize({ acres: 4, tractAcres: 4 })).toBe('4 acres');
+  expect(parcelSize({ tractAcres: 8 })).toBe('8 acres total · share unknown');
+  expect(parcelSize({ acres: 4.125, tractAcres: 8.25 })).toBe('8.25 acres total · owner’s share 4.125 acres');
 });

@@ -29,8 +29,9 @@ export type Condensed = {
   companyOwned: boolean;
   marketValueCents?: number;
   deedDate?: string;
-  /** Land only, for filters that must match on the same parcel. */
+  /** Owner's recorded acres. A shared parcel can have a separate full legal size. */
   acres?: number;
+  tractAcres?: number;
   legal?: string;
   improved?: boolean;
   /** Who the owner bought it from, where the deed history has been read (Midland's storage and industrial parcels). */
@@ -38,7 +39,7 @@ export type Condensed = {
 };
 
 /** Kept on land owners so the filter can inspect parcels without scanning the county roll per preview. */
-export type LandParcel = Property & { acres?: number; deedDate?: string; improved?: boolean; legal?: string };
+export type LandParcel = Property & { acres?: number; tractAcres?: number; deedDate?: string; improved?: boolean; legal?: string };
 export const LAND_CACHE_MAX = 512;
 
 /** A property as a row shows it; `owner` rides along only where a lookup from an address needs the deed holder (the tenant list). */
@@ -285,7 +286,6 @@ export const DEFAULT_ROWS = 500;
 const MAX_STREETS = 20;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Governments, schools, churches, HOAs and lenders own a lot of parcels without being investors. */
 /** Homebuilders: dozens of spec homes and lots on the roll, but not investors. */
 const BUILDER = /\b(HOMES|HOMEBUILDERS?|BUILDERS?|BUILDING CO|CONSTRUCTION|DEVELOPMENT|HORTON|LENNAR)\b/;
 // The roll writes "MIDLAND COUNTY" and "MIDLAND COUNTY HOSPITAL DISTRICT", so a name
@@ -312,6 +312,18 @@ function plainName(owner: string): string {
  */
 export function ownerKey(owner: string): string {
   return squash(plainName(owner).replace(/[-/]/g, " "));
+}
+
+/** Land lists exclude identifiable institutions. The investor list also screens out ordinary
+ * names such as Church, USA Holdings LLC and Southwest Housing LLC, which can hold land. */
+export function isInstitutionalLandOwner(name: string): boolean {
+  const key = ownerKey(name);
+  if (/\b(?:LLC|L L C|PLLC|LLP|LP|L P|LTD|PARTNERSHIP)\b/.test(key)) return false;
+  if (/^(?:CITY OF|COUNTY OF|STATE OF|UNIVERSITY OF|TEXAS DEPT OF|TEXAS DEPARTMENT OF|CHURCH OF)\b/.test(key)) return true;
+  if (/^(?:UNITED STATES(?: OF AMERICA)?|USA|U S A)$/.test(key)) return true;
+  if (/\b(?:ISD|I S D|SCHOOLS?|COLLEGE|UNIVERSITY|DISTRICT|COUNTY|MINISTRIES|CEMETERY|FOUNDATION|HOA|HOMEOWNERS? (?:ASSOCIATION|ASSN)|HOUSING AUTHORITY|HABITAT FOR HUMANITY|CREDIT UNION|BANK)(?: INC| NA| N A)?$/.test(key)) return true;
+  // The district also files people surname first, so "Church John" alone is ambiguous.
+  return /\bCHURCH (?:OF|IN|INC)\b|\b(?:BAPTIST|METHODIST|EPISCOPAL|CATHOLIC|LUTHERAN|PRESBYTERIAN|CHRISTIAN|BIBLE|COMMUNITY|FELLOWSHIP|GRACE|TRINITY|FIRST) CHURCH\b/.test(key);
 }
 
 /**
@@ -403,7 +415,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 19;
+export const OWNERS_VERSION = 20;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -551,7 +563,10 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
   if (land) {
     acc.land = (acc.land ?? 0) + 1;
     if (acc.kind === "owner" && acc.land <= LAND_CACHE_MAX) {
-      (acc.landParcels ??= []).push({ ...property(p), acres: p.acres, deedDate: p.deedDate, improved: p.improved, legal: p.legal });
+      (acc.landParcels ??= []).push({
+        ...property(p), acres: p.acres, deedDate: p.deedDate, improved: p.improved, legal: p.legal,
+        ...(p.tractAcres !== undefined ? { tractAcres: p.tractAcres } : {}),
+      });
     }
     acc.landMax = Math.max(acc.landMax ?? 0, v);
     acc.landAcres = (acc.landAcres ?? 0) + (p.acres ?? 0);
@@ -563,9 +578,9 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
       acc.rural = (acc.rural ?? 0) + 1;
       acc.ruralAcres = (acc.ruralAcres ?? 0) + (p.acres ?? 0);
       // The biggest tract, not the most valuable: acres are what a ranch is.
-      if (!acc.tops.rural || (p.acres ?? 0) > (acc.ruralTopAcres ?? 0)) {
+      if (!acc.tops.rural || (p.tractAcres ?? p.acres ?? 0) > (acc.ruralTopAcres ?? 0)) {
         acc.tops.rural = property(p);
-        acc.ruralTopAcres = p.acres ?? 0;
+        acc.ruralTopAcres = p.tractAcres ?? p.acres ?? 0;
       }
     }
     if (p.deedDate) {
@@ -744,8 +759,7 @@ export function facetsOf(row: OwnerRow, now: number): Array<{ facet: Facet; sort
     // home. Never a home posted for the foreclosure auction: its roll owner isn't called (schema.ts foreclosures).
     if ((row.boughtRecent ?? 0) >= ACTIVE_BUYS) out.push({ facet: "active_buyer", sort: row.boughtRecent! * 1e13 + (row.latestDeed ? Date.parse(`${row.latestDeed}T12:00:00Z`) : 0) });
     if (row.flips) out.push({ facet: "flipper", sort: row.flips * 1e13 + (row.soldBefore?.[0]?.date ? Date.parse(`${row.soldBefore[0].date}T12:00:00Z`) : 0) });
-    // Land, each cut its own list. Governments, schools and churches hold a lot of it and sell none: left out.
-    if (row.land && !NOT_INVESTOR.test(upper)) {
+    if (row.land && !isInstitutionalLandOwner(row.name)) {
       const worth = Math.min(row.landValueCents ?? 0, 1e9 - 1);
       // Whoever holds the most pieces first, then by what the most valuable is worth.
       out.push({ facet: "land", sort: row.land * 1e9 + worth });
@@ -1809,10 +1823,10 @@ const between = (n: number | undefined, min?: number, max?: number) =>
   (min === undefined || (n !== undefined && n >= min)) && (max === undefined || (n !== undefined && n <= max));
 
 /** The same size, land type and improvement tests apply to the compact facet and the parcel. */
-export function matchesTract(p: Pick<LandParcel, "acres" | "useCode" | "improved">, def: Definition) {
+export function matchesTract(p: Pick<LandParcel, "acres" | "tractAcres" | "useCode" | "improved">, def: Definition) {
   const kind = landKind(p.useCode);
   return Boolean(kind && (!def.land || def.land === kind) && !(def.unimproved && p.improved) &&
-    between(p.acres, def.minParcelAcres, def.maxParcelAcres) &&
+    between(p.tractAcres ?? p.acres, def.minParcelAcres, def.maxParcelAcres) &&
     (!def.useCodes?.length || def.useCodes.some((code) => p.useCode.startsWith(code))));
 }
 
@@ -1820,9 +1834,9 @@ export function matchesTract(p: Pick<LandParcel, "acres" | "useCode" | "improved
 export function landParcelFilter(def: Definition, now: number) {
   const area = def.landArea?.trim().toUpperCase();
   const streets = def.streets?.map((s) => streetKey("1 " + s)).filter(Boolean);
-  return (p: LandParcel) => {
+  return (p: Pick<LandParcel, "useCode"> & Partial<LandParcel>) => {
     if (!matchesTract(p, def) || !between(p.valueCents, def.minValueCents, def.maxValueCents)) return false;
-    if (area && !p.address.toUpperCase().includes(area) && !p.legal?.toUpperCase().includes(area)) return false;
+    if (area && !p.address?.toUpperCase().includes(area) && !p.legal?.toUpperCase().includes(area)) return false;
     if (streets?.length && !streets.includes(streetKey(p.address))) return false;
     const days = p.deedDate ? (now - Date.parse(p.deedDate + "T12:00:00Z")) / DAY_MS : undefined;
     return between(days, def.ownedForDays, def.deedWithinDays);
@@ -1835,30 +1849,51 @@ export function qualifyingAcres(parcels: Pick<LandParcel, "acres">[], def: Defin
   if (def.minAcres === undefined || acres >= def.minAcres) return acres;
 }
 
+/** The search index needs the owner's filter values, without the name or street address. */
+export type LandOwnerFacts = {
+  company: boolean;
+  exclusive: boolean;
+  owner: NonNullable<Definition["landOwner"]>;
+  region?: Definition["landMail"];
+  zip?: string;
+};
+
+export function landOwnerFacts(row: Pick<OwnerRow, "name" | "parcels" | "company" | "mailing" | "outOfState">): LandOwnerFacts {
+  const city = row.mailing.city?.trim().toUpperCase();
+  // The roll treats Church as a company indicator. An individual's surname alone isn't enough.
+  const company = row.company && (!/\bchurch\b/i.test(row.name) || isCompanyOwner(row.name.replace(/\bchurch\b/gi, "")));
+  return {
+    company,
+    exclusive: row.parcels === 0,
+    owner: /\b(?:trust|trustee|trustees|trst|living tr|family tr)\b/i.test(row.name) ? "trust" : company ? "company" : "individual",
+    region: row.outOfState ? "outside" : !row.mailing.state?.trim() || !city ? undefined : city === "MIDLAND" ? "local" : "texas",
+    zip: row.mailing.zip?.slice(0, 5),
+  };
+}
+
+export function matchesLandOwner(facts: LandOwnerFacts, def: Definition): boolean {
+  return (!def.exclusiveLand || facts.exclusive) &&
+    (def.companyOwned === undefined || facts.company === def.companyOwned) &&
+    (def.outOfState === undefined || (facts.region === "outside") === def.outOfState) &&
+    (!def.zips?.length || def.zips.includes(facts.zip ?? "")) &&
+    (!def.landOwner || def.landOwner === facts.owner) &&
+    (!def.landMail || def.landMail === facts.region);
+}
+
 /** Match every property condition on one tract before testing how many pieces the owner holds. */
 export function selectLand(row: OwnerRow, def: Definition, now: number) {
-  if (!row.landParcels?.length || row.kind !== "owner" || def.county !== "Midland" || NOT_INVESTOR.test(row.name.toUpperCase())) return;
-  if (def.exclusiveLand && row.parcels !== 0) return;
-  if (def.companyOwned !== undefined && row.company !== def.companyOwned) return;
-  if (def.outOfState !== undefined && row.outOfState !== def.outOfState) return;
-  if (def.zips?.length && !def.zips.includes((row.mailing.zip ?? "").slice(0, 5))) return;
-  const owner = /\b(?:trust|trustee|trustees|trst|living tr|family tr)\b/i.test(row.name) ? "trust" : row.company ? "company" : "individual";
-  if (def.landOwner && def.landOwner !== owner) return;
-  if (def.landMail) {
-    const city = row.mailing.city?.trim().toUpperCase();
-    const region = row.outOfState ? "outside" : !row.mailing.state?.trim() || !city ? undefined : city === "MIDLAND" ? "local" : "texas";
-    if (def.landMail !== region) return;
-  }
+  if (!row.landParcels?.length || row.kind !== "owner" || def.county !== "Midland" || isInstitutionalLandOwner(row.name)) return;
+  if (!matchesLandOwner(landOwnerFacts(row), def)) return;
   const parcels = row.landParcels.filter(landParcelFilter(def, now));
   const acres = qualifyingAcres(parcels, def);
   if (acres === undefined) return;
   const totalValueCents = parcels.reduce((sum, p) => sum + (p.valueCents ?? 0), 0);
   const best = parcels.reduce((a, b) => (b.valueCents ?? 0) > (a.valueCents ?? 0) ? b : a);
-  const largest = parcels.reduce((a, b) => (b.acres ?? 0) > (a.acres ?? 0) ? b : a);
+  const largest = parcels.reduce((a, b) => (b.tractAcres ?? b.acres ?? 0) > (a.tractAcres ?? a.acres ?? 0) ? b : a);
   const dates = parcels.flatMap((p) => p.deedDate ? [p.deedDate] : []).sort();
   const side = def.land ?? (def.ownedForDays !== undefined ? "land_long" : "land");
   const selected = {
-    ...row, land: parcels.length, lots: parcels.length, rural: parcels.length,
+    ...row, landParcels: parcels, land: parcels.length, lots: parcels.length, rural: parcels.length,
     landAcres: acres, ruralAcres: acres, landValueCents: best.valueCents, landSince: dates[0], landDeed: dates.at(-1),
   };
   return {
@@ -1998,8 +2033,14 @@ export function why(row: OwnerRow, facet: Facet, county = "Midland"): string {
       const n = facet === "lot" ? (row.lots ?? 0) : facet === "rural" ? (row.rural ?? 0) : (row.land ?? 0);
       const acres = landAcresOf(row, facet);
       const [one, many] = facet === "lot" ? ["Vacant lot", "vacant lots"] : facet === "rural" ? ["Rural tract", "rural tracts"] : ["Piece of land", "pieces of land"];
-      const size = acres ? `, ${acresText(acres)}${n > 1 ? " in all" : ""}` : "";
-      const worth = row.landValueCents ? (n === 1 ? `, worth ${shortMoney(row.landValueCents)}` : `, the most valuable worth ${shortMoney(row.landValueCents)}`) : "";
+      const shared = row.landParcels?.find((p) => p.tractAcres !== undefined && p.tractAcres !== p.acres &&
+        ((facet !== "lot" && facet !== "rural") || landKind(p.useCode) === facet));
+      let size = acres ? `, ${acresText(acres)}${n > 1 ? " in all" : ""}` : "";
+      if (shared?.tractAcres) {
+        size = n === 1 ? `, ${acresText(shared.tractAcres)} total, ${acres ? acresText(acres) + " owned" : "share unknown"}`
+          : `, ${acresText(acres)} owned across all parcels, including shared land`;
+      }
+      const worth = row.landValueCents ? (n === 1 ? `, ${shared ? "share " : ""}worth ${shortMoney(row.landValueCents)}` : `, the most valuable worth ${shortMoney(row.landValueCents)}`) : "";
       const when =
         facet === "land_long" && row.landSince
           ? `; held since ${monthYear(row.landSince)}`

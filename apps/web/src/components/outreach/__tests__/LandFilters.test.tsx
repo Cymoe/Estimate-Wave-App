@@ -6,7 +6,7 @@ import { setReadyCounties } from '../county';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const preview = jest.fn(async () => ({
-  count: 1, truncated: false, limited: false,
+  count: 1, total: 1, parcelCount: 3, truncated: false, limited: false,
   rows: [{
     key: 'tracts', name: 'Example LLC', mailing: { address: '9 Home Lane' },
     property: { address: 'Lot 17' }, properties: 3, totalValueCents: 12_000_000, why: '3 matching lots',
@@ -36,6 +36,7 @@ describe('New list → Land', () => {
     await open();
     await click('All land owners');
     expect(preview).toHaveBeenCalledWith('o1', { county: 'Midland', who: 'land' });
+    expect(document.querySelector('[data-testid="built"]')!.textContent).toContain('3 parcel records · 1 owner in Midland County');
     const sample = document.querySelector('[aria-label="Preview"]')!.textContent;
     expect(sample).toContain('3 parcels');
     expect(sample).toContain('Lot 17');
@@ -63,6 +64,19 @@ describe('New list → Land', () => {
     await click('Preview land owners');
     await click('Save list');
     expect(save).toHaveBeenCalledWith(definition, expect.any(String));
+  });
+
+  it('shows the search totals separately from the preview and first saved page, including partial searches', async () => {
+    await open();
+    const row = { key: 'a', name: 'Example LLC', mailing: { address: '1 Oak St' }, property: { address: 'Lot 3' }, properties: 2, totalValueCents: 100, why: '2 parcels' };
+    preview.mockResolvedValueOnce({ count: 500, total: 1234, parcelCount: 7890, truncated: true, limited: true, rows: [row] });
+    await click('Vacant lot owners');
+    const copy = document.querySelector('[data-testid="built"]')!.textContent;
+    expect(copy).toContain('7,890+ parcel records · 1,234+ owners');
+    expect(copy).toContain('Save to load the first 500 owners.');
+    expect(copy).toContain('Partial results.');
+    expect(copy).toContain('Previewing 1 owner.');
+    expect(copy).not.toContain('count them all');
   });
 
   it('keeps the acreage preset separate from individual parcel size, catches reversed ranges and clears fields', async () => {

@@ -65,7 +65,8 @@ import {
   matches,
   propertyFor,
   landParcelFilter,
-  matchesTract,
+  landOwnerFacts,
+  matchesLandOwner,
   qualifyingAcres,
   selectLand,
   underFloor,
@@ -90,9 +91,8 @@ import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
-/** Bound full owner reads. An acreage search can screen many more compact rows first. */
+/** Bound full owner reads for non-land searches. Land uses its own complete, compact index. */
 export const SCAN = 3000;
-const TRACT_SCAN = 16_000;
 const PAGE = 2000;
 const DROP_BATCH = 500;
 
@@ -135,6 +135,7 @@ export const parcelPage = internalQuery({
         marketValueCents: p.marketValueCents,
         deedDate: p.deedDate,
         acres: p.acres,
+        tractAcres: p.tractAcres,
         // The newest earlier owner on the deed history: who today's owner bought it from.
         boughtFrom: p.deeds?.find((d) => d.seller !== p.owner)?.seller,
       }));
@@ -452,10 +453,16 @@ const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
  * An owner's facet rows made to match `facets`, stamped with this build.
  * Returns how each facet's count moved (a facet gained is +1, one lost -1).
  */
-async function writeFacets(ctx: MutationCtx, ownerId: Id<"owners">, facets: Array<{ facet: string; sort: number }>, buildId: string, county: string, parcels: Doc<"owners">["landParcels"]): Promise<Record<string, number>> {
-  // A parcel with no recorded size cannot satisfy either acreage bound.
-  const tracts = parcels?.flatMap(({ acres, useCode, improved }) => acres === undefined ? [] : [{ acres, useCode, improved }]);
-  const sizes = (facet: string) => isLandFacet(facet as Facet) ? { tracts } : {};
+async function writeFacets(
+  ctx: MutationCtx, ownerId: Id<"owners">, facets: Array<{ facet: string; sort: number }>, buildId: string, county: string,
+  owner: Pick<Doc<"owners">, "landParcels" | "name" | "company" | "mailing" | "parcels" | "outOfState">,
+): Promise<Record<string, number>> {
+  // Screen *all* land conditions without loading an owner's entire profile. Unknown
+  // acreage is still a parcel for searches without per-tract acreage limits.
+  const tracts = owner.landParcels?.map(({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved }) =>
+    ({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved }));
+  const landFacts = tracts ? landOwnerFacts(owner) : undefined;
+  const sizes = (facet: string) => isLandFacet(facet as Facet) ? { tracts, landFacts } : {};
   const delta: Record<string, number> = {};
   const old = await ctx.db.query("ownerFacets").withIndex("by_owner", (q) => q.eq("ownerId", ownerId)).collect();
   const same = old.length === facets.length && facets.every((f) => old.some((o) => o.facet === f.facet && o.sort === f.sort));
@@ -495,7 +502,7 @@ export const upsertOwners = internalMutation({
           updated++;
         }
       }
-      await writeFacets(ctx, ownerId, facets, buildId, county, owner.landParcels);
+      await writeFacets(ctx, ownerId, facets, buildId, county, owner);
     }
     return { added, updated };
   },
@@ -604,7 +611,7 @@ export const refreshSignals = internalMutation({
       const next = withSignal(owner, { kind: s.kind, detail: s.detail, date: s.date }, { parcelId: p._id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents });
       if (next === owner) continue;
       await ctx.db.patch(owner._id, { signals: next.signals, trades: next.trades, latestAt: next.latestAt, tops: next.tops, buildId });
-      const moved = await writeFacets(ctx, owner._id, facetsOf(next as unknown as OwnerRow, now), buildId, COUNTY, owner.landParcels);
+      const moved = await writeFacets(ctx, owner._id, facetsOf(next as unknown as OwnerRow, now), buildId, COUNTY, owner);
       for (const [facet, n] of Object.entries(moved)) delta[facet] = (delta[facet] ?? 0) + n;
       touched.add(owner.key);
       await tellLeads(ctx, owner.key, s);
@@ -663,7 +670,7 @@ export function foundOnPermits(contacts: OwnerContact[] | undefined): ListRow["f
 
 const landFromRoll = (p: Doc<"parcels">) => ({
   parcelId: p._id, address: p.siteAddress, useCode: rollUse(p), valueCents: p.marketValueCents,
-  acres: p.acres, deedDate: p.deedDate, legal: p.legal, improved: hasImprovements(p),
+  acres: p.acres, tractAcres: p.tractAcres, deedDate: p.deedDate, legal: p.legal, improved: hasImprovements(p),
 });
 
 /** A missing cache means an owner from before the rebuild, or one too large to embed. */
@@ -684,7 +691,7 @@ async function landRow(ctx: QueryCtx, o: Doc<"owners">, def: Definition, now: nu
   if (!land) return null;
   const p = land.property;
   return {
-    key: o.key, name: o.name, company: o.company ? o.name : undefined, mailing: o.mailing,
+    key: o.key, name: o.name, company: landOwnerFacts(o).company ? o.name : undefined, mailing: o.mailing,
     property: { parcelId: p.parcelId as Id<"parcels">, address: title(p.address), useCode: p.useCode, valueCents: p.valueCents },
     properties: land.parcels.length, totalValueCents: land.totalValueCents, why: land.why,
   };
@@ -728,52 +735,42 @@ async function ownersOf(ctx: QueryCtx | MutationCtx, facetRows: Array<Doc<"owner
 }
 
 /**
- * Keep the facet's order, but screen by the size of individual tracts before spending
- * the owner-read budget. Only a page of matches needs full records for an acreage-only
- * list. Other conditions (e.g. deed date) still need the owner's matching parcels.
+ * Screen the entire Midland land index in sort order before paging the owners.
+ * It has ~6,500 rows for ~13,000 tracts. Reading the old top 3,000 profiles
+ * favored large holders and could hide *every* match for a mailing ZIP.
+ * Only hydrate the requested page and any legacy/oversized holdings.
  */
-async function acreageRows(ctx: QueryCtx, def: Definition, facets: Doc<"ownerFacets">[], offset: number, page: number, limit: number, now: number) {
-  const exact = !def.exclusiveLand && !def.landOwner && !def.landMail && !def.zips?.length &&
-    def.companyOwned === undefined && def.outOfState === undefined && !def.landArea && !def.streets?.length &&
-    def.minValueCents === undefined && def.maxValueCents === undefined && def.ownedForDays === undefined && def.deedWithinDays === undefined;
+async function landRows(ctx: QueryCtx, def: Definition, facets: Doc<"ownerFacets">[], offset: number, page: number, limit: number, now: number) {
+  const qualifies = landParcelFilter(def, now);
   const selected: Doc<"ownerFacets">[] = [];
   let total = 0;
-  let reads = 0;
-  let truncated = facets.length > TRACT_SCAN;
-  const include = (f: Doc<"ownerFacets">) => {
-    if (total >= offset && selected.length < page) selected.push(f);
-    total++;
-  };
-  for (let start = 0; start < Math.min(facets.length, TRACT_SCAN); start += 100) {
-    const batch = facets.slice(start, Math.min(start + 100, TRACT_SCAN));
-    const candidates = batch.filter((f) => {
-      if (!f.tracts) return true; // Old builds and owners whose holdings are too large to cache.
-      const matched = f.tracts.filter((p) => matchesTract(p, def));
-      // Further filtering can reduce the parcel count, so only enforce the maximum on a final selection.
-      return exact ? qualifyingAcres(matched, def) !== undefined : matched.length >= Math.max(1, def.minParcels ?? 1);
-    });
-    const pending = candidates.filter((f) => !exact || !f.tracts);
-    const owners = await ownersOf(ctx, pending, 0, Math.min(pending.length, SCAN - reads));
-    reads += owners.length;
+  let parcelCount = 0;
+  for (let start = 0; start < facets.length; start += 100) {
+    const batch = facets.slice(start, start + 100);
+    const legacy = batch.filter(f => !f.landFacts || !f.tracts);
+    const owners = await ownersOf(ctx, legacy, 0, legacy.length);
     let i = 0;
-    for (const f of candidates) {
-      if (exact && f.tracts) include(f);
-      else {
-        if (i >= owners.length) {
-          truncated = true;
-          break;
-        }
+    for (const f of batch) {
+      if (f.landFacts && f.tracts) {
+        if (!matchesLandOwner(f.landFacts, def)) continue;
+        const matched = f.tracts.filter(qualifies);
+        if (qualifyingAcres(matched, def) === undefined) continue;
+        parcelCount += matched.length;
+      } else {
         const owner = owners[i++];
-        if (owner && await landFor(ctx, owner, def, now)) include(f);
+        const matched = owner && await landFor(ctx, owner, def, now);
+        if (!matched) continue;
+        parcelCount += matched.parcels.length;
       }
+      if (total >= offset && selected.length < page) selected.push(f);
+      total++;
     }
-    if (owners.length < pending.length) break;
   }
   const owners = await ownersOf(ctx, selected, 0, selected.length);
-  const chosen = await Promise.all(owners.map((o) => o && landRow(ctx, o, def, now)));
+  const chosen = await Promise.all(owners.map(o => o && landRow(ctx, o, def, now)));
   const rows = chosen.filter((r): r is ListRow => r !== null);
   const count = Math.min(limit, Math.max(0, total - offset));
-  return { rows, count, total, truncated, limited: total - offset >= limit, next: offset + selected.length };
+  return { rows, count, total, parcelCount, truncated: false, limited: total - offset >= limit, next: offset + selected.length };
 }
 
 /**
@@ -802,8 +799,8 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
       .query("ownerFacets")
       .withIndex("by_facet_and_sort", (q) => q.eq("county", def.county).eq("facet", facet))
       .order("desc");
-  if (def.who === "land" && (def.minParcelAcres !== undefined || def.maxParcelAcres !== undefined)) {
-    return acreageRows(ctx, def, await query().take(TRACT_SCAN + 1), offset, page, limit, now);
+  if (def.who === "land") {
+    return landRows(ctx, def, await query().collect(), offset, page, limit, now);
   }
   if (!narrows(def)) {
     // Every row of the facet is on the list: the count comes from the rebuild, or from the facet up to the scan cap.
@@ -814,10 +811,10 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
     const truncated = counted === undefined && facetRows.length >= SCAN;
     const end = Math.min(facetRows.length, offset + page);
     const owners = await ownersOf(ctx, facetRows, offset, end);
-    const chosen = await Promise.all(owners.map((o) => !o ? null : def.who === "land" ? landRow(ctx, o, def, now) : rowOf(o, facet)));
+    const chosen = owners.map((o) => o && rowOf(o, facet));
     const rows = chosen.filter((r): r is ListRow => r !== null);
     const count = Math.min(limit, Math.max(0, total - offset));
-    return { rows, count, total, truncated, limited: total - offset >= limit, next: Math.max(offset, end) };
+    return { rows, count, total, parcelCount: undefined, truncated, limited: total - offset >= limit, next: Math.max(offset, end) };
   }
   const facetRows = await query().take(SCAN);
   const rows: ListRow[] = [];
@@ -833,17 +830,16 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
         floored = true;
         break outer;
       }
-      const land = def.who === "land" ? await landRow(ctx, owner, def, now) : null;
-      if (def.who === "land" ? !land : !matches(owner as unknown as OwnerRow, def, facet, now)) continue;
+      if (!matches(owner as unknown as OwnerRow, def, facet, now)) continue;
       total++;
       if (total <= offset || taken >= page) continue;
       taken++;
-      const row = land ?? rowOf(owner, facet);
+      const row = rowOf(owner, facet);
       if (row) rows.push(row);
     }
   }
   const count = Math.min(limit, Math.max(0, total - offset));
-  return { rows, count, total, truncated: !floored && facetRows.length === SCAN, limited: total - offset >= limit, next: offset + taken };
+  return { rows, count, total, parcelCount: undefined, truncated: !floored && facetRows.length === SCAN, limited: total - offset >= limit, next: offset + taken };
 }
 
 // ---- A company's lists ----
@@ -867,6 +863,7 @@ const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = 
   truncated: l.truncated,
   /** How many owners the definition reaches (a floor when truncated); missing on lists saved before it was counted. */
   total: l.total,
+  parcelCount: l.parcelCount,
   results,
   /** What looking up this list's owners has cost so far; with the results, what the list earned for what it cost. */
   spentCents: l.spentCents ?? 0,
@@ -902,7 +899,21 @@ export const preview = query({
     const { user } = await requirePro(ctx, organizationId);
     checkSellerFilters(user, definition);
     const built = await buildRows(ctx, definition, 0, PREVIEW_ROWS);
-    return { count: built.count, total: built.total, truncated: built.truncated, limited: built.limited, rows: built.rows };
+    return { count: built.count, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, limited: built.limited, rows: built.rows };
+  },
+});
+
+/** Run the real list query against public appraisal data, reporting counts only. */
+export const landCoverage = internalQuery({
+  args: { view: v.union(v.literal("all"), v.literal("lot"), v.literal("rural"), v.literal("bare"), v.literal("bare5to50"), v.literal("outside")) },
+  handler: async (ctx, { view }) => {
+    const filters = {
+      all: {}, lot: { land: "lot" }, rural: { land: "rural" }, bare: { unimproved: true },
+      bare5to50: { unimproved: true, minParcelAcres: 5, maxParcelAcres: 50 }, outside: { outOfState: true },
+    } as const;
+    const result = await buildRows(ctx, { county: COUNTY, who: "land", ...filters[view] });
+    return { view, owners: result.total, parcels: result.parcelCount, firstPage: result.rows.length,
+      complete: !result.truncated && result.count === result.rows.length };
   },
 });
 
@@ -915,7 +926,7 @@ export const previewInternal = internalQuery({
     const { user } = await requirePro(ctx, organizationId);
     checkSellerFilters(user, definition);
     const built = await buildRows(ctx, definition, 0, PREVIEW_ROWS);
-    return { count: built.count, total: built.total, truncated: built.truncated, limited: built.limited, rows: built.rows };
+    return { count: built.count, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, limited: built.limited, rows: built.rows };
   },
 });
 
@@ -960,7 +971,7 @@ export const createDef = mutationDef({
       title: wanted?.trim() || defaultTitle(definition),
       definition,
       rowCount: built.next,
-      total: built.total,
+      total: built.total, parcelCount: built.parcelCount,
       done: 0,
       truncated: built.truncated,
       createdBy: user._id,
@@ -969,7 +980,7 @@ export const createDef = mutationDef({
     });
     const added = await addRows(ctx, organizationId, listId, definition.who, built.rows, now);
     if (more) await ctx.scheduler.runAfter(0, internal.outreach.fillList, { listId, offset: built.next, target: built.count });
-    return { listId, rowCount: built.count, total: built.total, added, truncated: built.truncated, limited: built.limited, sample: built.rows.slice(0, 3) };
+    return { listId, rowCount: built.count, total: built.total, parcelCount: built.parcelCount, added, truncated: built.truncated, limited: built.limited, sample: built.rows.slice(0, 3) };
   },
 });
 export const create = mutation(createDef);
@@ -1004,7 +1015,7 @@ export const fillList = internalMutation({
     await addRows(ctx, list.organizationId, listId, list.definition.who, built.rows, nowIso());
     const next = built.next;
     const more = next > offset && next < target;
-    await ctx.db.patch(listId, { rowCount: next, total: built.total, truncated: built.truncated, filling: more ? true : undefined });
+    await ctx.db.patch(listId, { rowCount: next, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, filling: more ? true : undefined });
     if (more) await ctx.scheduler.runAfter(0, internal.outreach.fillList, { listId, offset: next, target });
     return null;
   },
@@ -1085,7 +1096,19 @@ async function addRows(
       .withIndex("by_organization_and_key", (q) => q.eq("organizationId", organizationId).eq("key", row.key))
       .unique();
     if (existing) {
-      if (existing.listIds.includes(listId)) continue;
+      if (existing.listIds.includes(listId)) {
+        // This is a list-specific snapshot. Never overwrite the owner's other
+        // lists, notes, outreach status or deal history when the roll changes.
+        if (who === "land") {
+          const member = await ctx.db.query("outreachMembers").withIndex("by_list_contact",
+            q => q.eq("listId", listId).eq("contactId", existing._id)).first();
+          const snapshot = snapshotOf(row);
+          if (member && snapshot && JSON.stringify(member.snapshot) !== JSON.stringify(snapshot)) {
+            await ctx.db.patch(member._id, { snapshot });
+          }
+        }
+        continue;
+      }
       const listIds = [...existing.listIds, listId];
       await ctx.db.patch(existing._id, {
         listIds,
@@ -1155,8 +1178,8 @@ export const extend = mutation({
     const now = nowIso();
     const added = await addRows(ctx, organizationId, listId, list.definition.who, built.rows, now);
     const rowCount = built.next;
-    await ctx.db.patch(listId, { rowCount, total: built.total, truncated: built.truncated });
-    return { loaded: built.rows.length, added, rowCount, total: built.total, truncated: built.truncated };
+    await ctx.db.patch(listId, { rowCount, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated });
+    return { loaded: built.rows.length, added, rowCount, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated };
   },
 });
 
@@ -1174,8 +1197,8 @@ export const FRESH_DAYS = 7;
  * and those of a company off the plan, are left as they are.
  */
 export const refreshLists = internalMutation({
-  args: { cursor: v.optional(v.union(v.string(), v.null())) },
-  handler: async (ctx, { cursor }): Promise<{ due: number; done: boolean }> => {
+  args: { cursor: v.optional(v.union(v.string(), v.null())), landOnly: v.optional(v.boolean()) },
+  handler: async (ctx, { cursor, landOnly }): Promise<{ due: number; done: boolean }> => {
     const page = await ctx.db.query("outreachLists").paginate({ cursor: cursor ?? null, numItems: 100 });
     const stamps = new Map<string, string | undefined>();
     const stampOf = async (source: string) => {
@@ -1188,7 +1211,7 @@ export const refreshLists = internalMutation({
     const onPlan = new Map<Id<"organizations">, boolean>();
     let due = 0;
     for (const l of page.page) {
-      if (l.archivedAt || l.filling || l.removing) continue;
+      if (l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land")) continue;
       const since = l.refreshedAt ?? l.createdAt;
       const changed = [await stampOf(ownersSource(l.definition.county)), DAILY_KINDS.has(l.definition.who) && l.definition.county === COUNTY ? await stampOf(REFRESH_SOURCE) : undefined];
       if (!changed.some((at) => at !== undefined && at > since)) continue;
@@ -1200,7 +1223,7 @@ export const refreshLists = internalMutation({
       await ctx.scheduler.runAfter(due * REFRESH_SPACING_MS, internal.outreach.refreshList, { listId: l._id });
       due++;
     }
-    if (!page.isDone) await ctx.scheduler.runAfter(due * REFRESH_SPACING_MS, internal.outreach.refreshLists, { cursor: page.continueCursor });
+    if (!page.isDone) await ctx.scheduler.runAfter(due * REFRESH_SPACING_MS, internal.outreach.refreshLists, { cursor: page.continueCursor, landOnly });
     return { due, done: page.isDone };
   },
 });
@@ -1244,7 +1267,7 @@ export const refreshList = internalMutation({
     // What recent checks added, counted together while they keep coming within FRESH_DAYS of each other.
     const recent = new Date(Date.parse(startedAt) - FRESH_DAYS * 24 * 3600_000).toISOString();
     const fresh = joined === 0 ? list.fresh : list.fresh && list.fresh.at > recent ? { since: list.fresh.since, at: startedAt, count: list.fresh.count + joined } : { since: startedAt, at: startedAt, count: joined };
-    await ctx.db.patch(a.listId, { rowCount: list.rowCount + joined, total: built.total, truncated: built.truncated, refreshedAt: startedAt, fresh });
+    await ctx.db.patch(a.listId, { rowCount: list.rowCount + joined, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, refreshedAt: startedAt, fresh });
     return null;
   },
 });
@@ -1843,7 +1866,7 @@ export const properties = query({
       const records = await Promise.all(ordered.slice(0, PROPERTIES_MAX).map((p) => ctx.db.get(p.parcelId as Id<"parcels">)));
       const qualifies = landParcelFilter(list.definition, Date.now());
       const rows = records.flatMap((p) => !p || p.retiredAt || p.county !== county || !qualifies(landFromRoll(p)) || OwnerGrouper.keyFor(p) !== c.key ? [] : [{
-        id: p._id, cadId: p.cadId, address: tidyCase(p.siteAddress) ?? p.siteAddress, useCode: p.useCode, acres: p.acres,
+        id: p._id, cadId: p.cadId, address: tidyCase(p.siteAddress) ?? p.siteAddress, useCode: p.useCode, acres: p.acres, tractAcres: p.tractAcres,
         valueCents: p.marketValueCents, deedDate: p.deedDate,
         ...(p.deeds?.length ? { deeds: p.deeds.filter((d) => d.seller !== p.owner).slice(0, DEEDS_SHOWN).map((d) => ({ seller: displayName(d.seller), date: d.date })) } : {}),
       }]);
@@ -4691,7 +4714,7 @@ Answer with kind "list" and a definition when the ask maps to one who, even loos
 Answer with kind "cannot" when the ask needs what the roll doesn't hold (a job, an income, an age, a business's customers, another county, a person by name) or isn't about property owners at all. Say in one sentence why, and give closest: the nearest list that can be made (usually wealthy homeowners by value, or commercial owners) with its own title.`;
 
 type Interpreted =
-  | { ok: true; definition: Definition; title: string; explanation: string; note?: string; count: number; total: number; truncated: boolean; limited: boolean; preview: ListRow[] }
+  | { ok: true; definition: Definition; title: string; explanation: string; note?: string; count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; preview: ListRow[] }
   | { ok: false; explanation: string; suggestion?: { definition: Definition; title: string } };
 
 /** "shopping center owners in Midland" → a definition, with the count and a first look. */
@@ -4712,7 +4735,7 @@ export const interpret = action({
           explanation: `${why.replace(/:.*$/, "").replace(/,$/, "")}. Until it is, say one of: shopping center owners, investors, property managers, apartment owners, homes over $1M, recent buyers, absentee owners.`,
         };
       }
-      const built: { count: number; total: number; truncated: boolean; limited: boolean; rows: ListRow[] } = await ctx.runQuery(internal.outreach.previewInternal, {
+      const built: { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: ListRow[] } = await ctx.runQuery(internal.outreach.previewInternal, {
         organizationId,
         definition: guess.definition,
       });
@@ -4723,7 +4746,7 @@ export const interpret = action({
         explanation: `${guess.title.replace(new RegExp(`, ${county}$`), "")}. Names and mailing addresses; no phone numbers.`,
         ...(staff ? { note: `${why} so the words alone picked this list.` } : {}),
         count: built.count,
-        total: built.total,
+        total: built.total, parcelCount: built.parcelCount,
         truncated: built.truncated,
         limited: built.limited,
         preview: built.rows,
@@ -4770,7 +4793,7 @@ export const interpret = action({
     } catch (e) {
       return { ok: false, explanation: e instanceof Error ? e.message : "That didn't make a list." };
     }
-    const built: { count: number; total: number; truncated: boolean; limited: boolean; rows: ListRow[] } = await ctx.runQuery(internal.outreach.previewInternal, {
+    const built: { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: ListRow[] } = await ctx.runQuery(internal.outreach.previewInternal, {
       organizationId,
       definition,
     });
@@ -4780,7 +4803,7 @@ export const interpret = action({
       title: titleOf(parsed.title, definition),
       explanation: explanation || `${built.count} on the roll.`,
       count: built.count,
-      total: built.total,
+      total: built.total, parcelCount: built.parcelCount,
       truncated: built.truncated,
       limited: built.limited,
       preview: built.rows,
@@ -4999,7 +5022,10 @@ export const checkStorage = internalAction({
       outlets.push(...page.hits);
       cursor = page.cursor;
     } while (cursor);
-    const places = [];
+    const places: Array<{ outlet: typeof outlets[number]; parcels: Array<{
+      cadId: string; address: string; owner: string; useCode: string; landUse: string | null;
+      kind: string | null; retired: boolean; valueCents: number | null;
+    }> }> = [];
     for (const o of outlets.slice(0, 20)) places.push({ outlet: o, parcels: o.addressKey ? await ctx.runQuery(internal.outreach.parcelsAtKey, { county, addressKey: o.addressKey }) : [] });
     const owners: unknown[] = [];
     for (const word of words) {

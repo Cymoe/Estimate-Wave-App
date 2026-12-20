@@ -60,6 +60,14 @@ test('a folded draft uses the tax address, exact tract and supplied sender, and 
   expect(document.querySelectorAll('textarea')[1].value).not.toContain('Lot 3');
 });
 
+test('identifies the whole tract while asking only about the recipient’s interest', () => {
+  act(() => root.render(<LandLetter {...parcel} acres={4} tractAcres={8} />));
+  const body = document.querySelectorAll('textarea')[1].value;
+  expect(body).toContain('selling your interest in this property');
+  expect(body).toContain('Midland CAD R000001, 8 acres in total');
+  expect(body).not.toContain('4 acres on record');
+});
+
 test('warns about missing tax address and requires callback details without inventing a sender', async () => {
   act(() => root.render(<LandLetter {...parcel} mailing={{}} sender={undefined} phone={undefined} />));
   expect(document.body.textContent).toContain('incomplete mailing address');

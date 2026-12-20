@@ -1,4 +1,17 @@
 import { tidyCase } from '../../../convex/lib/addressCase';
+import { acresText } from '../../../convex/lib/outreach';
+
+type ParcelSize = { acres?: number; tractAcres?: number };
+export const sharedTract = (p: ParcelSize): p is ParcelSize & { tractAcres: number } =>
+  p.tractAcres !== undefined && p.tractAcres !== p.acres;
+export function parcelSize(p: ParcelSize) {
+  if (sharedTract(p)) {
+    const share = p.acres !== undefined ? `owner’s share ${acresText(p.acres)}` : 'share unknown';
+    return `${acresText(p.tractAcres)} total · ${share}`;
+  }
+  return p.acres !== undefined ? acresText(p.acres) : '';
+}
+
 /** The mailing line as a letter would carry it: "1 Main St, Dallas, TX, 75201" (the roll's capitals tidied). */
 export const mailingLine = (m: { address?: string; city?: string; state?: string; zip?: string }) =>
   [tidyCase(m.address), [[tidyCase(m.city), m.state].filter(Boolean).join(', '), m.zip?.slice(0, 5)].filter(Boolean).join(' ')].filter(Boolean).join(', ');

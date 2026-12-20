@@ -1,11 +1,13 @@
 // Read-only Midland inventory. Convex returns aggregate numbers and pagination
 // cursors only. Never query customers' saved lists or contact information.
 import { spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import assert from "node:assert/strict";
 
-function read(source) {
+function run(...args) {
   const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
   if (!key) throw new Error("Missing Convex deployment key");
-  const result = spawnSync("npx", ["--no-install", "convex", "run", "--inline-query", source], {
+  const result = spawnSync("npx", ["--no-install", "convex", "run", ...args], {
     env: { ...process.env, CONVEX_DEPLOY_KEY: key }, encoding: "utf8", timeout: 60000,
   });
   if (result.status !== 0) {
@@ -15,6 +17,7 @@ function read(source) {
   return JSON.parse(result.stdout);
 }
 
+const read = source => run("--inline-query", source);
 const state = () => read(`
   const sources = {};
   for (const source of ["midland-district-roll", "midland-owners"]) {
@@ -24,7 +27,8 @@ const state = () => read(`
     sources[source] = {syncedAt, fetched, added, updated, fieldsVersion, error: !!s.error,
       rollVersion: s.lastAppliedAt?.match(/^v[0-9]+/)?.[0], land: f?.land, lot: f?.lot, rural: f?.rural};
   }
-  return sources;
+  const building = await ctx.db.query("rebuildLocks").withIndex("by_county",q=>q.eq("county","Midland")).first();
+  return {...sources, rebuilding: !!building};
 `);
 
 function scan(index, pageSize, aggregate) {
@@ -45,12 +49,40 @@ function scan(index, pageSize, aggregate) {
   return totals;
 }
 
+// A successful deployment only schedules the import. Wait for a clean
+// rebuild after the latest roll before comparing the actual list queries.
+if (process.argv.includes("--wait")) {
+  const deadline = Date.now() + 29*60_000;
+  let previous;
+  for (;;) {
+    const snapshot = state();
+    const roll = snapshot["midland-district-roll"];
+    const owners = snapshot["midland-owners"];
+    const marker = JSON.stringify(snapshot);
+    if (previous !== marker) console.log("Midland sources", marker);
+    previous = marker;
+    if (!snapshot.rebuilding && !roll?.error && !owners?.error &&
+      Number(roll?.rollVersion?.slice(1)) >= 4 && owners?.fieldsVersion >= 20 && owners.syncedAt >= roll.syncedAt) break;
+    if (Date.now() >= deadline) throw new Error("Midland import or grouping has not completed cleanly yet.");
+    await sleep(30000);
+  }
+  process.exit(0);
+}
+
 const before = state();
 console.log("Midland sources", JSON.stringify(before));
 const owners = scan('ctx.db.query("ownerFacets").withIndex("by_facet_and_sort", q=>q.eq("county","Midland").eq("facet","land"))', 3500, `
   add("owners");
+  if (!p.landFacts) add("legacy");
   if (!p.tracts) { add("noTractIndex"); continue; }
   add("indexedTracts",p.tracts.length);
+  for (const t of p.tracts) {
+    if (/^C/.test(t.useCode)) add("classC");
+    if (/^[CO]/.test(t.useCode)) add("lot");
+    else add("rural");
+    if (!t.improved) add("bare");
+  }
+  if(p.landFacts?.region==="outside") add("outside");
   const hits = p.tracts.filter(t => (t.tractAcres??t.acres)>=5 && (t.tractAcres??t.acres)<=50 && !t.improved);
   if(hits.length) { add("ownersBare5to50"); add("tractsBare5to50",hits.length); }
 `);
@@ -74,3 +106,22 @@ const parcels = scan('ctx.db.query("parcels").withIndex("by_county_and_address_k
 console.log("Midland parcels", JSON.stringify(parcels));
 const after = state();
 if (JSON.stringify(before)!==JSON.stringify(after)) console.warn("Midland sources changed during scan", JSON.stringify(after));
+
+const counts = {};
+for (const view of ["all", "lot", "rural", "bare", "bare5to50", "outside"]) {
+  const result = run("outreach:landCoverage", JSON.stringify({view}));
+  console.log("Midland list", JSON.stringify(result));
+  assert.ok(result.complete, "Expected a full page without truncation for " + view);
+  counts[view] = result;
+}
+assert.equal(counts.all.owners, owners.owners);
+if (!owners.noTractIndex) {
+  assert.equal(owners.legacy ?? 0, 0);
+  assert.equal(counts.all.parcels, owners.indexedTracts);
+  assert.equal(counts.bare5to50.owners, owners.ownersBare5to50);
+  assert.equal(counts.bare5to50.parcels, owners.tractsBare5to50);
+  assert.equal(counts.outside.owners, owners.outside);
+  for (const view of ["lot","rural","bare"]) assert.equal(counts[view].parcels, owners[view]);
+}
+assert.equal(counts.lot.parcels + counts.rural.parcels, counts.all.parcels);
+assert.ok(counts.all.parcels <= parcels.land && counts.bare5to50.parcels <= parcels.bare5to50);

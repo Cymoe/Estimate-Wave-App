@@ -12,7 +12,7 @@ import { ListStarter } from '../components/outreach/ListStarter';
 import type { Preset } from '../components/outreach/presets';
 import { SellerResearch } from '../components/outreach/SellerResearch';
 import { ListPicker } from '../components/outreach/ListPicker';
-import { inMoney, rememberList, UNLISTED } from '../components/outreach/listsStore';
+import { inMoney, landTotals, rememberList, UNLISTED } from '../components/outreach/listsStore';
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
 import { EmailSheet } from '../components/outreach/EmailSheet';
@@ -883,6 +883,7 @@ const OutreachLists: React.FC = () => {
   }, [backFromGmail, reopenEmail, setSearchParams]);
 
   const list = lists?.find((l) => l.id === listId);
+  const landMatches = list?.definition.who === 'land' ? landTotals(list) : undefined;
   // A new list's owners arrive through the live feed as it fills; once it's full the view is read whole, for what the feed
   // doesn't carry (each owner's related owners, and whether they're already a client or a lead).
   const wasFilling = useRef(false);
@@ -1678,6 +1679,13 @@ const OutreachLists: React.FC = () => {
       )}
       {(list?.definition.who === 'land' || (!list && (lists?.some((l) => l.who === 'land') || data?.rows.some((r) => r.hasLandDeal)))) && (
         <div className="flex items-center gap-2 flex-wrap">
+          {list && landMatches && (
+            <p className="w-full text-sm text-gray-300" data-testid="land-matches">
+              <strong className="font-semibold text-white">{landMatches}</strong>
+              {list.truncated && <span className="text-amber-300"> · Partial results</span>}
+              {(list.filling || list.rowCount > (list.total ?? 0)) && <span> · {list.rowCount.toLocaleString('en-US')} saved</span>}
+            </p>
+          )}
           {list?.definition.who === 'land' && list.definition.county === 'Midland' && (
             <button type="button" className={chip(true)} onClick={() => setSavedLand(list.definition)}>
               <SlidersHorizontal className="w-4 h-4" /> Filter by acreage
@@ -1714,13 +1722,15 @@ const OutreachLists: React.FC = () => {
             <span data-testid="list-total">
               {' '}
               · {list.rowCount.toLocaleString('en-US')} of {list.total.toLocaleString('en-US')}
-              {list.truncated ? '+' : ''} loaded{' '}
+              {list.truncated ? '+' : ''}{landMatches ? ' owners' : ''} loaded{' '}
               <button type="button" onClick={() => void extend()} disabled={extending} className="text-[#7fb0e0] hover:text-white disabled:text-gray-500">
                 {extending ? 'Loading owners…' : `Load the next ${Math.min(list.total - list.rowCount, list.definition.limit ?? DEFAULT_ROWS).toLocaleString('en-US')}`}
               </button>
             </span>
           )}
-          {list.truncated && (list.total === undefined || list.total <= list.rowCount) && <span className="text-amber-300"> · The top of a longer list; ask for a narrower one to reach the rest.</span>}
+          {list.truncated && !landMatches && (list.total === undefined || list.total <= list.rowCount) && (
+            <span className="text-amber-300"> · {list.definition.who === 'land' ? 'Partial results' : 'The top of a longer list; ask for a narrower one to reach the rest.'}</span>
+          )}
         </p>
       )}
       {/* A list nobody has looked anyone up on yet: what's already here, and what a phone costs, so the padlocks don't read as an empty list. */}

@@ -1525,6 +1525,8 @@ export type OutreachListSummary = {
   truncated: boolean;
   /** How many owners the list's ask reaches (a floor when truncated); missing on lists saved before it was counted. */
   total?: number;
+  /** Matching land records across the search, including owners yet to load. */
+  parcelCount?: number;
   /** What the list has turned into in Leads: owners sent, leads with an estimate, jobs sold; and in money, the estimates' totals and the sold jobs'. */
   results?: { sent: number; estimates: number; sold: number; estimateCents?: number; soldCents?: number };
   /** What looking up this list's owners has cost so far (phones found, research answered). */
@@ -1632,7 +1634,7 @@ export type OutreachSource = {
   stats: Array<{ field: OutreachField; attempts: number; hits: number; chargedCents: number; lastAt?: string; problem?: string; problemAt?: string }>;
 };
 /** count: what one list holds; total: how many owners the ask reaches (a floor when truncated). */
-export type OutreachPreview = { count: number; total: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
+export type OutreachPreview = { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
 export type OutreachInterpreted =
   | ({ ok: true; definition: OutreachDefinition; title: string; explanation: string; note?: string; preview: OutreachPreviewRow[] } & Omit<OutreachPreview, 'rows'>)
   | { ok: false; explanation: string; suggestion?: { definition: OutreachDefinition; title: string } };
@@ -1645,7 +1647,7 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; cadId?: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
+  rows: Array<{ id: string; cadId?: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; tractAcres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;
@@ -1747,7 +1749,7 @@ export const sendingToolAPI = {
 
 export type LandTarget = { organizationId: string; contactId: string; parcelId: string };
 export type LandTract = {
-  cadId: string; address: string; acres?: number; deedDate?: string; legal?: string;
+  cadId: string; address: string; acres?: number; tractAcres?: number; deedDate?: string; legal?: string;
   owner: string; mailing: OutreachMailing; returnedMail?: boolean; phone?: string;
 };
 

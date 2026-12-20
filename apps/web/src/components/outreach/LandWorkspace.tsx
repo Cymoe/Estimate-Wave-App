@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Map as MapIcon, Phone } from 'lucide-react';
 import { LAND_STAGE_LABELS, type LandDeal, type LandDealSummary } from '../../../convex/lib/landDeals';
-import { acresText } from '../../../convex/lib/outreach';
 import { landAPI, outreachAPI, type LandTarget, type LandTract, type OwnerProperties } from '../../lib/api';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { mailingLine, phoneText } from './format';
+import { mailingLine, parcelSize, phoneText, sharedTract } from './format';
 import { LandDealEditor } from './LandDealEditor';
 import { LandLetter } from './LandLetter';
 import { LandMap, type LandMapData } from './LandMap';
@@ -63,7 +62,7 @@ function DealList({ organizationId, onPick }: { organizationId: string; onPick: 
                   <strong className="text-white break-words">{r.owner}</strong>
                   <span className="text-[#7fb0e0]">{LAND_STAGE_LABELS[r.stage]}</span>
                 </div>
-                <p className="break-words">{r.address}{r.acres !== undefined && ' · ' + acresText(r.acres)}</p>
+                <p className="break-words">{r.address}{(r.acres ?? r.tractAcres) !== undefined && ' · ' + parcelSize(r)}</p>
                 <p className="text-xs text-gray-400">
                   {r.cadId}{r.askingCents !== undefined && ' · Asking ' + money(r.askingCents)}
                   {r.offerCents !== undefined && ' · Offer ' + money(r.offerCents)}
@@ -145,7 +144,7 @@ function Tract({ target, fromOwner, sender, dirty, saving }: {
     <>
       <div className="space-y-1 break-words">
         <h3 className="text-white font-semibold text-base">{tract.address}</h3>
-        <p>{tract.cadId} · {tract.acres !== undefined ? acresText(tract.acres) : 'Acreage unknown'}
+        <p>{tract.cadId} · {parcelSize(tract) || 'Acreage unknown'}
           {tract.deedDate && ' · Deed ' + dateLabel(tract.deedDate)}</p>
         {tract.legal && tract.legal.toUpperCase() !== tract.address.toUpperCase() && <p className="text-xs text-gray-400">{tract.legal}</p>}
       </div>
@@ -157,8 +156,13 @@ function Tract({ target, fromOwner, sender, dirty, saving }: {
         </div>
         <p className="text-gray-400 break-words">{mailingLine(tract.mailing) || 'No tax mailing address on file.'}</p>
         {tract.returnedMail && <p className="text-amber-300">Tax mail was returned. Verify this address first.</p>}
-        <LandLetter owner={tract.owner} mailing={tract.mailing} address={tract.address} cadId={tract.cadId} acres={tract.acres} sender={sender} />
+        <LandLetter owner={tract.owner} mailing={tract.mailing} address={tract.address} cadId={tract.cadId} acres={tract.acres} tractAcres={tract.tractAcres} sender={sender} />
       </div>
+      {sharedTract(tract) && (
+        <p className="text-amber-300">
+          {tract.acres !== undefined ? 'The price estimate uses this owner’s recorded share.' : 'The recorded share is unknown.'} Confirm ownership before making an offer.
+        </p>
+      )}
       <LandDealEditor deal={deal} acres={tract.acres} onDirty={onDirty}
         onSave={async (version, input, note) => {
           saving.current = true;
@@ -228,7 +232,7 @@ export function LandWorkspace({ organizationId, sender, view, onClose }: {
                       }}>
                       {!selected && <option value="" disabled>Choose a current parcel</option>}
                       {parcels.rows.map((p) => <option key={p.id} value={p.id}>
-                        {p.acres !== undefined ? acresText(p.acres) + ' · ' : ''}{p.address} · {p.cadId}
+                        {(p.acres ?? p.tractAcres) !== undefined ? parcelSize(p) + ' · ' : ''}{p.address} · {p.cadId}
                       </option>)}
                     </select>
                     {parcels.more && <span className="text-xs text-gray-400">Showing the first {parcels.rows.length} parcels. Narrow the list to see others.</span>}

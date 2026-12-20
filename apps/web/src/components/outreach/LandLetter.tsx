@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { OutreachMailing } from '../../lib/api';
 import { tidyCase } from '../../../convex/lib/addressCase';
+import { acresText } from '../../../convex/lib/outreach';
+import { sharedTract } from './format';
 
 type Props = {
   owner: string;
@@ -8,6 +10,7 @@ type Props = {
   address: string;
   cadId: string;
   acres?: number;
+  tractAcres?: number;
   sender?: string;
   phone?: string;
 };
@@ -27,13 +30,15 @@ async function download(text: string, cadId: string) {
   pdf.save(`Midland-${cadId.replace(/[^a-zA-Z0-9_-]/g, '')}-letter.pdf`);
 }
 
-function Draft({ owner, mailing, address, cadId, acres, sender, phone }: Props) {
+function Draft({ owner, mailing, address, cadId, acres, tractAcres, sender, phone }: Props) {
   const city = [tidyCase(mailing.city), mailing.state].filter(Boolean).join(', ');
   const recipient = [owner, tidyCase(mailing.address), [city, mailing.zip].filter(Boolean).join(' ')].filter(Boolean).join('\n');
-  const size = acres ? `, ${acres.toLocaleString('en-US', { maximumFractionDigits: 3 })} ${acres === 1 ? 'acre' : 'acres'} on record` : '';
+  const shared = sharedTract({ acres, tractAcres });
+  const area = tractAcres ?? acres;
+  const size = area ? `, ${acresText(area)} ${shared ? 'in total' : 'on record'}` : '';
   const tract = [address && address !== cadId && address, `Midland CAD ${cadId}${size}`].filter(Boolean).join(' · ');
   const [to, setTo] = useState(recipient);
-  const [body, setBody] = useState(`Hi,\n\nI’m looking to buy land in Midland County and wanted to ask if you’d consider selling this property.\n\n${tract}\n\nIf you’re open to it, give me a call. I’d like to hear what you have in mind.\n\nThanks,`);
+  const [body, setBody] = useState(`Hi,\n\nI’m looking to buy land in Midland County and wanted to ask if you’d consider selling ${shared ? 'your interest in ' : ''}this property.\n\n${tract}\n\nIf you’re open to it, give me a call. I’d like to hear what you have in mind.\n\nThanks,`);
   const [from, setFrom] = useState(sender ?? '');
   const [number, setNumber] = useState(phone ?? '');
   const [busy, setBusy] = useState(false);

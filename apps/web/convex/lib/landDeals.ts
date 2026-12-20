@@ -15,6 +15,7 @@ export type LandDealSummary = Pick<LandDeal, "stage" | "askingCents" | "offerCen
   parcelId: string;
   cadId: string;
   acres?: number;
+  tractAcres?: number;
   address: string;
   owner: string;
 };

@@ -768,6 +768,7 @@ async function addParcels(t: ReturnType<typeof setup>, rows: Condensed[]) {
         marketValueCents: r.marketValueCents,
         deedDate: r.deedDate,
         acres: r.acres,
+        tractAcres: r.tractAcres,
         importedAt: "2026-11-01T07:20:00.000Z",
       });
     }
@@ -1409,6 +1410,23 @@ describe("land lists for an owner who also holds buildings", () => {
     await expect(as.query(api.outreach.properties, { organizationId, contactId, listId: foreign.listId })).rejects.toThrow();
   });
 
+  test("a refresh replaces a land membership's old parcel details without adding or resetting the owner", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    const page = () => as.query(api.outreach.contactsPage, { organizationId, listId });
+    const [owner] = (await page()).rows;
+    expect(owner).toMatchObject({ properties: 2, property: { parcelId: ids.big } });
+    await as.mutation(api.outreach.setStatus, { organizationId, contactId: owner.id, status: "callback", note: "Call Friday" });
+    await t.run((ctx) => ctx.db.patch(ids.big, { buildings: ["RES"] }));
+    expect((await rebuild(t)).error).toBeUndefined();
+    await t.mutation(internal.outreach.refreshList, { listId });
+    expect((await page()).rows).toMatchObject([{
+      id: owner.id, status: "callback", note: "Call Friday", properties: 1,
+      totalValueCents: 2_500_000, property: { parcelId: ids.small },
+    }]);
+    expect(await as.query(api.outreach.lists, { organizationId })).toMatchObject([{ rowCount: 1, total: 1, parcelCount: 1 }]);
+  });
+
   test("opening the owner checks the current parcel type and improvements between roll rebuilds", async () => {
     const { as, organizationId, ids, t } = await fixture();
     const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: { ...lots, unimproved: true } });
@@ -1483,18 +1501,43 @@ describe("land lists for an owner who also holds buildings", () => {
     const { as, organizationId } = await proCompany(t);
     const definition = { ...lots, minParcelAcres: 5, maxParcelAcres: 10, limit: 1 };
     const preview = () => as.query(api.outreach.preview, { organizationId, definition });
-    expect(await preview()).toMatchObject({ count: 1, total: 2, rows: [{ properties: 2 }] });
+    // No size filter also counts the fourth parcel, whose recorded area is unknown.
+    expect(await as.query(api.outreach.preview, { organizationId, definition: lots }))
+      .toMatchObject({ total: 3, parcelCount: 4 });
+    expect(await preview()).toMatchObject({ count: 1, total: 2, parcelCount: 3, rows: [{ properties: 2 }] });
     await t.run(async (ctx) => {
       const first = await ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
         (q) => q.eq("county", "Midland").eq("facet", "lot")).order("desc").first();
       await ctx.db.patch(first!._id, { tracts: undefined });
     });
-    expect(await preview()).toMatchObject({ total: 2, rows: [{ properties: 2 }] });
-    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition });
-    expect(await as.mutation(api.outreach.extend, { organizationId, listId })).toMatchObject({ loaded: 1, added: 1, rowCount: 2, total: 2 });
+    expect(await preview()).toMatchObject({ total: 2, parcelCount: 3, rows: [{ properties: 2 }] });
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved).toMatchObject({ rowCount: 1, total: 2, parcelCount: 3 });
+    const lists = () => as.query(api.outreach.lists, { organizationId });
+    expect(await lists()).toMatchObject([{ rowCount: 1, total: 2, parcelCount: 3 }]);
+    expect(await as.mutation(api.outreach.extend, { organizationId, listId: saved.listId })).toMatchObject({ loaded: 1, added: 1, rowCount: 2, total: 2 });
+    expect(await lists()).toMatchObject([{ rowCount: 2, total: 2, parcelCount: 3 }]);
   });
 
-  test("acreage screens past 3,000 owners, preserving order, tract filters and saved results", async () => {
+  test("a half share of an eight-acre tract qualifies by parcel size, but contributes four owned acres", async () => {
+    const t = setup();
+    const ids = await addParcels(t, [
+      parcel("shared", { useCode: "C1", ownerOccupied: false, acres: 4, tractAcres: 8 }),
+    ]);
+    expect((await rebuild(t)).error).toBeUndefined();
+    const { as, organizationId } = await proCompany(t);
+    const definition = { ...lots, minParcelAcres: 5, maxParcelAcres: 50, unimproved: true };
+    expect(await as.query(api.outreach.preview, { organizationId, definition }))
+      .toMatchObject({ total: 1, parcelCount: 1, rows: [{ property: { parcelId: ids.shared } }] });
+    expect(await as.query(api.outreach.preview, { organizationId, definition: { ...definition, minAcres: 5 } }))
+      .toMatchObject({ total: 0, parcelCount: 0 });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition });
+    const [owner] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    expect(await as.query(api.outreach.properties, { organizationId, listId, contactId: owner.id }))
+      .toMatchObject({ rows: [{ id: ids.shared, acres: 4, tractAcres: 8 }] });
+  });
+
+  test("land filters screen past 3,000 owners, preserving order, tract filters and saved results", async () => {
     const { as, organizationId, t, ids } = await fixture();
     const definition = { ...lots, minParcelAcres: 1.25, maxParcelAcres: 2, unimproved: true };
     const preview = (filters: Partial<Definition> = {}) =>
@@ -1502,15 +1545,30 @@ describe("land lists for an owner who also holds buildings", () => {
     const seed = await t.run((ctx) => ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
       (q) => q.eq("county", "Midland").eq("facet", "lot")).first());
     expect(seed?.tracts?.map((p) => p.acres).sort()).toEqual([1, 2, 9]);
-    // Only compact rows for the ineligible owners should be needed. None of their tracts qualify.
+    // Seed the higher-ranked entries directly so the test doesn't rebuild the whole county.
+    const tract = { acres: 2, address: "1 ELM ST", useCode: "C1", improved: true };
     for (let start = 0; start < 3000; start += 500) {
       await t.run(async (ctx) => {
         for (let i = 0; i < 500; i++) {
-          await ctx.db.insert("ownerFacets", { county: "Midland", ownerId: seed!.ownerId, facet: "lot",
-            sort: seed!.sort + start + i + 1, buildId: seed!.buildId, tracts: [{ acres: 1, useCode: "C1" }] });
+          const key = "Owner " + (start + i);
+          const ownerId = await ctx.db.insert("owners", {
+            county: "Midland", key, kind: "owner", name: key, company: false, mailing: { state: "NM" },
+            parcels: 0, residential: 0, commercial: 0, multifamily: 0, totalValueCents: 0, maxValueCents: 0,
+            ownerOccupied: false, outOfState: true, useCodes: ["C1"], streets: [], tops: {}, buildId: seed!.buildId,
+            land: 1, lots: 1, landParcels: [{ ...tract, parcelId: ids.small }],
+          });
+          await ctx.db.insert("ownerFacets", { county: "Midland", ownerId, facet: "lot",
+            sort: seed!.sort + start + i + 1, buildId: seed!.buildId,
+            landFacts: { company: false, exclusive: true, owner: "individual", region: "outside" }, tracts: [tract] });
         }
       });
     }
+    // Only the final owner has bare lots. Without the improvement filter, all 3,001
+    // have a qualifying size but only the final one has a local mailing address.
+    expect(await as.query(api.outreach.preview, { organizationId, definition: { ...lots, unimproved: true } }))
+      .toMatchObject({ total: 1, parcelCount: 2, truncated: false, rows: [{ properties: 2 }] });
+    expect(await preview({ unimproved: false, landMail: "local" }))
+      .toMatchObject({ total: 1, parcelCount: 1, truncated: false, rows: [{ properties: 1 }] });
     expect(await preview()).toMatchObject({ total: 1, truncated: false, rows: [{ properties: 1, property: { parcelId: ids.big } }] });
     expect(await preview({ landArea: "pine", maxParcels: 1 })).toMatchObject({ total: 1, truncated: false });
     expect((await preview({ landArea: "farm" })).total).toBe(0);

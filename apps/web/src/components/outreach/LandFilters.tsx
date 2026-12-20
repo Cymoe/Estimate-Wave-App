@@ -117,7 +117,7 @@ export function LandFilters({ initial, fromSavedList, previewError, onBack, onPr
         <legend className="mb-2 uppercase tracking-wider text-xs text-gray-400">Each parcel</legend>
         {numeric('minParcelAcres', 'Min acres per parcel', d.minParcelAcres, 'any')}
         {numeric('maxParcelAcres', 'Max acres per parcel', d.maxParcelAcres, 'any')}
-        <p className="col-span-2 text-xs text-gray-400">Both limits include the number you enter. A size filter skips parcels with no recorded acres. For shared ownership, the county may report only the owner’s share.</p>
+        <p className="col-span-2 text-xs text-gray-400">Both limits are inclusive. We use the full tract size when available, then the owner’s recorded share. Size filters skip parcels with no recorded acreage.</p>
         <div className="col-span-2">{select('land', 'Land type', landLabels, d.land)}</div>
         <label className="col-span-2 flex items-center gap-2 min-h-[36px]">
           <input type="checkbox" name="unimproved" className="w-4 h-4 shrink-0" defaultChecked={d.unimproved} />
@@ -137,6 +137,7 @@ export function LandFilters({ initial, fromSavedList, previewError, onBack, onPr
         {numeric('maxParcels', 'Max matching parcels', d.maxParcels)}
         {numeric('minAcres', 'Min combined acres', d.minAcres, 'any')}
         {select('landOwner', 'Owner type', ownerLabels, ownerType)}
+        <p className="col-span-2 text-xs text-gray-400">Combined acres count the owner’s recorded share of each matching parcel.</p>
         <div className="col-span-2">{select('landMail', 'Mailing location', mailType === 'inState' ? { ...mailLabels, inState: 'In Texas' } : mailLabels, mailType)}</div>
         <label className="col-span-2">Owner mailing ZIP codes
           <input name="zips" defaultValue={d.zips?.join(', ')} placeholder="79701, 79705" className={field} />

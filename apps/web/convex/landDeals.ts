@@ -59,7 +59,7 @@ export const tract = query({
     const phone = owner.enrichment?.phone?.simulated ? undefined :
       owner.phones?.find((p) => !p.dnc && !p.litigator && /^\d{10}$/.test(p.number))?.number;
     return {
-      cadId: parcel.cadId, acres: parcel.acres, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress,
+      cadId: parcel.cadId, acres: parcel.acres, tractAcres: parcel.tractAcres, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress,
       deedDate: parcel.deedDate, legal: parcel.legal, owner: owner.name, mailing: parcel.mailing,
       returnedMail: parcel.returnedMail, phone,
     };
@@ -115,7 +115,7 @@ export const list = query({
       const { stage, askingCents, offerCents, followUp } = deal.input;
       return {
         id: deal._id, contactId: owner._id, parcelId: parcel._id, cadId: parcel.cadId,
-        owner: owner.name, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress, acres: parcel.acres,
+        owner: owner.name, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress, acres: parcel.acres, tractAcres: parcel.tractAcres,
         stage, askingCents, offerCents, followUp, updatedAt: deal.updatedAt,
       };
     }));

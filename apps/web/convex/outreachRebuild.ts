@@ -5,10 +5,14 @@
 // in outreach.ts.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import type { FunctionArgs } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, facetsOf, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
 import { COUNTY_ROLLS, MIDLAND_PARCELS } from "./lib/parcels";
 
+// Grouping works on plain strings. The original parcel IDs are verified
+// by the upsert validator before these rows are written to Convex.
+type IndexedRows = FunctionArgs<typeof internal.outreach.upsertOwners>["rows"];
 const UPSERT_BATCH = 200;
 /** How many upsert batches are in flight at once: they touch different owners, so they don't conflict. */
 const PARALLEL = 6;
@@ -102,7 +106,7 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
     let batch: GroupedRow[] = [];
     let inFlight: Array<Promise<void>> = [];
     const write = async (rows: GroupedRow[]) => {
-      const result: { added: number; updated: number } = await ctx.runMutation(internal.outreach.upsertOwners, { rows, buildId, county });
+      const result: { added: number; updated: number } = await ctx.runMutation(internal.outreach.upsertOwners, { rows: rows as IndexedRows, buildId, county });
       added += result.added;
       updated += result.updated;
     };
@@ -188,11 +192,16 @@ export const rebuild = internalAction({
 async function oneAtATime(ctx: ActionCtx, county: string): Promise<{ queued?: true; fetched?: number; added?: number; updated?: number; error?: string }> {
   const claimed: boolean = await ctx.runMutation(internal.outreach.claimRebuild, { county });
   if (!claimed) return { queued: true };
+  let refreshLand = false;
   try {
-    return await rebuildOwners(ctx, county);
+    const result = await rebuildOwners(ctx, county);
+    refreshLand = !result.error && result.fetched > 0 && county === MIDLAND_PARCELS.county;
+    return result;
   } finally {
     const again: boolean = await ctx.runMutation(internal.outreach.releaseRebuild, { county });
     if (again) await ctx.scheduler.runAfter(0, internal.outreachRebuild.rebuild, { county: county as "Midland" | "Ector" | "Lubbock" | "Taylor" });
+    // Update existing land snapshots and whole-list counts once the final build lands.
+    else if (refreshLand) await ctx.scheduler.runAfter(0, internal.outreach.refreshLists, { landOnly: true });
   }
 }
 
