@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:prioritizeOfficers'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -122,12 +122,6 @@ function progress(){
 }
 let p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
-for(let i=0;i<12 && p.state==="running";i++){
-  await new Promise(resolve=>setTimeout(resolve,30000));
-  p=status();
-  check(p?.cycle===1797894613534 && p.total===180 && !p.screened && !p.submitted && !p.totalCents && !p.verifiers.includes("ZeroBounce"),"Unexpected pass");
-  if(Date.now()-p.updated>310000)break;
-}
 for(const [automatic,total] of [[false,1963],[true,1352]]){
  const p=run("freePass:status",{organizationId,automatic},userId);
  output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed,starter:p?.starter});
@@ -135,7 +129,7 @@ for(const [automatic,total] of [[false,1963],[true,1352]]){
 }
 p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
-coverage();
+const baseline=coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
@@ -149,3 +143,15 @@ const audit=read(base+`
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
+check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.generation===1574 && p.state==="waiting" && !p.stats?.officerTotal &&
+ p.wake===1797982622949 && p.total===180 && !p.batchOpen && p.savedChecks.total===460 &&
+ p.savedChecks.remaining===0 && p.rechecks.remaining===30 && audit.ids===97 && !audit.debits && !audit.dnc &&
+ baseline.manager===165 && baseline.eligible===177 && baseline.names===84 && baseline.identities===84 &&
+ baseline.managerGap===89 && baseline.hidden===6 && baseline.pending===4 && baseline.verified===86 &&
+ p.verifiers.every(x=>["Email-Validation.org","BounceLayer","Reoon","Treg"].includes(x)),
+ "Review changed investor scope");
+const accepted=run("freePass:prioritizeOfficers",{...target,passId:p.passId,generation:1574,cycle:1797894613534,
+  expectedTotal:180,expectedNames:84,expectedRows:89});
+output("accepted",accepted);
+await new Promise(r=>setTimeout(r,14000));
+progress();
