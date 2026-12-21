@@ -28,7 +28,7 @@ export function settings(org: string, env: Env) {
 export function addressOf(c: Owner) {
   const who = searchIdentity(c);
   if (!who?.zip || /&|\b(?:AND|ETUX|ETVIR|JR|SR|II|III|IV)\b/i.test(c.name)) return;
-  const { first, last } = splitName(c.name);
+  const { first, last } = splitName(c.name, c.kinds?.includes("realtor") ? "person" : "roll");
   return {
     first_name: first!,
     last_name: last!,

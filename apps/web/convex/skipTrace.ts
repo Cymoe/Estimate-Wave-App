@@ -637,10 +637,13 @@ export const searchOwner = internalAction({
     const input = await ctx.runQuery(internal.freePass.ownerInput, args);
     if (!input) return;
     const { job, lookup, starter } = input;
+    // Undefined on verification-only retries or failed searches. A successful
+    // contact-only search can still be upgraded to include age once.
+    let searchedAge: boolean | undefined;
     let birth: { year:number; domain:string } | undefined;
     let band:import("./lib/ownerAge").AgeBand|undefined,ageConflict:boolean|undefined;
     const save = async (result: {wait?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
-      await ctx.runMutation(internal.freePass.save, {...job,...result,birth,band,ageConflict});
+      await ctx.runMutation(internal.freePass.save, {...job,...result,birth,band,ageConflict,searchedAge});
     };
     if (input.wait) return save({wait:input.wait});
     let pending = input.pending;
@@ -669,6 +672,7 @@ export const searchOwner = internalAction({
           pages = result.pages;
         }
         const found = ownerMatch(lookup, pages, input.age);
+        searchedAge = !!input.age;
         birth = found.birth;
         band=found.band; ageConflict=found.ageConflict;
         if (input.phone && found.phone) phone = {number:found.phone, type:"unknown", line:"personal", source:"exa"};

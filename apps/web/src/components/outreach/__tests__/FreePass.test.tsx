@@ -122,3 +122,21 @@ test('age checks require separate confirmation and do not run the contact pass',
   expect(mockStart).not.toHaveBeenCalled();
   expect(mockApprove).not.toHaveBeenCalled();
 });
+
+test('an individual check can combine different list types and excludes companies, skipped and duplicate contacts',async()=>{
+  const commercial: OutreachListSummary = {...lists[0],who:'commercial',title:'Commercial buildings'};
+  const person: OutreachContact = {...row('1'),kinds:['commercial']};
+  const rows: OutreachContact[] = [person,row('2'),{...person,id:'5',company:'Firm LLC'},{...person,id:'6',status:'skip'}];
+  await act(async()=>root.render(<FreePass organizationId="org" rows={rows} list={commercial} lists={[commercial,lists[1]]}
+    filtered={false} disabled={false} onRunning={jest.fn()} onRefresh={jest.fn()} />));
+  await click('Free first pass');
+  expect(el.querySelector('details')).toBeNull();
+  await act(async()=>el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await act(async()=>el.querySelector<HTMLInputElement>('details input')!.click());
+  await click('Check ages only');
+  expect(document.body.textContent).toContain('3 unique owners');
+  await click('Confirm age check');
+  expect(mockAges).toHaveBeenCalledWith('org',['1','2','3'],false);
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(mockApprove).not.toHaveBeenCalled();
+});

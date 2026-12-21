@@ -23,7 +23,7 @@ async function fixture() {
   vi.useFakeTimers({ now: Date.parse(at), toFake: ["Date"] });
   vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
   const t = setup();
-  const { as, organizationId } = await signUp(t, "age-test@example.org");
+  const { as, organizationId, userId } = await signUp(t, "age-test@example.org");
   const key = OwnerGrouper.keyFor({ owner: name, mailing })!;
   const record = {
     organizationId,
@@ -78,7 +78,7 @@ async function fixture() {
     vi.stubEnv("OUTREACH_USASKIPS_TRIAL_KEY", "usk_test");
     vi.stubEnv("OUTREACH_USASKIPS_TRIAL_ONLY", "true");
   };
-  return { t, as, organizationId, id, skip, key, home, record, request, start, status, finish, contact, trial };
+  return { t, as, organizationId, userId, id, skip, key, home, record, request, start, status, finish, contact, trial };
 }
 
 test("CAD requires matching active roll, matching owner ID and a separate residence, never a birth year", async () => {
@@ -254,4 +254,55 @@ test("a dated publication can supply approximate age without inferring a birth y
   const result = ownerMatch(who, [{ ...p, publishedDate: "2025-01-01" }], true);
   expect(result.band).toMatchObject({ min: 70, asOf: 2025 });
   expect(result.birth).toBeUndefined();
+});
+
+test("homeowners can qualify on their own residence and share results across non-land lists", async () => {
+  const { t, as, organizationId, userId, id, key, home, start, finish, request, status, contact } = await fixture();
+  const lists = await t.run(async ctx => {
+    const lot = await ctx.db.query("parcels").withIndex("by_cad_id", q => q.eq("cadId", "1")).unique();
+    await ctx.db.delete(lot!._id);
+    const listIds = [];
+    for (const who of ["wealthy","recent_buyer"] as const) {
+      listIds.push(await ctx.db.insert("outreachLists", {
+        organizationId, createdBy: userId, createdAt: at, definition: { who, county: "Midland" },
+        rowCount: 1, done: 0, truncated: false, title: who,
+      }));
+    }
+    await ctx.db.patch(id, { listIds, kinds: ["wealthy","recent_buyer"],
+      property: { parcelId: home, useCode:"A1", address:"Test" } });
+    return listIds;
+  });
+  await start();
+  await finish();
+  expect(await status()).toMatchObject({ checked:1, seniors:1, state:"done" });
+  await as.mutation(api.outreach.setBirthYear, { organizationId, contactId:id, key, year:1960 });
+  for (const listId of lists) {
+    const result = await as.query(api.outreach.contacts, { organizationId, listId });
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ id, ownerAge:{year:1960}, ageHints:{seniorRoll:at} });
+  }
+  await t.run(ctx => ctx.db.patch(home,{ retiredAt:at }));
+  await start();
+  await finish();
+  expect((await contact()).ageHints?.seniorRoll).toBeUndefined();
+  expect((await contact()).ownerAge?.year).toBe(1960);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("commercial owners need matching active CAD IDs and company records are excluded",async()=>{
+  const { t, id, home, start, finish, contact, request, status } = await fixture();
+  await t.run(async ctx => {
+    const lot = await ctx.db.query("parcels").withIndex("by_cad_id", q => q.eq("cadId", "1")).unique();
+    await ctx.db.patch(lot!._id,{ useCode:"F1" });
+    await ctx.db.patch(id,{kinds:["commercial","storage"],property:{parcelId:lot!._id,address:"Test",useCode:"F1"}});
+  });
+  await start(); await finish();
+  expect((await contact()).ageHints?.seniorRoll).toBe(at);
+  await t.run(ctx=>ctx.db.patch(home,{ownerId:"other"}));
+  await start(); await finish();
+  expect((await contact()).ageHints?.seniorRoll).toBeUndefined();
+  await t.run(ctx=>ctx.db.patch(id,{company:"Test LLC"}));
+  await start(); await finish();
+  expect(await status()).toMatchObject({checked:0,seniors:0});
+  expect(request).not.toHaveBeenCalled();
 });

@@ -1631,6 +1631,9 @@ export default defineSchema({
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
   outreachContacts: defineTable({
+    // The same contact can appear on many lists. Cache completed public
+    // searches, including no match, without storing snippets or dates of birth.
+    freeSearch: v.optional(v.object({identity: v.string(), age: v.boolean()})),
     ageHints: v.optional(v.object({identity:v.string(),band:v.optional(ageBand),conflict:v.optional(v.boolean()),seniorRoll:v.optional(v.string())})),
     // No full DOB. A manual dismissal blocks reimport for this identity.
     ownerBirth: v.optional(v.object({

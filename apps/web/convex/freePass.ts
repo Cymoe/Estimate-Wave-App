@@ -81,6 +81,8 @@ export const start = mutation({
   handler: async (ctx, { organizationId, contactIds, title, automatic, includeAge, ageSources, useTrial }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
+    if ((includeAge || ageSources || useTrial) && !automatic)
+      fail("INVALID", "Age checks require the free-only individual waterfall.");
     if (!freeDiscoveryStatus(process.env).exa) fail("INVALID", "Free discovery is disabled");
     const ids = [...new Set(contactIds)];
     if (!ids.length || ids.length > 5000) fail("INVALID", "Choose between 1 and 5,000 owners per pass");
@@ -175,7 +177,8 @@ export const step = internalMutation({
       const open = needs(c);
       if (p.automatic && !p.blocked.includes("finish")) {
         const pending = open.email ? cached?.pending : undefined;
-        const search = !pending && (needsYear(c,p) || (open.phone && !cached?.phone) || open.email);
+        const searched = c.freeSearch?.identity === freeIdentity(c);
+        const search = !pending && (needsYear(c,p) || (!searched && ((open.phone && !cached?.phone) || open.email)));
         if (search && !searchIdentity(c)) { p.skipped++; p.cursor++; continue; }
         if (pending || search) {
           if (search && p.starter && !await reserveLite(ctx)) {
@@ -214,7 +217,7 @@ export const step = internalMutation({
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
-    band:v.optional(ageBand),ageConflict:v.optional(v.boolean()),
+    band:v.optional(ageBand),ageConflict:v.optional(v.boolean()), searchedAge:v.optional(v.boolean()),
     birth: v.optional(v.object({year:v.number(),domain:v.string()})),
     wait: v.optional(v.string()), automatic: v.optional(v.boolean()),
     person: v.optional(outreachPerson), retry: v.boolean(), unavailable: v.boolean() },
@@ -255,7 +258,10 @@ export const save = internalMutation({
         const prior=c.ageHints?.identity===args.identity?c.ageHints:{identity:args.identity};
         patch.ageHints={...prior,...(args.ageConflict?{conflict:true,band:undefined}:combineBands(prior,args.band!))};
       }
-      if (patch.person || patch.emails || patch.ownerBirth || patch.ageHints)
+      if (p.automatic && args.searchedAge !== undefined) {
+        patch.freeSearch = { identity: args.identity, age: args.searchedAge };
+      }
+      if (patch.person || patch.emails || patch.ownerBirth || patch.ageHints || patch.freeSearch)
         await ctx.db.patch(c._id, { ...patch, ...(patch.person || patch.emails ? {enrichment:cells,unlock:undefined} : {}), updatedAt: at });
       const prior = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
       const existing = prior?.identity === args.identity && prior.organizationId === p.organizationId &&
@@ -422,7 +428,9 @@ export const recoverOwner = internalMutation({
 });
 
 function needsYear(c: Contact,p: Pass) {
-  return !!(p.automatic && p.includeAge && c.ownerBirth?.identity !== freeIdentity(c));
+  if (!p.automatic || !p.includeAge) return false;
+  const identity = freeIdentity(c);
+  return c.ownerBirth?.identity !== identity && !(c.freeSearch?.identity === identity && c.freeSearch.age);
 }
 
 export const ownerInput = internalQuery({

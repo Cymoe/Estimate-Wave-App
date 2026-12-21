@@ -56,8 +56,9 @@ async function allowed(ctx: QueryCtx, p: Job) {
 }
 
 async function senior(ctx: QueryCtx, c: Contact) {
-  // The saved "top" property can be a home for an owner on several lists.
-  // Require land and a separate current residence on the same certified roll.
+  // Only a current roll owner key can establish a homestead. Seller, permit
+  // and license keys cannot establish ownership by name alone.
+  const requireLand = c.kinds.includes("land");
   if (!c.key || !c.mailing.address || OwnerGrouper.keyFor({ owner: c.name, mailing: c.mailing }) !== c.key) return;
   const holdings = ctx.db
     .query("parcels")
@@ -71,17 +72,24 @@ async function senior(ctx: QueryCtx, c: Contact) {
     !/^(0+|null|unknown|n\/a)$/i.test(p.ownerId.trim()) &&
     p.ownerId.trim() &&
     ownerKey(p.owner) === ownerKey(c.name);
-  let land: Doc<"parcels"> | undefined;
+  // Land contacts still need a separate holding. For a homeowner, the
+  // listed parcel can itself be the qualifying residence. Reject mixed IDs
+  // and roll dates instead of attributing a namesake's exemption.
+  let anchor: Doc<"parcels"> | undefined;
+  let listed = !c.property;
   const homes: Doc<"parcels">[] = [];
   for await (const p of holdings) {
     if (!live(p)) continue;
-    if (isLandUse(rollUse(p))) {
-      if (land && (land.ownerId !== p.ownerId || land.rollAt !== p.rollAt)) return;
-      land = p;
-    } else if (isResidentialUse(p.useCode) && p.over65 && p.homestead) homes.push(p);
+    if (p._id === c.property?.parcelId) listed = true;
+    if (!requireLand || isLandUse(rollUse(p))) {
+      if (anchor && (anchor.ownerId !== p.ownerId || anchor.rollAt !== p.rollAt)) return;
+      anchor = p;
+    }
+    if (isResidentialUse(p.useCode) && p.over65 && p.homestead) homes.push(p);
   }
-  if (!land) return;
-  return homes.find((p) => p.ownerId === land!.ownerId && p.rollAt === land!.rollAt)?.rollAt;
+  if (!anchor || (!requireLand && !listed)) return;
+  const { ownerId, rollAt } = anchor;
+  return homes.find((p) => p.ownerId === ownerId && p.rollAt === rollAt)?.rollAt;
 }
 
 const used = async (ctx: QueryCtx) => !!(await ctx.db.query("outreachAgeTrials").first());

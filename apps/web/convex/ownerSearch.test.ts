@@ -60,3 +60,14 @@ test("only unambiguous birth years tied to the matched adult are retained, with 
   for(const wrong of ["Age 71","purchased in 1960","house built in 1958","was born in 2020","and Joyce Example born in 1958"])
     expect(ownerMatch(who,[source(wrong)],true).birth).toBeUndefined();
 });
+
+test("across list types a person can be eligible without land, and a brokerage is not a license holder", () => {
+  for (const kind of ["commercial","investor","storage","industrial","recent_buyer","home_seller","wealthy","custom"]) {
+    expect(individual({ ...record, kinds: [kind] })).toBe(true);
+    expect(individual({ ...record, kinds: [kind], company: "An Agency" })).toBe(false);
+  }
+  const license = { ...record, name: "Janet Sample", kinds: ["realtor"], company:"Agency LLC" };
+  expect(individual(license)).toBe(true);
+  expect(searchIdentity(license)?.name).toBe("janet sample");
+  expect(searchIdentity({...license, mailing:{city:"Midland",state:"TX"}})).toBeUndefined();
+});

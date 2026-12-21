@@ -307,8 +307,8 @@ describe('the Outreach page', () => {
       contact('r2',{...person,name:'Other Sam'}),
     ]};
     await render('/outreach/l1');
-    expect(button('Baby Boomers').textContent).toContain('1');
-    await click('Baby Boomers');
+    expect(button('Confirmed Boomers').textContent).toContain('1');
+    await click('Confirmed Boomers');
     const rows=()=>document.querySelectorAll<HTMLElement>('[data-testid="contact-row"]');
     expect(rows()).toHaveLength(1);
     expect(rows()[0].textContent).toContain('Baby Boomer');
@@ -317,19 +317,19 @@ describe('the Outreach page', () => {
     await click('Edit birth year');
     await act(async()=>type(document.querySelector<HTMLInputElement>('[aria-label="Birth year"]')!,'1965'));
     await click('Save year');
-    expect(button('Baby Boomers').textContent).toContain('0');
+    expect(button('Confirmed Boomers').textContent).toContain('0');
     expect(rows()).toHaveLength(0);
   });
 
-  it('keeps ranges, senior homesteads and confirmed years in their own filters',async()=>{
-    lists=[{...list,who:'land',definition:{who:'land',county:'Midland'}}];
-    const person={company:undefined,kinds:['land']};
+  it.each(['wealthy','commercial','recent_buyer','storage','realtor','land'])('shows all three age filters on %s lists even at zero',async(who)=>{
+    lists=[{...list,who,definition:{who,county:'Midland'}}];
+    const person={company:undefined,kinds:[who]};
     contacts={...twoContacts(),rows:[
       contact('r1',{...person,name:'Sample Janet',ageHints:{band:{min:65,max:74,asOf:2025,source:'LeadPost'}}}),
       contact('r2',{...person,name:'Other Sam',ageHints:{seniorRoll:'2025-11-04'}}),
     ]};
     await render('/outreach/l1');
-    expect(button('Baby Boomers').textContent).toContain('0');
+    expect(button('Confirmed Boomers').textContent).toContain('0');
     await click('Likely Boomers');
     expect(document.querySelector('[data-testid="contact-row"]')?.textContent).toContain('Age 65–74');
     await click('Senior exemption');
@@ -970,7 +970,7 @@ describe('the Outreach page', () => {
     const names = () => Array.from(document.body.querySelectorAll('[data-testid="contact-row"] td:nth-child(1)')).map((c) => c.firstChild!.textContent);
     expect(names()).toEqual(['Oak Plaza LLC', 'City Of Midland', 'Vance Robert & Linda']);
     const filters = document.body.querySelector('[aria-label="Filters"]')!;
-    expect(Array.from(filters.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual(['Status: All', 'All', 'Has a signal 1', 'Ready to call 1', 'Has email 1', 'Mail only 1', 'Needs you 1']);
+    expect(Array.from(filters.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual(['Status: All', 'All', 'Confirmed Boomers 0', 'Likely Boomers 0', 'Senior exemption 0', 'Has a signal 1', 'Ready to call 1', 'Has email 1', 'Mail only 1', 'Needs you 1']);
     // Search and status come first, on the left where the eye starts; the tabs follow.
     const order = Array.from(filters.querySelectorAll('input[aria-label="Search"], button[aria-label="Status"], button[aria-pressed]')).map((el) => el.getAttribute('aria-label') ?? 'tab');
     expect(order.slice(0, 3)).toEqual(['Search', 'Status', 'tab']);
@@ -1040,7 +1040,7 @@ describe('the Outreach page', () => {
     const names = () => Array.from(document.body.querySelectorAll('[data-testid="contact-row"] td:nth-child(1)')).map((c) => c.firstChild!.textContent);
     const filters = document.body.querySelector('[aria-label="Filters"]')!;
     // Only the City's number is work and Do Not Call, so it isn't counted as a work number worth calling; the Vances' line says nothing about whose it is.
-    expect(Array.from(filters.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual(['Status: All', 'All', 'Has a signal 0', 'Ready to call 2', 'Personal number 1', 'Work number 1', 'Has email 0', 'Mail only 1']);
+    expect(Array.from(filters.querySelectorAll('button')).map((b) => b.textContent?.trim())).toEqual(['Status: All', 'All', 'Confirmed Boomers 0', 'Likely Boomers 0', 'Senior exemption 0', 'Has a signal 0', 'Ready to call 2', 'Personal number 1', 'Work number 1', 'Has email 0', 'Mail only 1']);
     const first = document.body.querySelector('[data-testid="contact-row"]')!;
     expect(first.textContent).toContain('(432) 555-0100');
     expect(first.textContent).toContain('mobile · personal · verified');

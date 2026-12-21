@@ -1,11 +1,26 @@
-# Free waterfall for individual landowners
+# Free waterfall for individuals across Outreach
 
-Open a land list in Outreach, expand **Free first pass** and select
-**Individual landowners only**. Clear filters to use the whole list. Under
-**Include other lists**, choose the second land list. **Run free waterfall**
+Open any list or All contacts in Outreach, expand **Free first pass** and select
+**Individuals only**. Clear filters to use the whole list. Under
+**Include other lists**, choose any additional lists, even of different types. **Run free waterfall**
 shows the unique eligible count. Only **Confirm waterfall · $0** starts work.
 No list ID or expected count is hardcoded. If the count looks wrong, cancel.
 The standard pass keeps its own progress and report.
+
+### Shared results
+
+A contact belongs to one organization and can appear in multiple lists. Combined
+selections count a contact once. Age edits, exclusions and matches follow that
+contact. A successful public search (even without a match) is reused across lists
+for the same identity. A contact-only search can be upgraded to include age.
+Failed requests and pending email verifications remain retryable. Earlier searches
+without a completion marker may need one new search. Local CAD data is rechecked
+on each confirmed age run so a stale exemption can be cleared.
+
+Companies are excluded even if they have a named decision maker. Licensed people
+remain individuals when their brokerage is listed. A missing mailing address
+prevents an automatic address match. The separate manual CSV workflow stays
+limited to individual landowners.
 
 ### Deployment
 
@@ -54,25 +69,27 @@ Only an explicit birth year tied to the matched name and mailing address is
 accepted as an exact year. Conflicting or missing years stay unknown. Open an owner to check
 the source domain or enter, correct or remove the year. A removal prevents
 automatic re-import for the same identity. Outreach retains the year only,
-without a full birth date. The age range changes each January. The **Baby
+without a full birth date. The age range changes each January. The **Confirmed
 Boomers** tab covers 1946–1964 inclusive. Like the other list filters, it
 affects which owners are in view and never starts a search or sends a message.
 
 ### Free age checks
 
-Open a land list, expand **Free first pass**, and choose **Individual landowners only**.
+Open any list, expand **Free first pass**, and choose **Individuals only**.
 Select additional lists before confirming. **Check ages only** runs the CAD and configured
 provider checks without restarting Exa or the email queue. **Run free waterfall** also
 looks for dated public age evidence during the existing Exa searches. Opening the list,
 deploying, or resuming an older run never starts an age check. The age job has its own
 stop button. Stopping cannot recall a submitted trial batch.
 
-- **Baby Boomers** requires an exact birth year in 1946–1964.
+- **Confirmed Boomers** requires an exact birth year in 1946–1964.
 - **Likely Boomers** requires the whole range of possible years to fall in 1946–1964.
   A dated age of 70 in 2026 implies 1955 or 1956. Undated text, broad ranges like 65+,
   conflicting estimates and ages reported more than ten years ago do not qualify.
-- **Senior exemption** matches a separate active Midland homestead by the landowner's
-  indexed name and mailing key, district owner ID and certified roll. The exemption can
+- **Senior exemption** checks the current Midland owner name and mailing key,
+  district owner ID and certified roll. A homeowner's own listed residence can qualify.
+  Land contacts still require land and a separate qualifying homestead. A license,
+  permit or past sale alone cannot establish current ownership. The exemption can
   apply to a surviving spouse. It never sets age. This filter can overlap the other two.
   Refresh the check after a new roll. Full dates of birth are never imported.
 

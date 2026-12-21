@@ -365,3 +365,23 @@ test("age lookup works on an already enriched landowner, respects edits and can 
   expect(await read()).toBeUndefined();
   expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
 });
+
+test("cross-list free checks reuse successful searches including misses and keep identity changes separate",async()=>{
+  const { t, as, organizationId, owner, firm, request, finish, auto } = await autoFixture();
+  await t.run(ctx => ctx.db.patch(owner,{ kinds:["commercial","investor"] }));
+  const args = {organizationId, title:"Mixed lists", contactIds:[owner,firm,owner], automatic:true, includeAge:true, ageSources:true};
+  const run = async () => { await as.mutation(api.freePass.start,args); await finish(); };
+  await expect(as.mutation(api.freePass.start,{...args,automatic:false})).rejects.toThrow(/free-only/);
+  request.mockImplementation(async()=>Response.json({results:[]}));
+  await run();
+  expect(await auto()).toMatchObject({total:2, skipped:1, searches:1, totalCents:0});
+  await t.run(ctx=>ctx.db.patch(owner,{kinds:["commercial","investor","land"]}));
+  await run();
+  expect(await auto()).toMatchObject({searches:0,totalCents:0});
+  expect(request).toHaveBeenCalledTimes(1);
+  await t.run(ctx=>ctx.db.patch(owner,{name:"Other Person"}));
+  await run();
+  expect(request).toHaveBeenCalledTimes(2);
+  for(const table of ["walletTransactions","outreachDncBatches","outreachQueue","outreachIndividualBatches"] as const)
+    expect(await t.run(ctx=>ctx.db.query(table).first())).toBeNull();
+});

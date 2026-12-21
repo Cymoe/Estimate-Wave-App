@@ -55,7 +55,8 @@ async function history(ctx: QueryCtx, p: Pass) {
 const usage = (all: Batch[], provider: IndividualProvider) =>
   all.reduce((sum, b) => sum + (b.provider === provider.id && b.period === period(provider) ? b.units : 0), 0);
 function personal(c: Owner, p: Pass) {
-  return eligible(c, p) && individual(c);
+  // Keep the separate manual export restricted to its original audience.
+  return eligible(c, p) && c.kinds.includes("land") && !c.kinds.includes("realtor") && individual(c);
 }
 const identity = (c: Owner) => JSON.stringify([freeIdentity(c), c.property?.parcelId, c.property?.address]);
 function address(c: Owner) {

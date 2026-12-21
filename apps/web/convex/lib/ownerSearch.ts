@@ -7,15 +7,17 @@ import { validEmail, validPhone } from "./individualProviders";
 
 export function individual(c: { name: string; company?: string; kinds: string[] }) {
   return (
-    c.kinds.includes("land") &&
-    c.company === undefined &&
-    !c.kinds.includes("realtor") &&
+    // A license holder's company is their brokerage. Other company rows
+    // represent the entity, even if a decision maker has been found.
+    c.kinds.length > 0 &&
+    (c.company === undefined || c.kinds.includes("realtor")) &&
+    !!c.name.trim() &&
     !isCompanyName(c.name) &&
     !/\b(?:ESTATE|HEIRS?|TRUSTEES?|BANK|FOUNDATION|DECEASED|ET AL|DECD|CHURCH|ASSOCIATION)\b/i.test(c.name)
   );
 }
 
-type Owner = { name: string; mailing: { city?: string; state?: string; address?: string; zip?: string } };
+type Owner = { name: string; kinds?: string[]; mailing: { city?: string; state?: string; address?: string; zip?: string } };
 export const norm = (s: string) =>
   s
     .normalize("NFKD")
@@ -50,7 +52,7 @@ export const street = (s: string) =>
     )
     .replace(/\bp o box\b/g, "po box");
 export function searchIdentity(owner: Owner) {
-  const { first, last } = splitName(owner.name);
+  const { first, last } = splitName(owner.name, owner.kinds?.includes("realtor") ? "person" : "roll");
   const { address, city, state, zip } = owner.mailing;
   const st = state?.trim().toUpperCase();
   const word = /^\p{L}[\p{L}'’.-]{1,44}$/u;

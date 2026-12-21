@@ -9,7 +9,7 @@ export function AgeBadge({ age, hints }: { age?: OwnerAge; hints?: OutreachConta
       <span className="mt-1 block w-fit text-xs text-sky-200" title={b.source + ' · Reported age in ' + b.asOf}>
         {likelyBoomer(hints)?'Likely Boomer · ':''}Age {b.min}{b.max===b.min?'':b.max===115?'+':'–'+b.max} in {b.asOf}
       </span> : null}
-    {hints?.seniorRoll && <span className="block text-xs text-gray-300" title="Midland CAD senior exemption on a separate homestead. A spouse may qualify.">Senior exemption · Midland CAD</span>}
+    {hints?.seniorRoll && <span className="block text-xs text-gray-300" title="Midland CAD senior exemption on a matching homestead. A spouse may qualify.">Senior exemption · Midland CAD</span>}
   </>;
 }
 function ExactAge({age}:{age:OwnerAge}) {

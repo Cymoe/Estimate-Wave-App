@@ -49,7 +49,7 @@ const OLD_STATUSES: OutreachRowStatus[] = ['no_answer', 'callback', 'interested'
 type Show = 'all' | 'boomers' | 'likely' | 'senior' | 'new' | 'signal' | 'ready' | 'personal' | 'work' | 'email' | 'replied' | 'mail' | 'needs';
 const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => boolean }> = [
   { value: 'all', label: 'All', has: () => true },
-  { value: 'boomers', label: 'Baby Boomers', has: (r) => isBoomer(r.ownerAge?.year) },
+  { value: 'boomers', label: 'Confirmed Boomers', has: (r) => isBoomer(r.ownerAge?.year) },
   { value: 'likely', label: 'Likely Boomers', has: r => !r.ownerAge && likelyBoomer(r.ageHints) },
   { value: 'senior', label: 'Senior exemption', has: r => !!r.ageHints?.seniorRoll },
   /** A signal first seen this week: the lists are watched, and this is what changed. Shown only when there is one. */
@@ -1823,7 +1823,6 @@ const OutreachLists: React.FC = () => {
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
           <ChipRow>
             {SHOWS.map((s) =>
-              ['boomers','likely','senior'].includes(s.value) && list?.who !== 'land' && !counts[s.value] && show !== s.value ? null :
               (s.value === 'needs' || s.value === 'new' || s.value === 'mail' || s.value === 'personal' || s.value === 'work' || s.value === 'replied') && counts[s.value] === 0 ? null : (
                 <button
                   key={s.value}

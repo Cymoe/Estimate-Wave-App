@@ -2194,7 +2194,7 @@ export const setBirthYear = mutation({
   handler: async (ctx,{organizationId,contactId,key,year}) => {
     await requirePro(ctx,organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual landowner.");
+    if (!c || c.organizationId !== organizationId || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual contact.");
     if (year !== null && !validBirthYear(year)) fail("INVALID","Enter a valid adult birth year.");
     const recordedAt = nowIso();
     await ctx.db.patch(contactId,{ownerBirth:{year,identity:freeIdentity(c),recordedAt},...(year===null?{ageHints:undefined}:{}),updatedAt:recordedAt});
