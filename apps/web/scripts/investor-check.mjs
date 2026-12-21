@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances','freePass:control'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -112,43 +112,8 @@ function progress(){
  output("investors",{...p,passId:undefined});
  return p;
 }
-const current=status();
-check(current.state==="waiting" && current.generation===703 && current.savedChecks?.remaining===361 && current.total===180 && current.savedChecks?.remaining>0 &&
-      current.totalCents===0 && !current.automatic && !current.screened && !current.submitted && !current.batchOpen &&
-      process.env.GITHUB_RUN_ATTEMPT==="1","Current queue cannot be resumed");
-const safe=read(base+`
- const p=await ctx.db.get(${json(current.passId)});
- if(!p||p.companyListId!==${json(l.id)}||p.organizationId!==organizationId||p._creationTime!==1797839321966.2024)return false;
- const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",p.companyListId)).collect();
- const m=new Set(members.map(r=>r.contactId));
- return m.size===180 && [...p.ids,...p.deferred,...p.savedChecks.queue.flatMap(r=>r.contacts)].every(id=>m.has(id));
-`);
-check(safe,"Investor scope changed");
-
-const balances=run("freePass:checkBalances",{organizationId},userId);
-check(balances.some(b=>b.name==="Email-Validation.org" && b.status==="100 credits left") &&
-      balances.some(b=>b.name==="Reoon" && b.status==="20 daily · 100 instant") &&
-      balances.some(b=>b.name==="ZeroBounce" && b.status==="Balance unavailable or outside free limits"),"Balances changed");
-// A regular account with prepaid credits must never become eligible even if its balance drops.
-const setting="OUTREACH_FREE_EMAIL_ACCOUNTS";
-function config(args) {
- const result=spawnSync('../../node_modules/.bin/convex',['env',...args],{
-   encoding:"utf8",timeout:60000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
- check(result.status===0,"Cannot confirm free verifier setting");
- return result.stdout.trim();
-}
-check(config(["get",setting])==="emailvalidation,bouncelayer,zerobounce,reoon","Settings changed");
-const freeOnly="emailvalidation,bouncelayer,reoon";
-config(["set",setting,freeOnly]);
-check(config(["get",setting])===freeOnly,"Free provider list could not be confirmed");
-const ready=status();
-check(ready.state==="waiting" && ready.generation===current.generation && ready.passId===current.passId &&
-   !ready.verifiers.includes("ZeroBounce") && ready.verifiers.includes("Reoon") &&
-   ready.verifiers.includes("Email-Validation.org"),"Scope or provider list changed");
-run("freePass:control",{organizationId,passId:current.passId,generation:current.generation,action:"resume"},userId);
-
 let p=progress();
-for(let i=0; i<2 && p.state==="running";i++){
+for(let i=0; i<1 && p.state==="running";i++){
  await new Promise(resolve=>setTimeout(resolve,13000));
  p=progress();
 }
@@ -164,3 +129,5 @@ const audit=read(base+`
  return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
+const balances=run("freePass:checkBalances",{organizationId},userId);
+output("free verifier settings",balances.map(({name,status})=>({name,status})));
