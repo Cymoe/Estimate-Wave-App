@@ -1792,10 +1792,10 @@ export const outreachAPI = {
     run('mutation',api.ageChecks.start,{organizationId,contactIds,useTrial}),
   stopAgeCheck:(organizationId:string,id:string):Promise<void> =>
     run('mutation',api.ageChecks.stop,{organizationId,id}),
-  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false) =>
-    watchOn(api.freePass.status, { organizationId, automatic }, update, error),
-  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
+  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>
+    watchOn(api.freePass.status, { organizationId, automatic, ...(companyListId ? {companyListId} : {}) }, update, error),
+  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false, companyListId?: string): Promise<string> =>
+    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(companyListId ? {companyListId} : {}), ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
   controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
     run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
   approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):

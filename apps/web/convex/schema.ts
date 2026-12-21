@@ -1935,6 +1935,13 @@ export default defineSchema({
   }).index("by_month", ["month"]),
 
   outreachFreePasses: defineTable({
+    // Isolated company-list runs never replace the general or individual queues.
+    companyListId: v.optional(v.id("outreachLists")),
+    savedChecks: v.optional(v.object({
+      queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")) })),
+      total: v.number(), valid: v.number(), invalid: v.number(), unsure: v.number(), skipped: v.number(),
+      attempts: v.number(), lastRemaining: v.optional(v.number()), reason: v.optional(v.string()),
+    })),
     includeAge: v.optional(v.boolean()),
     agesAdded: v.optional(v.number()),
     automatic: v.optional(v.boolean()),

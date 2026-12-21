@@ -587,7 +587,10 @@ export const freeOnly = internalAction({
   },
   handler: async (ctx, { input, ...job }): Promise<void> => {
     const { passId, generation } = job;
-    if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) return;
+    if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) {
+      await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
+      return;
+    }
     let answer: Awaited<ReturnType<typeof freeCompany>>;
     try {
       if (process.env.OUTREACH_FREE_DISCOVERY === "off") throw new Error("Disabled");
@@ -695,4 +698,33 @@ export const searchOwner = internalAction({
       return save({wait:"error"});
     }
   },
+});
+
+// Existing inboxes are checked exclusively through Treg's zero-cost route.
+// A refusal or malformed response is never a negative deliverability verdict.
+export const verifySaved = internalAction({
+  args:{passId:v.id("outreachFreePasses"),generation:v.number()},
+  handler:async(ctx,args):Promise<void>=>{
+    const input=await ctx.runQuery(internal.freePass.savedInput,args);
+    const token=tregToken(process.env);
+    let verdict:"valid"|"invalid"|"unsure"|"pause"|"skip"="pause";
+    let reason: string | undefined;
+    if (input && !input.email) verdict="skip";
+    else if (input?.email && token) {
+      let code=0;
+      const check=await free(token,"people.email.verify",{email:input.email},async(url,options)=>{
+        const res=await fetch(url,options);
+        code=res.status;
+        return res;
+      });
+      const status=String(check?.status??"").trim().toLowerCase();
+      if (check?.email && String(check.email).trim().toLowerCase()!==input.email) reason="Address mismatch";
+      else if (check?.valid===true && /^(valid|deliverable)$/.test(status)) verdict="valid";
+      else if (check?.valid===false && /^(invalid|undeliverable)$/.test(status)) verdict="invalid";
+      else if (check && /^(unknown|catch.all|risky|accept.all)$/.test(status)) verdict="unsure";
+      else reason=code===429 || code===402 ? "Free verification limit" :
+        code===200 ? "No confirmed free verdict" : code ? "Verification unavailable ("+code+")" : "Verification unavailable";
+    } else reason="Check free verification settings";
+    await ctx.runMutation(internal.freePass.saveCheck,{...args,verdict,reason});
+  }
 });

@@ -123,7 +123,7 @@ export const prepare = mutation({
     const { pass: p, user } = await authorize(ctx, args);
     const automatic = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId",p.organizationId))
       .filter(q => q.eq(q.field("automatic"),true)).first();
-    if (p.automatic || (automatic && automatic.state !== "done")) fail("INVALID","Finish the free waterfall first.");
+    if (p.automatic || p.companyListId || (automatic && automatic.state !== "done")) fail("INVALID","Finish the free waterfall first.");
     if (!["done", "waiting"].includes(p.state)) fail("INVALID", "Wait for the initial pass to finish.");
     if (process.env.OUTREACH_FREE_DISCOVERY === "off" || !args.confirmedFreeOnly) fail("INVALID", "Confirm free access first.");
     const provider = providerFor(args.provider);

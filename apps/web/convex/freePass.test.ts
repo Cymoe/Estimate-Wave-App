@@ -385,3 +385,61 @@ test("cross-list free checks reuse successful searches including misses and keep
   for(const table of ["walletTransactions","outreachDncBatches","outreachQueue","outreachIndividualBatches"] as const)
     expect(await t.run(ctx=>ctx.db.query(table).first())).toBeNull();
 });
+
+async function investors() {
+  const f = await fixture();
+  const { t, as, organizationId, userId, firm, owner } = f;
+  const companyListId = await t.run(async ctx => {
+    const id = await ctx.db.insert("outreachLists", {organizationId,title:"Investors",
+      definition:{county:"Midland",who:"investor",companyOwned:true,minParcels:5},rowCount:2,done:0,truncated:false,
+      createdBy:userId,createdAt:new Date().toISOString()});
+    for (const contact of [firm,owner]) await ctx.db.patch(contact,{listIds:[id],kinds:["investor"],company,properties:5,
+      person:{name,source:"roll"}, phones:[{number:office,source:"saved",type:"unknown"}],
+      emails:[{email: contact===firm ? email : email.toUpperCase(),source:"saved"}]});
+    return id;
+  });
+  const scope = {organizationId,companyListId};
+  return {...f, companyListId, launch:()=>as.mutation(api.freePass.start,{...scope,contactIds:[firm,owner],title:"Investors"}),
+    report:async()=>(await as.query(api.freePass.status,scope))!};
+}
+
+test("company checks share one free verdict, preserve the paused land pass and disable paid follow-up",async()=>{
+  const {t,as,organizationId,firm,owner,start,status,launch,report,finish,request,read}=await investors();
+  await start([firm]);
+  const old=await status();
+  await as.mutation(api.freePass.control,{organizationId,passId:old.passId,generation:old.generation,action:"stop"});
+  await launch();
+  await finish();
+  expect(await status()).toMatchObject({passId:old.passId,state:"stopped"});
+  const p=await report();
+  expect(p).toMatchObject({total:2,completed:2,state:"done",savedChecks:{total:1,remaining:0,valid:1},totalCents:0});
+  expect(request).toHaveBeenCalledTimes(1);
+  const [url,options]=request.mock.calls[0];
+  expect(String(url)).toBe("https://treg.to/call/treg.people.email.verify:free");
+  expect(new Headers(options?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
+  expect((await read()).emails?.[0]).toMatchObject({verified:true,source:"saved"});
+  expect((await t.run(ctx=>ctx.db.get(owner)))?.emails?.[0].verified).toBe(true);
+  await expect(as.mutation(api.freePass.approve,{organizationId,passId:p.passId,generation:p.generation,mode:"missing",maxCents:1000})).rejects.toThrow(/free only/);
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").collect())).toEqual([]);
+});
+
+test("free verification caps preserve the addresses and defer without fallback",async()=>{
+  const {request,launch,finish,report,read}=await investors();
+  request.mockResolvedValueOnce(new Response("",{status:429}));
+  await launch();
+  await finish();
+  expect(await report()).toMatchObject({state:"waiting",savedChecks:{valid:0,invalid:0,remaining:1,attempts:1}});
+  expect((await read()).emails).toEqual([{email,source:"saved"}]);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test("company pass rejects nonmembers and skips excluded contacts even for a shared email",async()=>{
+  const {t,owner,launch,finish,report}=await investors();
+  await t.run(ctx=>ctx.db.patch(owner,{status:"skip"}));
+  await launch();
+  await finish();
+  expect(await report()).toMatchObject({skipped:1,savedChecks:{valid:1}});
+  expect((await t.run(ctx=>ctx.db.get(owner)))?.emails?.[0].verified).toBeUndefined();
+  await t.run(ctx=>ctx.db.patch(owner,{listIds:[]}));
+  await expect(launch()).rejects.toThrow(/selected company list/);
+});

@@ -6,6 +6,8 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from "./lib/outreach";
+import { isSampleAddress, addressFor } from "./lib/emailOutreach";
+import { validEmail } from "./lib/individualProviders";
 import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
 import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
@@ -20,8 +22,9 @@ type Contact = Doc<"outreachContacts">;
 const org = { organizationId: v.id("organizations") };
 const work = { passId: v.id("outreachFreePasses"), generation: v.number() };
 const DAY = 86400000;
-const latest = (ctx: QueryCtx, organizationId: Id<"organizations">, automatic = false) =>
+const latest = (ctx: QueryCtx, organizationId: Id<"organizations">, automatic = false, companyListId?: Id<"outreachLists">) =>
   ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", organizationId))
+    .filter(q => q.eq(q.field("companyListId"), companyListId))
     .filter(q => automatic ? q.eq(q.field("automatic"), true) : q.neq(q.field("automatic"), true)).order("desc").first();
 
 export function eligible(c: Contact, p: Pick<Pass,"organizationId">) {
@@ -34,7 +37,7 @@ export const needs = (c: Contact) => {
   return { phone: !c.phones?.length && cells.phone.status !== "found", email: !c.emails?.length && cells.email.status !== "found" };
 };
 function tally(p: Pass, c: Contact, cached: boolean) {
-  const open = needs(c);
+  const open = gaps(c, p);
   if (open.phone && cached) {
     p.screen.push(c._id);
     if (!isCompany(c)) (p.individualScreens ??= []).push(c._id);
@@ -49,10 +52,13 @@ function tally(p: Pass, c: Contact, cached: boolean) {
 
 async function schedule(ctx: MutationCtx, p: Pass) {
   if (p.cursor >= p.ids.length) {
-    if (!p.deferred.length) p.state = "done";
+    if (!p.deferred.length && !p.savedChecks?.queue.length) p.state = "done";
     else {
       // Preserve the completed owners. Tomorrow only the capped requests need another turn.
-      const stalled = !p.automatic && p.round > 0 && p.deferred.length === p.ids.length;
+      const stalled = !p.automatic && p.round > 0 && p.deferred.length === p.ids.length &&
+        (!p.savedChecks || p.savedChecks.lastRemaining === p.savedChecks.queue.length);
+      if (p.savedChecks) p.savedChecks.lastRemaining = p.savedChecks.queue.length;
+      if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free Treg verification";
       if (p.automatic) p.waitReason = "Waiting for free email verification";
       p.ids = p.deferred;
       p.deferred = [];
@@ -77,8 +83,8 @@ async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
 }
 
 export const start = mutation({
-  args: { ...org, automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), ageSources:v.optional(v.boolean()), useTrial:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
-  handler: async (ctx, { organizationId, contactIds, title, automatic, includeAge, ageSources, useTrial }) => {
+  args: { ...org, companyListId: v.optional(v.id("outreachLists")), automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), ageSources:v.optional(v.boolean()), useTrial:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
+  handler: async (ctx, { organizationId, contactIds, title, companyListId, automatic, includeAge, ageSources, useTrial }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
     if ((includeAge || ageSources || useTrial) && !automatic)
@@ -90,14 +96,17 @@ export const start = mutation({
       const batch = await ctx.db.query("outreachIndividualBatches").withIndex("by_org", q => q.eq("organizationId", organizationId)).order("desc").first();
       if (batch && batch.state !== "closed") fail("INVALID", "Finish the manual batch first.");
     }
-    const prev = await latest(ctx, organizationId, automatic);
+    if (companyListId && automatic) fail("INVALID", "Choose the company pass or the individual pass.");
+    const prev = await latest(ctx, organizationId, automatic, companyListId);
     if (prev && (prev.state === "running" || prev.state === "waiting")) fail("INVALID", "A free pass is already active");
     if (prev) {
       await requireBatchClosed(ctx, prev);
       await ctx.db.delete(prev._id);
     }
     if(automatic && includeAge && ageSources)await beginAgeCheck(ctx,organizationId,user._id,ids,!!useTrial);
+    const savedChecks = companyListId ? await planChecks(ctx, organizationId, companyListId, ids) : undefined;
     const passId = await ctx.db.insert("outreachFreePasses", {
+      companyListId, savedChecks,
       ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
       deferred: [], blocked: [], generation: 0, updated: Date.now(), round: 0, state: "running",
@@ -137,6 +146,7 @@ export const control = mutation({
       p.deferred = [];
       p.cursor = 0;
       p.blocked = ["finish"];
+      if (p.savedChecks) { p.savedChecks.skipped += p.savedChecks.queue.length; p.savedChecks.queue = []; }
     }
     await schedule(ctx, p);
   },
@@ -164,17 +174,29 @@ export const step = internalMutation({
     p.state = "running";
     p.wake = undefined;
     p.waitReason = undefined;
+    if (p.companyListId && !await listActive(ctx, p)) {
+      await ctx.db.patch(passId, { state: "stopped", generation: generation + 1, updated: Date.now() });
+      return;
+    }
+    if (p.savedChecks?.queue.length && !p.blocked.includes(VERIFY)) {
+      p.updated = Date.now();
+      p.generation++;
+      await ctx.db.replace(passId, p);
+      await ctx.scheduler.runAfter(0, internal.skipTrace.verifySaved, { passId, generation: p.generation });
+      return;
+    }
     // The automatic queue is always opt-in. A legacy pass never visits this branch.
-    const known = p.automatic ? await knownOf(ctx, p.organizationId) : null;
+    const known = p.automatic || p.companyListId ? await knownOf(ctx, p.organizationId) : null;
     for (let i = 0; i < 48 && p.cursor < p.ids.length; i++) {
       const c = await ctx.db.get(p.ids[p.cursor]);
       if (!c || !eligible(c, p)) { p.skipped++; p.cursor++; continue; }
+      if (p.companyListId && (!inCompanyList(c, p) || (known && knownFor(c, known)))) { p.skipped++; p.cursor++; continue; }
       if (p.automatic && (!individual(c) || (known && knownFor(c, known)))) {
         p.skipped++; p.cursor++; continue;
       }
       const company = isCompany(c);
       const cached = await savedFreeCandidate(ctx, c);
-      const open = needs(c);
+      const open = gaps(c, p);
       if (p.automatic && !p.blocked.includes("finish")) {
         const pending = open.email ? cached?.pending : undefined;
         const searched = c.freeSearch?.identity === freeIdentity(c);
@@ -226,15 +248,20 @@ export const save = internalMutation({
     if (!p || p.state !== "running" || args.generation !== p.generation || p.ids[p.cursor] !== args.contactId) return;
     if (!!p.automatic !== !!args.automatic) return;
     if (p.automatic && args.wait) { await waitForFree(ctx, p, args.wait); return; }
+    if (p.companyListId && !await allowedToRun(ctx,p)) {
+      await ctx.db.patch(p._id, {state:"stopped",generation:p.generation+1,updated:Date.now()});
+      return;
+    }
     if (p.automatic && !await allowedToRun(ctx,p)) { await waitForFree(ctx,p,"configuration"); return; }
     p.failures = 0;
     const c = await ctx.db.get(args.contactId);
     p.cursor++;
     p.blocked = p.automatic && args.retry ? ["verify"] : args.blocked;
     if (!c || !eligible(c, p) || freeIdentity(c) !== args.identity ||
+      (p.companyListId && (!inCompanyList(c, p) || !await listActive(ctx, p) || knownFor(c, await knownOf(ctx, p.organizationId)))) ||
       (p.automatic && (!individual(c) || knownFor(c, await knownOf(ctx, p.organizationId))))) p.skipped++;
     else {
-      const open = needs(c);
+      const open = gaps(c, p);
       const at = new Date().toISOString();
       const cells = cellsOf(c);
       const patch: Partial<Contact> = {};
@@ -245,7 +272,7 @@ export const save = internalMutation({
         p.people++;
       }
       if (open.email && args.email?.verified && args.email.nameMatch !== false) {
-        patch.emails = [args.email];
+        patch.emails = [args.email, ...(c.emails ?? []).filter(e => e.email.toLowerCase() !== args.email!.email.toLowerCase())];
         cells.email = { status: "found", at, source: args.email.source, chargedCents: 0,
           tries: [{ source: args.email.source, outcome: "hit" }, { source: "treg-verify", outcome: "hit", note: "Deliverable" }] };
         p.emails++;
@@ -269,7 +296,7 @@ export const save = internalMutation({
       const phone = open.phone ? existing ?? args.phone : undefined;
       const allowed = phone && !phone.dnc && !phone.litigator && !await onDoNotCall(ctx, phone.number, await listsState(ctx)) ? phone : undefined;
       const pending = open.email && !patch.emails ? args.pending : undefined;
-      if (p.automatic && prior && prior.identity === args.identity && prior.organizationId === p.organizationId &&
+      if ((p.automatic || p.companyListId) && prior && prior.identity === args.identity && prior.organizationId === p.organizationId &&
           prior._creationTime > Date.now() - 90 * DAY && (allowed || pending)) {
         await ctx.db.patch(prior._id, { phone: allowed, pending });
       } else {
@@ -302,19 +329,23 @@ export const expire = internalMutation({
 });
 
 export const status = query({
-  args: { ...org, automatic: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, automatic }) => {
+  args: { ...org, automatic: v.optional(v.boolean()), companyListId: v.optional(v.id("outreachLists")) },
+  handler: async (ctx, { organizationId, automatic, companyListId }) => {
     const { organization } = await requireMember(ctx, organizationId);
-    const p = await latest(ctx, organizationId, automatic);
+    const p = await latest(ctx, organizationId, automatic, companyListId);
     if (!p) return null;
     const done = p.state === "done";
-    const free = p.automatic ? 0 : Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
+    const freeOnly = p.automatic || p.companyListId;
+    const free = freeOnly ? 0 : Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
     const left = p.ids.length - p.cursor + p.deferred.length;
     const lastBatch = await ctx.db.query("outreachIndividualBatches").withIndex("by_pass", q => q.eq("passId", p._id)).order("desc").first();
-    const prices = p.automatic ? [] : [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];
+    const prices = freeOnly ? [] : [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];
     const individuals = p.individualScreens?.length ?? 0;
-    const screenPrices = p.automatic ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
+    const screenPrices = freeOnly ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
+      savedChecks: p.savedChecks && { total:p.savedChecks.total, remaining:p.savedChecks.queue.length,
+        valid:p.savedChecks.valid, invalid:p.savedChecks.invalid, unsure:p.savedChecks.unsure,
+        skipped:p.savedChecks.skipped, attempts:p.savedChecks.attempts, reason:p.savedChecks.reason },
       includeAge:p.includeAge, agesAdded:p.agesAdded, automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
       batchOpen: !!lastBatch && lastBatch.state !== "closed",
       passId: p._id, generation: p.generation, state: p.state, title: p.title, round: p.round, wake: p.wake,
@@ -324,7 +355,7 @@ export const status = query({
       emailOnly: p.emailOnly.length, screened: p.screened, submitted: p.submitted,
       screenCents: phonesCost(screenPrices, free), missingCents: phonesCost(prices, free),
       totalCents: phonesCost([...screenPrices, ...prices], free),
-      dncReady: !p.automatic && phoneScrub(process.env).connected && !await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first(),
+      dncReady: !freeOnly && phoneScrub(process.env).connected && !await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first(),
       treg: freeDiscoveryStatus(process.env).treg,
     };
   },
@@ -339,7 +370,7 @@ export const approve = mutation({
     const p = await ctx.db.get(passId);
     if (!p || p.organizationId !== organizationId || p.state !== "done" || p.generation !== generation)
       fail("INVALID", "Review the latest totals before continuing");
-    if (p.automatic) fail("INVALID", "Automatic waterfalls are free only.");
+    if (p.automatic || p.companyListId) fail("INVALID", "Automatic waterfalls are free only.");
     if (!Number.isSafeInteger(maxCents) || maxCents < 0) fail("INVALID", "Invalid maximum");
     if (mode !== "emailOnly" && (!phoneScrub(process.env).connected ||
         await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first()))
@@ -352,7 +383,7 @@ export const approve = mutation({
     for (const id of ids) {
       const c = await ctx.db.get(id);
       if (!c || !eligible(c, p)) continue;
-      const open = needs(c);
+      const open = gaps(c, p);
       if (mode === "emailOnly" ? !open.email : !open.phone) continue;
       if (mode === "screen" && !(await savedFreeCandidate(ctx, c))?.phone)
         fail("INVALID", "Saved phones have changed. Start a new free pass.");
@@ -379,7 +410,11 @@ export const active = internalQuery({
   args: work,
   handler: async (ctx, { passId, generation }) => {
     const p = await ctx.db.get(passId);
-    return p?.state === "running" && p.generation === generation;
+    if (!p || p.state !== "running" || p.generation !== generation) return false;
+    if (!p.companyListId) return true;
+    const c = p.ids[p.cursor] && await ctx.db.get(p.ids[p.cursor]);
+    return !!c && inCompanyList(c,p) && await listActive(ctx,p) && await allowedToRun(ctx,p) &&
+      !knownFor(c,await knownOf(ctx,p.organizationId));
   },
 });
 
@@ -445,11 +480,121 @@ export const ownerInput = internalQuery({
     if (!await allowedToRun(ctx, p)) return {job, wait: "configuration"};
     if (!c || !eligible(c,p) || !individual(c)) return {job};
     const cached = await savedFreeCandidate(ctx, c);
-    const open = needs(c);
+    const open = gaps(c, p);
     const lookup = searchIdentity(c);
     const pending = open.email ? cached?.pending : undefined;
     const age = needsYear(c,p);
     if (age && lookup) lookup.query += " age born";
     return {job, lookup, pending, age, phone: open.phone && !cached?.phone, email: open.email, starter: p.starter};
   },
+});
+
+// Verify existing company inboxes once per normalized address. Scheduled jobs
+// receive only an opaque pass ID and generation, never an email or API key.
+const VERIFY = "treg.people.email.verify";
+
+function gaps(c: Contact, p: Pass) {
+  const open = needs(c);
+  if (p.companyListId && c.emails?.length && !addressFor(c.emails)) open.email = true;
+  return open;
+}
+
+function inCompanyList(c: Contact, p: Pick<Pass,"companyListId"|"organizationId">) {
+  return !!p.companyListId && c.listIds.includes(p.companyListId) && isCompany(c) && eligible(c, p);
+}
+async function listActive(ctx: QueryCtx, p: Pick<Pass,"companyListId"|"organizationId">) {
+  const l = p.companyListId && await ctx.db.get(p.companyListId);
+  return !!l && l.organizationId === p.organizationId && !l.filling && !l.removing && !l.archivedAt && l.definition.companyOwned === true;
+}
+function unchecked(e: NonNullable<Contact["emails"]>[number]) {
+  return e.verified === undefined && !e.checked && e.grade !== "F" && e.nameMatch !== false
+    && !isSampleAddress(e.email.trim()) ? validEmail(e.email) : undefined;
+}
+const suppressed = async (ctx: QueryCtx, organizationId: Pass["organizationId"], email: string) =>
+  !!await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
+    q => q.eq("organizationId", organizationId).eq("email", email)).first();
+
+async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId"], companyListId: Id<"outreachLists">, ids: Pass["ids"]) {
+  const scope = { organizationId, companyListId };
+  if (!await listActive(ctx, scope)) fail("INVALID","Choose an active company list.");
+  if (!freeDiscoveryStatus(process.env).treg) fail("INVALID","Connect Treg for free email checks.");
+  const unique = new Map<string,Set<Contact["_id"]>>();
+  const known = await knownOf(ctx, organizationId);
+  for (const id of ids) {
+    const c = await ctx.db.get(id);
+    if (!c || c.organizationId !== organizationId || !c.listIds.includes(companyListId) || !isCompany(c))
+      fail("INVALID","Refresh the selected company list.");
+    if (!eligible(c, scope) || knownFor(c, known)) continue;
+    for (const e of c.emails ?? []) {
+      const email = unchecked(e);
+      if (!email) continue;
+      const contacts = unique.get(email) ?? new Set<Contact["_id"]>();
+      contacts.add(id);
+      unique.set(email, contacts);
+    }
+  }
+  const queue = [];
+  for (const [email, contacts] of unique) {
+    if (!await suppressed(ctx, organizationId, email)) queue.push({ email, contacts: [...contacts] });
+  }
+  return {queue,total:queue.length,valid:0,invalid:0,unsure:0,skipped:0,attempts:0};
+}
+
+async function remainingMatches(ctx: QueryCtx, p: Pass) {
+  const item = p.savedChecks?.queue[0];
+  const matches: Contact[] = [];
+  if (!item || await suppressed(ctx,p.organizationId,item.email)) return matches;
+  const known = await knownOf(ctx,p.organizationId);
+  for (const id of item.contacts) {
+    const c = await ctx.db.get(id);
+    if (c && inCompanyList(c,p) && !knownFor(c,known) && c.emails?.some(e=>unchecked(e) === item.email)) matches.push(c);
+  }
+  return matches;
+}
+
+export const savedInput = internalQuery({
+  args: work,
+  handler: async (ctx,{passId,generation}) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.savedChecks?.queue.length || p.generation !== generation || p.state !== "running") return null;
+    if (!await allowedToRun(ctx,p) || !await listActive(ctx,p)) return null;
+    return { email: (await remainingMatches(ctx,p)).length ? p.savedChecks.queue[0].email : undefined };
+  }
+});
+
+export const saveCheck = internalMutation({
+  args: {...work, verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),
+    v.literal("skip"),v.literal("pause")), reason:v.optional(v.string())},
+  handler: async (ctx,{passId,generation,verdict,reason}) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.savedChecks?.queue.length || p.generation !== generation || p.state !== "running") return;
+    if (!await allowedToRun(ctx,p) || !await listActive(ctx,p)) {
+      await ctx.db.patch(passId,{state:"stopped",generation:generation+1,updated:Date.now()});
+      return;
+    }
+    const checks=p.savedChecks;
+    if (verdict !== "skip") checks.attempts++;
+    if (verdict === "pause") {
+      // Leave this item pending. Other free sources can still fill gaps.
+      checks.reason=reason;
+      p.blocked.push(VERIFY);
+    } else {
+      const contacts = verdict === "skip" ? [] : await remainingMatches(ctx,p);
+      const {email}=checks.queue.shift()!;
+      checks.reason=undefined;
+      if (verdict === "skip" || !contacts.length) checks.skipped++;
+      else {
+        checks[verdict]++;
+        for (const c of contacts) {
+          const emails=c.emails!.map(e=>unchecked(e)!==email ? e :
+            verdict==="unsure" ? {...e,checked:"unknown"} : {...e,verified:verdict==="valid"});
+          await ctx.db.patch(c._id,{emails,updatedAt:new Date().toISOString()});
+        }
+      }
+    }
+    p.updated=Date.now();
+    p.generation++;
+    await ctx.db.replace(passId,p);
+    await ctx.scheduler.runAfter(0,internal.freePass.step,{passId,generation:p.generation});
+  }
 });
