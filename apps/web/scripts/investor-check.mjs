@@ -62,3 +62,41 @@ function envNames(){
  return names.filter(n=>/^[a-z0-9_]+$/i.test(n)&&/ZEROBOUNCE|BOUNCELAYER|EMAIL_?VALIDATION|REOON|OUTREACH_FREE_EMAIL_ACCOUNTS|TREG_TOKEN|TREG_API_KEY|TREG_TEAM_TOKEN/i.test(n));
 }
 output("configured names",envNames());
+
+check(process.env.GITHUB_RUN_ATTEMPT==="1" && !pass.submitted && !pass.screened && !pass.totalCents,"Unsafe state");
+function setMissing(vars) {
+  const entries=Object.entries(vars);
+  check(entries.every(([n,v])=>["OUTREACH_FREE_EMAIL_ACCOUNTS","BOUNCELAYER_FREE_API_KEY","BOUNCELAYER_CLAIM_URL"].includes(n)&&typeof v==="string"&&v.length<1800&&!/[\r\n"'#\s]/.test(v)),"Invalid setup values");
+  const input=entries.map(([n,v])=>n+"="+v+"\n").join("");
+  const set=()=>spawnSync('../../node_modules/.bin/convex',['env','set'],{input,encoding:'utf8',timeout:60000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+  let saved=set();
+  if(saved.status!==0)saved=set();
+  check(saved.status===0,"Could not store new settings");
+  const after=envNames();
+  check(entries.every(([name])=>after.includes(name)),"Settings not saved");
+}
+const names=envNames();
+if(!names.includes("OUTREACH_FREE_EMAIL_ACCOUNTS")) {
+  setMissing({OUTREACH_FREE_EMAIL_ACCOUNTS:"emailvalidation,bouncelayer,zerobounce,reoon"});
+  output("free accounts setting",{saved:true});
+}
+if(!names.some(n=>n.startsWith("BOUNCELAYER"))) {
+  // Official one-time agent registration. No payment method, emails or owner data.
+  const r=await fetch("https://api.bouncelayer.com/api/auth/agent/register",{
+    method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+    body:json({type:"anonymous",label:"Webb Leads Outreach"}),signal:AbortSignal.timeout(25000)
+  }).catch(()=>null);
+  output("agent registration",{http:r?.status??0});
+  if(r?.ok) {
+    const a=await r.json().catch(()=>null);
+    const b=a?.data??a;
+    const token=b?.api_key??b?.key??b?.apiKey;
+    const url=b?.claim_url??b?.claimUrl;
+    check(typeof token==="string"&&token.length>15&&typeof url==="string"&&/^https:\/\/(?:www\.|app\.|api\.)?bouncelayer\.com\//i.test(url),"Unable to validate registration reply");
+    setMissing({BOUNCELAYER_FREE_API_KEY:token,BOUNCELAYER_CLAIM_URL:url});
+    output("BounceLayer setup",{saved:true});
+  }
+}
+const configured=status();
+output("enabled",configured.verifiers);
+output("free balances",run("freePass:checkBalances",{organizationId},userId));
