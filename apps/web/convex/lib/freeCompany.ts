@@ -2,8 +2,9 @@
 // never the rest of today's owners and never by switching to a paid endpoint.
 import { brand, companySite, fromSite, location, matchesBrand } from "./freeDiscovery";
 import { checkTreg, type Check } from "./freeEmail";
-import { free, tregDomain, tregPerson } from "./treg";
-import { normalizePhone, phoneType, plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
+import { free, tregDomain, tregPerson, tregEmailCandidate, tregPhone } from "./treg";
+import { validEmail, validPhone } from "./individualProviders";
+import { isCompanyName, samePerson, normalizePhone, phoneType, plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
 
 type Direct = "hunter.domain-finder" | "crustdata.companies.identify" | "quickenrich.people.search" | "hlrlookup.people.phone.validate";
 type Row = Record<string, unknown>;
@@ -63,12 +64,18 @@ function inbox(host: string, values: unknown[], who: TraceInput, source: string)
 export type CompanyRequest = {
   input: TraceInput; token?: string; needPhone: boolean; needEmail: boolean;
   phone?: Phone; email?: Email; blocked: string[];
+  byField?: boolean;
+  otherEmails?: Email[];
+  otherPhones?: Phone[];
+  acceptPhone?: (number:string) => Promise<boolean>;
   verify?: (email:string, send:typeof fetch) => Promise<Check>;
   search: (q: string) => Promise<Array<{ title: string; text: string; url: string }>>;
 };
 export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
   const { input, token, needPhone, needEmail } = job;
-  let { phone, email } = job;
+  let phone: Phone | undefined, email: Email | undefined, pending: Email | undefined;
+  let verifier: Check["provider"];
+  let usedName = false;
   let person = input.person;
   const place = location(input);
   const blocked = new Set(job.blocked), limited = new Set<string>();
@@ -91,22 +98,85 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
       return response;
     } catch { unavailable = true; throw new Error("Unavailable"); }
   };
-  const missing = () => (needPhone && !phone) || (needEmail && !email);
+  const wantPhone = () => needPhone && !phone;
+  const wantEmail = () => needEmail && !email && !pending;
+  const missing = () => wantPhone() || wantEmail();
+  const seenEmails = new Set<string>(), seenPhones = new Set<string>();
+  async function tryPhone(candidate?: Phone) {
+    if (!candidate || !wantPhone() || candidate.dnc || candidate.litigator || candidate.grade === "F") return;
+    const number = validPhone(candidate.number);
+    if (!number || seenPhones.has(number)) return;
+    seenPhones.add(number);
+    if (!job.acceptPhone || await job.acceptPhone(number)) phone = {...candidate, number};
+  }
+  async function tryEmail(candidate?: Email) {
+    if (!candidate || !wantEmail() || candidate.verified === false || candidate.nameMatch === false ||
+        candidate.grade === "F" || candidate.checked) return;
+    const address = validEmail(candidate.email);
+    if (!address || seenEmails.has(address)) return;
+    seenEmails.add(address);
+    const next = {...candidate,email:address};
+    // The legacy combined pass verifies after discovery. A company list
+    // advances immediately to the next distinct candidate after a miss.
+    if (!job.byField) { email = next; return; }
+    await verify(next);
+  }
+  async function verify(candidate: Email) {
+    const address = candidate.email;
+    const result = job.verify ? await job.verify(address,request) : await checkTreg(address,token,request);
+    if (result.verdict === "valid") {
+      verifier = result.provider;
+      email = {...candidate,verified:true};
+    } else if (result.verdict === "pause" && (job.verify || limited.has("treg.people.email.verify"))) {
+      pending = candidate;
+    }
+  }
+  function manager() {
+    if (!job.byField || !person?.name) return;
+    const name = person.name.trim().replace(/^([^,]+),\s*(.+)$/, "$2 $1").replace(/\s+/g," ");
+    if (name.length <= 100 && !isCompanyName(name) && !/\b(?:unknown|redacted|trustee|deceased|estate|heirs)\b/i.test(name)
+        && /^\p{L}[\p{L}.'’-]+(?: [\p{L}.'’-]+){1,4}$/u.test(name)) return name;
+  }
+  for (const candidate of [job.phone,...job.otherPhones??[]]) await tryPhone(candidate);
+  for (const candidate of [job.email,...job.otherEmails??[]]) await tryEmail(candidate);
   if (place && (missing() || !person)) {
-    const site = companySite(place, await job.search('"' + place.company + '" ' + place.city + ', ' + place.state +
-      " official company website owner managing member contact office phone email"));
-    if (site) {
+    let domain: string | undefined, confirmed = false;
+    async function acceptSite(site: ReturnType<typeof companySite>) {
+      if (!site || (domain && domain!==site.domain)) return;
+      domain = site.domain;
+      confirmed = true;
       person ??= site.person;
-      if (needPhone) phone ??= fromSite(site, input, "phone").phones?.[0];
-      if (needEmail) email ??= fromSite(site, { ...input, person }, "email").emails?.[0];
+      await tryPhone(fromSite(site,input,"phone").phones?.[0]);
+      const who = {...input, person:person && {...person,name:manager()??person.name}};
+      const remaining = site.emails.slice();
+      while (wantEmail() && remaining.length) {
+        const e = fromSite({...site,emails:remaining},who,"email").emails?.[0];
+        if (!e) break;
+        await tryEmail(e);
+        remaining.splice(remaining.indexOf(e.email),1);
+      }
+    }
+    async function search(query:string) {
+      try {return await job.search(query);} catch {unavailable=true;return [];}
+    }
+    // A separate search by the officer's name works even without a known
+    // company website. Require affiliation locally before using any results.
+    const name = manager();
+    if (name && missing()) {
+      usedName = true;
+      const pages = await search('"'+name+'" '+place.city+', '+place.state+' business owner office contact phone email');
+      const site = companySite(place,pages,name);
+      if (site && (!site.person || samePerson(site.person,{name}))) await acceptSite(site);
+    }
+    if (missing() || !person) {
+      await acceptSite(companySite(place, await search('"'+place.company+'" '+place.city+', '+place.state+
+        " official company website owner managing member contact office phone email"),manager()));
     }
     if (token && (missing() || !person)) {
-      let domain = site?.domain ?? await website(token, place, request);
-      // A domain finder alone is insufficient evidence for a namesake LLC.
-      let confirmed = Boolean(site);
+      domain ??= await website(token,place,request);
       if (!domain) {
-        const candidate = await tregDomain(token, place.company, place.city, place.state, request);
-        if (candidate && matchesBrand(candidate, place.company)) {
+        const candidate = await tregDomain(token,place.company,place.city,place.state,request);
+        if (candidate && matchesBrand(candidate,place.company)) {
           domain = candidate;
           confirmed = true;
         }
@@ -115,32 +185,42 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
         ...(domain ? { company_url: { include: [domain] } } : { company_name: { include: [place.company] } }),
         city: { include: [place.city] }, country_code: { include: ["US"] }, per_page: 5,
       }, request));
+      const trustedHost = (host:string) => (!domain || domain===host) && (matchesBrand(host,place.company) || (confirmed && domain===host));
       const matches = rows(quick.data).filter(r => sameBrand(place, r.company_name) && samePlace(place, r.city, r.region_code) &&
-        str(r.country_code).toUpperCase() === "US" && matchesBrand(hostOf(r.company_url), place.company) &&
-        (!domain || domain === hostOf(r.company_url)));
+        str(r.country_code).toUpperCase() === "US" && trustedHost(hostOf(r.company_url)));
       const host = unique(matches.map(r => hostOf(r.company_url)));
       if (host) {
         domain = host;
         confirmed = true;
-        if (needPhone) phone ??= office(unique(matches.map(r => normalizePhone(str(r.company_phone)) ?? "").filter(Boolean)), "quickenrich");
-        if (needEmail) email ??= inbox(host, matches.map(r => r.home_page_email), { ...input, person }, "quickenrich");
+        await tryPhone(office(unique(matches.map(r => normalizePhone(str(r.company_phone)) ?? "").filter(Boolean)), "quickenrich"));
+        for (const r of matches) await tryEmail(inbox(host,[r.home_page_email],{...input,person},"quickenrich"));
       }
       if (missing()) {
-        const result = await free(token, "companies.enrich", domain ? { domain } : { name: place.company }, request);
+        const result = await free(token,"companies.enrich",domain ? {domain} : {name:place.company},request);
         const host = hostOf(result?.domain);
         const address = record(result?.address), where = record(result?.location);
         const here = samePlace(place, address.city ?? where.city, address.state ?? where.state) ||
           [place.state, STATE_NAMES[place.state]].some(s => (" " + plainName(str(result?.location) || str(result?.address)) + " ")
             .includes(" " + plainName(place.city + " " + s) + " "));
-        if (result && sameBrand(place, result.name) && matchesBrand(host, place.company) && (!domain || domain === host) &&
+        if (result && sameBrand(place,result.name) && trustedHost(host) &&
             (here || (confirmed && !address.city && !where.city && !str(result.location)))) {
           domain = host;
           confirmed = true;
-          if (needPhone) phone ??= office(result.phone, "treg-company");
-          if (needEmail && Array.isArray(result.emails)) email ??= inbox(host, result.emails, { ...input, person }, "treg-company");
+          await tryPhone(office(result.phone,"treg-company"));
+          if (Array.isArray(result.emails)) for (const value of result.emails.slice(0,12)) {
+            await tryEmail(inbox(host,[value],{...input,person},"treg-company"));
+          }
         }
       }
-      if (!person && domain && confirmed) person = await tregPerson(token, domain, request);
+      if (domain && confirmed) {
+        person ??= await tregPerson(token,domain,request);
+        const fullName = manager();
+        if (fullName && missing()) {
+          usedName = true;
+          if (wantPhone()) await tryPhone(await tregPhone(token,domain,fullName,request));
+          if (wantEmail()) await tryEmail(await tregEmailCandidate(token,domain,fullName,request));
+        }
+      }
     }
   }
   // An HLR format check is never a DNC clearance or evidence of live service.
@@ -151,19 +231,11 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
     if (result?.error === "NONE" && result.credits_spent === 0 && str(result.detected_telephone_number) === number)
       phone = { ...phone, type: phoneType(result.telephone_number_type) };
   }
-  let pending: Email | undefined;
-  let verifier: Check["provider"];
-  if (email && !email.verified) {
-    const address = email.email.trim().toLowerCase();
-    const result = job.verify ? await job.verify(address,request) : await checkTreg(address,token,request);
-    if (result.verdict === "valid") {
-      verifier = result.provider;
-      email = { ...email, verified: true };
-    } else {
-      if (result.verdict === "pause" && (job.verify || limited.has("treg.people.email.verify"))) pending = email;
-      email = undefined;
-    }
+  if (!job.byField && email && !email.verified) {
+    const candidate = email;
+    email = undefined;
+    await verify(candidate);
   }
   const retry = Boolean(pending || (missing() && [...limited].some(x => x !== "treg.people.email.verify" && !x.startsWith("hlrlookup."))));
-  return { person, phone, email, pending, retry, verifier, blocked: [...blocked], unavailable };
+  return { person, phone, email, pending, retry, verifier, blocked: [...blocked], unavailable, usedName };
 }

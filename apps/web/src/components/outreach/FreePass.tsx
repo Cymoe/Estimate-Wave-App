@@ -89,7 +89,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll search only this list for missing details. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll look for missing phones and verified emails separately, using decision makers on this list. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
@@ -167,6 +167,8 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
           {pass.savedChecks && <div role="status">
             <p>Saved emails · Free verification · {number(pass.savedChecks.total)} distinct addresses</p>
             <p>{number(pass.savedChecks.valid)} verified · {number(pass.savedChecks.invalid)} invalid · {number(pass.savedChecks.unsure)} inconclusive · {number(pass.savedChecks.remaining)} pending · {number(pass.savedChecks.skipped)} skipped</p>
+            {pass.managerSearches != null && <p>Searches using a decision maker · {number(pass.managerSearches)} attempts</p>}
+            <p>We look for verified emails and phones separately. New numbers stay private until screened.</p>
             {pass.savedChecks.reason && <p>{pass.savedChecks.reason}</p>}
           </div>}
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
@@ -199,7 +201,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
         {(!active || personalOnly) && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{active ? 'Ages only' : pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            {!personalOnly && companyListId && <p className="mt-1">Verify saved emails and look for missing contacts on this list only. Free sources only. New phone numbers stay private. No messages go out.</p>}
+            {!personalOnly && companyListId && <p className="mt-1">Verify saved emails and use decision makers to find missing emails and phones on this list. Free sources only. New phone numbers stay private. No messages go out.</p>}
             {!personalOnly && !companyListId && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
           {personalOnly && !active && <label className="flex items-center min-h-[42px] gap-2">

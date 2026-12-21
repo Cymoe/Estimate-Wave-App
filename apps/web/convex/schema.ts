@@ -1942,6 +1942,7 @@ export default defineSchema({
   }).index("by_provider", ["provider"]),
 
   outreachFreePasses: defineTable({
+    managerSearches: v.optional(v.number()),
     // Isolated company-list runs never replace the general or individual queues.
     companyListId: v.optional(v.id("outreachLists")),
     savedChecks: v.optional(v.object({

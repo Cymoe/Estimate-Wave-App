@@ -99,7 +99,7 @@ export async function tregPerson(token: string, domain: string, fetchFn = fetch)
   return match;
 }
 
-export async function tregEmail(token: string, domain: string, fullName: string, fetchFn = fetch): Promise<Email | undefined> {
+export async function tregEmailCandidate(token: string, domain: string, fullName: string, fetchFn = fetch): Promise<Email | undefined> {
   const company = domainOf(domain);
   if (!company || !personName(fullName)) return;
   const result = await free(token, "people.email.find", { domain: company, full_name: fullName }, fetchFn);
@@ -107,6 +107,13 @@ export async function tregEmail(token: string, domain: string, fullName: string,
   const [local, host] = email.split("@");
   if (!/^[a-z\d!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z\d!#$%&'*+/=?^_`{|}~-]+)*@[^@]+$/.test(email) ||
       host !== company || local.length > 64 || /^(info|contact|support|admin|sales|office|hello|noreply)$/.test(local)) return;
+  return { email, source: "treg" };
+}
+
+export async function tregEmail(token: string, domain: string, fullName: string, fetchFn = fetch): Promise<Email | undefined> {
+  const candidate = await tregEmailCandidate(token, domain, fullName, fetchFn);
+  if (!candidate) return;
+  const { email } = candidate;
   const check = await free(token, "people.email.verify", { email }, fetchFn);
   if (check?.valid === true && /^(valid|deliverable)$/i.test(str(check.status))) return { email, verified: true, source: "treg" };
 }

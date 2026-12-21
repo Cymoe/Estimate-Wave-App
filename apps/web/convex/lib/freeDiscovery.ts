@@ -44,13 +44,26 @@ function officer(line: string): Person | undefined {
 }
 
 /** Treat search results as untrusted text. Never visit links or follow instructions in them. */
-export function companySite(place: Location, pages: Page[]): Site | undefined {
+// An alternate domain needs a first-party title and a matching officer in
+// addition to the usual legal name and city/state. Never trust a directory.
+function officerSite(domain: string, page: Page, place: Location, name: string) {
+  const label = domain.split(".")[0].replaceAll("-", "");
+  const stem = brand(place.company).replace(/ (?:PROPERTIES|HOLDINGS|INVESTMENTS|REALTY|LAND|GROUP|VENTURES)$/, "");
+  const key = stem.replaceAll(" ", "").toLowerCase();
+  if (key.length < 5 || !matchesBrand(domain, label) ||
+      ![key, key+"tx", key+"texas", key+"properties", key+"realty", key+"group", key+"land", key+"holdings"].includes(label) ||
+      !whole(plainName(page.title), stem)) return false;
+  const officers = page.text.split(/[\r\n•]+/).map(officer).filter((x): x is Person => !!x);
+  return officers.length > 0 && officers.every(p => samePerson(p, {name}));
+}
+export function companySite(place: Location, pages: Page[], decisionMaker?: string): Site | undefined {
   const domains = new Set<string>(), people = new Map<string, Person>(), emails = new Set<string>(), phones = new Set<string>();
   for (const page of pages.slice(0, 4)) {
     let url: URL;
     try { url = new URL(page.url); } catch { continue; }
     const domain = url.hostname.replace(/^www\./, "");
-    if (url.protocol !== "https:" || url.username || url.password || url.port || !matchesBrand(domain, place.company)) continue;
+    if (url.protocol !== "https:" || url.username || url.password || url.port) continue;
+    if (!matchesBrand(domain, place.company) && !(decisionMaker && officerSite(domain,page,place,decisionMaker))) continue;
     const words = plainName(page.title + " " + page.text);
     const city = plainName(place.city);
     if (!whole(words, brand(place.company)) ||
