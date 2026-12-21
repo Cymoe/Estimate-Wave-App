@@ -7,7 +7,7 @@ const output=(k,v)=>console.log('MIDLAND',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 const title='Midland · 5–50 and 0.90–1.10 acres · Individual owners';
 function run(name,args,user){
-  check(['--inline-query','outreach:readiness','freePass:status'].includes(name),'Unsupported operation');
+  check(['--inline-query','outreach:readiness','freePass:status','freePass:start'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -39,11 +39,12 @@ const base=`
 `;
 const flags=run('outreach:readiness',{});
 output('config',{starter:flags.starterSearch,exa:flags.freeDiscovery.exa,treg:flags.freeDiscovery.treg,simulated:flags.simulatedLookups,screening:flags.bulkDnc.screening});
-output("starterCheck",read(`
+const starterCheck=read(`
  const yes=process.env.OUTREACH_EXA_STARTER_ONLY;
  const configured=process.env.OUTREACH_EXA_STARTER_KEY;
  return {hasFlag:!!yes,flagTrue:yes==="true",canNormalize:yes?.trim().toLowerCase()==="true",hasKey:!!configured?.trim(),hasAlternateKey:!!process.env.EXA_STARTER_KEY,hasAlternateFlag:!!process.env.EXA_STARTER_ONLY,hasGenericKey:!!process.env.EXA_API_KEY,hasKnownVariable:!!process.env.CONVEX_CLOUD_URL};
-`));
+`);
+output("starterCheck",starterCheck);
 const snapshot=()=>read(base+`
  const month=new Date().toISOString().slice(0,7);
  const used=(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",month)).first())?.reserved??0;
@@ -106,3 +107,28 @@ const progress=()=>{
  return s;
 };
 if(current.prior && current.same)progress();
+
+if(!current.prior && process.env.GITHUB_RUN_ATTEMPT==="1"){
+  check(eligible.length===1352 && current.stats.individual===1353 && current.stats.crm===1 &&
+    current.used+eligible.length<=2500 && flags.freeDiscovery.exa===true && flags.freeDiscovery.treg===true &&
+    flags.simulatedLookups===false && starterCheck.hasKey && starterCheck.canNormalize, "Safety check failed");
+  if(!starterCheck.flagTrue){
+    const normalized=spawnSync('../../node_modules/.bin/convex',['env','set','OUTREACH_EXA_STARTER_ONLY','true'],
+      {stdio:'ignore',timeout:30000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+    check(normalized.status===0,"Could not normalize Starter toggle");
+    output("normalized",{starter:true});
+    await new Promise(r=>setTimeout(r,3000));
+  }
+  const confirmed=run('outreach:readiness',{});
+  check(confirmed.starterSearch===true && confirmed.freeDiscovery.exa===true && confirmed.freeDiscovery.treg===true &&
+    confirmed.simulatedLookups===false,"Starter not ready");
+  const fresh=snapshot();
+  check(fresh && !fresh.prior && fresh.ready && fresh.keys===1964 && fresh.organizationId===organizationId &&
+        fresh.userId===userId && fresh.used+eligible.length<=2500 && json(fresh.eligible)===json(eligible),"Scope or run changed");
+  const started=run("freePass:start",{organizationId,title,contactIds:eligible,automatic:true,includeAge:true},userId);
+  output("started",{count:eligible.length,starter:confirmed.starterSearch});
+  const state=progress();
+  check(state && state.passId===started,"Unexpected pass");
+  await new Promise(r=>setTimeout(r,12000));
+  progress();
+}
