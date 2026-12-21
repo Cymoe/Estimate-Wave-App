@@ -113,8 +113,8 @@ function progress(){
  return p;
 }
 let p=progress();
-for(let i=0; i<2 && p.state==="running";i++){
- await new Promise(resolve=>setTimeout(resolve,13000));
+for(let i=0; i<4 && p.state==="running";i++){
+ await new Promise(resolve=>setTimeout(resolve,18500));
  p=progress();
 }
 coverage();
