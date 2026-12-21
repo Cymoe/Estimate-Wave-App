@@ -7,7 +7,7 @@ const output=(k,v)=>console.log('MIDLAND',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 const title='Midland unimproved land · 5–50 & 0.90–1.10 acres';
 function run(name,args,user){
-  check(['--inline-query','outreach:readiness','freePass:status','freePass:start'].includes(name),'Unsupported operation');
+  check(['--inline-query','outreach:readiness','freePass:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -47,13 +47,26 @@ output('scope',{sizes:scope.sizes,unique:scope.count,prior:scope.prior,ready:sco
 check(scope.sizes[0]===970 && scope.sizes[1]===1036 && scope.count===1964 && scope.ready,'Scope changed');
 function coverage(){
  const a=read(base+`
- const held=new Set();
+ if(!pass || pass.title!==${json(title)} || pass.total!==1963)return null;
+ const held=new Set(),waiting=new Set(),pendingMail=new Set();
+ const phoneSources={};
+ const later=new Set(pass.ids.slice(pass.cursor));
+ const statsRun={cursor:pass.cursor,remainingCompanies:0,deferred:pass.deferred.length,unverified:0};
+ const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",pass._creationTime)).collect();
+ const keySet=new Set(contacts);
+ statsRun.ownerDebits=ledger.filter(w=>w.amountCents<0 && keySet.has(w.contactId)).length;
+ const exa=await ctx.db.query('sourcePace').withIndex('by_source',q=>q.eq('source','exa-keyless')).first();
+ statsRun.exaPaused=(exa?.nextAt??0)>Date.now()+46000;
  const keys=new Set(), eligible=[], stats={};
  for(let i=0;i<contacts.length;i+=40){
    const batch=await Promise.all(contacts.slice(i,i+40).map(id=>ctx.db.get(id)));
    if(pass)await Promise.all(batch.filter(c=>c?.company && c.organizationId===organizationId).map(async c=>{
      const record=await ctx.db.query('outreachFreeCandidates').withIndex('by_contact',q=>q.eq('contactId',c._id)).first();
-     if(record?.organizationId===organizationId && record.phone)held.add(c._id);
+     if(record?.organizationId===organizationId){
+       if(record.phone){held.add(c._id);const src=record.phone.source;phoneSources[src]=(phoneSources[src]??0)+1;}
+       if(record.pending)pendingMail.add(c._id);
+     }
+     if(later.has(c._id))statsRun.remainingCompanies++;
    }));
    for(const c of batch){
      if(!c || c.organizationId!==organizationId || !c.key || !sets.every((s,j)=>s.has(c._id)===c.listIds.includes(ids[j])))return null;
@@ -79,26 +92,19 @@ function coverage(){
      }
    }
  }
- return {stats,eligible,keys:keys.size,unchanged:org.walletBalanceCents===${scope.wallet}&&(org.outreachFreeUsed??0)===${scope.free},
+ statsRun.unverified=pendingMail.size; statsRun.phoneSources=phoneSources;return {stats,statsRun,keys:keys.size,unchanged:org.walletBalanceCents===${scope.wallet}&&(org.outreachFreeUsed??0)===${scope.free},
    same:pass?.title===${json(title)},newPass:!pass,blocked:pass?.blocked??[],round:pass?.round};
  `);
  check(a && a.keys===1964 && a.stats.union.owners===1964,'Contact membership mismatch');
- output('coverage',a.stats);output('checks',{walletUnchangedDuringCheck:a.unchanged,round:a.round,blocked:a.blocked});
+ output('coverage',a.stats);output('run',a.statsRun);output('checks',{walletUnchangedDuringCheck:a.unchanged,round:a.round,blocked:a.blocked});
  return a;
 }
 const flags=run('outreach:readiness',{});
 output('sourceFlags',{exa:flags.freeDiscovery.exa,treg:flags.freeDiscovery.treg,screening:flags.bulkDnc.screening});
 const report=coverage();
-const startRequested=process.env.GITHUB_RUN_ATTEMPT==='1' && !scope.prior && report.newPass;
-let started;
-if(startRequested){
- check(flags.freeDiscovery.exa && flags.freeDiscovery.treg && !flags.simulatedLookups,'Provider settings changed');
- check(report.eligible.length===1963,'Eligibility changed');
- started=run('freePass:start',{organizationId,title,contactIds:report.eligible},userId);
- output('started',{owners:report.eligible.length,freeOnly:true});
-}else check(scope.same && report.same,'No matching free pass. Nothing started');
+check(scope.same && report.same,'No matching free pass');
 const s=run('freePass:status',{organizationId},userId);
-check(s && s.title===title && (!started || s.passId===started) && s.total===1963,'Verify the run in Outreach');
+check(s && s.title===title && s.total===1963,'Verify the run in Outreach');
 const {state,completed,total,skipped,errors,emails,screen,people,submitted,screened,deferred,round,wake,updated}=s;
 output('progress',{state,completed,total,skipped,errors,emails,screen,people,submitted,screened,deferred,round,next:wake?new Date(wake).toISOString():undefined,asOf:new Date(updated).toISOString()});
 check(!submitted&&!screened,'External follow-up detected');
