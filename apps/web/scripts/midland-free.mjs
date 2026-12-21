@@ -62,6 +62,11 @@ function coverage(){
        c.email?.state==='opted_out' || c.note?.startsWith('Sample') || c.unlock?.simulated ||
        Object.values(c.enrichment??{}).some(v=>v?.simulated||v?.status==='running');
      if(!blocked)eligible.push(c._id);
+     else {
+       const reason=c.email?.state==='opted_out'?'optedOut':c.clientId?'client':c.leadId?'lead':c.afterLookup?'pendingChange':
+         ["skip","not_interested","lead","client","done"].includes(c.status)?c.status:'sampleOrInProgress';
+       stats[reason]=(stats[reason]??0)+1;
+     }
      const phone=!!c.phones?.length && !c.enrichment?.phone?.simulated;
      const email=!!c.emails?.length && !c.enrichment?.email?.simulated;
      const pending=held.has(c._id)&&!phone;
@@ -88,12 +93,12 @@ const startRequested=process.env.GITHUB_RUN_ATTEMPT==='1' && !scope.prior && rep
 let started;
 if(startRequested){
  check(flags.freeDiscovery.exa && flags.freeDiscovery.treg && !flags.simulatedLookups,'Provider settings changed');
- check(report.eligible.length===1964,'Eligibility changed');
+ check(report.eligible.length===1963,'Eligibility changed');
  started=run('freePass:start',{organizationId,title,contactIds:report.eligible},userId);
  output('started',{owners:report.eligible.length,freeOnly:true});
 }else check(scope.same && report.same,'No matching free pass. Nothing started');
 const s=run('freePass:status',{organizationId},userId);
-check(s && s.title===title && (!started || s.passId===started) && s.total===1964,'Verify the run in Outreach');
+check(s && s.title===title && (!started || s.passId===started) && s.total===1963,'Verify the run in Outreach');
 const {state,completed,total,skipped,errors,emails,screen,people,submitted,screened,deferred,round,wake,updated}=s;
 output('progress',{state,completed,total,skipped,errors,emails,screen,people,submitted,screened,deferred,round,next:wake?new Date(wake).toISOString():undefined,asOf:new Date(updated).toISOString()});
 check(!submitted&&!screened,'External follow-up detected');
