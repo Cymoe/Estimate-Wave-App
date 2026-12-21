@@ -46,7 +46,7 @@ test('combining lists only starts after confirming the unique, eligible owner co
   expect(mockStart).toHaveBeenCalledWith('org', ['1', '2', '3'], 'Large parcels + Small parcels');
   expect(mockApprove).not.toHaveBeenCalled();
 });
-const completed = { passId: 'pass', generation: 10, title: 'Large parcels', state: 'done' as const,
+const completed = { passId: 'pass' as FreePassStatus['passId'], generation: 10, title: 'Large parcels', state: 'done' as const,
   total: 2, completed: 2, screen: 1, missing: 1, emails: 0, people: 1, noEmail: 2, neither: 1,
   screenCents: 200, missingCents: 100, totalCents: 300, emailOnly: 0, submitted: 0, screened: 0 };
 test('screening needs a separate confirmation with a price ceiling', async () => {
