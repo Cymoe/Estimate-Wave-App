@@ -3,11 +3,12 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from "./lib/outreach";
 import { isSampleAddress, addressFor } from "./lib/emailOutreach";
 import { validEmail } from "./lib/individualProviders";
+import { balance, enabledVerifiers, freeKey, limits, names, providers } from "./lib/freeEmail";
 import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
 import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
@@ -62,7 +63,7 @@ async function schedule(ctx: MutationCtx, p: Pass) {
         p.savedChecks.deferred = 0;
         p.savedChecks.consecutiveErrors = 0;
       }
-      if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free Treg verification";
+      if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free email verification";
       if (p.automatic) p.waitReason = "Waiting for free email verification";
       p.ids = p.deferred;
       p.deferred = [];
@@ -151,6 +152,19 @@ export const control = mutation({
       p.cursor = 0;
       p.blocked = ["finish"];
       if (p.savedChecks) { p.savedChecks.skipped += p.savedChecks.queue.length; p.savedChecks.queue = []; }
+    }
+    if (args.action === "resume" && p.savedChecks?.queue.length) {
+      // Resume the saved inbox queue even when all company discovery is complete.
+      p.savedChecks.consecutiveErrors = 0;
+      p.savedChecks.deferred = 0;
+      p.savedChecks.reason = undefined;
+      p.savedChecks.lastRemaining = undefined;
+      p.waitReason = undefined;
+      p.updated = Date.now();
+      p.generation++;
+      await ctx.db.replace(p._id,p);
+      await ctx.scheduler.runAfter(0,internal.freePass.step,{passId:p._id,generation:p.generation});
+      return;
     }
     await schedule(ctx, p);
   },
@@ -260,6 +274,7 @@ export const step = internalMutation({
 
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
+    verifier: v.optional(v.string()),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
     band:v.optional(ageBand),ageConflict:v.optional(v.boolean()), searchedAge:v.optional(v.boolean()),
     birth: v.optional(v.object({year:v.number(),domain:v.string()})),
@@ -296,7 +311,7 @@ export const save = internalMutation({
       if (open.email && args.email?.verified && args.email.nameMatch !== false) {
         patch.emails = [args.email, ...(c.emails ?? []).filter(e => e.email.toLowerCase() !== args.email!.email.toLowerCase())];
         cells.email = { status: "found", at, source: args.email.source, chargedCents: 0,
-          tries: [{ source: args.email.source, outcome: "hit" }, { source: "treg-verify", outcome: "hit", note: "Deliverable" }] };
+          tries: [{ source: args.email.source, outcome: "hit" }, { source: (args.verifier ?? "treg")+"-verify", outcome: "hit", note: "Deliverable" }] };
         p.emails++;
       }
       if (args.birth && needsYear(c,p) && validBirthYear(args.birth.year)) {
@@ -365,7 +380,8 @@ export const status = query({
     const individuals = p.individualScreens?.length ?? 0;
     const screenPrices = freeOnly ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
-      savedChecks: p.savedChecks && { total:p.savedChecks.total, remaining:p.savedChecks.queue.length,
+      verifiers: enabledVerifiers(process.env),
+      savedChecks: p.savedChecks && { byVerifier:p.savedChecks.byVerifier, total:p.savedChecks.total, remaining:p.savedChecks.queue.length,
         valid:p.savedChecks.valid, invalid:p.savedChecks.invalid, unsure:p.savedChecks.unsure,
         skipped:p.savedChecks.skipped, attempts:p.savedChecks.attempts, reason:p.savedChecks.reason },
       includeAge:p.includeAge, agesAdded:p.agesAdded, automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
@@ -429,14 +445,16 @@ export const approve = mutation({
 });
 
 export const active = internalQuery({
-  args: work,
-  handler: async (ctx, { passId, generation }) => {
+  args: { ...work, address:v.optional(v.string()) },
+  handler: async (ctx, { passId, generation, address }) => {
     const p = await ctx.db.get(passId);
     if (!p || p.state !== "running" || p.generation !== generation) return false;
-    if (!p.companyListId) return true;
     const c = p.ids[p.cursor] && await ctx.db.get(p.ids[p.cursor]);
-    return !!c && inCompanyList(c,p) && await listActive(ctx,p) && await allowedToRun(ctx,p) &&
-      !knownFor(c,await knownOf(ctx,p.organizationId));
+    if (!c || !eligible(c,p) || !await allowedToRun(ctx,p)) return false;
+    if (address && (c.emails?.some(e => e.email.trim().toLowerCase() === address) ||
+        await suppressed(ctx,p.organizationId,address))) return false;
+    return !p.companyListId || (inCompanyList(c,p) && await listActive(ctx,p) &&
+      !knownFor(c,await knownOf(ctx,p.organizationId)));
   },
 });
 
@@ -539,7 +557,7 @@ const suppressed = async (ctx: QueryCtx, organizationId: Pass["organizationId"],
 async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId"], companyListId: Id<"outreachLists">, ids: Pass["ids"]) {
   const scope = { organizationId, companyListId };
   if (!await listActive(ctx, scope)) fail("INVALID","Choose an active company list.");
-  if (!freeDiscoveryStatus(process.env).treg) fail("INVALID","Connect Treg for free email checks.");
+  if (!enabledVerifiers(process.env).length) fail("INVALID","Connect a free email verifier first.");
   const unique = new Map<string,Set<Contact["_id"]>>();
   const known = await knownOf(ctx, organizationId);
   for (const id of ids) {
@@ -593,8 +611,8 @@ function deferAddress(checks: NonNullable<Pass["savedChecks"]>) {
 
 export const saveCheck = internalMutation({
   args: {...work, verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),
-    v.literal("skip"),v.literal("pause")), reason:v.optional(v.string())},
-  handler: async (ctx,{passId,generation,verdict,reason}) => {
+    v.literal("skip"),v.literal("pause")), reason:v.optional(v.string()), provider:v.optional(v.string())},
+  handler: async (ctx,{passId,generation,verdict,reason,provider}) => {
     const p = await ctx.db.get(passId);
     if (!p?.savedChecks?.queue.length || p.generation !== generation || p.state !== "running") return;
     if (!await allowedToRun(ctx,p) || !await listActive(ctx,p)) {
@@ -619,6 +637,10 @@ export const saveCheck = internalMutation({
       if (verdict === "skip" || !contacts.length) checks.skipped++;
       else {
         checks[verdict]++;
+        if (provider) {
+          const counts = checks.byVerifier ??= {};
+          counts[provider] = (counts[provider] ?? 0) + 1;
+        }
         for (const c of contacts) {
           const emails=c.emails!.map(e=>unchecked(e)!==email ? e :
             verdict==="unsure" ? {...e,checked:"unknown"} : {...e,verified:verdict==="valid"});
@@ -630,5 +652,86 @@ export const saveCheck = internalMutation({
     p.generation++;
     await ctx.db.replace(passId,p);
     await ctx.scheduler.runAfter(0,internal.freePass.step,{passId,generation:p.generation});
+  }
+});
+
+// The free APIs share one deployment-wide allowance. Acquire a short lease
+// before reading a balance, then reserve a credit before sending any address.
+// Losing a worker costs at most a reservation and never releases credit twice.
+const providerId = v.union(v.literal("emailvalidation"),v.literal("bouncelayer"),v.literal("zerobounce"),v.literal("reoon"));
+export const verifierLease = internalMutation({
+  args: {id:providerId},
+  handler: async (ctx,{id}) => {
+    if (!freeKey(id,process.env)) return null;
+    const now = Date.now();
+    const record = await ctx.db.query("outreachFreeVerifierUsage").withIndex("by_provider",q=>q.eq("provider",id)).unique();
+    if (record && (record.lease > now || record.nextAt > now + 12500)) return null;
+    const period = id === "emailvalidation" ? "signup" : new Date(now).toISOString().slice(0,id==="reoon"?10:7);
+    const used = record?.period === period ? record.used : 0;
+    const instant = record?.instant ?? 0;
+    if (used >= limits[id] && (id !== "reoon" || instant >= limits.instant)) return null;
+    const delay = Math.max(0,(record?.nextAt ?? 0)-now);
+    const lease = now + delay + 40000;
+    const state = {provider:id,period,used,instant,lease,nextAt:now+delay,reserved:false,
+      lastBalance:record?.period===period ? record.lastBalance : undefined, lastInstant:record?.lastInstant};
+    if (record) await ctx.db.replace(record._id,state);
+    else await ctx.db.insert("outreachFreeVerifierUsage",state);
+    return {lease, delay};
+  }
+});
+
+export const reserveCheck = internalMutation({
+  args:{id:providerId,lease:v.number(),remaining:v.number(),instant:v.optional(v.number())},
+  handler:async(ctx,{id,lease,remaining,instant})=>{
+    const r = await ctx.db.query("outreachFreeVerifierUsage").withIndex("by_provider",q=>q.eq("provider",id)).unique();
+    if (!r || r.lease !== lease || r.reserved || r.nextAt > Date.now() || lease <= Date.now() || !freeKey(id,process.env)) return false;
+    if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining > limits[id] ||
+        (r.lastBalance !== undefined && remaining > r.lastBalance)) return false;
+    if (id === "reoon" && (instant === undefined || !Number.isSafeInteger(instant) || instant < 0 ||
+        instant > limits.instant || (r.lastInstant !== undefined && instant > r.lastInstant))) return false;
+    if (remaining > 0 && r.used < limits[id]) {
+      await ctx.db.patch(r._id,{used:r.used+1,lastBalance:remaining,lastInstant:instant,reserved:true});
+      return true;
+    }
+    if (id==="reoon" && remaining===0 && instant && r.instant < limits.instant) {
+      await ctx.db.patch(r._id,{instant:r.instant+1,lastBalance:0,lastInstant:instant,reserved:true});
+      return true;
+    }
+    return false;
+  }
+});
+
+export const releaseVerifier = internalMutation({
+  args:{id:providerId,lease:v.number(),ok:v.boolean()},
+  handler:async(ctx,{id,lease,ok})=>{
+    const r = await ctx.db.query("outreachFreeVerifierUsage").withIndex("by_provider",q=>q.eq("provider",id)).unique();
+    if (!r || r.lease !== lease) return;
+    // Budget both the balance read and verification under BounceLayer's 10/min.
+    const delay = !ok ? 15*60000 : id==="bouncelayer" ? 12200 : 0;
+    await ctx.db.patch(r._id,{lease:0,nextAt:Date.now()+delay});
+  }
+});
+
+export const canCheckBalances = internalQuery({
+  args:org,
+  handler:async(ctx,{organizationId})=>{
+    const {organization} = await requireMember(ctx,organizationId,"admin");
+    return toolsUnlocked(organization) && process.env.OUTREACH_FREE_DISCOVERY !== "off";
+  }
+});
+
+// Deliberately no email input. Only the providers' free balance endpoints.
+export const checkBalances = action({
+  args:org,
+  handler:async(ctx,args):Promise<{name:string; status:string}[]>=>{
+    if (!await ctx.runQuery(internal.freePass.canCheckBalances,args)) fail("FORBIDDEN","Outreach is locked");
+    return Promise.all(providers.map(async id=>{
+      const name = names[id];
+      const key = freeKey(id,process.env);
+      if (!key) return {name,status:"Not enabled"};
+      const b = await balance(id,key);
+      if (!b) return {name,status:"Balance unavailable or outside free limits"};
+      return {name,status:id==="reoon" ? b.remaining+" daily · "+b.instant+" instant" : b.remaining+" credits left"};
+    }));
   }
 });

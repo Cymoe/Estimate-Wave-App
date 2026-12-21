@@ -456,3 +456,150 @@ test("a single network failure defers only that address and gives each owner a t
   expect(request.mock.calls.map(([,opt])=>JSON.parse(String(opt?.body)).email)).toEqual([email,"other@"+host,"alternate@"+host]);
   expect(await report()).toMatchObject({state:"waiting",savedChecks:{valid:2,invalid:0,remaining:1,attempts:3}});
 });
+
+function enableDirect() {
+  vi.stubEnv("OUTREACH_FREE_EMAIL_ACCOUNTS","emailvalidation,bouncelayer,zerobounce,reoon");
+  vi.stubEnv("EMAIL_VALIDATION_FREE_API_KEY","ev-free");
+  vi.stubEnv("BOUNCELAYER_FREE_API_KEY","bl-free");
+  vi.stubEnv("ZEROBOUNCE_FREE_API_KEY","zb-free");
+  vi.stubEnv("REOON_FREE_API_KEY","re-free");
+}
+const evBalance = (n=500)=>({balance:n,debt:0,pending:0,lots:n?[{remaining:n}]:[]});
+const blBalance = {success:true,plan_tier:"free",free_monthly_credits:300,credits_used_this_month:0,credit_balance:300};
+const reBalance = {api_status:"active",status:"success",remaining_daily_credits:20,remaining_instant_credits:100};
+const evHit = {email,status:"valid",action:"send",reason:"accepted",catch_all_domain:false,disposable:false,mx_found:true};
+const services = ["api.email-validation.org","api.bouncelayer.com","api.zerobounce.net","emailverifier.reoon.com"];
+const samples = [
+  {id:"emailvalidation",balance:evBalance(),hit:evHit},
+  {id:"bouncelayer",balance:blBalance,hit:{success:true,result:{email,status:"valid",is_valid:true,smtp_checked:true,is_disposable:false,is_catch_all:false}}},
+  {id:"zerobounce",balance:{Credits:"100"},hit:{address:email,status:"valid"}},
+  {id:"reoon",balance:reBalance,hit:{email,verification_mode:"power",status:"safe",is_safe_to_send:true,is_deliverable:true,is_catch_all:false,is_spamtrap:false,is_disposable:false}},
+];
+
+test.each(samples)("free $id checks the balance before a single verification and never needs Treg",async sample=>{
+  const {t,launch,finish,report,request,read}=await investors();
+  enableDirect();
+  vi.stubEnv("TREG_TOKEN","");
+  const i=samples.indexOf(sample);
+  for(let j=0;j<i;j++)request.mockResolvedValueOnce(new Response(null,{status:429}));
+  request.mockResolvedValueOnce(Response.json(sample.balance)).mockResolvedValueOnce(Response.json(sample.hit));
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"done",savedChecks:{total:1,valid:1,byVerifier:{[sample.id]:1}},totalCents:0});
+  expect((await read()).emails?.[0].verified).toBe(true);
+  expect(request.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual([...services.slice(0,i+1),services[i]]);
+  for(const [url,init] of request.mock.calls) {
+    expect(init?.redirect).toBe("error");
+    expect(String(url)).not.toContain("mock");
+  }
+  expect(JSON.stringify(request.mock.calls.slice(0,-1))).not.toContain(email);
+  expect(JSON.stringify(p)).not.toContain("-free");
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").collect())).toEqual([]);
+  expect(await t.run(ctx=>ctx.db.query("outreachQueue").collect())).toEqual([]);
+});
+
+test("bad balances or paid tiers fail closed to zero-cost Treg without disclosing an address to a direct provider",async()=>{
+  const {request,launch,finish,report}=await investors();
+  enableDirect();
+  for (const data of [evBalance(501),{...blBalance,plan_tier:"growth"},{Credits:"-1"},{...reBalance,remaining_instant_credits:101}])
+    request.mockResolvedValueOnce(Response.json(data));
+  await launch();await finish();
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(String(request.mock.calls[4][0])).toMatch(/treg.people.email.verify:free$/);
+  expect((await report()).savedChecks).toMatchObject({byVerifier:{treg:1}});
+  expect(JSON.stringify(request.mock.calls.slice(0,4))).not.toContain(email);
+});
+
+test("API keys alone cannot enable the direct routes, even when a paid key is copied",async()=>{
+  const {as,organizationId,request}=await investors();
+  enableDirect();
+  vi.stubEnv("OUTREACH_FREE_EMAIL_ACCOUNTS","zerobounce");
+  vi.stubEnv("ZEROBOUNCE_FREE_API_KEY","mock");
+  const status=await as.action(api.freePass.checkBalances,{organizationId});
+  expect(status.every(r=>r.status==="Not enabled")).toBe(true);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("balance diagnostics are admin-only, send no contacts and do not start any pass",async()=>{
+  const {t,as,organizationId,request,report}=await investors();
+  enableDirect();
+  const outsider=await signUp(t,"outsider@test.example");
+  await expect(outsider.as.action(api.freePass.checkBalances,{organizationId})).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+  for(const x of samples)request.mockResolvedValueOnce(Response.json(x.balance));
+  const b=await as.action(api.freePass.checkBalances,{organizationId});
+  expect(b.map(x=>x.status)).toEqual(["500 credits left","300 credits left","100 credits left","20 daily · 100 instant"]);
+  expect(JSON.stringify(b)).not.toContain("-free");
+  expect(JSON.stringify(request.mock.calls)).not.toContain(email);
+  expect(await report()).toBeNull();
+});
+
+test("one provider lease per account, and local budget persists across passes",async()=>{
+  const {t}=await investors();
+  enableDirect();
+  const args={id:"zerobounce" as const};
+  const slot=await t.mutation(internal.freePass.verifierLease,args);
+  expect(slot).toBeTruthy();
+  expect(await t.mutation(internal.freePass.verifierLease,args)).toBeNull();
+  const lease=slot!.lease;
+  expect(await t.mutation(internal.freePass.reserveCheck,{...args,lease:lease-1,remaining:90})).toBe(false);
+  expect(await t.mutation(internal.freePass.reserveCheck,{...args,lease,remaining:90})).toBe(true);
+  await t.mutation(internal.freePass.releaseVerifier,{...args,lease,ok:true});
+  await t.run(async ctx=>{
+    const r=(await ctx.db.query("outreachFreeVerifierUsage").unique())!;
+    expect(r.used).toBe(1);
+    await ctx.db.patch(r._id,{used:100});
+  });
+  expect(await t.mutation(internal.freePass.verifierLease,args)).toBeNull();
+});
+
+test("a free-only waiting pass can resume just its saved inboxes with a newly enabled verifier",async()=>{
+  const {request,as,organizationId,launch,finish,report}=await investors();
+  request.mockResolvedValueOnce(new Response(null,{status:429}));
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"waiting",completed:2});
+  enableDirect();
+  request.mockResolvedValueOnce(Response.json(evBalance())).mockResolvedValueOnce(Response.json({...evHit,status:"catch_all"}));
+  await as.mutation(api.freePass.control,{organizationId,passId:p.passId,generation:p.generation,action:"resume"});
+  await finish();
+  expect(await report()).toMatchObject({state:"done",savedChecks:{unsure:1,valid:0,remaining:0}});
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+test("a mismatched response never marks the address valid, and an invalid answer stops fallback",async()=>{
+  const {request,launch,finish,read,report}=await investors();
+  enableDirect();
+  for(const r of [evBalance(),{...evHit,email:"wrong@"+host},blBalance,{success:true,result:{email,status:"invalid"}}])
+    request.mockResolvedValueOnce(Response.json(r));
+  await launch();await finish();
+  expect((await read()).emails?.[0]).toMatchObject({email,verified:false});
+  expect((await report()).savedChecks).toMatchObject({valid:0,invalid:1,byVerifier:{bouncelayer:1}});
+  expect(request.mock.calls.filter(([u])=>String(u).includes("verify/single") || String(u).includes("email.verify"))).toHaveLength(1);
+});
+
+test("new company emails are verified before Treg, and provider attribution is preserved",async()=>{
+  const {start,finish,read,request,firm}=await fixture();
+  enableDirect();
+  const mock=request.getMockImplementation()!;
+  request.mockImplementation(async(url,options)=>{
+    if(String(url).endsWith("/v1/credits"))return Response.json(evBalance());
+    if(String(url).endsWith("/v1/validate"))return Response.json(evHit);
+    return mock(url,options);
+  });
+  await start([firm]);await finish();
+  expect((await read()).enrichment?.email.tries).toContainEqual(expect.objectContaining({source:"emailvalidation-verify"}));
+  expect(request.mock.calls.some(([url])=>String(url).includes("people.email.verify"))).toBe(false);
+});
+
+test("individual discoveries use the same free verification order without Treg",async()=>{
+  const {run,auto,request,finish}=await autoFixture();
+  enableDirect();
+  vi.stubEnv("TREG_TOKEN","");
+  request.mockResolvedValueOnce(Response.json({results:[page()]}))
+    .mockResolvedValueOnce(Response.json(evBalance(100)))
+    .mockResolvedValueOnce(Response.json({...evHit,email:"individual.owner@example.com"}));
+  await run(); await finish();
+  expect(await auto()).toMatchObject({state:"done",emails:1});
+  expect(request).toHaveBeenCalledTimes(3);
+});

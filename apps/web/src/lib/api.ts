@@ -1792,6 +1792,8 @@ export const outreachAPI = {
     run('mutation',api.ageChecks.start,{organizationId,contactIds,useTrial}),
   stopAgeCheck:(organizationId:string,id:string):Promise<void> =>
     run('mutation',api.ageChecks.stop,{organizationId,id}),
+  checkFreeBalances: (organizationId: string): Promise<{name: string; status: string}[]> =>
+    run('action', api.freePass.checkBalances, {organizationId}),
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>
     watchOn(api.freePass.status, { organizationId, automatic, ...(companyListId ? {companyListId} : {}) }, update, error),
   startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false, companyListId?: string): Promise<string> =>

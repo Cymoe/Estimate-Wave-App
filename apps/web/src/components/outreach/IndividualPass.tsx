@@ -136,7 +136,7 @@ function Stages({ organizationId, pass }: Props) {
             numbers +
             ' phone candidates will stay private. ' +
             emails +
-            ' email candidates will be checked through Treg’s free verification. Confirm each result belongs to its owner. Blank or omitted rows count as misses and move to the next source. No messages or paid checks.',
+            ' email candidates will be checked through the free email providers. Confirm each result belongs to its owner. Blank or omitted rows count as misses and move to the next source. No messages or paid checks.',
         }))
       )
         return;
@@ -387,7 +387,7 @@ function Stages({ organizationId, pass }: Props) {
             <p role="status">
               {phase === 'paused' || stale
                 ? 'Free verification paused. Retry when capacity is available.'
-                : 'Checking email deliverability with Treg’s free allowance.'}{' '}
+                : 'Checking email deliverability with the free providers.'}{' '}
               {batch.pending} pending · {batch.emails} verified
             </p>
           )}

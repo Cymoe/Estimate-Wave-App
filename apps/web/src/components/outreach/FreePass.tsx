@@ -36,6 +36,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const [personalOnly, setPersonalOnly] = useState(false);
   const [extra, setExtra] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
+  const [balances, setBalances] = useState<{name:string; status:string}[]>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirm, dialog] = useConfirm();
@@ -88,7 +89,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. Treg checks each distinct saved address on its free route. We’ll search only this list for missing details. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll search only this list for missing details. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
@@ -141,7 +142,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             <input type="checkbox" disabled={busy} checked={personalOnly} onChange={e=>{setPersonalOnly(e.target.checked); setExtra([]); setUseTrial(false);}} />
             Individuals only · Age checks and free waterfall
           </label>
-          {personalOnly ? <p>Reuse saved contacts, search Exa and verify emails with free Treg checks. No CSVs. Phones stay private for separate screening. No paid fallback or messages.</p>
+          {personalOnly ? <p>Reuse saved contacts, search Exa and verify emails with free providers. No CSVs. Phones stay private for separate screening. No paid fallback or messages.</p>
             : <p>{automatic ? 'View the individual waterfall · ' + number(automatic.completed) + ' of ' + number(automatic.total) : 'Check ages or search for contact details across lists.'}</p>}
         </div>
         {personalOnly && <div className="space-y-2 border-b border-[#334556] pb-3">
@@ -164,7 +165,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
               .map(([label, n]) => <div key={label}><strong className="block text-lg text-white tabular-nums">{number(n)}</strong>{label}</div>)}
           </div>
           {pass.savedChecks && <div role="status">
-            <p>Saved emails · Treg free verification · {number(pass.savedChecks.total)} distinct addresses</p>
+            <p>Saved emails · Free verification · {number(pass.savedChecks.total)} distinct addresses</p>
             <p>{number(pass.savedChecks.valid)} verified · {number(pass.savedChecks.invalid)} invalid · {number(pass.savedChecks.unsure)} inconclusive · {number(pass.savedChecks.remaining)} pending · {number(pass.savedChecks.skipped)} skipped</p>
             {pass.savedChecks.reason && <p>{pass.savedChecks.reason}</p>}
           </div>}
@@ -174,12 +175,12 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
           {!!pass.skipped && <p>{number(pass.skipped)} skipped because their status changed or they were ineligible.</p>}
           {(personalOnly || pass.savedChecks) && done && <button className={button} disabled={busy} onClick={() => action(async () => { await onRefresh(); })}>Refresh owner records</button>}
           {!!pass.errors && <p className="text-amber-300">A source was unavailable for {number(pass.errors)} owners.</p>}
-          {!pass.treg && <p className="text-amber-300">Treg is disconnected. Free email verification is unavailable.</p>}
+          {pass.verifiers?.length === 0 && <p className="text-amber-300">No free email verifier is enabled.</p>}
           {pass.state === 'waiting' && <p>Free searches resume {new Date(pass.wake!).toLocaleString()}. Only unfinished owners will be checked.</p>}
           {pass.state === 'running' && !!pass.deferred && <p>{number(pass.deferred)} waiting for free capacity.</p>}
           {!done && <div className="flex gap-2 flex-wrap">
             {active && !stalled && <button className={button} disabled={busy} onClick={() => control('stop')}>Pause pass</button>}
-            {(pass.state === 'stopped' || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
+            {(pass.state === 'stopped' || (pass.state === 'waiting' && !!pass.savedChecks?.remaining) || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
             {(pass.state !== 'running' || stalled) && <button className={button} disabled={busy} onClick={() => control('finish')}>Finish with saved results</button>}
           </div>}
           {!personalOnly && !pass.savedChecks && !autoBusy && <IndividualPass key={pass.passId} organizationId={organizationId} pass={pass} />}
@@ -198,7 +199,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
         {(!active || personalOnly) && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{active ? 'Ages only' : pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            {!personalOnly && companyListId && <p className="mt-1">Verify saved emails with Treg and look for missing contacts on this list only. Free sources only. New phone numbers stay private. No messages go out.</p>}
+            {!personalOnly && companyListId && <p className="mt-1">Verify saved emails and look for missing contacts on this list only. Free sources only. New phone numbers stay private. No messages go out.</p>}
             {!personalOnly && !companyListId && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
           {personalOnly && !active && <label className="flex items-center min-h-[42px] gap-2">
@@ -217,6 +218,17 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             {personalOnly && <button type="button" className={button} disabled={checking || busy || disabled || !rows.length || selected.some(l => l.filling)} onClick={()=>start(true)}>Check ages only · $0</button>}
           </div>
         </>}
+        <div className="border-t border-[#334556] pt-3 space-y-1">
+          <p className="font-medium text-white">Free email verification</p>
+          {!!pass?.verifiers?.length && <p>Enabled in order · {pass.verifiers.join(' → ')}</p>}
+          {!!pass?.savedChecks?.byVerifier && <p>Results this pass · {Object.entries(pass.savedChecks.byVerifier).map(([id,n]) => id + ' ' + n).join(' · ')}</p>}
+          <button type="button" className={button} disabled={busy} onClick={()=>action(async()=>{
+            setBalances(undefined);
+            setBalances(await outreachAPI.checkFreeBalances(organizationId));
+          })}>Check free balances</button>
+          <p className="text-xs text-gray-400">Checks the four direct providers without sending addresses or starting a pass. Treg uses its separate free allowance.</p>
+          {balances && <ul role="status">{balances.map(b=><li key={b.name}>{b.name} · {b.status}</li>)}</ul>}
+        </div>
         {error && <p role="alert" className="text-amber-300">{error}</p>}
       </div>}
       {dialog}

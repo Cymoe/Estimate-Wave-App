@@ -11,6 +11,7 @@ const lists = ['Large parcels', 'Small parcels'].map((title, i) =>
 let report: Partial<FreePassStatus> | null;
 const mockContacts = jest.fn(async () => ({ rows: [row('2'), row('3'), { ...row('4'), known: true }] }));
 const mockAges=jest.fn();
+const mockBalances = jest.fn();
 const mockStart = jest.fn();
 const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
 const mockPrepare=jest.fn();
@@ -23,6 +24,7 @@ jest.mock('../../../lib/api', () => ({ individualAPI: {
 }, outreachAPI: {
   watchAgeChecks: (_:string, cb:(v:unknown)=>void)=>{cb({lead:false,usa:'off',report:null});return ()=>{}},
   checkAges:(...args:unknown[])=>mockAges(...args),
+  checkFreeBalances:(id:string)=>mockBalances(id),
   watchFreePass: (_: string, onChange: (v: unknown) => void, _error:unknown, automatic=false) => { onChange(automatic ? null : report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
@@ -137,6 +139,16 @@ test('an individual check can combine different list types and excludes companie
   expect(document.body.textContent).toContain('3 unique owners');
   await click('Confirm age check');
   expect(mockAges).toHaveBeenCalledWith('org',['1','2','3'],false);
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(mockApprove).not.toHaveBeenCalled();
+});
+
+test('balance checks never start or approve a pass', async () => {
+  mockBalances.mockResolvedValueOnce([{name:'BounceLayer',status:'300 credits left'}]);
+  await open();
+  await click('Check free balances');
+  expect(mockBalances).toHaveBeenCalledWith('org');
+  expect(el.textContent).toContain('BounceLayer · 300 credits left');
   expect(mockStart).not.toHaveBeenCalled();
   expect(mockApprove).not.toHaveBeenCalled();
 });
