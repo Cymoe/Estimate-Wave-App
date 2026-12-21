@@ -73,6 +73,8 @@ import type * as landDeals from "../landDeals.js";
 import type * as landScreening from "../landScreening.js";
 import type * as lib_landDeals from "../lib/landDeals.js";
 import type * as lib_landMap from "../lib/landMap.js";
+import type * as outreachDnc from "../outreachDnc.js";
+import type * as skipTrace from "../skipTrace.js";
 import type * as outreach from "../outreach.js";
 import type * as outreachRebuild from "../outreachRebuild.js";
 import type * as districtRoll from "../districtRoll.js";
@@ -176,6 +178,8 @@ declare const fullApi: ApiFromModules<{
   "lib/landDeals": typeof lib_landDeals;
   "lib/landMap": typeof lib_landMap;
   outreach: typeof outreach;
+  outreachDnc: typeof outreachDnc;
+  skipTrace: typeof skipTrace;
   outreachRebuild: typeof outreachRebuild;
   districtRoll: typeof districtRoll;
   parcels: typeof parcels;

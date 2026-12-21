@@ -672,7 +672,16 @@ export const outreachTry = v.object({
   outcome: v.union(v.literal("hit"), v.literal("miss"), v.literal("error"), v.literal("skipped")),
   note: v.optional(v.string()),
 });
+// Candidate phones stay off the contact (and out of exports) until screening succeeds.
+export const dncCandidates = v.object({
+  phones: v.array(outreachPhone),
+  source: v.optional(v.string()),
+  tries: v.array(outreachTry),
+});
+export const dncResult = v.object({ number: v.string(), dnc: v.boolean(), litigator: v.boolean() });
 export const outreachCell = v.object({
+  /** Preserve list screening if an empty source account delays the lookup. */
+  bulkDnc: v.optional(v.boolean()),
   status: v.union(v.literal("locked"), v.literal("running"), v.literal("found"), v.literal("none"), v.literal("failed")),
   at: v.optional(v.string()),
   requestedBy: v.optional(v.id("users")),
@@ -1912,7 +1921,9 @@ export default defineSchema({
     at: v.string(),
     // Not started before this (ms): sister companies wait behind the first.
     notBefore: v.number(),
-    state: v.union(v.literal("queued"), v.literal("active")),
+    state: v.union(v.literal("queued"), v.literal("active"), v.literal("screening")),
+    bulk: v.optional(v.boolean()),
+    screen: v.optional(dncCandidates),
     startedAt: v.optional(v.number()),
     // A sample run: free, so it holds none of the balance.
     free: v.optional(v.boolean()),
@@ -1925,6 +1936,27 @@ export default defineSchema({
   })
     .index("by_state_and_organization", ["state", "organizationId", "notBefore"])
     .index("by_contact", ["contactId"]),
+
+  // One in-flight DNC job per company. Queue rows keep the phone holds while the vendor works.
+  outreachDncBatches: defineTable({
+    organizationId: v.id("organizations"),
+    phase: v.union(v.literal("gathering"), v.literal("submitting"), v.literal("polling"), v.literal("settling")),
+    queueIds: v.array(v.id("outreachQueue")),
+    numbers: v.array(v.string()),
+    results: v.array(dncResult),
+    jobId: v.optional(v.number()),
+    error: v.optional(v.string()),
+  }).index("by_organization", ["organizationId"]),
+  // Short-lived, company-scoped answers. Only a new vendor result starts a fresh lifetime.
+  outreachDncResults: defineTable({
+    organizationId: v.id("organizations"),
+    results: v.array(dncResult),
+  }).index("by_organization", ["organizationId"]),
+  // After a failed scrub a manual retry can reuse the paid trace without publishing its numbers.
+  outreachDncRetries: defineTable({
+    contactId: v.id("outreachContacts"),
+    screen: dncCandidates,
+  }).index("by_contact", ["contactId"]),
 
   // When a rate-limited source may next be called, shared by every lookup running at once (the Texas Comptroller turns
   // away a crowd of searches at once): each call takes the next free moment.

@@ -25,6 +25,11 @@ function check(condition, message) {
   console.log(`ok - ${message}`);
 }
 
+// Read-only configuration check. Never run a lookup or print owner data during deploy.
+const { bulkDnc } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+check(typeof bulkDnc?.connected === "boolean", "bulk DNC configuration is available");
+console.log(`Bulk DNC configured=${bulkDnc.connected} creditHold=${bulkDnc.creditHold} screening=${bulkDnc.screening}`);
+
 // Signed out: data functions must refuse.
 let refused = false;
 try {

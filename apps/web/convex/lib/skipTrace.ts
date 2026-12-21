@@ -277,7 +277,14 @@ export function rankPhones(phones: Phone[]): Phone[] {
   const seen = new Map<string, Phone>();
   for (const p of phones) {
     const n = normalizePhone(p.number);
-    if (n && !seen.has(n)) seen.set(n, { ...p, number: n });
+    if (!n) continue;
+    const prior = seen.get(n);
+    if (!prior) seen.set(n, { ...p, number: n });
+    else {
+      // A differently formatted duplicate must never erase a positive block.
+      if (p.dnc) prior.dnc = true;
+      if (p.litigator) prior.litigator = true;
+    }
   }
   return [...seen.values()].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || TYPE_RANK[a.type] - TYPE_RANK[b.type]);
 }
@@ -444,6 +451,7 @@ export function tracerfy(key: string | undefined, fetchFn: Fetch = fetch, base =
             type: phoneType(p.type),
             line: "personal",
             dnc: p.dnc === true || p.tcpa === true ? true : undefined,
+            ...(person.litigator === true || p.litigator === true ? { litigator: true } : {}),
             score: rank !== undefined ? Math.max(0, 100 - rank) : undefined,
             source: "tracerfy",
           });
@@ -1157,7 +1165,7 @@ export function verifier(env: Record<string, string | undefined>, fetchFn: Fetch
 }
 
 /** How many of a contact's emails get checked; the rest stay as found. */
-const CHECK_AT_MOST = 3;
+export const CHECK_AT_MOST = 3;
 
 /**
  * Runs the found emails through the checker: deliverable ones are marked
@@ -1612,7 +1620,7 @@ export function newlyConnected(tries: Array<{ source: string; outcome: string; n
   return tries.filter((t) => t.outcome === "skipped" && t.note === NOT_CONNECTED && connected.has(t.source)).map((t) => t.source);
 }
 
-export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress): Promise<Outcome[]> {
+export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false): Promise<Outcome[]> {
   const answers = new Map<string, Promise<Found>>();
   const ask = (vendor: Vendor) => {
     let p = answers.get(vendor.name);
@@ -1643,6 +1651,12 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
     }
     for (const vendor of vendors) {
       if (!vendor.fields.includes(field)) continue;
+      // A Tracerfy hold also blocks its DNC service. Don't spend on a paid
+      // fallback while the list's phone results cannot be released.
+      if (bulkDnc && !result && !vendor.free && waitingOnCredit(tries) === "tracerfy") {
+        tries.push({ source: vendor.name, outcome: "skipped", note: "Waiting for Tracerfy screening credit" });
+        continue;
+      }
       if (vendor.skipNote) {
         tries.push({ source: vendor.name, outcome: "skipped", note: vendor.skipNote });
         continue;

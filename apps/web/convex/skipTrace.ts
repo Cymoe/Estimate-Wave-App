@@ -15,7 +15,7 @@ import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
+type TraceArgs = { bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -65,28 +65,37 @@ async function creditNews(ctx: ActionCtx, tries: Try[], held: Set<string>) {
 
 /**
  * A field nobody found because a source said "slow down" (or didn't answer in time) goes back in the queue to be asked
- * again in a few minutes (true), rather than failing for good. The sources that answered "no match" this time aren't
- * asked, or paid, again: only the ones that were turned away, and those not reached. False once tried enough.
+ * again in a few minutes. Keep phone and email together if both can retry the same sources, so a successful
+ * provider response can fill both fields for the price of one. A field waiting for credit follows its own path.
  */
-async function retryWhenBusy(ctx: ActionCtx, contactId: TraceArgs["contactId"], attempt: number, o: { source?: string; errors: string[]; tries: Try[] }, field: Field = "person", skip: string[] = []) {
-  if (o.source || !isBusy(o.errors)) return false;
-  const busy = o.tries.find((t) => t.outcome === "error" && /HTTP 429\b|No answer after/.test(t.note ?? ""))?.source ?? "A source";
-  const missed = [...new Set([...skip, ...o.tries.filter((t) => t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE)).map((t) => t.source)])];
-  return await ctx.runMutation(internal.outreach.tryAgainLater, { contactId, field, attempt, source: busy, tries: o.tries, ...(missed.length ? { skip: missed } : {}) });
+type RetryOutcome = { field: Field; source?: string; errors: string[]; tries: Try[] };
+async function retryWhenBusy(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, o: RetryOutcome, email?: RetryOutcome): Promise<Field[]> {
+  if (o.source || !isBusy(o.errors)) return [];
+  const { contactId, queueId, bulk, attempt = 0, skip = [] } = job;
+  const busy = (r: RetryOutcome) => r.tries.find((t) => t.outcome === "error" && /HTTP 429\b|No answer after/.test(t.note ?? ""))?.source ?? "A source";
+  const misses = (r: RetryOutcome) => new Set([...skip, ...r.tries.filter((t) => t.outcome === "miss" || (t.outcome === "skipped" && t.note === MISSED_BEFORE)).map((t) => t.source)]);
+  const missed = misses(o);
+  let emailTries: Try[] | undefined;
+  if (queueId && o.field === "phone" && email && !email.source && isBusy(email.errors) && !waitingOnCredit(email.tries) && busy(o) === busy(email)) {
+    const other = misses(email);
+    if (other.size === missed.size && [...other].every((s) => missed.has(s))) emailTries = email.tries;
+  }
+  return await ctx.runMutation(internal.outreach.tryAgainLater, { contactId, queueId, bulk, field: o.field, attempt, source: busy(o), tries: o.tries, emailTries, ...(missed.size ? { skip: [...missed] } : {}) });
 }
 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
   /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
-  handler: async (ctx, { queueId, ...args }) => {
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
+  handler: async (ctx, args: TraceArgs): Promise<null> => {
+    const { queueId } = args;
     try {
       await run(ctx, args);
     } catch (e) {
       // The safety net: whatever is still running for this request is failed with the reason, so Retry shows up.
       const text = e instanceof Error ? e.message : String(e);
       for (const field of args.fields) {
-        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId: args.contactId, field, error: `The lookup stopped: ${text}` });
+        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId: args.contactId, field, queueId, error: `The lookup stopped: ${text}` });
       }
     } finally {
       if (queueId) await ctx.runMutation(internal.outreach.lookupDone, { queueId });
@@ -95,7 +104,7 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk }: TraceArgs) {
   const input = await ctx.runQuery(internal.outreach.contactForTrace, { contactId });
   if (!input) return;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
@@ -122,7 +131,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   const simulate = process.env.OUTREACH_SIMULATE !== "off" && !vendors(process.env).some((s) => standsAlone(s, "phone"));
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
-  if (simulate) return await runPractice(ctx, contactId, input, wanted, own, attempt);
+  if (simulate) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own);
   // A source out of credit is passed over (the field waits on it) until it's topped up; one lookup every few minutes
   // asks it anyway, to find out whether it has been.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
@@ -138,9 +147,9 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   const stack = [...own, ...external, ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
-  // A decision maker already found, with a phone, on a sister entity: copy it rather than pay for it again.
+  // A sister entity may already have either field for the same decision maker.
   const reuse: Reuse = async (field, who) => {
-    const hit = who.person ? await ctx.runQuery(internal.outreach.sharedLookup, { contactId, person: who.person }) : null;
+    const hit = who.person ? await ctx.runQuery(internal.outreach.sharedLookup, { contactId, person: who.person, field }) : null;
     if (!hit) return undefined;
     const note = `Same decision maker as ${hit.from}; copied, no charge`;
     return field === "phone" ? { found: { phones: hit.phones as Found["phones"] }, note } : { found: { emails: hit.emails as Found["emails"] }, note };
@@ -150,7 +159,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
     await ctx.runMutation(internal.outreach.noteProgress, { contactId, field, asking, tries });
   };
   const say = (field: Field, tries: Try[], asking: string) => progress(field, tries, asking).catch(() => {});
-  const outcomes = await waterfall(input, stack, wanted.filter((f) => f !== "research"), reuse, progress);
+  const bulkDnc = Boolean(bulk && queueId && wanted.includes("phone"));
+  const outcomes = await waterfall(input, stack, wanted.filter((f) => f !== "research"), reuse, progress, bulkDnc);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
@@ -170,18 +180,23 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
   let emailCheck: (EmailCheck & { source: string }) | undefined;
   let phonesChecked = false;
   const order: Field[] = ["person", "phone", "email"];
+  const retrying = new Set<Field>();
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
-    if (field === "research") continue;
+    if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
     // Nobody found it and a source that might have is out of credit: the field waits on it, and starts again by itself
     // once it's topped up, rather than counting as a miss or a failure that needs a hand.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {
-      await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, error: creditWaitError(waitsOn), tries: o.tries });
+      await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, error: creditWaitError(waitsOn), tries: o.tries, bulkDnc: field === "phone" && bulk });
       continue;
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
-    if (await retryWhenBusy(ctx, contactId, attempt, o, field, skip)) continue;
+    const queued = await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
+    if (queued.length) {
+      for (const f of queued) retrying.add(f);
+      continue;
+    }
     if (!o.source && none(field)) {
       await ctx.runMutation(internal.outreach.recordEnrichment, {
         contactId,
@@ -205,14 +220,22 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip }: Tra
       emailCheck = checked.email;
       phonesChecked = checked.tries.some((t) => t.outcome === "hit" || t.outcome === "miss");
       tries.push(...checked.tries);
-      // Then the Do Not Call scrub on what's left: flags, never drops, so the sheet can say why not to call.
-      await say("phone", [...tries, ...checked.tries], "tracerfy-dnc");
-      const scrubbed = await scrubPhones(phones, phoneScrub(process.env));
-      phones = scrubbed.phones;
-      tries.push(scrubbed.try);
-      for (const t of [...checked.tries, scrubbed.try]) {
+      for (const t of checked.tries) {
         if (t.outcome === "hit" || t.outcome === "miss") await ctx.runMutation(internal.outreach.recordCheck, { contactId, source: t.source, field: "phone", hit: t.outcome === "hit" });
       }
+    }
+    if (field === "phone" && phones?.length && bulkDnc && queueId) {
+      // The DNC queue owns only this field. Finish the email now and release the worker.
+      await ctx.runMutation(internal.outreachDnc.stage, { queueId, screen: { phones, source: o.source, tries } });
+      continue;
+    }
+    if (field === "phone" && phones && o.source !== "shared" && o.found.phones?.length) {
+      await say("phone", tries, "tracerfy-dnc");
+      const scrubbed = await scrubPhones(phones, phoneScrub(process.env));
+      phones = scrubbed.phones;
+      const t = scrubbed.try;
+      tries.push(t);
+      if (t.outcome === "hit" || t.outcome === "miss") await ctx.runMutation(internal.outreach.recordCheck, { contactId, source: t.source, field: "phone", hit: t.outcome === "hit" });
     }
     if (field === "email" && deliverability) {
       // Deliverability (already run, above): dead addresses were dropped before anyone mails them; the checker's turn joins the ledger.
@@ -316,7 +339,8 @@ async function ownRecords(ctx: ActionCtx, input: TraceInput, wanted: Field[]): P
  * outside sources (a paid one is passed over and says so); then the phones, emails and research are simulated around
  * that person, or around the company itself when nobody was found, never around someone made up.
  */
-async function runPractice(ctx: ActionCtx, contactId: TraceArgs["contactId"], input: Parameters<typeof runSample>[2], wanted: Field[], own: Vendor[], attempt = 0) {
+async function runPractice(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, input: Parameters<typeof runSample>[2], wanted: Field[], own: Vendor[]) {
+  const { contactId } = job;
   let person = input.person;
   let nobody = false;
   if (wanted.includes("person")) {
@@ -328,7 +352,7 @@ async function runPractice(ctx: ActionCtx, contactId: TraceArgs["contactId"], in
     };
     const [o] = await waterfall(input, [...own.filter((v) => v.fields.includes("person")), ...free], ["person"], undefined, progress);
     // Turned away for now: the person is asked again in a few minutes; the rest goes ahead around the company.
-    if (await retryWhenBusy(ctx, contactId, attempt, o)) {
+    if ((await retryWhenBusy(ctx, job, o)).length) {
       const rest = wanted.filter((f) => f !== "person");
       if (rest.length > 0) await runSample(ctx, contactId, input, rest, true, Boolean(input.company));
       return;

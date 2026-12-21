@@ -1070,7 +1070,7 @@ const OutreachLists: React.FC = () => {
     void load();
   };
 
-  const enrich = async (ids: string[], fields?: OutreachField[], question?: string) => {
+  const enrich = async (ids: string[], fields?: OutreachField[], question?: string, bulk = false) => {
     if (!organizationId || ids.length === 0) return;
     setBusy(true);
     setError(null);
@@ -1095,7 +1095,9 @@ const OutreachLists: React.FC = () => {
     );
     keepBatch({ at: startedAt });
     try {
-      const r = await outreachAPI.enrich(organizationId, ids, fields, question);
+      const r = bulk
+        ? await outreachAPI.enrich(organizationId, ids, fields, question, true)
+        : await outreachAPI.enrich(organizationId, ids, fields, question);
       if (r.queued && r.at) keepBatch({ at: r.at < startedAt ? r.at : startedAt });
       void load();
     } catch (err) {
@@ -1139,6 +1141,9 @@ const OutreachLists: React.FC = () => {
     }
   };
 
+  const screeningNote = (owners: number) =>
+    data?.bulkDnc && owners > 1 ? ' We automatically check up to 3 numbers per owner against Do Not Call lists before showing them, at no extra charge.' : '';
+
   /**
    * Everyone on the open list (or every contact) who still has a lock, after a word on the cost. A list with owners not
    * loaded yet asks first whether to load them too, so "find phones" doesn't quietly cover only the first page.
@@ -1180,7 +1185,7 @@ const OutreachLists: React.FC = () => {
       title: `Find phones & emails for ${who}?`,
       message: `${narrowed}${phones} ${phones === 1 ? 'phone' : 'phones'} to find: ${costOf(needing)}. Charged only for phones found; the person behind each company and emails are free.${
         known ? ` ${known} you already have as ${known === 1 ? 'a client or lead is' : 'clients or leads are'} left out.` : ''
-      }`,
+      }${phones ? screeningNote(open.length) : ''}`,
       confirmLabel: 'Find them',
       // Going ahead, not removing anything: the blue button, not the red one.
       tone: 'default',
@@ -1190,7 +1195,9 @@ const OutreachLists: React.FC = () => {
     const ids = open.map((r) => r.id);
     for (let i = 0; i < ids.length; i += MAX_ROWS) {
       try {
-        await enrich(ids.slice(i, i + MAX_ROWS));
+        const page = ids.slice(i, i + MAX_ROWS);
+        // Multiple IDs imply bulk. A final page of one still belongs to the same batch.
+        await enrich(page, undefined, undefined, i > 0 && page.length === 1);
       } catch {
         // Refused (the balance): enrich says why; what's started stays started.
         void load();
@@ -1205,7 +1212,7 @@ const OutreachLists: React.FC = () => {
     if (first.length === 0) return;
     const ok = await confirm({
       title: `Find ${first.length === 1 ? 'a phone' : `${first.length} phones`} free?`,
-      message: `Your first ${FREE_LOOKUPS} phone numbers are on us. The first ${first.length === 1 ? 'owner' : `${first.length} owners`} ${filterOn ? 'showing' : 'on this list'} ${first.length === 1 ? 'is' : 'are'} looked up now; a free one is used only when a phone is found. After those it's ${priceWords}, only when found.`,
+      message: `Your first ${FREE_LOOKUPS} phone numbers are on us. The first ${first.length === 1 ? 'owner' : `${first.length} owners`} ${filterOn ? 'showing' : 'on this list'} ${first.length === 1 ? 'is' : 'are'} looked up now; a free one is used only when a phone is found. After those it's ${priceWords}, only when found.${screeningNote(first.length)}`,
       confirmLabel: 'Find them',
       tone: 'default',
     });

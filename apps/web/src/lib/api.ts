@@ -1553,6 +1553,8 @@ export type OutreachContacts = {
   balanceCents: number;
   /** Phones the company can still find free: its first five found are on the house. */
   freeLookups?: number;
+  /** Bulk Do Not Call screening is connected for live lookups. */
+  bulkDnc?: boolean;
   unlockCents: number;
   /** A company owner's phone: the decision maker is found first, so it costs more. */
   companyUnlockCents?: number;
@@ -1832,8 +1834,8 @@ export const outreachAPI = {
   extend: (organizationId: string, listId: string): Promise<{ loaded: number; added: number; rowCount: number; total: number; truncated: boolean }> =>
     run('mutation', api.outreach.extend, { organizationId, listId }),
   /** Queues the stack for each contact and field (all three unless given); $1 a phone from the balance, charged only when found. */
-  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string): Promise<{ queued: number; costCents: number; at?: string }> =>
-    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question })),
+  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string, bulk?: boolean): Promise<{ queued: number; costCents: number; at?: string }> =>
+    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question, bulk })),
   /** Takes the company's lookups still waiting their turn out of line (nothing charged); the ones running finish. */
   stopLookups: (organizationId: string): Promise<{ stopped: number; more: boolean }> => run('mutation', api.outreach.stopMyLookups, { organizationId }),
   /** Staff: the stack in order, with this company's hit rates and spend. */

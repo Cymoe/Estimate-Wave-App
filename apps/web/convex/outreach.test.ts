@@ -803,6 +803,244 @@ const rebuild = async (t: ReturnType<typeof setup>) => {
   return result;
 };
 
+describe("bulk DNC screening in Outreach", () => {
+  // Run one scheduled turn at a time, including the later watchdogs unless the test stops at a checkpoint.
+  async function advanceQueue(t: ReturnType<typeof setup>, until: () => boolean | Promise<boolean> = () => false) {
+    for (let i = 0; i < 50 && vi.getTimerCount() && !(await until()); i++) {
+      vi.advanceTimersToNextTimer();
+      await t.finishInProgressScheduledFunctions();
+    }
+    // Settle writes scheduled immediately without jumping to the next poll or to cache expiry.
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  }
+
+  async function start(failure?: "out of credit" | "wrong file", fundedOwners = 2) {
+    vi.stubGlobal("fetch", vi.fn());
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    await addParcels(t, ["VANCE ROBERT", "REYES SAMUEL", "ORTIZ MARIA", "HEATH BEN"].map((owner, i) =>
+      parcel(String(i + 1), { owner, useCode: "C1", ownerOccupied: false, acres: 1 }),
+    ));
+    await rebuild(t);
+    await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "land" } });
+    await t.finishAllScheduledFunctions(() => {});
+    await t.run(async (ctx) => {
+      await ctx.db.patch(organizationId, { walletBalanceCents: fundedOwners * UNLOCK_CENTS });
+      await ctx.db.insert("doNotCall", { phone: "4325550406", list: "asked", addedAt: new Date(NOW).toISOString() });
+    });
+    const read = () => as.query(api.outreach.contacts, { organizationId });
+    const owners = (await read()).rows;
+    const ids = owners.filter((r) => /^(Reyes|Vance) /.test(r.name)).map((r) => r.id);
+    const [third, fourth] = owners.filter((r) => !ids.includes(r.id)).map((r) => r.id);
+    const enrich = (contactIds = ids, bulk?: boolean) => as.mutation(api.outreach.enrich, { organizationId, contactIds, fields: ["phone"], bulk });
+    const optOut = (phone: string) => t.run((ctx) => ctx.db.insert("doNotCall", { phone, list: "asked", addedAt: new Date().toISOString() }));
+    const charges = () => t.run(async (ctx) => ctx.db.query("walletTransactions").collect());
+    const queue = () => t.run(async (ctx) => ctx.db.query("outreachQueue").collect());
+
+    vi.useFakeTimers();
+    for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TRACERFY_DNC_API_BASE"]) vi.stubEnv(key, "");
+    vi.stubEnv("TRACERFY_API_KEY", "tf-test");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    const dnc = "https://mock.tracerfy.com/v2/api/dnc";
+    const file = "https://tracerfy.nyc3.cdn.digitaloceanspaces.com/tracerfy/full-results.csv";
+    const calls = { traces: [] as string[], batches: [] as string[][], polls: 0, downloads: 0, unexpected: [] as string[] };
+    const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url === "https://mock.tracerfy.com/v1/api/trace/lookup/" && method === "POST") {
+        const { first_name, last_name } = JSON.parse(String(init?.body));
+        calls.traces.push(last_name);
+        // A shared mobile, a different number each, then one already blocked by the vendor or our own list.
+        const numbers = last_name === "Vance" ? ["4325550401", "4325550402", "4325550403", "4325550404"]
+          : last_name === "Reyes" ? ["+1 (432) 555-0401", "4325550405", "4325550406", "4325550407"]
+          : ["4325550401", "4325550402", "4325550405"];
+        const phones = numbers.map((number, i) => ({ number, type: "Mobile", rank: i + 1, dnc: number === "4325550403" }));
+        return json({ hit: true, persons: [{ first_name, last_name, phones, emails: [] }] });
+      }
+      if (url === dnc + "/scrub/" && method === "POST") {
+        calls.batches.push(JSON.parse(String(init?.body)).phones);
+        if (failure === "out of credit" && calls.batches.length === 1) return json({ detail: "Insufficient credits" }, 402);
+        return json({ dnc_queue_id: 5, pending: true, phones_submitted: 3 });
+      }
+      if (url === dnc + "/queue/5" && method === "GET") {
+        if (++calls.polls === 1) return json({ id: 5, pending: true });
+        return json({ id: 5, pending: false, download_url: file, phones_checked: 3 });
+      }
+      if (url === file && method === "GET") {
+        calls.downloads++;
+        // The file is in a different order from the request, with a quoted list of states.
+        return new Response([
+          "phone,label,national_dnc,state_dnc,state_dnc_list,litigator,is_clean",
+          "4325550405,,N,N,,Y,N",
+          '4325550402,,N,Y,"TX,FL",N,N',
+          failure === "wrong file" ? "4325550499,,N,N,,N,Y" : "4325550401,,N,N,,N,Y",
+        ].join("\r\n"), { headers: { "Content-Type": "text/csv" } });
+      }
+      calls.unexpected.push(url);
+      return json({}, 400);
+    }));
+    const advance = (until?: () => boolean | Promise<boolean>) => advanceQueue(t, until);
+    expect(await enrich()).toMatchObject({ queued: 2, costCents: 2 * UNLOCK_CENTS });
+    return { read, calls, advance, charges, queue, enrich, optOut, ids, third, fourth };
+  }
+
+  test("one paid batch for unique eligible numbers, private until screened, charged once per owner", async () => {
+    const { read, calls, advance, charges, queue, enrich, ids, third } = await start();
+    await advance(() => calls.polls === 1);
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches.map((batch) => [...batch].sort())).toEqual([["4325550401", "4325550402", "4325550405"]]);
+    expect(calls.polls).toBe(1);
+    const pending = (await read()).rows.filter((r) => ids.includes(r.id));
+    expect(pending.map((r) => r.enrichment.phone.status)).toEqual(["running", "running"]);
+    expect(pending.flatMap((r) => r.phones)).toEqual([]);
+    expect(await charges()).toEqual([]);
+    expect(await enrich()).toMatchObject({ queued: 0 });
+    await expect(enrich([third])).rejects.toThrow(/held for lookups still running/);
+
+    await advance();
+    expect(calls).toMatchObject({ polls: 2, downloads: 1, unexpected: [] });
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect(calls.batches).toHaveLength(1);
+    const result = await read();
+    const done = result.rows.filter((r) => ids.includes(r.id));
+    for (const owner of done) {
+      expect(owner.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy", chargedCents: UNLOCK_CENTS });
+      expect(owner.phones).toHaveLength(3);
+      expect(owner.phones.filter((p) => !p.dnc && !p.litigator).map((p) => p.number)).toEqual(["4325550401"]);
+    }
+    const phones = done.flatMap((r) => r.phones);
+    expect(phones.filter((p) => p.dnc).map((p) => p.number).sort()).toEqual(["4325550402", "4325550403", "4325550406"]);
+    expect(phones.filter((p) => p.litigator).map((p) => p.number)).toEqual(["4325550405"]);
+    expect(textingCsv(done).kept).toBe(1);
+    expect(result.balanceCents).toBe(0);
+    expect((await charges()).map((c) => c.contactId).sort()).toEqual([...ids].sort());
+    expect(await queue()).toEqual([]);
+  });
+
+  test.each(["out of credit", "wrong file"] as const)("%s never triggers a paid retry, instant lookup or wallet charge", async (failure) => {
+    const { read, calls, advance, charges, queue, ids } = await start(failure);
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect([calls.polls, calls.downloads]).toEqual(failure === "out of credit" ? [0, 0] : [2, 1]);
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect(calls.batches).toHaveLength(1);
+    const result = await read();
+    const failed = result.rows.filter((r) => ids.includes(r.id));
+    expect(failed.map((r) => r.enrichment.phone.status)).toEqual(["failed", "failed"]);
+    expect(failed.flatMap((r) => r.phones)).toEqual([]);
+    expect(result.balanceCents).toBe(2 * UNLOCK_CENTS);
+    expect(await charges()).toEqual([]);
+    expect(await queue()).toEqual([]);
+  });
+
+  test("a manual retry after topping up reuses both paid searches", async () => {
+    const { read, calls, advance, charges, queue, enrich, ids } = await start("out of credit");
+    await advance(() => calls.batches.length === 1);
+    expect(await queue()).toEqual([]);
+    expect(await charges()).toEqual([]);
+    expect(await enrich()).toMatchObject({ queued: 2 });
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches).toHaveLength(2);
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect((await read()).rows.filter((r) => ids.includes(r.id)).map((r) => r.enrichment.phone.status)).toEqual(["found", "found"]);
+    expect(await charges()).toHaveLength(2);
+    expect(await queue()).toEqual([]);
+  });
+
+  test("an opt-out received while the vendor is working overrides a clean result on every owner", async () => {
+    const { read, calls, advance, optOut, ids } = await start();
+    await advance(() => calls.polls === 1);
+    await optOut("4325550401");
+    await advance();
+    const done = (await read()).rows.filter((r) => ids.includes(r.id));
+    expect(done.map((r) => r.phones.find((p) => p.number === "4325550401")?.dnc)).toEqual([true, true]);
+    expect(textingCsv(done).kept).toBe(0);
+  });
+
+  test("the last owner on another page reuses fresh screening results and requests new ones after 24 hours", async () => {
+    const { read, calls, advance, enrich, charges, third, fourth } = await start(undefined, 4);
+    await advance(() => calls.downloads === 1);
+    const screenedAt = Date.now();
+    await enrich([third], true);
+    await advance(async () => (await charges()).length === 3);
+    expect(calls.batches).toHaveLength(1);
+    const cached = (await read()).rows.find((r) => r.id === third)!;
+    expect(cached.phones).toMatchObject([
+      { number: "4325550401", dnc: false, litigator: false },
+      { number: "4325550402", dnc: true },
+      { number: "4325550405", litigator: true },
+    ]);
+
+    // Reuse must not restart the clock on the original result.
+    vi.advanceTimersByTime(screenedAt + 24 * 60 * 60_000 + 1 - Date.now());
+    await enrich([fourth], true);
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches).toHaveLength(2);
+    expect([...calls.batches[1]].sort()).toEqual(["4325550401", "4325550402", "4325550405"]);
+    expect((await read()).rows.find((r) => r.id === fourth)!.enrichment.phone.status).toBe("found");
+    expect(await charges()).toHaveLength(4);
+  });
+
+  test("101 waiting owners drain in two paced jobs despite duplicate submits and late watchdogs", async () => {
+    vi.useFakeTimers({ now: NOW });
+    vi.stubEnv("TRACERFY_API_KEY", "tf-test");
+    const uploads: Array<{ at: number; phones: string[] }> = [];
+    const storage = "https://tracerfy.nyc3.cdn.digitaloceanspaces.com/tracerfy/";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/dnc/scrub/") && init?.method === "POST") {
+        const id = uploads.push({ at: Date.now(), phones: JSON.parse(String(init.body)).phones });
+        return new Response(JSON.stringify({ dnc_queue_id: id }));
+      }
+      const id = Number(url.split("/").at(-1));
+      if (url.endsWith("/dnc/queue/" + id)) return new Response(JSON.stringify({ id, pending: false, download_url: storage + id }));
+      if (url === storage + id) {
+        const rows = uploads[id - 1].phones.map((n) => n + ",,N,N,,N,Y");
+        return new Response(["phone,label,national_dnc,state_dnc,state_dnc_list,litigator,is_clean", ...rows].join("\n"));
+      }
+      throw new Error("Unexpected provider request");
+    }));
+    const t = setup();
+    const { organizationId } = await proCompany(t);
+    const numbers = Array.from({ length: 101 }, (_, i) => String(4325551000 + i));
+    const batchId = await t.run(async (ctx) => {
+      const at = new Date(NOW).toISOString();
+      for (const [i, number] of numbers.entries()) {
+        const contactId = await ctx.db.insert("outreachContacts", {
+          organizationId, key: "owner:" + i, name: "Owner " + i, mailing: {}, properties: 1, totalValueCents: 0,
+          why: "Land", kinds: ["land"], listIds: [], status: "new", createdAt: at,
+          enrichment: { phone: { status: "running", at }, email: { status: "locked" }, person: { status: "locked" } },
+        });
+        await ctx.db.insert("outreachQueue", {
+          organizationId, contactId, fields: ["phone"], state: "screening", free: true, at, notBefore: NOW,
+          screen: { source: "tracerfy", phones: [{ number, type: "mobile", source: "tracerfy" }], tries: [] },
+        });
+      }
+      return ctx.db.insert("outreachDncBatches", { organizationId, phase: "gathering", numbers: [], results: [], queueIds: [] });
+    });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    expect(uploads.map((job) => job.phones.length)).toEqual([100]);
+    await advanceQueue(t, () => Date.now() > NOW);
+    expect(await t.run((ctx) => ctx.db.query("outreachQueue").collect())).toHaveLength(1);
+
+    // The first job is gone. Its old callbacks must leave the next job alone.
+    await t.mutation(internal.outreachDnc.expire, { batchId });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await advanceQueue(t);
+    expect(uploads.map((job) => job.phones.length)).toEqual([100, 1]);
+    expect(uploads[1].at - uploads[0].at).toBeGreaterThanOrEqual(31_000);
+    expect(uploads.flatMap((job) => job.phones).sort()).toEqual(numbers);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("outreachQueue").collect()).toEqual([]);
+      expect(await ctx.db.query("outreachDncBatches").collect()).toEqual([]);
+      const owners = await ctx.db.query("outreachContacts").collect();
+      expect(owners.filter((c) => c.enrichment?.phone.status === "found").map((c) => c.phones?.[0].number).sort()).toEqual(numbers);
+    });
+  });
+});
+
 describe("a company's name on the roll and in the state's filings", () => {
   const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
   test("the same company spelled another way is found; a different one never is", () => {

@@ -2,6 +2,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { LandDeal } from '../../../convex/lib/landDeals';
+import { MAX_ROWS } from '../../../convex/lib/outreach';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1468,6 +1469,7 @@ describe('the Outreach page', () => {
     // After a word on the cost, everyone still locked on the list.
     await click('Find phones & emails (2)');
     expect(document.body.textContent).toContain('2 phones to find: up to $2.');
+    expect(document.body.textContent).not.toContain('against Do Not Call lists');
     await click('Find them');
     expect(enrich).toHaveBeenCalledWith('o1', ['r1', 'r2'], undefined, undefined);
     // The bar along the bottom: the lookup started here, owners done, what's been found, what it has cost.
@@ -1823,12 +1825,13 @@ describe('the Outreach page', () => {
     // One free lookup left, two owners, no balance: the button offers the one, and looks up the first owner only.
     clearPage();
     jest.clearAllMocks();
-    contacts = { ...twoContacts(), balanceCents: 0, freeLookups: 1 };
+    contacts = { ...twoContacts(), balanceCents: 0, freeLookups: 1, bulkDnc: true };
     await render('/outreach/l1');
     expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toContain('and you have 1 free one left.');
     expect(document.body.querySelector('[data-testid="find-all"]')!.textContent).toBe('Find 1 phone free');
     await act(async () => (document.body.querySelector('[data-testid="find-all"]') as HTMLButtonElement).click());
     expect(document.body.textContent).toContain('Find a phone free?');
+    expect(document.body.textContent).not.toContain('against Do Not Call lists');
     await click('Find them');
     expect(enrich).toHaveBeenLastCalledWith('o1', ['r1'], undefined, undefined);
     // The owner's own sheet says its lookup is free too.
@@ -1914,6 +1917,20 @@ describe('the Outreach page', () => {
     await render('/outreach/l1');
     await click('Find phones & emails (2)');
     expect(document.body.textContent).toContain('Find phones & emails for the 2 owners on “Shopping center owners”?');
+  });
+
+  it('explains automatic screening and keeps the last owner in a paginated lookup on bulk screening', async () => {
+    const rows = Array.from({ length: MAX_ROWS + 1 }, (_, i) => contact(`r${i}`));
+    lists = [{ ...list, rowCount: rows.length, total: rows.length }];
+    contacts = { ...money, rows, coverage: coverage(0, 0, 0, rows.length), balanceCents: rows.length * 200, bulkDnc: true };
+    await render('/outreach/l1');
+    await click('Find phones & emails');
+    expect(document.body.textContent).toContain('up to 3 numbers per owner against Do Not Call lists before showing them, at no extra charge.');
+    expect(enrich).not.toHaveBeenCalled();
+    await click('Find them');
+    expect(enrich).toHaveBeenCalledTimes(2);
+    expect(enrich).toHaveBeenNthCalledWith(1, 'o1', rows.slice(0, MAX_ROWS).map((r) => r.id), undefined, undefined);
+    expect(enrich).toHaveBeenNthCalledWith(2, 'o1', [rows[MAX_ROWS].id], undefined, undefined, true);
   });
 
   it('the bulk buttons cover what the page is showing: with a tab or a search on, Find phones and Research act on just those owners and say so', async () => {

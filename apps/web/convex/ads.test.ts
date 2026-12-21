@@ -4959,6 +4959,10 @@ describe("niche research", () => {
     expect(checks[0].detail).toBe("Set ANTHROPIC_API_KEY, ELEVENLABS_API_KEY on the deployment");
     expect(checks[4].detail).toContain("No ADS_RENDER_TOKEN yet");
     expect(checks[1].detail).toBe("0 of at least 3 files");
+    // Adding the fixtures schedules image descriptions. Stub services before those tasks can start.
+    const calls: Array<{ url: string; body?: string }> = [];
+    stubServices(calls);
+    vi.useFakeTimers();
     vi.stubEnv("ANTHROPIC_API_KEY", "a");
     vi.stubEnv("ELEVENLABS_API_KEY", "e");
     await library(t, owner);
@@ -4985,9 +4989,6 @@ describe("niche research", () => {
           meta: { adId: `ad-${ratio}` },
         });
     });
-    const calls: Array<{ url: string; body?: string }> = [];
-    stubServices(calls);
-    vi.useFakeTimers();
     await owner.as.mutation(api.ads.draftNow, {});
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     vi.useRealTimers();
