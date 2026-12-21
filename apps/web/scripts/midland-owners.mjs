@@ -39,6 +39,11 @@ const base=`
 `;
 const flags=run('outreach:readiness',{});
 output('config',{starter:flags.starterSearch,exa:flags.freeDiscovery.exa,treg:flags.freeDiscovery.treg,simulated:flags.simulatedLookups,screening:flags.bulkDnc.screening});
+output("starterCheck",read(`
+ const yes=process.env.OUTREACH_EXA_STARTER_ONLY;
+ const configured=process.env.OUTREACH_EXA_STARTER_KEY;
+ return {hasFlag:!!yes,flagTrue:yes==="true",canNormalize:yes?.trim().toLowerCase()==="true",hasKey:!!configured?.trim(),hasAlternateKey:!!process.env.EXA_STARTER_KEY,hasAlternateFlag:!!process.env.EXA_STARTER_ONLY,hasGenericKey:!!process.env.EXA_API_KEY,hasKnownVariable:!!process.env.CONVEX_CLOUD_URL};
+`));
 const snapshot=()=>read(base+`
  const month=new Date().toISOString().slice(0,7);
  const used=(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",month)).first())?.reserved??0;
@@ -56,7 +61,7 @@ const snapshot=()=>read(base+`
        Object.values(c.enrichment??{}).some(v=>v?.simulated||v?.status==='running');
      if(c.company!==undefined||!c.kinds.includes("land")||c.kinds.includes("realtor")){inc('other');continue}
      inc("individual");
-     if(blocked){inc("excluded");continue}
+     if(blocked){inc("excluded");inc(c.email?.state==='opted_out'?"optOut":c.leadId||c.clientId?"crm":c.afterLookup?"afterLookup":["skip","not_interested","lead","client","done"].includes(c.status)?c.status:"sampleOrBusy");continue}
      eligible.push(c._id);
      const fingerprint=JSON.stringify([c.key,c.name,c.company,c.mailing.address,c.mailing.city,c.mailing.state,c.mailing.zip]);
      const row=privateRows.get(c._id);
@@ -94,7 +99,7 @@ check(current.ready && current.keys===1964 && current.sizes[0]===970 && current.
 const progress=()=>{
  const s=run("freePass:status",{organizationId,automatic:true},userId);
  if(!s) return null;
- check(s.title===title && s.total===1353 && s.automatic && s.starter && s.includeAge,"Unexpected run");
+ check(s.title===title && s.total===1352 && s.automatic && s.starter && s.includeAge,"Unexpected run");
  const {state,total,completed,searches,skipped,errors,screen,emails,agesAdded,waitReason,submitted,screened,round,updated,wake}=s;
  output("progress",{state,total,completed,searches,skipped,errors,screen,emails,agesAdded,waitReason,submitted,screened,round,updated:new Date(updated).toISOString(),wake:wake?new Date(wake).toISOString():undefined});
  check(!submitted&&!screened,"Unexpected follow-up");
