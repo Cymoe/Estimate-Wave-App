@@ -89,7 +89,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll check portfolio permits, decision makers and public business listings, then recheck inconclusive addresses. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. For missing contact details, we’ll search by decision maker and check related records first. We’ll use company listings and permits for remaining gaps, then recheck inconclusive addresses. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
@@ -167,7 +167,11 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
           {pass.savedChecks && <div role="status">
             <p>Saved emails · Free verification · {number(pass.savedChecks.total)} distinct addresses</p>
             <p>{number(pass.savedChecks.valid)} verified · {number(pass.savedChecks.invalid)} invalid · {number(pass.savedChecks.unsure)} inconclusive · {number(pass.savedChecks.remaining)} pending · {number(pass.savedChecks.skipped)} skipped</p>
-            {pass.managerSearches != null && <p>Searches using a decision maker · {number(pass.managerSearches)} attempts</p>}
+            {!!pass.stats?.officerTotal && <div className="border-l-2 border-[#75aee5] my-2 pl-3">
+              <p className="text-white">Decision makers · {number(pass.stats.officerNames ?? 0)} distinct names</p>
+              <p>{number(pass.stats.officerRows ?? 0)} of {number(pass.stats.officerTotal)} investor records reviewed · {number(pass.stats.officerHeld ?? 0)} new phone holds · {number(pass.stats.officerVerified ?? 0)} verified emails added · {number(pass.stats.officerPending ?? 0)} queued for verification</p>
+            </div>}
+            {pass.managerSearches != null && <p>Company searches using a decision maker · {number(pass.managerSearches)} attempts</p>}
             <p>We look for verified emails and phones separately. New numbers stay private until screened.</p>
             {!!pass.rechecks?.total && <p>Rechecking inconclusive addresses · {number(pass.rechecks.valid)} recovered · {number(pass.rechecks.invalid)} invalid · {number(pass.rechecks.unsure)} still inconclusive · {number(pass.rechecks.remaining)} pending · {number(pass.rechecks.skipped)} skipped</p>}
             {pass.savedChecks.reason && <p>{pass.savedChecks.reason}</p>}
@@ -203,7 +207,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
         {(!active || personalOnly) && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{active ? 'Ages only' : pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            {!personalOnly && companyListId && <p className="mt-1">Search by decision maker, check permits across each portfolio and recheck inconclusive emails. Free sources only. New phone numbers stay private. No messages go out.</p>}
+            {!personalOnly && companyListId && <p className="mt-1">Search by decision maker first, even without a company website. Check related properties, licenses and permits, then try company contacts for any gaps. Free sources only. New phone numbers stay private. No messages go out.</p>}
             {!personalOnly && !companyListId && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
           {personalOnly && !active && <label className="flex items-center min-h-[42px] gap-2">
@@ -241,6 +245,17 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
 }
 
 const reportLabels: Record<string,string>={
+  officerPlanned:'Records needing public searches',officerWithPages:'Records with public results',
+  officerTotal:'Investor records to check',officerNames:'Distinct decision-maker names',officerRows:'Investor records reviewed',
+  officerHeld:'New private phone holds',officerVerified:'New verified emails',officerPending:'New emails queued for verification',
+  officerBlocked:'Duplicate or suppressed candidates',officerSkipped:'Records skipped',officerUnclear:'Unclear identity or intermediary',
+  officerLimited:'Free person search limit',officerNoMatch:'No corroborated personal contact',officerStarter:'Person searches with Exa Starter',
+  officerKeyless:'Keyless person searches',officerPages:'Person search results',officerReuse:'Duplicate searches avoided',
+  officerAlreadyHeld:'Awaiting an existing verification',officerError:'Interrupted person lookups',officerSearchError:'Unavailable person searches',
+  officerTimeout:'Person search timeouts',officerRejectedEmail:'Invalid or inconclusive emails',officerAmbiguousEmail:'Conflicting email matches',
+  officerAmbiguousPhone:'Conflicting phone matches',linkedOwners:'Related owner records',linkedCompanies:'Related companies',
+  linkedPermits:'Related owner permits',linkedLicense:'Matching licenses',linkedParcels:'Related property addresses',
+  linkedPhones:'Phone matches in saved records',linkedEmails:'Email matches in saved records',
   parcels:'Parcel records read', addresses:'Property addresses checked', permits:'Permits read', ownerMatches:'Owner contacts on permits',
   pages:'Search results reviewed', domainHint:'Possible company websites',affiliationConfirmed:'Officer affiliations confirmed',
   phoneCandidate:'Phone candidates', emailCandidate:'Email candidates', pendingEmail:'Waiting for email verification',
@@ -250,8 +265,8 @@ const reportLabels: Record<string,string>={
   phoneDuplicateOrBlocked:'Duplicate or suppressed phone',emailDuplicateOrBlocked:'Duplicate or suppressed email',
   phoneMalformed:'Unrecognized number',phoneFlagged:'Flagged number',exhausted:'Free sources exhausted',recovered:'Recheck verified',
 };
-const labels:Record<string,string>={attempt:'Searches',limited:'Limited or on cooldown',held:'Held phone',verified:'Verified email',verifier:'Email checks',recheck:'Rechecks',timeout:'Timed out',error:'Unavailable'};
-const sourceLabels:Record<string,string>={starter:'Exa Starter',exa:'Exa',tdlr:'Texas TDLR',chamber:'Midland Chamber', 'portfolio-permits':'Portfolio permits','officer-address':'Name and address','treg-companies-enrich':'Treg company data','treg-people-email-verify':'Treg email verification',akta:'Akta',companyenrich:'CompanyEnrich',dropleads:'Dropleads',forager:'Forager',jobspipe:'JobsPipe'};
+const labels:Record<string,string>={candidate:'Candidate',attempt:'Searches',limited:'Limited or on cooldown',held:'Held phone',verified:'Verified email',verifier:'Email checks',recheck:'Rechecks',timeout:'Timed out',error:'Unavailable'};
+const sourceLabels:Record<string,string>={'officer-affiliation':'Name and affiliation','officer-records':'Related records','officer-license':'License','officer-permit':'Related permit',starter:'Exa Starter',exa:'Exa',tdlr:'Texas TDLR',chamber:'Midland Chamber', 'portfolio-permits':'Portfolio permits','officer-address':'Name and address','treg-companies-enrich':'Treg company data','treg-people-email-verify':'Treg email verification',akta:'Akta',companyenrich:'CompanyEnrich',dropleads:'Dropleads',forager:'Forager',jobspipe:'JobsPipe'};
 function Counts({stats}:{stats:Record<string,number>}){
   return <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
     {Object.entries(stats).filter(([k,n])=>n>0&&k!=='awaitingVerification').sort(([a],[b])=>a.localeCompare(b)).map(([k,n])=>{

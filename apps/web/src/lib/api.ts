@@ -1799,7 +1799,7 @@ export const outreachAPI = {
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>
     watchOn(api.freePass.status, { organizationId, automatic, ...(companyListId ? {companyListId} : {}) }, update, error),
   startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false, companyListId?: string): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(companyListId ? {companyListId} : {}), ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
+    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(companyListId ? {companyListId,peopleFirst:true} : {}), ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
   controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
     run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
   approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):

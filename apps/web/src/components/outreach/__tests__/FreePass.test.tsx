@@ -154,13 +154,16 @@ test('balance checks never start or approve a pass', async () => {
 });
 
 test('a company report distinguishes free limits, private candidates and delayed rechecks',async()=>{
-  report={...completed,stats:{'limited-akta':2,phoneCandidate:1,permits:10},rechecks:{total:2,remaining:1,valid:1,skipped:0,invalid:0,unsure:0},
+  report={...completed,stats:{officerTotal:89,officerNames:84,officerRows:21,officerHeld:3,'limited-akta':2,phoneCandidate:1,permits:10},rechecks:{total:2,remaining:1,valid:1,skipped:0,invalid:0,unsure:0},
     savedChecks:{byVerifier:undefined,reason:undefined,total:1,valid:0,unsure:1,invalid:0,remaining:0,skipped:0,attempts:1}};
   const list={...lists[0],definition:{companyOwned:true}} as OutreachListSummary;
   await act(async()=>root.render(<FreePass organizationId="org" rows={[row('1')]} list={list} lists={[list]}
     filtered={false} disabled={false} onRunning={jest.fn()} onRefresh={jest.fn()}/>));
   await click("Free first pass");
   expect(el.textContent).toContain("Waterfall report");
+  expect(el.textContent).toContain("84 distinct names");
+  expect(el.textContent).toContain("21 of 89 investor records reviewed");
+  expect(el.textContent).toContain("3 new phone holds");
   expect(el.textContent).toContain("1 recovered");
   expect(el.textContent).toContain("Phone candidates");
   expect(el.textContent).toContain("Limited or on cooldown");

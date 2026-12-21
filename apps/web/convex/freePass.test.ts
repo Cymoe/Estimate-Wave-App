@@ -797,3 +797,139 @@ test("inconclusive recheck on a limited account retains its own position without
   await launch(); await finish();
   expect(await report()).toMatchObject({state:"waiting",rechecks:{total:1,valid:0,remaining:1},totalCents:0});
 });
+test("prioritize only named investor gaps, preserve the free retry time and held candidates, deduplicate searches and verify once", async () => {
+  const { t, organizationId, companyListId, firm, owner, launch, finish, report, request, read } = await investors();
+  await launch();
+  await finish();
+  const old = await report();
+  const wake = Date.now() + 86400000;
+  const person = { name, source: "roll", address: "14 Pine Road, Big Spring, TX, 79720" };
+  const pending = "maybe@" + host;
+  await t.run(async (ctx) => {
+    for (const contactId of [firm, owner]) {
+      await ctx.db.insert("outreachMembers", { organizationId, listId: companyListId, contactId });
+      await ctx.db.patch(contactId, {
+        phones: [],
+        person,
+        emails: [{ email: pending, source: "saved", checked: "unknown" }],
+      });
+    }
+    const p = (await ctx.db.get(old.passId))!;
+    await ctx.db.patch(p._id, {
+      state: "waiting",
+      ids: [owner, firm],
+      cursor: 0,
+      round: 1,
+      wake,
+      waitReason: "Waiting for free email verification",
+      savedChecks: { ...p.savedChecks!, queue: [{ email: pending, contacts: [firm, owner], recheck: true }] },
+      rechecks: { total: 1, valid: 0, invalid: 0, unsure: 0, skipped: 0 },
+    });
+  });
+  const args = {
+    organizationId,
+    companyListId,
+    passId: old.passId,
+    generation: old.generation,
+    cycle: old.cycle!,
+    expectedTotal: 2,
+    expectedRows: 2,
+    expectedNames: 1,
+  };
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY", "true");
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "dedicated");
+  request.mockClear();
+  request.mockImplementation(async (url, init) => {
+    if (String(url).startsWith("https://mcp.exa.ai/")) return new Response(null, { status: 429 });
+    if (String(url) === "https://api.exa.ai/search") {
+      const { query } = JSON.parse(String(init?.body));
+      if (query.includes("Pine") || query.includes("79720")) throw new Error("Street was sent");
+      return Response.json({
+        results: [
+          {
+            url: "https://directory.example",
+            title: "Dana Reyes",
+            highlights: ["Dana Reyes 14 Pine Rd Big Spring TX (432) 555-0183 dreyes@gmail.com"],
+          },
+        ],
+      });
+    }
+    if (String(url).endsWith("treg.people.email.verify:free")) return verify();
+    throw Error("Unexpected call");
+  });
+  await expect(t.mutation(internal.freePass.prioritizeOfficers, { ...args, expectedNames: 2 })).rejects.toThrow();
+  await t.mutation(internal.freePass.prioritizeOfficers, args);
+  await expect(t.mutation(internal.freePass.prioritizeOfficers, args)).rejects.toThrow();
+  await finish();
+  const p = await report();
+  expect(p).toMatchObject({
+    state: "waiting",
+    wake,
+    cycle: old.cycle,
+    totalCents: 0,
+    emails: 2,
+    stats: { officerRows: 2, officerNames: 1, officerReuse: 3, officerHeld: 2, officerVerified: 2 },
+    rechecks: { remaining: 1 },
+    savedChecks: old.savedChecks,
+  });
+  expect(request.mock.calls.filter(([u]) => String(u).includes("api.exa.ai"))).toHaveLength(3);
+  expect(request.mock.calls.filter(([u]) => String(u).includes("treg.to"))).toHaveLength(1);
+  expect(request.mock.calls.filter(([u]) => String(u).includes("zerobounce"))).toHaveLength(0);
+  expect((await read()).phones).toEqual([]);
+  expect((await read()).emails?.[0]).toMatchObject({ verified: true, email: "dreyes@gmail.com" });
+  expect(JSON.stringify(p)).not.toMatch(/4325550183|dreyes|Pine/);
+  expect((await t.run((ctx) => ctx.db.query("outreachFreeCandidates").collect())).map((x) => x.phone?.number)).toEqual([
+    office,
+    office,
+  ]);
+  expect(await t.run((ctx) => ctx.db.query("walletTransactions").first())).toBeNull();
+  expect(await t.run((ctx) => ctx.db.query("outreachDncBatches").first())).toBeNull();
+});
+
+test("a fresh company pass checks the person before company fallback, retaining a pending email at the free cap", async () => {
+  const { t, as, organizationId, companyListId, firm, owner, request, finish, report, read } = await investors();
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY", "true");
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "dedicated");
+  await t.run(async (ctx) => {
+    await ctx.db.patch(firm, {
+      phones: [],
+      emails: [],
+      person: { name, source: "roll", address: "14 Pine Road, Big Spring, TX, 79720" },
+    });
+    await ctx.db.patch(owner, { status: "skip" });
+  });
+  request.mockImplementation(async (url) => {
+    if (String(url).startsWith("https://mcp.exa.ai/")) return new Response(null, { status: 429 });
+    if (String(url) === "https://api.exa.ai/search")
+      return Response.json({
+        results: [
+          {
+            url: "https://directory.example",
+            title: name,
+            highlights: ["Dana Reyes 14 Pine Rd Big Spring TX (432) 555-0183 dreyes@gmail.com"],
+          },
+        ],
+      });
+    return new Response(null, { status: 429 });
+  });
+  await as.mutation(api.freePass.start, {
+    organizationId,
+    companyListId,
+    contactIds: [firm, owner],
+    title: "People",
+    peopleFirst: true,
+  });
+  await finish();
+  expect(await report()).toMatchObject({
+    state: "waiting",
+    totalCents: 0,
+    emails: 0,
+    stats: { officerTotal: 1, officerHeld: 1, officerPending: 1 },
+  });
+  expect(await t.run((ctx) => ctx.db.query("outreachFreeCandidates").unique())).toMatchObject({
+    phone: { number: office },
+    pending: { email: "dreyes@gmail.com" },
+  });
+  expect((await read()).emails).toEqual([]);
+  expect(request.mock.calls.filter(([u]) => String(u).includes("treg.to"))).toHaveLength(1);
+});

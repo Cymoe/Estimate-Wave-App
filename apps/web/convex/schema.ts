@@ -1351,6 +1351,7 @@ export default defineSchema({
   })
     .index("by_license", ["licenseNumber"])
     .index("by_county_and_seen", ["county", "seenAt"])
+    .index("by_county_and_last", ["county", "last"])
     .index("by_county_and_type", ["county", "type"]),
 
   // Owners with 5 or more Midland homes on the roll ("tired landlords").
@@ -1947,6 +1948,12 @@ export default defineSchema({
     result:v.string(), at:v.number(),
   }).index("by_contact_list",["contactId","listId"]),
   outreachFreePasses: defineTable({
+    peopleFirst: v.optional(v.boolean()),
+    officers: v.optional(v.object({
+      groups: v.array(v.array(v.id("outreachContacts"))), index: v.number(),
+      resumeAt: v.optional(v.number()), reason: v.optional(v.string()), started: v.number(),
+      verifyPaused: v.optional(v.boolean()), searchPaused: v.optional(v.boolean()),
+    })),
     cycle:v.optional(v.number()),
     stats:v.optional(v.record(v.string(),v.number())),
     rechecks:v.optional(v.object({total:v.number(),valid:v.number(),invalid:v.number(),unsure:v.number(),skipped:v.number()})),

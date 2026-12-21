@@ -14,6 +14,7 @@ import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { addressKey } from "./lib/parcels";
 import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
+import { officerPlan, officerEvidence } from "./lib/officerSearch";
 import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
@@ -562,14 +563,14 @@ export const tryPerson = internalAction({
   },
 });
 
-async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void) {
+async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void, strict=false) {
   const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
   if (wait < 0) { limited?.(); return []; }
   if (wait > 0) {
     await new Promise(resolve => setTimeout(resolve, wait));
     if (await ctx.runQuery(internal.outreach.exaPaused, {})) { limited?.(); return []; }
   }
-  const result = await exaSearch(query);
+  const result = await exaSearch(query,fetch,strict);
   if (result.limited) {
     await ctx.runMutation(internal.outreach.exaSlot, { limited: true });
     limited?.();
@@ -773,13 +774,14 @@ export const searchOwner = internalAction({
   },
 });
 
-// All four free-only callers share this sequence. No generic vendor stack.
+// All free-only callers share this sequence. No generic vendor stack.
 // The per-pass Treg transport enforces its own blocked routes and cost headers.
-async function verifyFree(ctx: ActionCtx, address: string, current: () => Promise<boolean>, send = fetch): Promise<Check> {
+async function verifyFree(ctx: ActionCtx, address: string, current: () => Promise<boolean>, send = fetch, excludeZeroBounce=false): Promise<Check> {
   const email = address.trim().toLowerCase();
   const pause: Check = {verdict:"pause",reason:"Verification unavailable"};
   if (process.env.OUTREACH_FREE_DISCOVERY === "off") return pause;
   for (const id of providers) {
+    if(excludeZeroBounce && id==="zerobounce") continue;
     const key = freeKey(id,process.env);
     if (!key) continue;
     const slot = await ctx.runMutation(internal.freePass.verifierLease,{id});
@@ -815,4 +817,132 @@ export const verifySaved = internalAction({
       (await ctx.runQuery(internal.freePass.savedInput,args))?.email === input.email);
     await ctx.runMutation(internal.freePass.saveCheck,{...args,...result});
   }
+});
+// Only public search and free verifiers here. The in-memory cache lives
+// for a single name group and is never written to the database or logs.
+export const searchOfficers = internalAction({
+  args: { passId: v.id("outreachFreePasses"), generation: v.number() },
+  handler: async (ctx, job): Promise<void> => {
+    const group = await ctx.runQuery(internal.freePass.officerGroup, job);
+    if (!group) return;
+    const searches = new Map<string, import("./lib/investorDiscovery").Page[]>();
+    const checks = new Map<string, Check>();
+    let searchPaused = !!group.searchPaused,
+      verifyPaused = !!group.verifyPaused;
+    const results = [];
+    for (const officer of group.ids) {
+      const args = { ...job, officer };
+      const active = (extra: { number?: string; address?: string } = {}) =>
+        ctx.runQuery(internal.freePass.active, { ...args, ...extra });
+      if (!(await active())) continue;
+      const row = await ctx.runQuery(internal.freePass.officerInput, args).catch(() => null);
+      if (!row) continue;
+      const { input, identity, portfolio, records, needPhone, needEmail } = row;
+      const stats: Report = { ...records.stats };
+      const plan = officerPlan(input, portfolio);
+      let phone: Phone | undefined, email: Email | undefined, pending: Email | undefined, verifier: string | undefined;
+      const keep = async (options: { phones: Phone[]; emails: Email[] }) => {
+        if (needPhone && !phone) {
+          for (const candidate of options.phones) {
+            if (await active({ number: candidate.number })) {
+              phone = candidate;
+              break;
+            }
+            note(stats, "officerBlocked");
+          }
+        }
+        if (needEmail && !email && !pending) {
+          for (const candidate of options.emails) {
+            const address = candidate.email;
+            const current = () => active({ address });
+            if (!(await current())) {
+              note(stats, "officerBlocked");
+              continue;
+            }
+            let verdict = checks.get(address);
+            if (!verdict) {
+              if (verifyPaused) verdict = { verdict: "pause" };
+              else {
+                verdict = await verifyFree(ctx, address, current, fetch, true);
+                note(stats, "verifier-" + (verdict.provider ?? verdict.verdict));
+                if (verdict.verdict === "pause") verifyPaused = true;
+              }
+              checks.set(address, verdict);
+            }
+            if (verdict.verdict === "valid") {
+              verifier = verdict.provider;
+              email = { ...candidate, verified: true };
+              break;
+            }
+            if (verdict.verdict === "pause") {
+              pending = candidate;
+              break;
+            }
+            note(stats, "officerRejectedEmail");
+          }
+        }
+      };
+      try {
+        if (!needPhone && !needEmail) note(stats, "officerAlreadyHeld");
+        else if (!plan) note(stats, "officerUnclear");
+        else {
+          await keep(records);
+          if ((needPhone && !phone) || (needEmail && !email && !pending)) {
+            note(stats,"officerPlanned");
+            const pages: import("./lib/investorDiscovery").Page[] = [];
+            for (const query of new Set(plan.queries)) {
+              if (searches.has(query)) {
+                pages.push(...searches.get(query)!);
+                note(stats, "officerReuse");
+                continue;
+              }
+              if (searchPaused) {
+                note(stats, "officerLimited");
+                break;
+              }
+              if (!(await active())) break;
+              try {
+                let capped = false;
+                let found = await publicSearch(
+                  ctx,
+                  query,
+                  () => {
+                    capped = true;
+                  },
+                  true,
+                );
+                if (capped) {
+                  const key = starterKey(process.env);
+                  if (!key || !(await ctx.runMutation(internal.freePass.reserveCompanyLite, args))) {
+                    note(stats, "officerLimited");
+                    searchPaused = true;
+                    break;
+                  }
+                  note(stats, "officerStarter");
+                  const data = await liteSearch(query, key);
+                  if (!Array.isArray(data)) {
+                    note(stats, "officerLimited");
+                    searchPaused = true;
+                    break;
+                  }
+                  found = data;
+                } else note(stats, "officerKeyless");
+                searches.set(query, found);
+                pages.push(...found);
+                note(stats, "officerPages", found.length);
+              } catch {
+                note(stats, "officerSearchError");
+              }
+            }
+            if (pages.length) { note(stats,"officerWithPages"); await keep(officerEvidence(input, portfolio, pages, stats)); }
+          }
+        }
+      } catch {
+        note(stats, "officerError");
+      }
+      for (const value of [phone, email, pending]) if (value) note(stats, "candidate-" + value.source);
+      results.push({ officer, identity, stats, phone, email, pending, verifier });
+    }
+    await ctx.runMutation(internal.freePass.saveOfficers, { ...job, results, verifyPaused, searchPaused });
+  },
 });

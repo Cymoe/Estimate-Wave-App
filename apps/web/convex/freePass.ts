@@ -17,7 +17,8 @@ import { plainName } from "./lib/skipTrace";
 import { ageBand, outreachEmail, outreachPerson, outreachPhone } from "./schema";
 import {begin as beginAgeCheck} from "./ageChecks";
 import { combineBands, validBirthYear } from "./lib/ownerAge";
-import { individual, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
+import { officerRecords } from "./lib/officerRecords";
+import { individual, norm, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
 type Pass = Doc<"outreachFreePasses">;
@@ -94,8 +95,8 @@ async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
 }
 
 export const start = mutation({
-  args: { ...org, companyListId: v.optional(v.id("outreachLists")), automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), ageSources:v.optional(v.boolean()), useTrial:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
-  handler: async (ctx, { organizationId, contactIds, title, companyListId, automatic, includeAge, ageSources, useTrial }) => {
+  args: { ...org, peopleFirst:v.optional(v.boolean()), companyListId: v.optional(v.id("outreachLists")), automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), ageSources:v.optional(v.boolean()), useTrial:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
+  handler: async (ctx, { organizationId, contactIds, title, companyListId, automatic, includeAge, ageSources, useTrial, peopleFirst }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
     if ((includeAge || ageSources || useTrial) && !automatic)
@@ -117,7 +118,7 @@ export const start = mutation({
     if(automatic && includeAge && ageSources)await beginAgeCheck(ctx,organizationId,user._id,ids,!!useTrial);
     const savedChecks = companyListId ? await planChecks(ctx, organizationId, companyListId, ids) : undefined;
     const passId = await ctx.db.insert("outreachFreePasses", {
-      companyListId, savedChecks,
+      companyListId, savedChecks, peopleFirst: companyListId && peopleFirst ? true : undefined,
       ...(companyListId && savedChecks ? {cycle:Date.now(), stats:{}, rechecks:reviewCounts(savedChecks.queue)} : {}),
       ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
@@ -158,6 +159,7 @@ export const control = mutation({
       p.deferred = [];
       p.cursor = 0;
       p.blocked = ["finish"];
+      p.officers=undefined; p.peopleFirst=undefined;
       if (p.savedChecks) {
         const reviews=p.savedChecks.queue.filter(x=>x.recheck).length;
         p.savedChecks.skipped+=p.savedChecks.queue.length-reviews;
@@ -273,6 +275,12 @@ export const step = internalMutation({
       return;
     }
     // The automatic queue is always opt-in. A legacy pass never visits this branch.
+    if (p.companyListId && p.peopleFirst && !p.blocked.includes("finish")) {
+      p.peopleFirst=undefined;
+      await groupOfficers(ctx,p,p.ids);
+      if(p.officers){await queueOfficer(ctx,p);return;}
+    }
+    if(p.officers){await queueOfficer(ctx,p);return;}
     const known = p.automatic || p.companyListId ? await knownOf(ctx, p.organizationId) : null;
     for (let i = 0; i < 48 && p.cursor < p.ids.length; i++) {
       const c = await ctx.db.get(p.ids[p.cursor]);
@@ -419,6 +427,10 @@ export const save = internalMutation({
         const previous=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",listId)).first();
         const cycle=p.cycle??p._creationTime;
         const event={organizationId:p.organizationId,passId:p._id,contactId:c._id,listId,cycle,stats,result,at:Date.now()};
+        if(previous?.passId===p._id && previous.cycle===cycle && previous.stats.officerRows) {
+          event.stats={...previous.stats};
+          for(const [key,count] of Object.entries(stats))note(event.stats,key,count);
+        }
         if(previous)await ctx.db.replace(previous._id,event);
         else await ctx.db.insert("outreachFreeReviews",event);
         const totals=p.stats??={};
@@ -526,12 +538,18 @@ export const approve = mutation({
 });
 
 export const active = internalQuery({
-  args: { ...work, address:v.optional(v.string()), number:v.optional(v.string()) },
-  handler: async (ctx, { passId, generation, address, number }) => {
+  args: { ...work, officer:v.optional(v.id("outreachContacts")), address:v.optional(v.string()), number:v.optional(v.string()) },
+  handler: async (ctx, { passId, generation, address, number, officer }) => {
     const p = await ctx.db.get(passId);
     if (!p || p.state !== "running" || p.generation !== generation) return false;
-    const c = p.ids[p.cursor] && await ctx.db.get(p.ids[p.cursor]);
+    if (officer ? !p.officers?.groups[p.officers.index]?.includes(officer) : p.officers) return false;
+    const id = officer ?? p.ids[p.cursor];
+    const c = id && await ctx.db.get(id);
     if (!c || !eligible(c,p) || !await allowedToRun(ctx,p)) return false;
+    if(officer){
+      const known=await knownOf(ctx,p.organizationId);
+      if((address && known.has("e:"+address)) || (number && known.has("p:"+number)))return false;
+    }
     if (number && (c.phones?.some(e=>validPhone(e.number)===number) ||
         await onDoNotCall(ctx,number,await listsState(ctx)))) return false;
     if (address && ((p.companyListId && isSampleAddress(address)) || c.emails?.some(e => e.email.trim().toLowerCase() === address) ||
@@ -567,16 +585,18 @@ async function reserveLite(ctx: MutationCtx) {
 // Only the dedicated Starter-only account may cover a keyless cooldown.
 // Use the same deployment-wide monthly reservations as the individual queue.
 export const reserveCompanyLite = internalMutation({
-  args: work,
-  handler: async (ctx, {passId, generation}) => {
+  args: {...work,officer:v.optional(v.id("outreachContacts"))},
+  handler: async (ctx, {passId, generation,officer}) => {
     const p = await ctx.db.get(passId);
     if (!p?.companyListId || p.automatic || p.generation !== generation || p.state !== "running" ||
         !starterKey(process.env) || !await allowedToRun(ctx,p) || !await listActive(ctx,p)) return false;
-    const c = p.ids[p.cursor] && await ctx.db.get(p.ids[p.cursor]);
+    if (officer ? !p.officers?.groups[p.officers.index]?.includes(officer) : p.officers) return false;
+    const id = officer ?? p.ids[p.cursor];
+    const c = id && await ctx.db.get(id);
     if (!c || !inCompanyList(c,p) || knownFor(c,await knownOf(ctx,p.organizationId)) || !await reserveLite(ctx)) return false;
     // When free capacity first becomes available mid-pass, give the earlier
     // deferred rows a search-only turn. Never repeat capped company routes.
-    if (!p.starter && !p.round && !p.savedChecks?.queue.some(x=>!x.recheck) && p.deferred.length) {
+    if (!officer && !p.starter && !p.round && !p.savedChecks?.queue.some(x=>!x.recheck) && p.deferred.length) {
       p.ids = p.ids.slice(p.cursor);
       p.cursor = 0;
       p.searchOnlyFrom = p.ids.length;
@@ -886,7 +906,13 @@ export const recoverCompany=internalMutation({
   args:work,
   handler:async(ctx,{passId,generation})=>{
     const p=await ctx.db.get(passId);
-    if(!p?.companyListId||p.state!=="running"||generation!==p.generation||!p.ids[p.cursor])return;
+    if(!p?.companyListId||p.state!=="running"||generation!==p.generation)return;
+    if(p.officers){
+      note(p.stats,"officerTimeout");
+      await advanceOfficer(ctx,p);
+      return;
+    }
+    if(!p.ids[p.cursor])return;
     p.deferred.push(p.ids[p.cursor++]);p.errors++;
     note(p.stats,"workerTimeout");
     await schedule(ctx,p);
@@ -958,4 +984,347 @@ export const permitPage=internalQuery({
     });
     return {next:batch.isDone?null:batch.continueCursor,count:batch.page.length,entries:entries.map(a=>({email:a.email,number:a.phone}))};
   }
+});
+// An officer can represent several companies. Share identical searches in a
+// single action, never a result or an identity decision. The company cursor,
+// previous inbox decisions and retry time survive this phase unchanged.
+async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resumeAt?: number) {
+  const known = await knownOf(ctx, p.organizationId);
+  const groups = new Map<string, Pass["ids"]>();
+  for (const id of ids) {
+    const c = await ctx.db.get(id);
+    if (!c?.person?.name || !inCompanyList(c, p) || knownFor(c, known)) continue;
+    const open = gaps(c, p);
+    if (!open.email && (!open.phone || (await savedFreeCandidate(ctx, c))?.phone)) continue;
+    const key = norm(c.person.name.trim().replace(/^([^,]+),\s*(.+)$/, "$2 $1"));
+    const rows = groups.get(key) ?? [];
+    rows.push(id);
+    groups.set(key, rows);
+  }
+  const batches: Pass["ids"][] = [];
+  for (const rows of groups.values()) for (let i = 0; i < rows.length; i += 3) batches.push(rows.slice(i, i + 3));
+  if (batches.length) {
+    p.officers = {
+      groups: batches,
+      index: 0,
+      started: Date.now(),
+      resumeAt,
+      reason: p.waitReason,
+      verifyPaused: p.blocked.includes(VERIFY),
+    };
+    const stats = (p.stats ??= {});
+    stats.officerNames = groups.size;
+    stats.officerTotal = batches.reduce((n, b) => n + b.length, 0);
+  }
+  return { names: groups.size, rows: p.stats?.officerTotal ?? 0, started:p.officers?.started };
+}
+
+async function queueOfficer(ctx: MutationCtx, p: Pass) {
+  p.state = "running";
+  p.updated = Date.now();
+  p.generation++;
+  p.wake = undefined;
+  p.waitReason = undefined;
+  await ctx.db.replace(p._id, p);
+  const job = { passId: p._id, generation: p.generation };
+  await ctx.scheduler.runAfter(0, internal.skipTrace.searchOfficers, job);
+  await ctx.scheduler.runAfter(300000, internal.freePass.recoverCompany, job);
+}
+
+async function advanceOfficer(ctx: MutationCtx, p: Pass) {
+  const stage = p.officers!;
+  if (++stage.index < stage.groups.length) return queueOfficer(ctx, p);
+  p.officers = undefined;
+  p.updated = Date.now();
+  p.generation++;
+  if (stage.resumeAt) {
+    p.wake = stage.resumeAt;
+    p.waitReason = stage.reason;
+    p.state = "waiting";
+  } else if (stage.verifyPaused && !p.blocked.includes(VERIFY)) p.blocked.push(VERIFY);
+  await ctx.db.replace(p._id, p);
+  await ctx.scheduler.runAfter(Math.max(0, (p.wake ?? 0) - Date.now()), internal.freePass.step, {
+    passId: p._id,
+    generation: p.generation,
+  });
+}
+
+// Insert the new phase into an already waiting list once. Do not rerun
+// completed company lookups, resume other queues or reset daily limits.
+export const prioritizeOfficers = internalMutation({
+  args: {
+    ...org,
+    ...work,
+    companyListId: v.id("outreachLists"),
+    cycle: v.number(),
+    expectedTotal: v.number(),
+    expectedRows: v.number(),
+    expectedNames: v.number(),
+  },
+  handler: async (ctx, args) => {
+    const { organizationId, companyListId } = args;
+    const p = await latest(ctx, organizationId, false, companyListId);
+    if (
+      !p ||
+      p._id !== args.passId ||
+      p.generation !== args.generation ||
+      p.cycle !== args.cycle ||
+      p.state !== "waiting" ||
+      !p.wake ||
+      p.wake <= Date.now() ||
+      !p.savedChecks ||
+      p.savedChecks.queue.some((x) => !x.recheck) ||
+      p.total !== args.expectedTotal ||
+      p.officers ||
+      p.stats?.officerTotal ||
+      p.submitted ||
+      p.screened ||
+      enabledVerifiers(process.env).includes("ZeroBounce") ||
+      !(await listActive(ctx, p)) ||
+      !(await allowedToRun(ctx, p))
+    )
+      fail("INVALID", "Waiting company pass changed");
+    await requireBatchClosed(ctx, p);
+    for (const automatic of [false, true]) {
+      const other = await latest(ctx, organizationId, automatic);
+      if (other && other.state !== "stopped") fail("INVALID", "Other passes must remain paused");
+    }
+    const rows = await ctx.db
+      .query("outreachMembers")
+      .withIndex("by_list", (q) => q.eq("listId", companyListId))
+      .collect();
+    const ids = new Set(rows.map((r) => r.contactId));
+    if (
+      ids.size !== args.expectedTotal ||
+      ids.size !== rows.length ||
+      rows.some((x) => x.organizationId !== organizationId) ||
+      [...p.ids, ...p.deferred, ...p.savedChecks.queue.flatMap((x) => x.contacts)].some((id) => !ids.has(id))
+    )
+      fail("INVALID", "Company list changed");
+    const result = await groupOfficers(ctx, p, [...ids], p.wake);
+    if (!result.started || result.names !== args.expectedNames || result.rows !== args.expectedRows)
+      fail("INVALID", "Decision makers changed");
+    await queueOfficer(ctx, p);
+    return { ...result, generation: p.generation };
+  },
+});
+
+const snapshot = (c: Contact) =>
+  JSON.stringify([freeIdentity(c), c.person?.name, c.person?.address, c.person?.title, c.person?.via]);
+export const officerGroup = internalQuery({
+  args: work,
+  handler: async (ctx, { passId, generation }) => {
+    const p = await ctx.db.get(passId);
+    if (
+      !p?.officers ||
+      p.state !== "running" ||
+      p.generation !== generation ||
+      !(await allowedToRun(ctx, p)) ||
+      !(await listActive(ctx, p))
+    )
+      return null;
+    return {
+      ids: p.officers.groups[p.officers.index],
+      verifyPaused: p.officers.verifyPaused,
+      searchPaused: p.officers.searchPaused,
+    };
+  },
+});
+
+export const officerInput = internalQuery({
+  args: { ...work, officer: v.id("outreachContacts") },
+  handler: async (ctx, { passId, generation, officer }) => {
+    const p = await ctx.db.get(passId);
+    if (
+      !p?.companyListId ||
+      p.state !== "running" ||
+      p.generation !== generation ||
+      !p.officers?.groups[p.officers.index].includes(officer) ||
+      !(await allowedToRun(ctx, p)) ||
+      !(await listActive(ctx, p))
+    )
+      return null;
+    const c = await ctx.db.get(officer),
+      list = await ctx.db.get(p.companyListId);
+    if (!list || !c?.person || !inCompanyList(c, p) || knownFor(c, await knownOf(ctx, p.organizationId))) return null;
+    const open = gaps(c, p),
+      cached = await savedFreeCandidate(ctx, c);
+    const needPhone = open.phone && !cached?.phone;
+    const needEmail = open.email && !cached?.pending;
+    const county = list.definition.county;
+    const input = { company: c.company, name: c.name, person: c.person, mailing: c.mailing };
+    const records =
+      needPhone || needEmail ? await officerRecords(ctx, c, county) : { phones: [], emails: [], stats: {}, peers: [] };
+    const portfolio = { city: cityOf(county), county, alias: c.brand, peers: records.peers, streets: [], domains: [] };
+    return { input, portfolio, records, identity: snapshot(c), needPhone, needEmail };
+  },
+});
+
+export const saveOfficers = internalMutation({
+  args: {
+    ...work,
+    verifyPaused: v.boolean(),
+    searchPaused: v.boolean(),
+    results: v.array(
+      v.object({
+        officer: v.id("outreachContacts"),
+        identity: v.string(),
+        stats: v.record(v.string(), v.number()),
+        phone: v.optional(outreachPhone),
+        email: v.optional(outreachEmail),
+        pending: v.optional(outreachEmail),
+        verifier: v.optional(v.string()),
+      }),
+    ),
+  },
+  handler: async (ctx, { passId, generation, results, verifyPaused, searchPaused }) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.officers || !p.companyListId || p.state !== "running" || p.generation !== generation) return;
+    if (!(await allowedToRun(ctx, p)) || !(await listActive(ctx, p))) {
+      await ctx.db.patch(passId, { state: "stopped", updated: Date.now(), generation: generation + 1 });
+      return;
+    }
+    const listId = p.companyListId,
+      group = new Set(p.officers.groups[p.officers.index]);
+    const known = await knownOf(ctx, p.organizationId);
+    p.officers.verifyPaused = verifyPaused;
+    p.officers.searchPaused = searchPaused;
+    const totals = (p.stats ??= {});
+    for (const r of results) {
+      if (!group.delete(r.officer)) continue;
+      const c = await ctx.db.get(r.officer);
+      if (!c?.person || snapshot(c) !== r.identity || !inCompanyList(c, p) || knownFor(c, known)) {
+        note(totals, "officerSkipped");
+        continue;
+      }
+      const stats = r.stats;
+      note(stats, "officerRows");
+      const prior = await savedFreeCandidate(ctx, c);
+      const open = gaps(c, p);
+      const candidate = r.email ?? r.pending;
+      const address = candidate && validEmail(candidate.email);
+      let pending = prior?.pending,
+        phone = prior?.phone;
+      if (
+        open.email &&
+        !pending &&
+        candidate &&
+        address &&
+        !known.has("e:"+address) && !isSampleAddress(address) &&
+        candidate.nameMatch !== false &&
+        candidate.grade !== "F" &&
+        !c.emails?.some((e) => e.email.trim().toLowerCase() === address) &&
+        !(await suppressed(ctx, p.organizationId, address))
+      ) {
+        if (r.email?.verified && r.verifier) {
+          const at = new Date().toISOString(),
+            cells = cellsOf(c);
+          cells.email = {
+            status: "found",
+            at,
+            source: r.email.source,
+            chargedCents: 0,
+            tries: [
+              { source: r.email.source, outcome: "hit" },
+              { source: r.verifier + "-verify", outcome: "hit", note: "Deliverable" },
+            ],
+          };
+          await ctx.db.patch(c._id, {
+            emails: [{ ...r.email, email: address }, ...(c.emails ?? [])],
+            enrichment: cells,
+            updatedAt: at,
+            unlock: undefined,
+          });
+          p.emails++;
+          note(stats, "officerVerified");
+          open.email = false;
+        } else if (r.pending && !r.pending.verified) {
+          pending = { ...r.pending, email: address };
+          note(stats, "officerPending");
+        }
+      }
+      const n = r.phone && validPhone(r.phone.number);
+      if (
+        open.phone &&
+        !phone &&
+        r.phone &&
+        n &&
+        !known.has("p:"+n) && !r.phone.dnc &&
+        !r.phone.litigator &&
+        r.phone.grade !== "F" &&
+        !c.phones?.some((x) => validPhone(x.number) === n) &&
+        !(await onDoNotCall(ctx, n, await listsState(ctx)))
+      ) {
+        phone = { ...r.phone, number: n };
+        note(stats, "officerHeld");
+      }
+      if (stats.officerHeld || stats.officerPending) {
+        if (prior) await ctx.db.patch(prior._id, { phone, pending });
+        else {
+          const stale = await ctx.db
+            .query("outreachFreeCandidates")
+            .withIndex("by_contact", (q) => q.eq("contactId", c._id))
+            .first();
+          if (stale) await ctx.db.delete(stale._id);
+          const id = await ctx.db.insert("outreachFreeCandidates", {
+            organizationId: p.organizationId,
+            contactId: c._id,
+            identity: freeIdentity(c),
+            phone,
+            pending,
+          });
+          await ctx.scheduler.runAfter(20 * 86400000, internal.freePass.expire, { id });
+        }
+      }
+      // A previously exhausted company may now need a free verification retry.
+      if (
+        p.officers.resumeAt &&
+        !p.ids.includes(c._id) &&
+        (stats.officerVerified || stats.officerHeld || stats.officerPending || stats.officerLimited)
+      ) {
+        p.screen = p.screen.filter((id) => id !== c._id);
+        p.emailOnly = p.emailOnly.filter((id) => id !== c._id);
+        if (p.missing.includes(c._id)) {
+          p.missing = p.missing.filter((id) => id !== c._id);
+          p.missingCompanies = Math.max(0, p.missingCompanies - 1);
+          if (gaps(c, p).email) p.neither = Math.max(0, p.neither - 1);
+        }
+        if (gaps(c, p).email) p.noEmail = Math.max(0, p.noEmail - 1);
+        p.ids.push(c._id);
+      }
+      const previous = await ctx.db
+        .query("outreachFreeReviews")
+        .withIndex("by_contact_list", (q) => q.eq("contactId", c._id).eq("listId", listId))
+        .first();
+      const combined: Record<string, number> =
+        previous?.passId === passId && previous.cycle === p.cycle ? { ...previous.stats } : {};
+      for (const [key, count] of Object.entries(stats)) {
+        note(combined, key, count);
+        note(totals, key, count);
+      }
+      const result = pending
+        ? "Awaiting free email verification"
+        : !open.email && (!open.phone || phone)
+          ? "Fields covered"
+          : stats.officerError
+            ? "Decision maker search interrupted"
+            : p.ids.includes(c._id)
+              ? "Company fallback pending"
+              : "No additional confirmed match";
+      const event = {
+        passId,
+        organizationId: p.organizationId,
+        contactId: c._id,
+        listId,
+        cycle: p.cycle ?? p._creationTime,
+        stats: combined,
+        at: Date.now(),
+        result,
+      };
+      if (previous) await ctx.db.replace(previous._id, event);
+      else await ctx.db.insert("outreachFreeReviews", event);
+    }
+    note(totals, "officerSkipped", group.size);
+    await advanceOfficer(ctx, p);
+  },
 });
