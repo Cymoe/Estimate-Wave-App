@@ -113,7 +113,7 @@ function progress(){
  return p;
 }
 let p=progress();
-for(let i=0; i<1 && p.state==="running";i++){
+for(let i=0; i<2 && p.state==="running";i++){
  await new Promise(resolve=>setTimeout(resolve,13000));
  p=progress();
 }
