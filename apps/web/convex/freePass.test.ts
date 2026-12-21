@@ -443,3 +443,16 @@ test("company pass rejects nonmembers and skips excluded contacts even for a sha
   await t.run(ctx=>ctx.db.patch(owner,{listIds:[]}));
   await expect(launch()).rejects.toThrow(/selected company list/);
 });
+
+test("a single network failure defers only that address and gives each owner a turn before alternates",async()=>{
+  const {t,firm,owner,request,launch,finish,report}=await investors();
+  await t.run(async ctx=>{
+    await ctx.db.patch(firm,{emails:[{email,source:"saved"},{email:"alternate@"+host,source:"saved"}]});
+    await ctx.db.patch(owner,{emails:[{email:"other@"+host,source:"saved"}]});
+  });
+  request.mockRejectedValueOnce(new Error("offline"));
+  await launch();
+  await finish();
+  expect(request.mock.calls.map(([,opt])=>JSON.parse(String(opt?.body)).email)).toEqual([email,"other@"+host,"alternate@"+host]);
+  expect(await report()).toMatchObject({state:"waiting",savedChecks:{valid:2,invalid:0,remaining:1,attempts:3}});
+});

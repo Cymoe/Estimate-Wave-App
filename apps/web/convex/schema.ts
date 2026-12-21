@@ -1940,6 +1940,7 @@ export default defineSchema({
     savedChecks: v.optional(v.object({
       queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")) })),
       total: v.number(), valid: v.number(), invalid: v.number(), unsure: v.number(), skipped: v.number(),
+      deferred: v.optional(v.number()), consecutiveErrors: v.optional(v.number()), prioritized: v.optional(v.boolean()),
       attempts: v.number(), lastRemaining: v.optional(v.number()), reason: v.optional(v.string()),
     })),
     includeAge: v.optional(v.boolean()),

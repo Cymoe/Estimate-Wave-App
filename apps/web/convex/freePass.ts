@@ -57,7 +57,11 @@ async function schedule(ctx: MutationCtx, p: Pass) {
       // Preserve the completed owners. Tomorrow only the capped requests need another turn.
       const stalled = !p.automatic && p.round > 0 && p.deferred.length === p.ids.length &&
         (!p.savedChecks || p.savedChecks.lastRemaining === p.savedChecks.queue.length);
-      if (p.savedChecks) p.savedChecks.lastRemaining = p.savedChecks.queue.length;
+      if (p.savedChecks) {
+        p.savedChecks.lastRemaining = p.savedChecks.queue.length;
+        p.savedChecks.deferred = 0;
+        p.savedChecks.consecutiveErrors = 0;
+      }
       if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free Treg verification";
       if (p.automatic) p.waitReason = "Waiting for free email verification";
       p.ids = p.deferred;
@@ -178,7 +182,25 @@ export const step = internalMutation({
       await ctx.db.patch(passId, { state: "stopped", generation: generation + 1, updated: Date.now() });
       return;
     }
-    if (p.savedChecks?.queue.length && !p.blocked.includes(VERIFY)) {
+    const checks = p.savedChecks;
+    if (checks?.queue.length && !checks.prioritized) {
+      // Give every company a first chance before checking alternate inboxes.
+      const seen = new Set<Contact["_id"]>();
+      const first: typeof checks.queue = [], other: typeof checks.queue = [];
+      for (const item of checks.queue) {
+        (item.contacts.some(id => !seen.has(id)) ? first : other).push(item);
+        for (const id of item.contacts) seen.add(id);
+      }
+      checks.queue = [...first, ...other];
+      checks.prioritized = true;
+      // An in-flight pass from before per-address deferral may already
+      // have stopped on a network failure. Never clear a quota refusal.
+      if (checks.reason === "Verification unavailable" && p.blocked.includes(VERIFY)) {
+        p.blocked = p.blocked.filter(route => route !== VERIFY);
+        deferAddress(checks);
+      }
+    }
+    if (checks && checks.queue.length > (checks.deferred ?? 0) && !p.blocked.includes(VERIFY)) {
       p.updated = Date.now();
       p.generation++;
       await ctx.db.replace(passId, p);
@@ -562,6 +584,13 @@ export const savedInput = internalQuery({
   }
 });
 
+function deferAddress(checks: NonNullable<Pass["savedChecks"]>) {
+  // Try another address, at most once per address per round.
+  checks.queue.push(checks.queue.shift()!);
+  checks.deferred = (checks.deferred ?? 0) + 1;
+  checks.consecutiveErrors = (checks.consecutiveErrors ?? 0) + 1;
+}
+
 export const saveCheck = internalMutation({
   args: {...work, verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),
     v.literal("skip"),v.literal("pause")), reason:v.optional(v.string())},
@@ -577,8 +606,13 @@ export const saveCheck = internalMutation({
     if (verdict === "pause") {
       // Leave this item pending. Other free sources can still fill gaps.
       checks.reason=reason;
-      p.blocked.push(VERIFY);
+      if (reason === "Verification unavailable" || reason === "No confirmed free verdict" ||
+          /^Verification unavailable \(5\d\d\)$/.test(reason ?? "")) {
+        deferAddress(checks);
+        if (checks.consecutiveErrors! >= 3) p.blocked.push(VERIFY);
+      } else p.blocked.push(VERIFY);
     } else {
+      checks.consecutiveErrors=0;
       const contacts = verdict === "skip" ? [] : await remainingMatches(ctx,p);
       const {email}=checks.queue.shift()!;
       checks.reason=undefined;
