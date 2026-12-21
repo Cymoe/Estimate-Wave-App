@@ -144,3 +144,42 @@ async function creditsOnly(){
   throw Error('Balance unavailable');
 }
 output('zeroBalance',await creditsOnly());
+// Only include this in the private investor maintenance workflow after explicit authorization for prepaid usage.
+import {appendFileSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
+const startingCredits=await creditsOnly();
+check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.state==="waiting" && p.generation===1062 &&
+      p.savedChecks.remaining===241 && p.savedChecks.total===460 && !p.batchOpen &&
+      !audit.debits && !audit.dnc && startingCredits.balance===31131,"Scope or balance changed");
+const patch=readFileSync("scripts/investor-once.txt","utf8");
+function digest(s){return createHash("sha256").update(s).digest("hex");}
+const path="convex/freePass.ts";
+const original=readFileSync(path,"utf8");
+check(digest(original)==="a6002ac2eb59d30567f457a497a44c480b20f60c71c19896d35810467ba146fa" && digest(patch)==="73245b22d5b219bac95c492713a90a8c9c9205ef6ee46114f60c3b0378929e8f","Code changed");
+const cli=(args,timeout)=>{
+ const r=spawnSync('../../node_modules/.bin/convex',args,{encoding:"utf8",timeout,maxBuffer:6000000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+ if(r.status!==0) output("failure",{cmd:args[0],status:r.status,code:r.error?.code,reason:r.stderr?.match(/Deployment mismatch|Unexpected investor pass|Land must stay stopped|Invalid queue|Unexpected account|Starting balance changed|Eligibility changed|List no longer matches|Unexpected balance movement|Exceeds authorized balance|Batch already reserved or changed|Stale batch|Balance unavailable|timed out|Unauthorized|Server Error|Cannot find|Uncaught Error|Conflict|Rate limit|invalid arguments|Too many|Cannot resolve/gi)});
+ check(r.status===0,"Maintenance command failed: "+args[0]);
+ return r.stdout;
+};
+const deploy=()=>cli(["deploy","--yes","--typecheck","disable"],210000);
+try{
+ appendFileSync(path,patch);
+ deploy();
+ output("internalReady",true);
+ const result=JSON.parse(cli(["run","freePass:verifyInvestorQueueOnce",json({passId:p.passId})],620000));
+ const {before,after,submitted,errors}=result;
+ output("prepaid",{before,after,submitted,errors});
+}finally{
+ writeFileSync(path,original);
+ deploy();
+ output("restored",true);
+}
+progress();
+coverage();
+for (const automatic of [false,true]) {
+ const land=run("freePass:status",{organizationId,automatic},userId);
+ output("landAfter",{total:land.total,state:land.state});
+ check(land.state==="stopped","Land state changed");
+}
+output("balanceAfter",await creditsOnly());

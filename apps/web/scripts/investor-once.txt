@@ -1,0 +1,128 @@
+
+// One-time internal maintenance for the original pending queue only.
+// The normal free verifier and all land passes remain independent.
+import { internalAction } from "./_generated/server";
+import { checkAddress as verifyPrepaid, type Decision } from "./lib/freeEmail";
+const targetList = "v57bz18cn02hfbh949g3ray7y58jaabp";
+const originalCreation = 1797839321966.2024;
+const pendingCap = 241;
+const maxBatch = 12;
+const lockPrefix = "midland-zb-once-";
+async function investorSnapshot(ctx: QueryCtx, passId: Pass["_id"]) {
+  const p = await ctx.db.get(passId);
+  if (!p || p._creationTime!==originalCreation || p.companyListId!==targetList || p.automatic ||
+      p.total!==180 || p.state!=="waiting" || p.generation!==1062 || !p.wake || p.wake<Date.now()+900000 ||
+      !p.savedChecks || p.savedChecks.total!==460 || !p.savedChecks.queue.length ||
+      p.savedChecks.queue.length>pendingCap || !await allowedToRun(ctx,p) || !await listActive(ctx,p))
+    throw Error("Unexpected investor pass");
+  const list=await ctx.db.get(p.companyListId);
+  if (!list || list.definition.who!=="investor" || list.definition.minParcels!==5 ||
+      list.definition.county!=="Midland" || list.rowCount!==180 ||
+      (await latest(ctx,p.organizationId,false,p.companyListId))?._id!==passId)
+    throw Error("List no longer matches");
+  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",list._id)).collect();
+  const valid=new Set(members.filter(m=>m.organizationId===p.organizationId).map(m=>m.contactId));
+  const queue=p.savedChecks.queue;
+  if (valid.size!==180 || members.length!==180 || queue.some(i=>!i.contacts.length || i.contacts.some(id=>!valid.has(id))) ||
+      new Set(queue.map(i=>i.email.toLowerCase())).size!==queue.length) throw Error("Invalid queue");
+  for (const automatic of [false,true]) {
+    const land=await latest(ctx,p.organizationId,automatic);
+    if (land?.state!=="stopped" || land.total!==(automatic?1352:1963)) throw Error("Land must stay stopped");
+  }
+  return {p,checks:p.savedChecks};
+}
+type Inbox = NonNullable<Pass["savedChecks"]>["queue"][number];
+async function matchesForInvestor(ctx:QueryCtx,p:Pass,item:Inbox,known:Awaited<ReturnType<typeof knownOf>>) {
+  const matches: Contact[]=[];
+  if (!await suppressed(ctx,p.organizationId,item.email)) for (const id of item.contacts) {
+    const c=await ctx.db.get(id);
+    if (c && c.properties>=5 && inCompanyList(c,p) && !knownFor(c,known) &&
+        c.emails?.some(e=>unchecked(e)===item.email)) matches.push(c);
+  }
+  return matches;
+}
+const sliceArgs={passId:v.id("outreachFreePasses"),offset:v.number()};
+export const reserveInvestorSlice=internalMutation({
+  args:sliceArgs,
+  handler:async(ctx,{passId,offset}):Promise<string[]>=>{
+    const {p,checks}=await investorSnapshot(ctx,passId);
+    if (offset!==checks.attempts-228 || offset>=pendingCap || offset<0 || p.blocked.length ||
+        (checks.byVerifier?.zerobounce??0)!==pendingCap-checks.queue.length) throw Error("Batch already reserved or changed");
+    const known=await knownOf(ctx,p.organizationId);
+    const emails:string[]=[];
+    for (const item of checks.queue.slice(0,Math.min(maxBatch,pendingCap-offset))) {
+      if (!(await matchesForInvestor(ctx,p,item,known)).length) throw Error("Eligibility changed");
+      emails.push(item.email);
+    }
+    await ctx.db.patch(passId,{blocked:[lockPrefix+offset]});
+    return emails;
+  }
+});
+export const recordInvestorSlice=internalMutation({
+  args:{...sliceArgs,results:v.array(v.object({email:v.string(),verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),v.literal("error"))}))},
+  handler:async(ctx,{passId,offset,results})=>{
+    const {p,checks}=await investorSnapshot(ctx,passId);
+    if (offset!==checks.attempts-228 || offset>=pendingCap || offset<0 || p.blocked.length!==1 || p.blocked[0]!==lockPrefix+offset ||
+       results.length!==Math.min(maxBatch,pendingCap-offset) || results.some((r,i)=>r.email!==checks.queue[i].email))
+      throw Error("Stale batch");
+    const known=await knownOf(ctx,p.organizationId);
+    const retry:Inbox[]=[];
+    for(const {email,verdict} of results) {
+      const item=checks.queue.shift()!;
+      checks.attempts++;
+      if (verdict==="error") {retry.push(item);continue;}
+      const matches=await matchesForInvestor(ctx,p,item,known);
+      if (!matches.length) {checks.skipped++;continue;}
+      for (const c of matches) {
+        const emails=c.emails!.map(e=>unchecked(e)!==email?e:verdict==="unsure"?
+           {...e,checked:"unknown"}:{...e,verified:verdict==="valid"});
+        await ctx.db.patch(c._id,{emails,updatedAt:new Date().toISOString()});
+      }
+      checks[verdict]++;
+      const by=checks.byVerifier??={};
+      by.zerobounce=(by.zerobounce??0)+1;
+    }
+    checks.queue.push(...retry);
+    checks.reason=checks.queue.length?"Waiting for verification":undefined;
+    checks.deferred=0;
+    await ctx.db.patch(passId,{blocked:[],savedChecks:checks,updated:Date.now(),
+      waitReason:checks.queue.length?p.waitReason:"Waiting for free company discovery"});
+  }
+});
+async function existingCredits(key:string) {
+  const response=await fetch("https://api.zerobounce.net/v2/getcredits?api_key="+encodeURIComponent(key),{redirect:"error"});
+  if(response.ok){
+    const data=await response.json();
+    const value=String(data?.Credits??data?.credits);
+    if(/^\d+$/.test(value)) return Number(value);
+  }
+  throw Error("Balance unavailable");
+}
+export const verifyInvestorQueueOnce=internalAction({
+  args:{passId:v.id("outreachFreePasses")},
+  handler:async(ctx,{passId}):Promise<{before:number;after:number;submitted:number;errors:number}>=>{
+    const key=process.env.ZEROBOUNCE_FREE_API_KEY?.trim();
+    if(!key || freeKey("zerobounce",process.env)) throw Error("Unexpected account");
+    const before=await existingCredits(key);
+    if(before!==31131) throw Error("Starting balance changed");
+    let submitted=0,errors=0,previous=before;
+    while(submitted<pendingCap){
+      const balance=submitted?await existingCredits(key):before;
+      if(balance<before-submitted || balance>previous) throw Error("Unexpected balance movement");
+      previous=balance;
+      const args={passId,offset:submitted};
+      const emails:string[]=await ctx.runMutation(internal.freePass.reserveInvestorSlice,args);
+      if(!emails.length || emails.length+submitted>pendingCap || balance-emails.length<30890)
+        throw Error("Exceeds authorized balance");
+      const results=await Promise.all(emails.map(async email=>{
+        const verdict: Decision|"error"=(await verifyPrepaid("zerobounce",key,email))??"error";
+        return {email,verdict};
+      }));
+      await ctx.runMutation(internal.freePass.recordInvestorSlice,{...args,results});
+      errors+=results.filter(r=>r.verdict==="error").length;
+      submitted+=results.length;
+      if(errors>=3) break;
+    }
+    return {before,after:await existingCredits(key),submitted,errors};
+  }
+});
