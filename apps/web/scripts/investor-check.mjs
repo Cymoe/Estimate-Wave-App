@@ -55,3 +55,10 @@ output("investor status",{state:pass.state,enabled:pass.verifiers,remaining:pass
 const balances=run("freePass:checkBalances",{organizationId},userId);
 check(balances?.length===4,"Expected four direct verifier entries");
 output("free verifier settings",balances.map(({name,status})=>({name,status})));
+function envNames(){
+ const result=spawnSync('../../node_modules/.bin/convex',['env','list','--names-only'],{encoding:'utf8',timeout:60000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+ check(result.status===0,'Could not check settings');
+ const names=result.stdout.trim().split(/\s+/);
+ return names.filter(n=>/^[a-z0-9_]+$/i.test(n)&&/ZEROBOUNCE|BOUNCELAYER|EMAIL_?VALIDATION|REOON|OUTREACH_FREE_EMAIL_ACCOUNTS|TREG_TOKEN|TREG_API_KEY|TREG_TEAM_TOKEN/i.test(n));
+}
+output("configured names",envNames());
