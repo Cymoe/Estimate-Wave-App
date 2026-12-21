@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkBalances','freePass:revisitCompany'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -52,7 +52,7 @@ const extra=[
  snippet(readFileSync("convex/freePass.ts","utf8"),"export function eligible(","export const needs =")
 ].join("\n").replaceAll("export ","");
 const rules=logic+ts.transpileModule(extra,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
-const helpers=ts.transpileModule([snippet(trace,"export function splitName(","const digits ="),snippet(trace,"export const STATE_NAMES:","const ENTITY ="),snippet(lib("emailOutreach"),"export const isSampleAddress","export type NotEmailed")].join("\n").replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
+const helpers=ts.transpileModule([snippet(lib("individualProviders"),"export function validPhone(","\n}\nexport function validEmail")+"\n}",snippet(lib("individualProviders"),"export function validEmail(","\n}")+"\n}",snippet(trace,"export function splitName(","const digits ="),snippet(trace,"export const STATE_NAMES:","const ENTITY ="),snippet(lib("emailOutreach"),"export const isSampleAddress","export type NotEmailed")].join("\n").replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
 const scope=read(base+`
  const investors=(await ctx.db.query("outreachLists").withIndex("by_organization",q=>q.eq("organizationId",organizationId)).collect()).filter(l=>!l.removing&&l.definition.who==="investor");
  const used=(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",new Date().toISOString().slice(0,7))).first())?.reserved??0;
@@ -87,12 +87,14 @@ function coverage(){
   const allowed=eligible(c,{organizationId})&&!knownFor(c,known);
   const email=addressFor(c.emails),phone=c.phones?.some(p=>!p.dnc&&!p.litigator);
   const verified=email&&c.emails.some(e=>e.email.trim().toLowerCase()===email&&e.verified===true);
-  const op=!c.phones?.length&&cells.phone.status!=="found"&&!cached?.phone;
-  const oe=!email;
+  const readyPhone=c.phones?.some(e=>!e.dnc&&!e.litigator&&e.grade!=="F"&&validPhone(e.number));
+  const goodEmail=c.emails?.some(e=>e.verified===true&&e.nameMatch!==false&&e.grade!=="F"&&validEmail(e.email)&&!isSampleAddress(e.email));
+  const op=!readyPhone&&!cached?.phone;
+  const oe=!goodEmail;
   const age=c.ownerBirth?.identity===identity&&c.ownerBirth.year;
   if(email)emails.add(email);
   if(verified)verifiedEmails.add(email);
-  const data={total:true,under5:c.properties<5,shared:c.listIds.length>1,senior:c.ageHints?.identity===identity&&c.ageHints?.seniorRoll,birth:age,band:c.ageHints?.identity===identity&&c.ageHints?.band,manager:c.person?.name,hasEmail:c.emails?.length,invalid:c.emails?.some(e=>e.verified===false),unsure:c.emails?.some(e=>e.checked==="unknown"),email,verified,hasPhone:c.phones?.length,callOk:phone,both:email&&phone,neither:!email&&!phone,verifiedBoth:verified&&phone,simulated:isSampleRun(c)||Object.values(cells).some(x=>x?.simulated)||email&&isSampleAddress(email),pending:cached?.pending,hidden:cached?.phone,eligible:allowed,needEmail:allowed&&oe,needPhone:allowed&&op,canSearch:allowed&&person&&searchIdentity(c),freeGap:allowed&&((company&&(!c.person||op||oe))||(person&&searchIdentity(c)&&(op||oe))),newSearch:allowed&&person&&searchIdentity(c)&&!cached?.pending&&c.freeSearch?.identity!==identity,invalidOnly:!email&&c.emails?.length,mail:c.mailing.address&&c.mailing.city&&c.mailing.state&&c.mailing.zip};
+  const data={total:true,readyPhone,goodEmail,bothReady:readyPhone&&goodEmail,managerGap:allowed&&c.person?.name&&(oe||op),eligibleComplete:allowed&&c.person&&!(oe||op),under5:c.properties<5,shared:c.listIds.length>1,senior:c.ageHints?.identity===identity&&c.ageHints?.seniorRoll,birth:age,band:c.ageHints?.identity===identity&&c.ageHints?.band,manager:c.person?.name,hasEmail:c.emails?.length,invalid:c.emails?.some(e=>e.verified===false),unsure:c.emails?.some(e=>e.checked==="unknown"),email,verified,hasPhone:c.phones?.length,callOk:phone,both:email&&phone,neither:!email&&!phone,verifiedBoth:verified&&phone,simulated:isSampleRun(c)||Object.values(cells).some(x=>x?.simulated)||email&&isSampleAddress(email),pending:cached?.pending,hidden:cached?.phone,eligible:allowed,needEmail:allowed&&oe,needPhone:allowed&&op,canSearch:allowed&&person&&searchIdentity(c),freeGap:allowed&&((company&&(!c.person||op||oe))||(person&&searchIdentity(c)&&(op||oe))),newSearch:allowed&&person&&searchIdentity(c)&&!cached?.pending&&c.freeSearch?.identity!==identity,invalidOnly:!email&&c.emails?.length,mail:c.mailing.address&&c.mailing.city&&c.mailing.state&&c.mailing.zip};
   for(const group of ["all",company?"business":person?"person":"uncertain"]){
    const t=stats[group]??={};
    for(const [k,v] of Object.entries(data))t[k]=(t[k]??0)+(v?1:0);
@@ -105,7 +107,7 @@ function coverage(){
 
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
  output("coverage",{...totals.stats.all,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
- return contactIds;
+ return totals.stats.all;
 }
 function progress(){
  const p=status();
@@ -118,7 +120,7 @@ for(let i=0; i<1 && p.state==="running";i++){
  await new Promise(resolve=>setTimeout(resolve,13000));
  p=progress();
 }
-coverage();
+const before=coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
@@ -127,7 +129,20 @@ const audit=read(base+`
  const refs=[...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
  const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
- return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
+ return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
+
+check(process.env.GITHUB_RUN_ATTEMPT==='1' && p.state==='waiting' && p.generation===1062 &&
+  p.total===180 && p.savedChecks.total===460 && !p.savedChecks.remaining && !p.batchOpen &&
+  !audit.debits && !audit.dnc && before.manager===165 && before.eligible===177 &&
+  p.verifiers.every(x=>['Email-Validation.org','BounceLayer','Reoon','Treg'].includes(x)),
+  "Unexpected investor pass");
+const b=run("freePass:checkBalances",{organizationId},userId);
+output("free balances",b);
+check(b.some(x=>x.name==="ZeroBounce"&&x.status==="Not enabled"),"ZeroBounce not disabled");
+const accepted=run("freePass:revisitCompany",{...target,passId:p.passId,generation:p.generation,expectedTotal:180});
+output("accepted",accepted);
+await new Promise(r=>setTimeout(r,10000));
+progress();
