@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -115,7 +115,8 @@ function progress(){
  output("investors",{...p,passId:undefined});
  return p;
 }
-let p=progress();
+const p=progress();
+check(p.cycle===1797894613534,"Unexpected discovery cycle");
 coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
