@@ -11,7 +11,7 @@ import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { discoveryVendors } from "./lib/freeDiscovery";
-import { free } from "./lib/treg";
+import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
@@ -587,7 +587,10 @@ export const freeOnly = internalAction({
   },
   handler: async (ctx, { input, ...job }): Promise<void> => {
     const { passId, generation } = job;
-    if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) return;
+    if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) {
+      await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
+      return;
+    }
     let answer: Awaited<ReturnType<typeof freeCompany>>;
     try {
       if (process.env.OUTREACH_FREE_DISCOVERY === "off") throw new Error("Disabled");
@@ -606,6 +609,11 @@ export const freeOnly = internalAction({
       answer = await freeCompany({
         input: { ...who, person }, token: tregToken(process.env), blocked: job.blocked,
         needPhone: input.needPhone, needEmail: input.needEmail, phone, email,
+        verify: async (address,send) => {
+          const current = () => ctx.runQuery(internal.freePass.active,{passId,generation,address});
+          if (!await current()) return {verdict:"unsure"};
+          return verifyFree(ctx,address,current,send);
+        },
         search: q => publicSearch(ctx, q, () => { limited = true; }),
       });
       if (limited && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
@@ -621,11 +629,11 @@ export const freeOnly = internalAction({
 export const verifyIndividual = internalAction({
   args: {batchId:v.id("outreachIndividualBatches"),version:v.number()}, handler:async(ctx,args):Promise<void>=>{
     const email:string|null=await ctx.runQuery(internal.individualPass.next,args);
-    const token=tregToken(process.env);
-    const verdict=email && token ? await free(token,"people.email.verify",{email},fetch) : undefined;
-    const valid=verdict?.valid===true && /^(valid|deliverable)$/i.test(String(verdict.status));
-    const rejected=verdict?.valid===false || /^(invalid|undeliverable|catch.all|unknown)$/i.test(String(verdict?.status));
-    await ctx.runMutation(internal.individualPass.record,{...args,email,decision:valid?"valid":rejected||email===""?"reject":"pause"});
+    const result: Check = email ? await verifyFree(ctx,email,
+      async () => await ctx.runQuery(internal.individualPass.next,args) === email)
+      : {verdict:email===""?"invalid":"pause"};
+    const decision = result.verdict === "valid" ? "valid" : result.verdict === "pause" ? "pause" : "reject";
+    await ctx.runMutation(internal.individualPass.record,{...args,email,decision,verifier:result.provider});
   },
 });
 
@@ -642,7 +650,7 @@ export const searchOwner = internalAction({
     let searchedAge: boolean | undefined;
     let birth: { year:number; domain:string } | undefined;
     let band:import("./lib/ownerAge").AgeBand|undefined,ageConflict:boolean|undefined;
-    const save = async (result: {wait?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
+    const save = async (result: {wait?:string; verifier?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
       await ctx.runMutation(internal.freePass.save, {...job,...result,birth,band,ageConflict,searchedAge});
     };
     if (input.wait) return save({wait:input.wait});
@@ -683,16 +691,62 @@ export const searchOwner = internalAction({
         if (job.blocked.includes("verify")) return save({phone, pending, retry:true});
         const fresh = await ctx.runQuery(internal.freePass.ownerInput,args);
         if (!fresh || fresh.job.identity !== job.identity || !fresh.email) return save({phone,wait:fresh?.wait});
-        const token = tregToken(process.env);
-        const answer = token ? await free(token,"people.email.verify",{email:pending.email},fetch) : undefined;
-        if (answer?.valid === true && /^(valid|deliverable)$/i.test(String(answer.status)))
-          return save({phone, email:{...pending,verified:true}});
-        if (answer?.valid !== false && !/^(invalid|undeliverable|catch.all|unknown)$/i.test(String(answer?.status)))
-          return save({phone, pending, retry:true});
+        const result = await verifyFree(ctx,pending.email,async()=>{
+          const current = await ctx.runQuery(internal.freePass.ownerInput,args);
+          return current?.job.identity === job.identity && !!current?.email &&
+            await ctx.runQuery(internal.freePass.active,{...args,address:pending!.email.trim().toLowerCase()});
+        });
+        if (result.verdict === "valid")
+          return save({phone, email:{...pending,verified:true},verifier:result.provider});
+        if (result.verdict === "pause") return save({phone, pending, retry:true});
       }
       return save({phone});
     } catch {
       return save({wait:"error"});
     }
   },
+});
+
+// All four free-only callers share this sequence. No generic vendor stack.
+// The per-pass Treg transport enforces its own blocked routes and cost headers.
+async function verifyFree(ctx: ActionCtx, address: string, current: () => Promise<boolean>, send = fetch): Promise<Check> {
+  const email = address.trim().toLowerCase();
+  const pause: Check = {verdict:"pause",reason:"Verification unavailable"};
+  if (process.env.OUTREACH_FREE_DISCOVERY === "off") return pause;
+  for (const id of providers) {
+    const key = freeKey(id,process.env);
+    if (!key) continue;
+    const slot = await ctx.runMutation(internal.freePass.verifierLease,{id});
+    if (!slot) continue;
+    const {lease,delay} = slot;
+    let ok = false;
+    try {
+      if (delay) await new Promise(resolve=>setTimeout(resolve,delay));
+      const b = await balance(id,key);
+      if (!b || !await ctx.runMutation(internal.freePass.reserveCheck,{id,lease,...b})) continue;
+      if (!await current()) return pause;
+      const verdict = await checkAddress(id,key,email);
+      ok = !!verdict;
+      // Never shop around for a more favorable answer to a risky or bad address.
+      if (verdict) return {verdict,provider:id};
+    } finally {
+      await ctx.runMutation(internal.freePass.releaseVerifier,{id,lease,ok});
+    }
+  }
+  if (!await current()) return pause;
+  return checkTreg(email,tregToken(process.env),send);
+}
+
+export const verifySaved = internalAction({
+  args:{passId:v.id("outreachFreePasses"),generation:v.number()},
+  handler:async(ctx,args):Promise<void>=>{
+    const input=await ctx.runQuery(internal.freePass.savedInput,args);
+    if (!input?.email) {
+      await ctx.runMutation(internal.freePass.saveCheck,{...args,verdict:"skip"});
+      return;
+    }
+    const result=await verifyFree(ctx,input.email,async()=>
+      (await ctx.runQuery(internal.freePass.savedInput,args))?.email === input.email);
+    await ctx.runMutation(internal.freePass.saveCheck,{...args,...result});
+  }
 });

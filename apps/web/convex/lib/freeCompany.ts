@@ -1,6 +1,7 @@
-// Only fixed, zero-cost Treg routes. A blocked allowance delays that route,
+// Only fixed, zero-cost discovery routes and the free email waterfall. A blocked allowance delays that route,
 // never the rest of today's owners and never by switching to a paid endpoint.
 import { brand, companySite, fromSite, location, matchesBrand } from "./freeDiscovery";
+import { checkTreg, type Check } from "./freeEmail";
 import { free, tregDomain, tregPerson } from "./treg";
 import { normalizePhone, phoneType, plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
 
@@ -62,6 +63,7 @@ function inbox(host: string, values: unknown[], who: TraceInput, source: string)
 export type CompanyRequest = {
   input: TraceInput; token?: string; needPhone: boolean; needEmail: boolean;
   phone?: Phone; email?: Email; blocked: string[];
+  verify?: (email:string, send:typeof fetch) => Promise<Check>;
   search: (q: string) => Promise<Array<{ title: string; text: string; url: string }>>;
 };
 export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
@@ -150,14 +152,18 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
       phone = { ...phone, type: phoneType(result.telephone_number_type) };
   }
   let pending: Email | undefined;
+  let verifier: Check["provider"];
   if (email && !email.verified) {
-    const verdict = token && await free(token, "people.email.verify", { email: email.email }, request);
-    if (verdict && verdict.valid === true && /^(valid|deliverable)$/i.test(str(verdict.status))) email = { ...email, verified: true };
-    else {
-      if (limited.has("treg.people.email.verify")) pending = email;
+    const address = email.email.trim().toLowerCase();
+    const result = job.verify ? await job.verify(address,request) : await checkTreg(address,token,request);
+    if (result.verdict === "valid") {
+      verifier = result.provider;
+      email = { ...email, verified: true };
+    } else {
+      if (result.verdict === "pause" && (job.verify || limited.has("treg.people.email.verify"))) pending = email;
       email = undefined;
     }
   }
   const retry = Boolean(pending || (missing() && [...limited].some(x => x !== "treg.people.email.verify" && !x.startsWith("hlrlookup."))));
-  return { person, phone, email, pending, retry, blocked: [...blocked], unavailable };
+  return { person, phone, email, pending, retry, verifier, blocked: [...blocked], unavailable };
 }

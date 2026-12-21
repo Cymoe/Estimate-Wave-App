@@ -1934,7 +1934,23 @@ export default defineSchema({
     month: v.string(), reserved: v.number(),
   }).index("by_month", ["month"]),
 
+  // One row per verifier across all organizations sharing the server account.
+  outreachFreeVerifierUsage: defineTable({
+    provider: v.string(), period: v.string(), used: v.number(), instant: v.number(),
+    lease: v.number(), reserved: v.boolean(), nextAt: v.number(), lastBalance: v.optional(v.number()),
+    lastInstant: v.optional(v.number()),
+  }).index("by_provider", ["provider"]),
+
   outreachFreePasses: defineTable({
+    // Isolated company-list runs never replace the general or individual queues.
+    companyListId: v.optional(v.id("outreachLists")),
+    savedChecks: v.optional(v.object({
+      queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")) })),
+      total: v.number(), valid: v.number(), invalid: v.number(), unsure: v.number(), skipped: v.number(),
+      byVerifier: v.optional(v.record(v.string(), v.number())),
+      deferred: v.optional(v.number()), consecutiveErrors: v.optional(v.number()), prioritized: v.optional(v.boolean()),
+      attempts: v.number(), lastRemaining: v.optional(v.number()), reason: v.optional(v.string()),
+    })),
     includeAge: v.optional(v.boolean()),
     agesAdded: v.optional(v.number()),
     automatic: v.optional(v.boolean()),

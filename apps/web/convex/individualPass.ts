@@ -7,7 +7,8 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { toolsUnlocked } from "./lib/tools";
 import { individual } from "./lib/ownerSearch";
-import { splitName, STATE_NAMES, tregToken } from "./lib/skipTrace";
+import { enabledVerifiers } from "./lib/freeEmail";
+import { splitName, STATE_NAMES } from "./lib/skipTrace";
 import {
   availableRows,
   providers,
@@ -123,7 +124,7 @@ export const prepare = mutation({
     const { pass: p, user } = await authorize(ctx, args);
     const automatic = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId",p.organizationId))
       .filter(q => q.eq(q.field("automatic"),true)).first();
-    if (p.automatic || (automatic && automatic.state !== "done")) fail("INVALID","Finish the free waterfall first.");
+    if (p.automatic || p.companyListId || (automatic && automatic.state !== "done")) fail("INVALID","Finish the free waterfall first.");
     if (!["done", "waiting"].includes(p.state)) fail("INVALID", "Wait for the initial pass to finish.");
     if (process.env.OUTREACH_FREE_DISCOVERY === "off" || !args.confirmedFreeOnly) fail("INVALID", "Confirm free access first.");
     const provider = providerFor(args.provider);
@@ -363,12 +364,15 @@ async function target(ctx: QueryCtx, batchId: Batch["_id"], version: number) {
     !user ||
     (!isSuperAdmin(user) && !["owner", "admin"].includes(membership?.role ?? "")) ||
     process.env.OUTREACH_FREE_DISCOVERY === "off" ||
-    !tregToken(process.env)
+    !enabledVerifiers(process.env).length
   )
     return { b, p };
   const c = await ctx.db.get(b.pending[0]);
   const row = c && c.organizationId === p.organizationId ? await savedFreeCandidate(ctx, c) : null;
-  const valid = c && personal(c, p) && needs(c).email;
+  const email = row?.pending?.email.trim().toLowerCase();
+  const valid = c && personal(c, p) && needs(c).email && (!email ||
+    !await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
+      q => q.eq("organizationId",p.organizationId).eq("email",email)).first());
   return { b, p, c, row, valid };
 }
 export const next = internalQuery({
@@ -383,6 +387,7 @@ export const record = internalMutation({
   args: {
     ...task,
     email: v.union(v.string(), v.null()),
+    verifier: v.optional(v.string()),
     decision: v.union(v.literal("valid"), v.literal("reject"), v.literal("pause")),
   },
   handler: async (ctx, args) => {
@@ -404,7 +409,7 @@ export const record = internalMutation({
             chargedCents: 0,
             tries: [
               { source: b.provider, outcome: "hit" },
-              { source: "treg-verify", outcome: "hit", note: "Deliverable" },
+              { source: (args.verifier ?? "treg")+"-verify", outcome: "hit", note: "Deliverable" },
             ],
           };
           await ctx.db.patch(c._id, {
