@@ -39,7 +39,7 @@ const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInt
 const normalize = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 export type Decision = "valid" | "invalid" | "unsure";
 export type Check = { verdict: Decision | "pause"; provider?: Provider | "treg"; reason?: string };
-export type Balance = { remaining: number; instant?: number };
+export type Balance = { remaining: number; instant?: number; claimedGrant?: boolean };
 const ev = "https://api.email-validation.org/v1/";
 const bl = "https://api.bouncelayer.com/api/v1/";
 const zb = "https://api.zerobounce.net/v2/";
@@ -72,6 +72,18 @@ export async function balance(id: Provider, key: string): Promise<Balance | unde
     }
     case "bouncelayer": {
       const r = await request(bl + "credits", { headers: { "X-API-Key": key } });
+      // The agent API returns two counters instead of the dashboard plan.
+      // Require a dedicated, explicitly enabled key and an exact free grant.
+      // Do not accept arbitrary balances or ignore additional billing fields.
+      if (r && Object.keys(r).length === 2 && "balance" in r && "lifetime_used" in r) {
+        if (key !== freeKey(id, process.env)) return;
+        const left = count(r.balance), spent = count(r.lifetime_used);
+        if (left < 0 || spent < 0 || left > limits.bouncelayer) return;
+        const grant = left + spent;
+        if (grant === 25 && process.env.BOUNCELAYER_CLAIM_URL) return { remaining: left };
+        if (grant === limits.bouncelayer) return { remaining: left, claimedGrant: true };
+        return;
+      }
       if (r?.success !== true || normalize(r.plan_tier) !== "free") return;
       const cap = count(r.free_monthly_credits),
         used = count(r.credits_used_this_month),

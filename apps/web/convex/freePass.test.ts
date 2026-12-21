@@ -603,3 +603,24 @@ test("individual discoveries use the same free verification order without Treg",
   expect(await auto()).toMatchObject({state:"done",emails:1});
   expect(request).toHaveBeenCalledTimes(3);
 });
+
+test("a dedicated agent account recognizes the 25-credit grant without trusting arbitrary balances",async()=>{
+  const {as,organizationId,request}=await investors();
+  vi.stubEnv("BOUNCELAYER_FREE_API_KEY","bl-direct");
+  vi.stubEnv("OUTREACH_FREE_EMAIL_ACCOUNTS","bouncelayer");
+  async function reported(data:object) {
+    request.mockResolvedValueOnce(Response.json(data));
+    return (await as.action(api.freePass.checkBalances,{organizationId}))[1].status;
+  }
+  const grant={balance:25,lifetime_used:0};
+  expect(await reported(grant)).toContain("unavailable");
+  vi.stubEnv("BOUNCELAYER_CLAIM_URL","https://bouncelayer.com/claim/example");
+  expect(await reported(grant)).toBe("25 credits left");
+  expect(await reported({balance:12,lifetime_used:13})).toBe("12 credits left");
+  expect(await reported({balance:0,lifetime_used:25})).toBe("0 credits left");
+  expect(await reported({balance:275,lifetime_used:25})).toBe("275 credits left");
+  for (const unsafe of [{...grant,plan_tier:"paid"},{...grant,balance:26},{...grant,balance:-1},
+      {balance:15},{balance:"25",lifetime_used:0},{balance:2000,lifetime_used:0}]) {
+    expect(await reported(unsafe)).toContain("unavailable");
+  }
+});

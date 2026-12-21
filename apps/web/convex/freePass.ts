@@ -681,12 +681,15 @@ export const verifierLease = internalMutation({
 });
 
 export const reserveCheck = internalMutation({
-  args:{id:providerId,lease:v.number(),remaining:v.number(),instant:v.optional(v.number())},
-  handler:async(ctx,{id,lease,remaining,instant})=>{
+  args:{id:providerId,lease:v.number(),remaining:v.number(),instant:v.optional(v.number()),claimedGrant:v.optional(v.boolean())},
+  handler:async(ctx,{id,lease,remaining,instant,claimedGrant})=>{
     const r = await ctx.db.query("outreachFreeVerifierUsage").withIndex("by_provider",q=>q.eq("provider",id)).unique();
     if (!r || r.lease !== lease || r.reserved || r.nextAt > Date.now() || lease <= Date.now() || !freeKey(id,process.env)) return false;
+    // Claiming a new agent account can increase its free grant once, mid-month.
+    const claimed = id === "bouncelayer" && claimedGrant && process.env.BOUNCELAYER_CLAIM_URL &&
+      r.lastBalance !== undefined && r.lastBalance <= 25 && r.used <= 25 && remaining > 25;
     if (!Number.isSafeInteger(remaining) || remaining < 0 || remaining > limits[id] ||
-        (r.lastBalance !== undefined && remaining > r.lastBalance)) return false;
+        (r.lastBalance !== undefined && remaining > r.lastBalance && !claimed)) return false;
     if (id === "reoon" && (instant === undefined || !Number.isSafeInteger(instant) || instant < 0 ||
         instant > limits.instant || (r.lastInstant !== undefined && instant > r.lastInstant))) return false;
     if (remaining > 0 && r.used < limits[id]) {
