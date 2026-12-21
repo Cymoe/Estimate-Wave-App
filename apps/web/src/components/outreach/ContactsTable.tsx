@@ -1,5 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { AgeBadge, OwnerAgeEditor } from './OwnerAge';
+import { individual } from '../../../convex/lib/ownerSearch';
 import { connectionsPath } from './ConnectionsMap';
 import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Clock, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
@@ -477,6 +479,7 @@ export const ContactsTable: React.FC<{
       <tr key={r.id} onClick={() => onOpen(r)} className="group cursor-pointer hover:bg-[#1A1A1A]" data-testid="contact-row" data-nested={nested || undefined} data-quiet={quiet || undefined}>
         <td className={`${pinned} left-0 z-10 ${td} border-r border-[#333333] max-w-[16rem] truncate ${nested ? 'pl-8 shadow-[inset_2px_0_0_rgba(51,102,153,0.7)]' : ''} ${r.status === 'skip' ? 'text-gray-500' : quiet ? 'text-gray-400' : 'text-white'}`}>
           <span className={r.status === 'skip' ? 'line-through' : undefined}>{r.name}</span>
+          <AgeBadge age={r.ownerAge} />
           {/* The name on the sign, when the roll's name is only the LLC behind it ("KO Storage" for Kosf II Midland LLC). */}
           {r.brand && (
             <span className="block text-xs text-[#7fb0e0] truncate" data-testid="brand">
@@ -845,6 +848,7 @@ export const ContactCards: React.FC<{
         )}
         <button type="button" onClick={() => onOpen(r)} className="block w-full text-left pl-4 pr-20 pt-3 pb-2">
           <span className={`block text-[15px] font-medium ${r.status === 'skip' ? 'text-gray-500 line-through' : quiet ? 'text-gray-300' : 'text-white'}`}>{r.name}</span>
+          <AgeBadge age={r.ownerAge} />
           {r.brand && (
             <span className="block text-xs text-[#7fb0e0]" data-testid="brand">
               {r.brand}
@@ -1143,6 +1147,7 @@ const TryAgain: React.FC<{ cell: OutreachCell; onClick: () => void; disabled: bo
 };
 
 export const ContactSheet: React.FC<{
+  onAge?: (id:string,age: OutreachContact['ownerAge'])=>void;
   row: OutreachContact | null;
   listId?: string;
   isLand?: boolean;
@@ -1169,7 +1174,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, onLand, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1248,6 +1253,9 @@ export const ContactSheet: React.FC<{
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
         </p>
+        {onAge && organizationId && individual(row) && (
+          <OwnerAgeEditor key={row.id} row={row} organizationId={organizationId} onUpdate={age => onAge(row.id,age)} />
+        )}
         {isLand && row.property && onLand && (
           <button type="button" className={primary + ' w-full justify-between'} disabled={busy}
             onClick={() => void run(async () => {

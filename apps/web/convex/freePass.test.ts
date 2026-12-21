@@ -340,3 +340,28 @@ test("keyless Exa and zero-cost verification can complete a match without any St
   expect(request.mock.calls.slice(0,4).every(([url]) => url === "https://mcp.exa.ai/mcp")).toBe(true);
   expect(JSON.stringify(request.mock.calls)).not.toMatch(/never-use|harbor|79706/i);
 });
+
+test("age lookup works on an already enriched landowner, respects edits and can never start a paid lookup",async()=>{
+  const {t,as,organizationId,owner,firm,request,finish,auto}=await autoFixture();
+  await t.run(ctx=>ctx.db.patch(owner,{phones:[{type:"mobile",number:office,source:"example"}],emails:[{email,source:"example"}]}));
+  const start=()=>as.mutation(api.freePass.start,{organizationId,title:"Synthetic birth year",automatic:true,includeAge:true,contactIds:[owner]});
+  const read=async()=>(await as.query(api.outreach.contacts,{organizationId})).rows.find(r=>r.id===owner)?.ownerAge;
+  const edit=(year:number|null,contactId=owner)=>as.mutation(api.outreach.setBirthYear,{organizationId,contactId,year,key:"owner"});
+  request.mockResolvedValueOnce(Response.json({results:[page("Individual Owner was born in 1959. 1 Harbor Drive, Midland TX 79706")]}));
+  await start();await finish();
+  expect(await auto()).toMatchObject({state:"done",agesAdded:1,searches:1});
+  expect(await read()).toMatchObject({year:1959,domain:"public.example"});
+  await expect(edit(2023)).rejects.toThrow(/valid adult/);
+  await expect(edit(1959,firm)).rejects.toThrow();
+  await edit(1965);
+  await start();await finish();
+  expect((await read())?.year).toBe(1965);
+  await edit(null);
+  await start();await finish();
+  expect(await read()).toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(1);
+  await edit(1958);
+  await t.run(ctx=>ctx.db.patch(owner,{name:"Another Owner"}));
+  expect(await read()).toBeUndefined();
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
+});

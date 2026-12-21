@@ -1473,6 +1473,7 @@ export type OutreachResearch = { question: string; answer: string; sources: Arra
 export type OutreachSignal = { kind: 'code_violation' | 'dilapidated' | 'demolition' | 'stalled_permit'; date: string; detail: string; /** First seen in the last week. */ fresh?: boolean };
 /** One owner in a company's CRM: pulled by one or more lists, with what the company has paid to learn. */
 export type OutreachContact = {
+  ownerAge?: import('../../convex/lib/ownerAge').OwnerAge;
   id: string;
   key: string;
   name: string;
@@ -1785,8 +1786,8 @@ export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false) =>
     watchOn(api.freePass.status, { organizationId, automatic }, update, error),
-  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic }),
+  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false): Promise<string> =>
+    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge }),
   controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
     run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
   approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):
@@ -1833,6 +1834,8 @@ export const outreachAPI = {
     run('query', api.outreach.preview, { organizationId, definition }),
   create: (organizationId: string, definition: OutreachDefinition, title?: string): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
     run('mutation', api.outreach.create, defined({ organizationId, definition, title })),
+  setBirthYear: (organizationId:string,contactId:string,key:string,year:number|null): Promise<OutreachContact['ownerAge']|null> =>
+    run('mutation', api.outreach.setBirthYear, {organizationId, contactId, key, year}),
   /** Skip or un-skip, and the note; no note sent keeps the one there. */
   setStatus: (organizationId: string, contactId: string, status: OutreachRowStatus, note?: string) =>
     run('mutation', api.outreach.setStatus, defined({ organizationId, contactId, status, note })),

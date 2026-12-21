@@ -85,6 +85,8 @@ import { MIDLAND_PARCELS, SELF_STORAGE_NAICS, addressKey, isLandUse, isStorageOu
 import { hasDistrictPage } from "./lib/district";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
+import { validBirthYear } from "./lib/ownerAge";
+import { individual } from "./lib/ownerSearch";
 import { toolsUnlocked } from "./lib/tools";
 import { WHO_RUNS_IT } from "./lib/research";
 import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
@@ -1444,6 +1446,12 @@ export const isCompany = (c: { company?: string; kinds: Doc<"outreachContacts">[
 /** What a found phone costs for this owner: $2 for a company (its decision maker), $1 for a person. */
 const phoneCents = (c: { company?: string; kinds: Doc<"outreachContacts">["kinds"] }) => (isCompany(c) ? COMPANY_UNLOCK_CENTS : UNLOCK_CENTS);
 
+function ageOf(c: Doc<"outreachContacts">) {
+  const b = c.ownerBirth;
+  if (!b || b.year === null || !validBirthYear(b.year) || !individual(c) || b.identity !== freeIdentity(c)) return;
+  return {year:b.year, recordedAt:b.recordedAt, domain:b.domain};
+}
+
 const contactView = (
   c: Doc<"outreachContacts">,
   signals: SignalBadge[],
@@ -1459,6 +1467,7 @@ const contactView = (
   company: c.company,
   /** What a phone found for this owner costs: $2 for a company's decision maker, $1 for a person or a realtor. */
   phoneCents: phoneCents(c),
+  ownerAge: ageOf(c),
   mailing: c.mailing,
   property: c.property,
   properties: c.properties,
@@ -2169,6 +2178,19 @@ export const sources = query({
         return { field, attempts: row?.attempts ?? 0, hits: row?.hits ?? 0, chargedCents: row?.chargedCents ?? 0, lastAt: row?.lastAt, problem: row?.problem, problemAt: row?.problemAt };
       }),
     }));
+  },
+});
+
+export const setBirthYear = mutation({
+  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), key:v.string(), year:v.union(v.number(),v.null()) },
+  handler: async (ctx,{organizationId,contactId,key,year}) => {
+    await requirePro(ctx,organizationId);
+    const c = await ctx.db.get(contactId);
+    if (!c || c.organizationId !== organizationId || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual landowner.");
+    if (year !== null && !validBirthYear(year)) fail("INVALID","Enter a valid adult birth year.");
+    const recordedAt = nowIso();
+    await ctx.db.patch(contactId,{ownerBirth:{year,identity:freeIdentity(c),recordedAt},updatedAt:recordedAt});
+    return year === null ? null : {year, recordedAt};
   },
 });
 

@@ -637,14 +637,15 @@ export const searchOwner = internalAction({
     const input = await ctx.runQuery(internal.freePass.ownerInput, args);
     if (!input) return;
     const { job, lookup, starter } = input;
+    let birth: { year:number; domain:string } | undefined;
     const save = async (result: {wait?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
-      await ctx.runMutation(internal.freePass.save, {...job,...result});
+      await ctx.runMutation(internal.freePass.save, {...job,...result,birth});
     };
     if (input.wait) return save({wait:input.wait});
     let pending = input.pending;
     let phone: Phone | undefined;
     try {
-      if (lookup && !pending && (input.phone || input.email)) {
+      if (lookup && !pending && (input.phone || input.email || input.age)) {
         let pages;
         if (starter) {
           const key = starterKey(process.env);
@@ -666,7 +667,8 @@ export const searchOwner = internalAction({
           }
           pages = result.pages;
         }
-        const found = ownerMatch(lookup, pages);
+        const found = ownerMatch(lookup, pages, input.age);
+        birth = found.birth;
         if (input.phone && found.phone) phone = {number:found.phone, type:"unknown", line:"personal", source:"exa"};
         if (input.email && found.email) pending = {email:found.email, source:"exa"};
       }

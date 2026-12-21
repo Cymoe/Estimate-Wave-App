@@ -163,6 +163,7 @@ jest.mock('../../lib/api', () => ({
   get landAPI() { return mockLandAPI; },
   outreachAPI: {
     watchFreePass: () => () => {},
+    setBirthYear: async (_org:string,_id:string,_key:string,year:number|null)=>year?{year,recordedAt:'2026-12-21'}:null,
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
     person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
     connections: (...args: unknown[]) => getConnections(...(args as [string, string, string?])),
@@ -297,6 +298,28 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('highlights Baby Boomers by birth year, leaves unknowns out and updates the filter after corrections',async()=>{
+    lists=[{...list,who:'land',definition:{who:'land',county:'Midland'}}];
+    const person={company:undefined,kinds:['land']};
+    contacts={...twoContacts(),rows:[
+      contact('r1',{...person,name:'Sample Janet',ownerAge:{year:1964,recordedAt:'2026-12-21',domain:'example.org'}}),
+      contact('r2',{...person,name:'Other Sam'}),
+    ]};
+    await render('/outreach/l1');
+    expect(button('Baby Boomers').textContent).toContain('1');
+    await click('Baby Boomers');
+    const rows=()=>document.querySelectorAll<HTMLElement>('[data-testid="contact-row"]');
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain('Baby Boomer');
+    await act(async()=>rows()[0].click());
+    expect(document.body.textContent).toContain('Public match from example.org');
+    await click('Edit birth year');
+    await act(async()=>type(document.querySelector<HTMLInputElement>('[aria-label="Birth year"]')!,'1965'));
+    await click('Save year');
+    expect(button('Baby Boomers').textContent).toContain('0');
+    expect(rows()).toHaveLength(0);
+  });
+
   it('filters a saved land list by individual parcel acreage, keeping its other criteria and saving separately', async () => {
     const definition = { county: 'Midland', who: 'land', land: 'rural', minAcres: 10, maxParcelAcres: 30, companyOwned: true, outOfState: true, streets: ['County Rd 40'] };
     lists = [{ ...list, title: 'Ranch owners', who: 'land', definition }];

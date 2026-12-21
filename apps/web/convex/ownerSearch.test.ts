@@ -42,3 +42,21 @@ test("provider-side credit and rate refusals never try another endpoint", async 
     expect(request.mock.calls[0][1]?.redirect).toBe("error");
   }
 });
+
+import { ageRange, isBoomer } from "./lib/ownerAge";
+
+test("Boomer classification uses fixed birth years, independent of the current birthday", () => {
+  expect([1945,1946,1964,1965,undefined].map(isBoomer)).toEqual([false,true,true,false,false]);
+  expect(ageRange(1964,2026)).toBe("61–62");
+  expect(ageRange(1964,2027)).toBe("62–63");
+});
+
+test("only unambiguous birth years tied to the matched adult are retained, with no full date", () => {
+  const source = (extra: string) => page(one.replace("Janet Sample","Janet Sample " + extra));
+  const dated=source("was born on January 15, 1958");
+  expect(ownerMatch(who,[dated]).birth).toBeUndefined();
+  expect(ownerMatch(who,[dated],true).birth).toEqual({year:1958,domain:"example.org"});
+  expect(ownerMatch(who,[dated,source("Born 1968")],true).birth).toBeUndefined();
+  for(const wrong of ["Age 71","purchased in 1960","house built in 1958","was born in 2020","and Joyce Example born in 1958"])
+    expect(ownerMatch(who,[source(wrong)],true).birth).toBeUndefined();
+});

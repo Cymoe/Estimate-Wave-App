@@ -41,3 +41,19 @@ From apps/web run
 This uses synthetic owners, mocked requests and an in-memory database.
 Production smoke checks only read whether an automatic pass exists and whether
 Starter mode is configured.
+
+### Owner age
+
+**Find birth years and highlight Baby Boomers** is selected by default when
+reviewing a new individual waterfall. It uses the same Exa search as phone
+and email discovery. With this option enabled, owners who already have both
+contact fields can still use one free search for their missing birth year.
+Existing jobs retain their original scope.
+
+Only an explicit birth year tied to the matched name and mailing address is
+accepted. Conflicting or missing years stay unknown. Open an owner to check
+the source domain or enter, correct or remove the year. A removal prevents
+automatic re-import for the same identity. Outreach retains the year only,
+without a full birth date. The age range changes each January. The **Baby
+Boomers** tab covers 1946–1964 inclusive. Like the other list filters, it
+affects which owners are in view and never starts a search or sends a message.

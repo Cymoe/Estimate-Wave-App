@@ -10,6 +10,7 @@ import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
 import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
 import { outreachEmail, outreachPerson, outreachPhone } from "./schema";
+import { validBirthYear } from "./lib/ownerAge";
 import { individual, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
@@ -75,8 +76,8 @@ async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
 }
 
 export const start = mutation({
-  args: { ...org, automatic: v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
-  handler: async (ctx, { organizationId, contactIds, title, automatic }) => {
+  args: { ...org, automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
+  handler: async (ctx, { organizationId, contactIds, title, automatic, includeAge }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
     if (!freeDiscoveryStatus(process.env).exa) fail("INVALID", "Free discovery is disabled");
@@ -93,7 +94,7 @@ export const start = mutation({
       await ctx.db.delete(prev._id);
     }
     const passId = await ctx.db.insert("outreachFreePasses", {
-      ...(automatic ? { automatic: true, starter: !!starterKey(process.env), searches: 0 } : {}),
+      ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
       deferred: [], blocked: [], generation: 0, updated: Date.now(), round: 0, state: "running",
       skipped: 0, errors: 0, people: 0, emails: 0, screen: [], missing: [], missingCompanies: 0,
@@ -172,7 +173,7 @@ export const step = internalMutation({
       const open = needs(c);
       if (p.automatic && !p.blocked.includes("finish")) {
         const pending = open.email ? cached?.pending : undefined;
-        const search = !pending && ((open.phone && !cached?.phone) || open.email);
+        const search = !pending && (needsYear(c,p) || (open.phone && !cached?.phone) || open.email);
         if (search && !searchIdentity(c)) { p.skipped++; p.cursor++; continue; }
         if (pending || search) {
           if (search && p.starter && !await reserveLite(ctx)) {
@@ -211,6 +212,7 @@ export const step = internalMutation({
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
+    birth: v.optional(v.object({year:v.number(),domain:v.string()})),
     wait: v.optional(v.string()), automatic: v.optional(v.boolean()),
     person: v.optional(outreachPerson), retry: v.boolean(), unavailable: v.boolean() },
   handler: async (ctx, args) => {
@@ -242,8 +244,12 @@ export const save = internalMutation({
           tries: [{ source: args.email.source, outcome: "hit" }, { source: "treg-verify", outcome: "hit", note: "Deliverable" }] };
         p.emails++;
       }
-      if (patch.person || patch.emails)
-        await ctx.db.patch(c._id, { ...patch, enrichment: cells, unlock: undefined, updatedAt: at });
+      if (args.birth && needsYear(c,p) && validBirthYear(args.birth.year)) {
+        patch.ownerBirth = { ...args.birth, recordedAt: at, identity: args.identity };
+        p.agesAdded = (p.agesAdded ?? 0) + 1;
+      }
+      if (patch.person || patch.emails || patch.ownerBirth)
+        await ctx.db.patch(c._id, { ...patch, ...(patch.person || patch.emails ? {enrichment:cells,unlock:undefined} : {}), updatedAt: at });
       const prior = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
       const existing = prior?.identity === args.identity && prior.organizationId === p.organizationId &&
         prior._creationTime > Date.now() - 90 * DAY ? prior.phone : undefined;
@@ -296,7 +302,7 @@ export const status = query({
     const individuals = p.individualScreens?.length ?? 0;
     const screenPrices = p.automatic ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
-      automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
+      includeAge:p.includeAge, agesAdded:p.agesAdded, automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
       batchOpen: !!lastBatch && lastBatch.state !== "closed",
       passId: p._id, generation: p.generation, state: p.state, title: p.title, round: p.round, wake: p.wake,
       total: p.total, completed: p.total - left, deferred: p.deferred.length, updated: p.updated,
@@ -408,6 +414,10 @@ export const recoverOwner = internalMutation({
   },
 });
 
+function needsYear(c: Contact,p: Pass) {
+  return !!(p.automatic && p.includeAge && c.ownerBirth?.identity !== freeIdentity(c));
+}
+
 export const ownerInput = internalQuery({
   args: work,
   handler: async (ctx, {passId, generation}) => {
@@ -423,6 +433,8 @@ export const ownerInput = internalQuery({
     const open = needs(c);
     const lookup = searchIdentity(c);
     const pending = open.email ? cached?.pending : undefined;
-    return {job, lookup, pending, phone: open.phone && !cached?.phone, email: open.email, starter: p.starter};
+    const age = needsYear(c,p);
+    if (age && lookup) lookup.query += " birth year";
+    return {job, lookup, pending, age, phone: open.phone && !cached?.phone, email: open.email, starter: p.starter};
   },
 });

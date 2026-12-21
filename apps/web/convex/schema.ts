@@ -1630,6 +1630,10 @@ export default defineSchema({
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
   outreachContacts: defineTable({
+    // No full DOB. A manual dismissal blocks reimport for this identity.
+    ownerBirth: v.optional(v.object({
+      identity: v.string(), year: v.union(v.number(), v.null()), recordedAt: v.string(), domain: v.optional(v.string()),
+    })),
     organizationId: v.id("organizations"),
     key: v.string(),
     name: v.string(),
@@ -1916,6 +1920,8 @@ export default defineSchema({
   }).index("by_month", ["month"]),
 
   outreachFreePasses: defineTable({
+    includeAge: v.optional(v.boolean()),
+    agesAdded: v.optional(v.number()),
     automatic: v.optional(v.boolean()),
     starter: v.optional(v.boolean()),
     searches: v.optional(v.number()),

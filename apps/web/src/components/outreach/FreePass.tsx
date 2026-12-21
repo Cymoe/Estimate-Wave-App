@@ -27,6 +27,7 @@ type Props = {
 export function FreePass({ organizationId, rows, list, lists, filtered, disabled, onRunning, onRefresh }: Props) {
   const [standard, setPass] = useState<FreePassStatus | null>(null);
   const [automatic, setAutomatic] = useState<FreePassStatus | null>(null);
+  const [includeAge, setIncludeAge] = useState(true);
   const [personalOnly, setPersonalOnly] = useState(false);
   const [extra, setExtra] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
@@ -72,11 +73,11 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     const title = [list?.title ?? 'All contacts', ...selected.map(l => l.title)].join(' + ') + (filtered ? ' (filtered)' : '') + (personalOnly ? ' · Individuals only' : '');
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' : '') : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
-    if (personalOnly) await outreachAPI.startFreePass(organizationId, [...ids], title, true);
+    if (personalOnly) await outreachAPI.startFreePass(organizationId, [...ids], title, true, includeAge);
     else await outreachAPI.startFreePass(organizationId, [...ids], title);
     setExtra([]);
   });
@@ -135,6 +136,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
               .map(([label, n]) => <div key={label}><strong className="block text-lg text-white tabular-nums">{number(n)}</strong>{label}</div>)}
           </div>
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
+          {personalOnly && pass.includeAge && <p>{number(pass.agesAdded ?? 0)} birth years added · Check the Baby Boomers tab for owners born in 1946–1964.</p>}
           {personalOnly && pass.waitReason && <p role="status">{pass.waitReason}</p>}
           {!!pass.skipped && <p>{number(pass.skipped)} skipped because their status changed or they were ineligible.</p>}
           {personalOnly && done && <button className={button} disabled={busy} onClick={() => action(async () => { await onRefresh(); })}>Refresh owner records</button>}
@@ -165,6 +167,10 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             <p className="font-medium text-white">{pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
             {!personalOnly && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
+          {personalOnly && <label className="flex items-center min-h-[42px] gap-2">
+            <input type="checkbox" disabled={busy} checked={includeAge} onChange={e=>setIncludeAge(e.target.checked)} />
+            Find birth years and highlight Baby Boomers (1946–1964)
+          </label>}
           {others.length > 0 && <details><summary className="cursor-pointer text-[#99caff]">Include other lists ({selected.length} selected)</summary>
             <div className="max-h-52 overflow-y-auto">{others.map(l => <label key={l.id} className="flex items-center min-h-[42px] gap-2">
               <input type="checkbox" checked={extra.includes(l.id)} disabled={busy || !!l.filling}

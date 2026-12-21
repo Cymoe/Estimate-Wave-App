@@ -2,6 +2,7 @@
 // Names on the appraisal roll are surname first. Keep the street, ZIP and parcel
 // local: we use them to reject namesakes, not as search terms.
 import { splitName, STATE_NAMES, isCompanyName } from "./skipTrace";
+import { birthEvidence, validBirthYear } from "./ownerAge";
 import { validEmail, validPhone } from "./individualProviders";
 
 export function individual(c: { name: string; company?: string; kinds: string[] }) {
@@ -84,7 +85,8 @@ export function searchIdentity(owner: Owner) {
 type SearchIdentity = NonNullable<ReturnType<typeof searchIdentity>>;
 type Page = { title: string; text: string; url: string };
 const has = (text: string, phrase: string) => (" " + text + " ").includes(" " + phrase + " ");
-export function ownerMatch(owner: SearchIdentity, pages: Page[]) {
+export function ownerMatch(owner: SearchIdentity, pages: Page[], includeAge = false) {
+  const birthYears = new Map<number,string>();
   const phones = new Set<string>(),
     emails = new Set<string>();
   for (const page of pages) {
@@ -115,6 +117,12 @@ export function ownerMatch(owner: SearchIdentity, pages: Page[]) {
         )
       )
         continue;
+      if (includeAge) {
+        for (const year of birthEvidence(line,owner.first,owner.last)) {
+          const domain = new URL(page.url).hostname;
+          birthYears.set(year,domain);
+        }
+      }
       for (const match of snippet.matchAll(/[\w.+%'-]+@[\w.-]+\.[a-z]{2,63}/gi)) {
         const email = validEmail(match[0]);
         if (!email) continue;
@@ -128,7 +136,10 @@ export function ownerMatch(owner: SearchIdentity, pages: Page[]) {
       }
     }
   }
-  return { phone: phones.size === 1 ? [...phones][0] : undefined, email: emails.size === 1 ? [...emails][0] : undefined };
+  const [year] = birthYears.keys();
+  const domain = birthYears.get(year);
+  const birth = birthYears.size === 1 && validBirthYear(year) && domain ? {year,domain} : undefined;
+  return { ...(birth ? {birth} : {}), phone: phones.size === 1 ? [...phones][0] : undefined, email: emails.size === 1 ? [...emails][0] : undefined };
 }
 
 // Never borrow EXA_API_KEY or a general billing account. The explicit flag

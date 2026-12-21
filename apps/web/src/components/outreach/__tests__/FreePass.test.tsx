@@ -103,7 +103,7 @@ test('individual waterfall combines both land lists with no handoff or paid muta
   expect(document.body.textContent).toContain('3 unique owners');
   expect(mockStart).not.toHaveBeenCalled();
   await click('Confirm waterfall');
-  expect(mockStart).toHaveBeenCalledWith('org',['1','2','3'],'Large parcels + Small parcels · Individuals only',true);
+  expect(mockStart).toHaveBeenCalledWith('org',['1','2','3'],'Large parcels + Small parcels · Individuals only',true,true);
   expect(mockApprove).not.toHaveBeenCalled();
   expect(mockPrepare).not.toHaveBeenCalled();
 });

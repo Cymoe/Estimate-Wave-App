@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
+import { isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource } from '../lib/api';
@@ -45,9 +46,10 @@ const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { m
 const STATUS_FILTERS: OutreachRowStatus[] = ['new', 'lead', 'skip'];
 const OLD_STATUSES: OutreachRowStatus[] = ['no_answer', 'callback', 'interested', 'not_interested', 'client', 'sent', 'done'];
 /** The quick filters over the table: what a row has, or what it needs from you. */
-type Show = 'all' | 'new' | 'signal' | 'ready' | 'personal' | 'work' | 'email' | 'replied' | 'mail' | 'needs';
+type Show = 'all' | 'boomers' | 'new' | 'signal' | 'ready' | 'personal' | 'work' | 'email' | 'replied' | 'mail' | 'needs';
 const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => boolean }> = [
   { value: 'all', label: 'All', has: () => true },
+  { value: 'boomers', label: 'Baby Boomers', has: (r) => isBoomer(r.ownerAge?.year) },
   /** A signal first seen this week: the lists are watched, and this is what changed. Shown only when there is one. */
   { value: 'new', label: 'New this week', has: (r) => r.signals.some((x) => x.fresh) },
   /** A code violation, a demolition order or a stalled permit on the property: the warmest calls on any list. */
@@ -1465,6 +1467,7 @@ const OutreachLists: React.FC = () => {
   const ownerSheet = (
     <ContactSheet
       row={open}
+      onAge={(id,ownerAge)=>setData(d=>d && {...d,rows:d.rows.map(r=>r.id===id?{...r,ownerAge}:r)})}
       listId={savedListId}
       isLand={list?.definition.who === 'land'}
       onLand={(contactId, parcelId) => setLandView({ mode: 'owner', selection: { contactId, parcelId, listId: savedListId } })}
@@ -1818,10 +1821,12 @@ const OutreachLists: React.FC = () => {
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
           <ChipRow>
             {SHOWS.map((s) =>
+              s.value === 'boomers' && list?.who !== 'land' && !counts.boomers && show !== 'boomers' ? null :
               (s.value === 'needs' || s.value === 'new' || s.value === 'mail' || s.value === 'personal' || s.value === 'work' || s.value === 'replied') && counts[s.value] === 0 ? null : (
                 <button
                   key={s.value}
                   type="button"
+                  title={s.value === 'boomers' ? 'Born from 1946 through 1964. Owners without a birth year are excluded.' : undefined}
                   onClick={() => setShow(s.value)}
                   aria-pressed={show === s.value}
                   className={`shrink-0 whitespace-nowrap px-4 py-3 text-sm font-medium transition-colors border-b-2 ${
@@ -1835,6 +1840,7 @@ const OutreachLists: React.FC = () => {
           </ChipRow>
         </div>
       )}
+      {show === 'boomers' && <p className="text-sm text-gray-400">Born from 1946 through 1964. Owners with unknown birth years are excluded. Ages are ranges because only the year is saved.</p>}
       {/* Said once here rather than on every row: while no phone source is connected, every result on the page is simulated. */}
       {rows.some(isSimulated) && (
         <p className="text-xs text-gray-500" data-testid="sample-note">
