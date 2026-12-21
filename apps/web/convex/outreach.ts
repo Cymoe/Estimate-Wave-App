@@ -2111,6 +2111,7 @@ export const readiness = internalQuery({
       sources: on(vendors(env)),
       freeDiscovery: freeDiscoveryStatus(env),
       freePassHasRuns: Boolean(await ctx.db.query("outreachFreePasses").first()),
+      individualBatchesExist: Boolean(await ctx.db.query("outreachIndividualBatches").first()),
       phoneCheckers: on(phoneCheckers(env)),
       doNotCallScrub: phoneScrub(env).connected,
       bulkDnc: {
@@ -2234,7 +2235,7 @@ const phoneKey = (p?: string) => {
 const emailKey = (e?: string) => e?.trim().toLowerCase() || undefined;
 
 /** Everyone the company already has, by phone, email and name: clients first, so a client wins over a lead. */
-async function knownOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+export async function knownOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const index = new Map<string, Known>();
   const add = (k: Known, keys: Array<string | undefined>) => {
     for (const key of keys) if (key && !index.has(key)) index.set(key, k);
@@ -2251,7 +2252,7 @@ async function knownOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organiza
 type KnownIndex = Awaited<ReturnType<typeof knownOf>>;
 
 /** The client or lead an owner already is: by a real phone or email, else by the owner's name. */
-function knownFor(c: Doc<"outreachContacts">, index: KnownIndex): Known | undefined {
+export function knownFor(c: Doc<"outreachContacts">, index: KnownIndex): Known | undefined {
   const cells = cellsOf(c);
   const real = (field: "phone" | "email") => !isSampleRun(c) && !cellFor(cells, field).simulated;
   const keys = [
@@ -3076,7 +3077,7 @@ export const freeIdentity = (c: Doc<"outreachContacts">) =>
   JSON.stringify([c.key, c.name, c.company, c.mailing.address, c.mailing.city, c.mailing.state, c.mailing.zip]);
 export async function savedFreeCandidate(ctx: QueryCtx, c: Doc<"outreachContacts">) {
   const row = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
-  return row && row.organizationId === c.organizationId && row.identity === freeIdentity(c) ? row : null;
+  return row && row.organizationId === c.organizationId && row.identity === freeIdentity(c) && row._creationTime > Date.now() - 90 * 86400000 ? row : null;
 }
 
 /**

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { IndividualPass } from './IndividualPass';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { outreachAPI, type FreeMode, type FreePassStatus, type OutreachContact, type OutreachListSummary } from '../../lib/api';
 import { useConfirm } from '../common/ConfirmDialog';
@@ -24,6 +25,7 @@ type Props = {
 
 export function FreePass({ organizationId, rows, list, lists, filtered, disabled, onRunning, onRefresh }: Props) {
   const [pass, setPass] = useState<FreePassStatus | null>(null);
+  const [personalOnly, setPersonalOnly] = useState(false);
   const [extra, setExtra] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -33,9 +35,9 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const [stalled, setStalled] = useState(false);
   useEffect(() => outreachAPI.watchFreePass(organizationId, setPass, e => setError(e.message)), [organizationId]);
   useEffect(() => {
-    onRunning(active || busy);
+    onRunning(active || busy || !!pass?.batchOpen);
     return () => onRunning(false);
-  }, [active, busy, onRunning]);
+  }, [active, busy, onRunning, pass?.batchOpen]);
   useEffect(() => {
     setStalled(false);
     if (pass?.state !== 'running') return;
@@ -52,18 +54,19 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     finally { setBusy(false); }
   };
   const start = () => action(async () => {
-    const ids = new Set(rows.filter(eligible).map(r => r.id));
+    const included = (r: OutreachContact) => eligible(r) && (!personalOnly || (!r.company && r.kinds?.includes('land')));
+    const ids = new Set(rows.filter(included).map(r => r.id));
     for (const other of selected) {
       const contacts = await outreachAPI.contacts(organizationId, other.id);
       if (contacts.partial) throw new Error('Wait for all owners to load.');
-      contacts.rows.filter(eligible).forEach(r => ids.add(r.id));
+      contacts.rows.filter(included).forEach(r => ids.add(r.id));
     }
     if (!ids.size) throw new Error('No eligible owners in this view.');
     if (ids.size > 5000) throw new Error('Narrow the selection to 5,000 owners or fewer.');
-    const title = [list?.title ?? 'All contacts', ...selected.map(l => l.title)].join(' + ') + (filtered ? ' (filtered)' : '');
+    const title = [list?.title ?? 'All contacts', ...selected.map(l => l.title)].join(' + ') + (filtered ? ' (filtered)' : '') + (personalOnly ? ' · Individuals only' : '');
     if (!await confirm({
       title: 'Start a free pass for ' + number(ids.size) + ' unique owners?',
-      message: title + '. Only saved owners are included. We’ll check free sources for company contacts and count gaps for individuals. Daily limits can delay results. No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll identify missing contacts locally. You choose which free batches to prepare.' : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: 'Start free pass · $0',
     })) return;
@@ -126,8 +129,10 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             {(pass.state === 'stopped' || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
             {(pass.state !== 'running' || stalled) && <button className={button} disabled={busy} onClick={() => control('finish')}>Finish with saved results</button>}
           </div>}
-          {done && <>
-            <p>At completion, {number(pass.noEmail)} lacked an email and {number(pass.neither)} lacked both an email and a phone candidate. {pass.screened + pass.submitted > 0 && number(pass.screened + pass.submitted) + ' submitted for follow-up.'}</p>
+          <IndividualPass key={pass.passId} organizationId={organizationId} pass={pass} />
+          {pass.batchOpen && <p>Finish or close the individual batch before starting a new pass or approving paid work.</p>}
+          {done && !pass.batchOpen && <>
+            <p>Currently, {number(pass.noEmail)} lack an email and {number(pass.neither)} lack both an email and a phone candidate. {pass.screened + pass.submitted > 0 && number(pass.screened + pass.submitted) + ' submitted for follow-up.'}</p>
             <p>Free pass cost <strong className="text-white">$0</strong>. Remaining phone unlocks cost up to <strong className="text-white">{money(pass.totalCents)}</strong> from your Outreach wallet, including screening. Each option below shows its maximum if started next.</p>
             {!pass.dncReady && !!(pass.screen + pass.missing) && <p className="text-amber-300">Phone approvals are paused until Tracerfy screening is available.</p>}
             <div className="flex flex-wrap gap-2">
@@ -137,11 +142,14 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             </div>
           </>}
         </>}
-        {!active && <>
+        {!active && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. Individual owners count toward missing contacts. Phone numbers stay private until screening is approved. No messages go out.</p>
+            <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>
           </div>
+          {(!list || list.who==='land') && <label className="flex gap-2 items-center min-h-[42px]">
+            <input type="checkbox" disabled={busy} checked={personalOnly} onChange={e=>setPersonalOnly(e.target.checked)} />Individual landowners only
+          </label>}
           {others.length > 0 && <details><summary className="cursor-pointer text-[#99caff]">Include other lists ({selected.length} selected)</summary>
             <div className="max-h-52 overflow-y-auto">{others.map(l => <label key={l.id} className="flex items-center min-h-[42px] gap-2">
               <input type="checkbox" checked={extra.includes(l.id)} disabled={busy || !!l.filling}

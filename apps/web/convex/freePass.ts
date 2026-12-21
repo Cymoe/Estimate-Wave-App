@@ -20,18 +20,21 @@ const DAY = 86400000;
 const latest = (ctx: QueryCtx, organizationId: Id<"organizations">) =>
   ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", organizationId)).order("desc").first();
 
-function eligible(c: Contact, p: Pass) {
+export function eligible(c: Contact, p: Pass) {
   return c.organizationId === p.organizationId && !c.leadId && !c.clientId && !isSampleRun(c) && !c.afterLookup &&
     !["skip", "not_interested", "lead", "client", "done"].includes(c.status) && c.email?.state !== "opted_out" &&
     !Object.values(cellsOf(c)).some(x => x?.status === "running" || x?.simulated);
 }
-const needs = (c: Contact) => {
+export const needs = (c: Contact) => {
   const cells = cellsOf(c);
   return { phone: !c.phones?.length && cells.phone.status !== "found", email: !c.emails?.length && cells.email.status !== "found" };
 };
 function tally(p: Pass, c: Contact, cached: boolean) {
   const open = needs(c);
-  if (open.phone && cached) p.screen.push(c._id);
+  if (open.phone && cached) {
+    p.screen.push(c._id);
+    if (!isCompany(c)) (p.individualScreens ??= []).push(c._id);
+  }
   else if (open.phone) {
     p.missing.push(c._id);
     if (isCompany(c)) p.missingCompanies++;
@@ -63,6 +66,11 @@ async function schedule(ctx: MutationCtx, p: Pass) {
       { passId: p._id, generation: p.generation });
 }
 
+async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
+  const batch = await ctx.db.query("outreachIndividualBatches").withIndex("by_pass", q => q.eq("passId", p._id)).order("desc").first();
+  if (batch && batch.state !== "closed") fail("INVALID", "Finish the individual owner batch first.");
+}
+
 export const start = mutation({
   args: { ...org, contactIds: v.array(v.id("outreachContacts")), title: v.string() },
   handler: async (ctx, { organizationId, contactIds, title }) => {
@@ -73,7 +81,10 @@ export const start = mutation({
     if (!ids.length || ids.length > 5000) fail("INVALID", "Choose between 1 and 5,000 owners per pass");
     const prev = await latest(ctx, organizationId);
     if (prev && (prev.state === "running" || prev.state === "waiting")) fail("INVALID", "A free pass is already active");
-    if (prev) await ctx.db.delete(prev._id);
+    if (prev) {
+      await requireBatchClosed(ctx, prev);
+      await ctx.db.delete(prev._id);
+    }
     const passId = await ctx.db.insert("outreachFreePasses", {
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
       deferred: [], blocked: [], generation: 0, updated: Date.now(), round: 0, state: "running",
@@ -134,7 +145,7 @@ export const step = internalMutation({
       const c = await ctx.db.get(p.ids[p.cursor]);
       if (!c || !eligible(c, p)) { p.skipped++; p.cursor++; continue; }
       const company = isCompany(c);
-      const cached = company ? await savedFreeCandidate(ctx, c) : null;
+      const cached = await savedFreeCandidate(ctx, c);
       const open = needs(c);
       if (company && !p.blocked.includes("finish") && (!c.person || (open.phone && !cached?.phone) || open.email)) {
         p.updated = Date.now();
@@ -225,9 +236,12 @@ export const status = query({
     const done = p.state === "done";
     const free = Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
     const left = p.ids.length - p.cursor + p.deferred.length;
+    const lastBatch = await ctx.db.query("outreachIndividualBatches").withIndex("by_pass", q => q.eq("passId", p._id)).order("desc").first();
     const prices = [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];
-    const screenPrices = Array(p.screen.length).fill(COMPANY_UNLOCK_CENTS);
+    const individuals = p.individualScreens?.length ?? 0;
+    const screenPrices = [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
+      batchOpen: !!lastBatch && lastBatch.state !== "closed",
       passId: p._id, generation: p.generation, state: p.state, title: p.title, round: p.round, wake: p.wake,
       total: p.total, completed: p.total - left, deferred: p.deferred.length, updated: p.updated,
       skipped: p.skipped, errors: p.errors, emails: p.emails, people: p.people,
@@ -254,7 +268,9 @@ export const approve = mutation({
     if (mode !== "emailOnly" && (!phoneScrub(process.env).connected ||
         await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first()))
       fail("INVALID", "Restore Tracerfy screening before requesting phones");
+    await requireBatchClosed(ctx, p);
     const ids = p[mode].splice(0, 100);
+    if (mode === "screen" && p.individualScreens) p.individualScreens = p.individualScreens.filter(id => !ids.includes(id));
     if (!ids.length) fail("INVALID", "Nothing left to submit");
     const ready: Id<"outreachContacts">[] = [];
     for (const id of ids) {

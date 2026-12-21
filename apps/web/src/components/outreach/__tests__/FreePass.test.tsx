@@ -1,17 +1,25 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { providers } from '../../../../convex/lib/individualProviders';
 import type { FreePassStatus, OutreachContact, OutreachListSummary } from '../../../lib/api';
 import { FreePass } from '../FreePass';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const row = (id: string) => ({ id, status: 'new', enrichment: {} } as OutreachContact);
+const row = (id: string) => ({ id, status: 'new', kinds:['land'], enrichment: {} } as OutreachContact);
 const lists = ['Large parcels', 'Small parcels'].map((title, i) =>
   ({ id: 'list' + i, who: 'land', title, rowCount: 2 } as OutreachListSummary));
 let report: Partial<FreePassStatus> | null;
 const mockContacts = jest.fn(async () => ({ rows: [row('2'), row('3'), { ...row('4'), known: true }] }));
 const mockStart = jest.fn();
 const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
-jest.mock('../../../lib/api', () => ({ outreachAPI: {
+const mockPrepare=jest.fn();
+jest.mock('../../../lib/api', () => ({ individualAPI: {
+  watch: (_:unknown, update:(status:unknown)=>void) => {
+    update({batch:null,stages:providers.map(p=>({id:p.id,reserved:0,attempted:0,emails:0,phones:0}))});
+    return ()=>{};
+  },
+  prepare:(...args:unknown[])=>mockPrepare(...args),
+}, outreachAPI: {
   watchFreePass: (_: string, onChange: (v: unknown) => void) => { onChange(report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
@@ -37,7 +45,7 @@ async function open() {
 }
 test('combining lists only starts after confirming the unique, eligible owner count', async () => {
   await open();
-  await act(async () => el.querySelector('input')!.click());
+  await act(async () => el.querySelector<HTMLInputElement>('details input')!.click());
   expect(mockContacts).not.toHaveBeenCalled();
   await click('Review free pass');
   expect(document.body.textContent).toContain('3 unique owners');
@@ -65,4 +73,23 @@ test('a credit hold blocks both phone actions', async () => {
   expect(button('Screen 1 saved').disabled).toBe(true);
   expect(button('Look up 1 missing').disabled).toBe(true);
   expect(mockApprove).not.toHaveBeenCalled();
+});
+test('individual batch is opt-in with a balance and confirmation before preparation',async()=>{
+  report={...completed,dncReady:false};
+  await open();
+  await click('Individual landowners');
+  for(const p of providers) expect(button(p.name)).toBeTruthy();
+  expect(button('Prepare up to').disabled).toBe(true);
+  await click('2. Spur');
+  const field=el.querySelector<HTMLInputElement>('input[type=number]')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(field,'100');
+    field.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  expect(button('Prepare up to 33').disabled).toBe(true);
+  await act(async()=>el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await click('Prepare up to 33');
+  expect(mockPrepare).toHaveBeenCalledWith({organizationId:'org',passId:'pass'},'spur',100,33);
+  expect(mockApprove).not.toHaveBeenCalled();
+  expect(mockStart).not.toHaveBeenCalled();
 });

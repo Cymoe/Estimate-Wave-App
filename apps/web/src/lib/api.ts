@@ -1765,6 +1765,21 @@ export const landAPI = {
     run('query', api.landDeals.list, defined({ organizationId, cursor })),
 };
 
+export type IndividualStatus = import('convex/server').FunctionReturnType<typeof api.individualPass.status>;
+type PeopleContext = {organizationId:string; passId:string};
+type BatchContext = PeopleContext & {batchId:string};
+export const individualAPI = {
+  watch: (ctx:PeopleContext, update:(v:IndividualStatus)=>void, error:(e:Error)=>void) =>
+    watchOn(api.individualPass.status,ctx,update,error),
+  prepare: (ctx:PeopleContext,provider:string,freeUnits:number,limit:number):Promise<string> =>
+    run('mutation',api.individualPass.prepare,{...ctx,provider,freeUnits,limit,confirmedFreeOnly:true}),
+  rows: (ctx:BatchContext):Promise<import('../../convex/lib/individualProviders').IndividualRow[]> =>
+    run('query',api.individualPass.rows,ctx),
+  reconcile: (ctx:BatchContext,results:import('../../convex/lib/individualProviders').ReturnedContact[]) =>
+    run('mutation',api.individualPass.reconcile,{...ctx,results,confirmed:true}),
+  manage: (ctx:BatchContext,action:'retry'|'close') => run('mutation',api.individualPass.manage,{...ctx,action}),
+};
+
 export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
 export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {

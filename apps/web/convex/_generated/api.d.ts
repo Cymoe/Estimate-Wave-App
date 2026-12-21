@@ -73,6 +73,7 @@ import type * as landDeals from "../landDeals.js";
 import type * as landScreening from "../landScreening.js";
 import type * as lib_landDeals from "../lib/landDeals.js";
 import type * as lib_landMap from "../lib/landMap.js";
+import type * as individualPass from "../individualPass.js";
 import type * as freePass from "../freePass.js";
 import type * as outreachDnc from "../outreachDnc.js";
 import type * as skipTrace from "../skipTrace.js";
@@ -179,6 +180,7 @@ declare const fullApi: ApiFromModules<{
   "lib/landDeals": typeof lib_landDeals;
   "lib/landMap": typeof lib_landMap;
   outreach: typeof outreach;
+  individualPass: typeof individualPass;
   freePass: typeof freePass;
   outreachDnc: typeof outreachDnc;
   skipTrace: typeof skipTrace;

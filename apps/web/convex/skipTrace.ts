@@ -11,6 +11,7 @@ import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { discoveryVendors } from "./lib/freeDiscovery";
+import { free } from "./lib/treg";
 import { freeCompany } from "./lib/freeCompany";
 import { exaSearch } from "./lib/exa";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
@@ -612,5 +613,16 @@ export const freeOnly = internalAction({
       return;
     }
     await ctx.runMutation(internal.freePass.save, { ...job, ...answer });
+  },
+});
+
+export const verifyIndividual = internalAction({
+  args: {batchId:v.id("outreachIndividualBatches"),version:v.number()}, handler:async(ctx,args):Promise<void>=>{
+    const email:string|null=await ctx.runQuery(internal.individualPass.next,args);
+    const token=tregToken(process.env);
+    const verdict=email && token ? await free(token,"people.email.verify",{email},fetch) : undefined;
+    const valid=verdict?.valid===true && /^(valid|deliverable)$/i.test(String(verdict.status));
+    const rejected=verdict?.valid===false || /^(invalid|undeliverable|catch.all|unknown)$/i.test(String(verdict?.status));
+    await ctx.runMutation(internal.individualPass.record,{...args,email,decision:valid?"valid":rejected||email===""?"reject":"pause"});
   },
 });

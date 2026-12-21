@@ -1918,10 +1918,23 @@ export default defineSchema({
     state: v.union(v.literal("running"), v.literal("waiting"), v.literal("stopped"), v.literal("done")),
     skipped: v.number(), errors: v.number(), emails: v.number(), people: v.number(),
     // Snapshot of the work left. These IDs never contain private phone values.
+    individualScreens: v.optional(v.array(v.id("outreachContacts"))),
     screen: v.array(v.id("outreachContacts")), missing: v.array(v.id("outreachContacts")),
     missingCompanies: v.number(), noEmail: v.number(), neither: v.number(), emailOnly: v.array(v.id("outreachContacts")),
     screened: v.number(), submitted: v.number(),
   }).index("by_org", ["organizationId"]),
+
+  // Per-organization reservations survive new passes. Drop identity snapshots
+  // as soon as the return file is reconciled. Results stay in the private vault.
+  outreachIndividualBatches: defineTable({
+    organizationId: v.id("organizations"), requestedBy: v.id("users"), passId: v.id("outreachFreePasses"),
+    provider: v.string(), period: v.string(), units: v.number(), count: v.number(),
+    state: v.union(v.literal("open"), v.literal("verifying"), v.literal("paused"), v.literal("closed")),
+    items: v.array(v.object({ contactId: v.id("outreachContacts"), identity: v.string(), ref: v.string() })),
+    attempted: v.array(v.id("outreachContacts")), pending: v.array(v.id("outreachContacts")),
+    phones: v.number(), emails: v.number(), rejected: v.number(), skipped: v.number(),
+    version: v.number(), updated: v.number(),
+  }).index("by_org", ["organizationId"]).index("by_pass", ["passId"]),
 
   outreachFreeCandidates: defineTable({
     organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), identity: v.string(),
