@@ -14,6 +14,7 @@ function run(name,args,user){
     const diagnosis=(r.stderr??'').match(/too many (?:bytes|documents|reads|writes)|UNAUTHENTICATED|FORBIDDEN|INVALID|NOT_FOUND|timed out|[0-9]+ (?:MiB|bytes)|SyntaxError|[A-Za-z]+Error|conflict|exceeded|unauthorized|limit exceeded|not a function|invalid arguments|already active/ig);
     output('diagnosis',{name,exit:r.status,diagnosis,code:r.error?.code}); throw Error('Convex request failed');
   }
+  if(name==="freePass:control" && !r.stdout.trim())return null;
   try{return JSON.parse(r.stdout)}catch{throw Error('Unexpected reply')}
 }
 const read=q=>run('--inline-query',q);
