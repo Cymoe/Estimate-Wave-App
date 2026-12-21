@@ -129,5 +129,18 @@ const audit=read(base+`
  return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
-const balances=run("freePass:checkBalances",{organizationId},userId);
-output("free verifier settings",balances.map(({name,status})=>({name,status})));
+check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
+async function creditsOnly(){
+  const response=spawnSync('../../node_modules/.bin/convex',['env','get','ZEROBOUNCE_FREE_API_KEY'],{encoding:"utf8",timeout:30000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+  check(response.status===0 && response.stdout.trim() && !/\s/.test(response.stdout.trim()),"No verification key");
+  try {
+    const url=new URL('https://api.zerobounce.net/v2/getcredits');
+    url.searchParams.set('api_key',response.stdout.trim());
+    const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000)});
+    const data=await r.json();
+    const count=String(data?.Credits??data?.credits);
+    if(r.status===200 && /^\d+$/.test(count))return {balance:Number(count),autoPayFlag:typeof data.auto_pay==="boolean"?data.auto_pay:null,onlyBalance:Object.keys(data).length===1};
+  }catch{}
+  throw Error('Balance unavailable');
+}
+output('zeroBalance',await creditsOnly());
