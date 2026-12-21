@@ -1,0 +1,26 @@
+name: Midland age verification
+on:
+  push:
+    branches: [ops/midland-age-521833]
+permissions:
+  contents: read
+concurrency: midland-age-521833
+jobs:
+  check:
+    if: github.ref == 'refs/heads/ops/midland-age-521833'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check both saved lists and report aggregate coverage
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node scripts/midland-ages.mjs
