@@ -39,7 +39,21 @@ const base=`
 `;
 const flags=run('outreach:readiness',{});
 output('config',{starter:flags.starterSearch,exa:flags.freeDiscovery.exa,treg:flags.freeDiscovery.treg,simulated:flags.simulatedLookups,screening:flags.bulkDnc.screening});
-const snapshot=()=>read(base+`
+// Apply the deployed identity tests on the server. Only totals leave Convex.
+import ts from "typescript";
+import { readFileSync } from "node:fs";
+const lib=file=>readFileSync("convex/lib/"+file+".ts","utf8");
+const snippet=(code,start,end)=>{ const i=code.indexOf(start),j=code.indexOf(end,i);check(i>=0&&j>i,"Source changed");return code.slice(i,j); };
+const trace=lib("skipTrace");
+const tests=[
+  snippet(trace,"export function splitName(","const digits ="),
+  snippet(trace,"export const isCompanyName =","/** Who runs"),
+  snippet(trace,"export const STATE_NAMES:","const ENTITY ="),
+  snippet(lib("ownerSearch"),"export function individual(","type SearchIdentity =")
+].join("\n").replaceAll("export ","");
+const logic=ts.transpileModule(tests,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
+const snapshot=()=>read(base+logic+`
+
  const month=new Date().toISOString().slice(0,7);
  const used=(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",month)).first())?.reserved??0;
  const keys=new Set(),eligible=[],stats={birthYears:0,boomers:0,privatePhone:0,verified:0,pendingVerification:0},byList={};
@@ -56,9 +70,17 @@ const snapshot=()=>read(base+`
        Object.values(c.enrichment??{}).some(v=>v?.simulated||v?.status==='running');
      if(c.company!==undefined||!c.kinds.includes("land")||c.kinds.includes("realtor")){inc('other');continue}
      inc("individual");
+     const idMatch=JSON.stringify([c.key,c.name,c.company,c.mailing.address,c.mailing.city,c.mailing.state,c.mailing.zip]);
+     if(c.ownerBirth?.identity===idMatch && c.ownerBirth.year){
+       inc("allYears");
+       if(c.ownerBirth.year>=1946 && c.ownerBirth.year<=1964)inc("allBoomers");
+     }
      if(blocked){inc("excluded");inc(c.email?.state==='opted_out'?"optOut":c.leadId||c.clientId?"crm":c.afterLookup?"afterLookup":["skip","not_interested","lead","client","done"].includes(c.status)?c.status:"sampleOrBusy");continue}
      eligible.push(c._id);
-     const fingerprint=JSON.stringify([c.key,c.name,c.company,c.mailing.address,c.mailing.city,c.mailing.state,c.mailing.zip]);
+     if(!individual(c))inc("entityOrAmbiguous");
+     else if(!searchIdentity(c))inc("missingIdentity");
+     else inc("validIdentity");
+     const fingerprint=idMatch;
      const row=privateRows.get(c._id);
      const cached=row && row.identity===fingerprint && row._creationTime>Date.now()-90*86400000;
      const year=c.ownerBirth?.identity===fingerprint ? c.ownerBirth.year : null;
@@ -84,7 +106,7 @@ const snapshot=()=>read(base+`
  const ledger=pass?await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",pass._creationTime)).collect():[];
  const debits=ledger.filter(w=>w.amountCents<0 && eligible.includes(w.contactId)).length;
  const inScope=pass && pass.ids.every(id=>eligible.includes(id)) && pass.deferred.every(id=>eligible.includes(id));
- return {organizationId,userId:user._id,eligible,stats,byList,inScope,keys:keys.size,used,debits,sizes:sets.map(s=>s.size),ready:!!org.toolsUnlockedAt,
+ return {organizationId,userId:user._id,eligible,stats,byList,inScope,orgDebits:ledger.filter(w=>w.amountCents<0).length,keys:keys.size,used,debits,sizes:sets.map(s=>s.size),ready:!!org.toolsUnlockedAt,
    prior:!!pass,same:pass?.title===${json(title)},total:pass?.total,starter:pass?.starter,includeAge:pass?.includeAge};
 `);
 const current=snapshot();
