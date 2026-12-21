@@ -62,14 +62,18 @@ function envNames(){
  return names.filter(n=>/^[a-z0-9_]+$/i.test(n)&&/ZEROBOUNCE|BOUNCELAYER|EMAIL_?VALIDATION|REOON|OUTREACH_FREE_EMAIL_ACCOUNTS|TREG_TOKEN|TREG_API_KEY|TREG_TEAM_TOKEN/i.test(n));
 }
 output("configured names",envNames());
-async function inspectBalance(){
-  const r=spawnSync('../../node_modules/.bin/convex',['env','get','BOUNCELAYER_FREE_API_KEY'],{encoding:'utf8',timeout:60000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
-  check(r.status===0 && r.stdout.trim().length>15,"No dedicated BounceLayer key");
-  const response=await fetch('https://api.bouncelayer.com/api/v1/credits',{headers:{"X-API-Key":r.stdout.trim()},redirect:"error",signal:AbortSignal.timeout(10000)}).catch(()=>null);
-  output("billing endpoint",{http:response?.status??0});
-  const b=await response?.json().catch(()=>null);
-  if(!b||typeof b!=="object")return;
-  const allowed=(data)=>Object.fromEntries(Object.entries(data).filter(([k,v])=>/^[a-z_]{2,40}$/i.test(k)&&/balance|credit|free|quota|success|limit|tier|plan|usage|remaining|paid|used|subscription|agent|claimed/i.test(k)).map(([k,v])=>[k,typeof v==="boolean"||typeof v==="number"||typeof v==="string"&&/^(?:[0-9]{1,6}|anonymous|agent|free|agent_free|free_agent|trial|starter|pro|growth|unclaimed)$/i.test(v)?v:typeof v]));
-  output("account shape",{fields:Object.keys(b).filter(k=>/^[a-z_]{2,40}$/i.test(k)),summary:allowed(b),details:allowed(b.data??b.result??{})});
+for(const host of ["api.bouncelayer.com","bouncelayer.com"]){
+ const r=await fetch("https://"+host+"/openapi.json",{redirect:"error",signal:AbortSignal.timeout(8000)}).catch(()=>null);
+ const api=await r?.json().catch(()=>null);
+ if(!api?.paths){output("spec",{host,http:r?.status});continue}
+ const schema=(s)=>s?.$ref ? api.components?.schemas?.[s.$ref.split('/').pop()] :s;
+ const shape=(item,depth=0)=>{
+   const s=schema(item);
+   if(!s?.properties||depth>2)return s?.enum??s?.type??s?.$ref??'unknown';
+   return Object.fromEntries(Object.entries(s.properties).map(([k,v])=>[k,shape(v,depth+1)]));
+ };
+ for(const [path,op] of Object.entries(api.paths).filter(([p])=>/\/verify\/single$|\/credits$|\/verify$/.test(p))){
+   const spec=op.post||op.get;
+   output("spec",{host,path,request:shape(spec.requestBody?.content?.['application/json']?.schema),response:shape(spec.responses?.['200']?.content?.['application/json']?.schema)});
+ }
 }
-await inspectBalance();
