@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:prioritizeOfficers'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -69,7 +69,7 @@ function coverage(){
  const listId=${json(l.id)};
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
  const known=await knownOf(ctx,organizationId);
- const gapNames=new Set(),identities=new Set();
+ const reported=new Set(),searched=new Set(),gotPages=new Set(),skips=new Set(),newPhones=new Set(),newEmails=new Set(),newHeld=new Set(),gapNames=new Set(),identities=new Set();
  const stats={},contactIds=[],emails=new Set(),verifiedEmails=new Set();
  for(const m of members){
   const c=await ctx.db.get(m.contactId);
@@ -92,6 +92,16 @@ function coverage(){
   if(verified)verifiedEmails.add(email);
   const report=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",listId)).first();
   const current=report?.cycle===1797894613534&&report.organizationId===organizationId;
+  if(current && report.stats.officerRows){
+    const key=norm(c.person.name.trim().replace(/^([^,]+),\\s*(.+)$/, "$2 $1"));
+    reported.add(key);
+    if(report.stats.officerPlanned)searched.add(key);
+    if(report.stats.officerWithPages)gotPages.add(key);
+    if(report.stats.officerUnclear)skips.add(key);
+    if(report.stats.officerHeld&&cached?.phone)newPhones.add(cached.phone.number);
+    if(report.stats.officerVerified&&c.emails?.[0]?.verified)newEmails.add(c.emails[0].email);
+    if(report.stats.officerPending&&cached?.pending)newHeld.add(cached.pending.email);
+  }
   const fresh=cached&&cached._creationTime>=1797894613534;
   const target=allowed&&c.person?.name&&(oe||op);
   const a=c.person?.address||"";
@@ -105,14 +115,15 @@ function coverage(){
    for(const [k,v] of Object.entries(data))t[k]=(t[k]??0)+(v?1:0);
   }
  }
- return {contactIds,stats,names:gapNames.size,identities:identities.size,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
+ return {contactIds,stats,officers:{reported:reported.size,searched:searched.size,gotPages:gotPages.size,
+ skippedNames:skips.size,distinctNewPhones:newPhones.size,distinctNewEmails:newEmails.size,distinctPending:newHeld.size},names:gapNames.size,identities:identities.size,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
  `);
  check(summary&&summary.contactIds.length===l.rows,"Membership changed");
  const {contactIds,...totals}=summary;
 
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
- output("coverage",{...totals.stats.all,names:totals.names,identities:totals.identities,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
- return {...totals.stats.all,names:totals.names,identities:totals.identities};
+ output("coverage",{...totals.stats.all,officers:totals.officers,names:totals.names,identities:totals.identities,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
+ return totals.stats.all;
 }
 function progress(){
  const p=status();
@@ -122,6 +133,12 @@ function progress(){
 }
 let p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
+for(let i=0;i<26 && p.state==="running";i++){
+  await new Promise(resolve=>setTimeout(resolve,30000));
+  p=status();
+  check(p?.cycle===1797894613534 && p.total===180 && !p.screened && !p.submitted && !p.totalCents && !p.verifiers.includes("ZeroBounce"),"Unexpected pass");
+  if(Date.now()-p.updated>310000)break;
+}
 for(const [automatic,total] of [[false,1963],[true,1352]]){
  const p=run("freePass:status",{organizationId,automatic},userId);
  output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed,starter:p?.starter});
@@ -129,29 +146,17 @@ for(const [automatic,total] of [[false,1963],[true,1352]]){
 }
 p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
-const baseline=coverage();
+coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",p.companyListId)).collect();
  const m=new Set(members.map(r=>r.contactId));
- const refs=[...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
+ const refs=[...(p.officers?.groups.flat()??[]),...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
  const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const exa=await ctx.db.query("sourcePace").withIndex("by_source",q=>q.eq("source","exa-keyless")).first();
- return {nextInvestorCount:p.ids.length-p.cursor,recheckInvestors:new Set(p.savedChecks.queue.filter(x=>x.recheck).flatMap(x=>x.contacts)).size,cycle:p.cycle,keylessNext:exa?.nextAt,used:(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",new Date().toISOString().slice(0,7))).first())?.reserved??0,scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
+ return {officerIndex:p.officers?.index,officerGroups:p.officers?.groups.length,nextInvestorCount:p.ids.length-p.cursor,recheckInvestors:new Set(p.savedChecks.queue.filter(x=>x.recheck).flatMap(x=>x.contacts)).size,cycle:p.cycle,keylessNext:exa?.nextAt,used:(await ctx.db.query("outreachLiteUsage").withIndex("by_month",q=>q.eq("month",new Date().toISOString().slice(0,7))).first())?.reserved??0,scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
-check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.generation===1574 && p.state==="waiting" && !p.stats?.officerTotal &&
- p.wake===1797982622949 && p.total===180 && !p.batchOpen && p.savedChecks.total===460 &&
- p.savedChecks.remaining===0 && p.rechecks.remaining===30 && audit.ids===97 && !audit.debits && !audit.dnc &&
- baseline.manager===165 && baseline.eligible===177 && baseline.names===84 && baseline.identities===84 &&
- baseline.managerGap===89 && baseline.hidden===6 && baseline.pending===4 && baseline.verified===86 &&
- p.verifiers.every(x=>["Email-Validation.org","BounceLayer","Reoon","Treg"].includes(x)),
- "Review changed investor scope");
-const accepted=run("freePass:prioritizeOfficers",{...target,passId:p.passId,generation:1574,cycle:1797894613534,
-  expectedTotal:180,expectedNames:84,expectedRows:89});
-output("accepted",accepted);
-await new Promise(r=>setTimeout(r,14000));
-progress();
