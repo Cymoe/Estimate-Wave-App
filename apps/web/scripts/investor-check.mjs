@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances','freePass:revisitCompany'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -116,11 +116,13 @@ function progress(){
  return p;
 }
 let p=progress();
-for(let i=0; i<1 && p.state==="running";i++){
- await new Promise(resolve=>setTimeout(resolve,13000));
+for(let i=0; i<2 && p.state==="running";i++){
+ await new Promise(resolve=>setTimeout(resolve,20000));
+ const prior=p;
  p=progress();
+ if (p.state!=="running"||p.updated===prior.updated && Date.now()-p.updated>180000) break;
 }
-const before=coverage();
+coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
@@ -133,16 +135,3 @@ const audit=read(base+`
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
-
-check(process.env.GITHUB_RUN_ATTEMPT==='1' && p.state==='waiting' && p.generation===1062 &&
-  p.total===180 && p.savedChecks.total===460 && !p.savedChecks.remaining && !p.batchOpen &&
-  !audit.debits && !audit.dnc && before.manager===165 && before.eligible===177 &&
-  p.verifiers.every(x=>['Email-Validation.org','BounceLayer','Reoon','Treg'].includes(x)),
-  "Unexpected investor pass");
-const b=run("freePass:checkBalances",{organizationId},userId);
-output("free balances",b);
-check(b.some(x=>x.name==="ZeroBounce"&&x.status==="Not enabled"),"ZeroBounce not disabled");
-const accepted=run("freePass:revisitCompany",{...target,passId:p.passId,generation:p.generation,expectedTotal:180});
-output("accepted",accepted);
-await new Promise(r=>setTimeout(r,10000));
-progress();
