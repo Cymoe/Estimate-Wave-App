@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:control'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -15,7 +15,6 @@ function run(name,args,user){
     output('diagnosis',{name,exit:r.status,diagnosis,code:r.error?.code}); throw Error('Convex request failed');
   }
   if(name==="freePass:status" && !r.stdout.trim())return null;
-  if(name==='freePass:control'&&!r.stdout.trim())return null;
   try{return JSON.parse(r.stdout)}catch{throw Error('Unexpected reply')}
 }
 const read=q=>run('--inline-query',q);
@@ -113,15 +112,20 @@ function progress(){
  output("investors",{...p,passId:undefined});
  return p;
 }
-const p=progress();
-const info=read(base+`
+let p=progress();
+for(let i=0; i<2 && p.state==="running";i++){
+ await new Promise(resolve=>setTimeout(resolve,13000));
+ p=progress();
+}
+coverage();
+const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",p.companyListId)).collect();
  const m=new Set(members.map(r=>r.contactId));
- return {same:m.size===180 && [...p.ids,...p.savedChecks.queue.flatMap(r=>r.contacts)].every(id=>m.has(id)),priority:!!p.savedChecks.prioritized,started:p._creationTime};
+ const refs=[...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
+ const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
+ const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
+ return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,priority:!!p.savedChecks.prioritized,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
-check(info?.same && info.started===1797839321966.2024 && !info.priority && process.env.GITHUB_RUN_ATTEMPT==="1" &&
- p.state==="waiting" && p.generation===154 && p.savedChecks.reason==="Verification unavailable" && p.savedChecks.remaining===453,"Unexpected run state");
-run("freePass:control",{organizationId,passId:p.passId,generation:p.generation,action:"resume"},userId);
-progress();
+output("audit",audit);
