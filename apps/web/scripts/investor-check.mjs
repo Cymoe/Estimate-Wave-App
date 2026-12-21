@@ -74,7 +74,7 @@ function coverage(){
  const listId=${json(l.id)};
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
  const known=await knownOf(ctx,organizationId);
- const stats={},contactIds=[],emails=new Set();
+ const stats={},contactIds=[],emails=new Set(),verifiedEmails=new Set();
  for(const m of members){
   const c=await ctx.db.get(m.contactId);
   if(!c||m.organizationId!==organizationId||c.organizationId!==organizationId||!c.listIds.includes(listId))return null;
@@ -91,19 +91,20 @@ function coverage(){
   const oe=!email;
   const age=c.ownerBirth?.identity===identity&&c.ownerBirth.year;
   if(email)emails.add(email);
+  if(verified)verifiedEmails.add(email);
   const data={total:true,under5:c.properties<5,shared:c.listIds.length>1,senior:c.ageHints?.identity===identity&&c.ageHints?.seniorRoll,birth:age,band:c.ageHints?.identity===identity&&c.ageHints?.band,manager:c.person?.name,hasEmail:c.emails?.length,invalid:c.emails?.some(e=>e.verified===false),unsure:c.emails?.some(e=>e.checked==="unknown"),email,verified,hasPhone:c.phones?.length,callOk:phone,both:email&&phone,neither:!email&&!phone,verifiedBoth:verified&&phone,simulated:isSampleRun(c)||Object.values(cells).some(x=>x?.simulated)||email&&isSampleAddress(email),pending:cached?.pending,hidden:cached?.phone,eligible:allowed,needEmail:allowed&&oe,needPhone:allowed&&op,canSearch:allowed&&person&&searchIdentity(c),freeGap:allowed&&((company&&(!c.person||op||oe))||(person&&searchIdentity(c)&&(op||oe))),newSearch:allowed&&person&&searchIdentity(c)&&!cached?.pending&&c.freeSearch?.identity!==identity,invalidOnly:!email&&c.emails?.length,mail:c.mailing.address&&c.mailing.city&&c.mailing.state&&c.mailing.zip};
   for(const group of ["all",company?"business":person?"person":"uncertain"]){
    const t=stats[group]??={};
    for(const [k,v] of Object.entries(data))t[k]=(t[k]??0)+(v?1:0);
   }
  }
- return {contactIds,stats,distinctAddresses:emails.size};
+ return {contactIds,stats,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
  `);
  check(summary&&summary.contactIds.length===l.rows,"Membership changed");
  const {contactIds,...totals}=summary;
 
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
- output("coverage",{...totals.stats.all,distinctAddresses:totals.distinctAddresses});
+ output("coverage",{...totals.stats.all,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
  return contactIds;
 }
 function progress(){
@@ -130,56 +131,3 @@ const audit=read(base+`
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
-async function creditsOnly(){
-  const response=spawnSync('../../node_modules/.bin/convex',['env','get','ZEROBOUNCE_FREE_API_KEY'],{encoding:"utf8",timeout:30000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
-  check(response.status===0 && response.stdout.trim() && !/\s/.test(response.stdout.trim()),"No verification key");
-  try {
-    const url=new URL('https://api.zerobounce.net/v2/getcredits');
-    url.searchParams.set('api_key',response.stdout.trim());
-    const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000)});
-    const data=await r.json();
-    const count=String(data?.Credits??data?.credits);
-    if(r.status===200 && /^\d+$/.test(count))return {balance:Number(count),autoPayFlag:typeof data.auto_pay==="boolean"?data.auto_pay:null,onlyBalance:Object.keys(data).length===1};
-  }catch{}
-  throw Error('Balance unavailable');
-}
-output('zeroBalance',await creditsOnly());
-// Only include this in the private investor maintenance workflow after explicit authorization for prepaid usage.
-import {appendFileSync,writeFileSync} from "node:fs";
-import {createHash} from "node:crypto";
-const startingCredits=await creditsOnly();
-check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.state==="waiting" && p.generation===1062 &&
-      p.savedChecks.remaining===241 && p.savedChecks.total===460 && !p.batchOpen &&
-      !audit.debits && !audit.dnc && startingCredits.balance===31131,"Scope or balance changed");
-const patch=readFileSync("scripts/investor-once.txt","utf8");
-function digest(s){return createHash("sha256").update(s).digest("hex");}
-const path="convex/freePass.ts";
-const original=readFileSync(path,"utf8");
-check(digest(original)==="a6002ac2eb59d30567f457a497a44c480b20f60c71c19896d35810467ba146fa" && digest(patch)==="73245b22d5b219bac95c492713a90a8c9c9205ef6ee46114f60c3b0378929e8f","Code changed");
-const cli=(args,timeout)=>{
- const r=spawnSync('../../node_modules/.bin/convex',args,{encoding:"utf8",timeout,maxBuffer:6000000,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
- if(r.status!==0) output("failure",{cmd:args[0],status:r.status,code:r.error?.code,reason:r.stderr?.match(/Deployment mismatch|Unexpected investor pass|Land must stay stopped|Invalid queue|Unexpected account|Starting balance changed|Eligibility changed|List no longer matches|Unexpected balance movement|Exceeds authorized balance|Batch already reserved or changed|Stale batch|Balance unavailable|timed out|Unauthorized|Server Error|Cannot find|Uncaught Error|Conflict|Rate limit|invalid arguments|Too many|Cannot resolve/gi)});
- check(r.status===0,"Maintenance command failed: "+args[0]);
- return r.stdout;
-};
-const deploy=()=>cli(["deploy","--yes","--typecheck","disable"],210000);
-try{
- appendFileSync(path,patch);
- deploy();
- output("internalReady",true);
- const result=JSON.parse(cli(["run","freePass:verifyInvestorQueueOnce",json({passId:p.passId})],620000));
- const {before,after,submitted,errors}=result;
- output("prepaid",{before,after,submitted,errors});
-}finally{
- writeFileSync(path,original);
- deploy();
- output("restored",true);
-}
-progress();
-coverage();
-for (const automatic of [false,true]) {
- const land=run("freePass:status",{organizationId,automatic},userId);
- output("landAfter",{total:land.total,state:land.state});
- check(land.state==="stopped","Land state changed");
-}
-output("balanceAfter",await creditsOnly());
