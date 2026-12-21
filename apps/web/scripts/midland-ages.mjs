@@ -43,6 +43,7 @@ const trace=lib("skipTrace");
 const tests=[
   snippet(trace,"export const isCompanyName =","/** Who runs"),
   snippet(lib("ownerSearch"),"export function individual(","type Owner ="),
+  snippet(lib("outreach"),"const squash =","/** Land lists exclude"),
   lib("ownerAge")
 ].join("\n").replaceAll("export ","");
 const logic=ts.transpileModule(tests,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
@@ -113,7 +114,7 @@ output("results",{byList:result.byList,debits:result.debits});
 check(report.state==="done"&&report.cursor===eligible.length&&report.seniors===result.byList.unique.senior&&result.debits===0,"Review job");
 const counts={};
 for(let i=0;i<eligible.length;i+=200){
- const part=read(`
+ const part=read(logic+`
  const p=await ctx.db.get(${json(started)});
  if(p.state!=="done"||p.organizationId!==${json(organizationId)})return null;
  const totals={checked:0,land:0,landWithId:0,home:0,homestead:0,seniorHome:0,linked:0,indicator:0};
@@ -131,7 +132,18 @@ for(let i=0;i<eligible.length;i+=200){
    if(homes.some(x=>x.homestead))totals.homestead++;
    if(senior.length)totals.seniorHome++;
    if(senior.some(x=>land.some(l=>l.rollAt&&l.ownerId&&l.rollAt===x.rollAt&&l.ownerId===x.ownerId)))totals.linked++;
-   if(c.ageHints?.seniorRoll)totals.indicator++;
+
+   const linked=senior.some(x=>land.some(l=>l.rollAt&&l.ownerId&&l.rollAt===x.rollAt&&l.ownerId===x.ownerId));
+   const add=k=>totals[k]=(totals[k]??0)+1;
+   if(c.ageHints?.seniorRoll){totals.indicator++;if(!linked)add("unexpected");continue}
+   if(!linked)continue;
+   if(!c.mailing.address)add("noAddress");
+   else if(ownerKey(c.name)!==c.key.split("|")[0])add("nameMismatch");
+   else if(new Set(land.filter(l=>l.rollAt&&l.ownerId).map(l=>l.ownerId)).size>1)add("multipleOwnerIds");
+   else if(new Set(land.filter(l=>l.rollAt&&l.ownerId).map(l=>l.rollAt)).size>1)add("differentRoll");
+   else if(land.some(l=>/^(0+|null|unknown|n[/]a)$/i.test(l.ownerId?.trim())))add("badId");
+   else add("otherKeyMismatch");
+
  }
  return totals;`);
  check(part,"Scope changed");
