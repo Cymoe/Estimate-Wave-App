@@ -580,12 +580,12 @@ async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void)
 export const freeOnly = internalAction({
   args: {
     passId: v.id("outreachFreePasses"), generation: v.number(), contactId: v.id("outreachContacts"),
-    identity: v.string(), blocked: v.array(v.string()),
+    identity: v.string(), blocked: v.array(v.string()), byField:v.optional(v.boolean()), queuedEmail:v.optional(v.boolean()),
     input: v.object({ name: v.string(), company: v.optional(v.string()), person: v.optional(outreachPerson),
       mailing: v.object({ address: v.optional(v.string()), city: v.optional(v.string()), state: v.optional(v.string()), zip: v.optional(v.string()) }),
       address: v.optional(v.string()), needPhone: v.boolean(), needEmail: v.boolean(), pending: v.optional(outreachEmail) }),
   },
-  handler: async (ctx, { input, ...job }): Promise<void> => {
+  handler: async (ctx, { input, byField, queuedEmail, ...job }): Promise<void> => {
     const { passId, generation } = job;
     if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) {
       await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
@@ -598,17 +598,22 @@ export const freeOnly = internalAction({
       const fields: Field[] = [];
       if (!input.person) fields.push("person");
       if (input.needPhone) fields.push("phone");
-      if (input.needEmail && !input.pending) fields.push("email");
+      if (input.needEmail && (byField || !input.pending)) fields.push("email");
       const own = await ownRecords(ctx, who, fields, input.address);
       const tx = comptrollerTexas(process.env.TX_COMPTROLLER_API_KEY, sourcesFetch(ctx));
       const local = await waterfall(who, [...own, tx], fields);
       const person = input.person ?? local.find(o => o.field === "person")?.found.person;
-      const phone = local.find(o => o.field === "phone")?.found.phones?.[0];
-      const email = input.pending ?? local.find(o => o.field === "email")?.found.emails?.[0];
+      const phones = local.find(o => o.field === "phone")?.found.phones ?? [];
+      const emails = local.find(o => o.field === "email")?.found.emails ?? [];
+      const phone = phones[0];
+      const email = input.pending ?? emails[0];
       let limited = false;
       answer = await freeCompany({
         input: { ...who, person }, token: tregToken(process.env), blocked: job.blocked,
-        needPhone: input.needPhone, needEmail: input.needEmail, phone, email,
+        needPhone: input.needPhone, needEmail: input.needEmail, phone, email, byField,
+        otherEmails:byField ? emails.slice(input.pending ? 0 : 1) : [],
+        otherPhones:byField ? phones.slice(1) : [],
+        acceptPhone:byField ? number=>ctx.runQuery(internal.freePass.active,{ passId,generation,number }) : undefined,
         verify: async (address,send) => {
           const current = () => ctx.runQuery(internal.freePass.active,{passId,generation,address});
           if (!await current()) return {verdict:"unsure"};
@@ -617,6 +622,7 @@ export const freeOnly = internalAction({
         search: q => publicSearch(ctx, q, () => { limited = true; }),
       });
       if (limited && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
+      if (queuedEmail) answer.retry = true;
       if (local.some(o => o.errors.length)) answer.unavailable = true;
     } catch {
       await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });

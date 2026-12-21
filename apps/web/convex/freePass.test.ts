@@ -388,6 +388,11 @@ test("cross-list free checks reuse successful searches including misses and keep
 
 async function investors() {
   const f = await fixture();
+  const base = f.request.getMockImplementation()!;
+  f.request.mockImplementation(async(url,init)=>{
+    if (String(url).startsWith("https://mcp.exa.ai/")) vi.setSystemTime(Date.now()+2000);
+    return base(url,init);
+  });
   const { t, as, organizationId, userId, firm, owner } = f;
   const companyListId = await t.run(async ctx => {
     const id = await ctx.db.insert("outreachLists", {organizationId,title:"Investors",
@@ -558,12 +563,12 @@ test("a free-only waiting pass can resume just its saved inboxes with a newly en
   request.mockResolvedValueOnce(new Response(null,{status:429}));
   await launch();await finish();
   const p=await report();
-  expect(p).toMatchObject({state:"waiting",completed:2});
+  expect(p).toMatchObject({state:"waiting",completed:0});
   enableDirect();
-  request.mockResolvedValueOnce(Response.json(evBalance())).mockResolvedValueOnce(Response.json({...evHit,status:"catch_all"}));
+  request.mockResolvedValueOnce(Response.json(evBalance())).mockResolvedValueOnce(Response.json(evHit));
   await as.mutation(api.freePass.control,{organizationId,passId:p.passId,generation:p.generation,action:"resume"});
   await finish();
-  expect(await report()).toMatchObject({state:"done",savedChecks:{unsure:1,valid:0,remaining:0}});
+  expect(await report()).toMatchObject({state:"done",savedChecks:{unsure:0,valid:1,remaining:0}});
   expect(request).toHaveBeenCalledTimes(3);
 });
 
@@ -622,5 +627,74 @@ test("a dedicated agent account recognizes the 25-credit grant without trusting 
   for (const unsafe of [{...grant,plan_tier:"paid"},{...grant,balance:26},{...grant,balance:-1},
       {balance:15},{balance:"25",lifetime_used:0},{balance:2000,lifetime_used:0}]) {
     expect(await reported(unsafe)).toContain("unavailable");
+  }
+});
+
+test("revisit uses the saved manager only for gaps and preserves saved verdicts and the other company",async()=>{
+  const {t,organizationId,companyListId,firm,owner,launch,finish,report,request,read}=await investors();
+  await launch(); await finish();
+  const p=await report();
+  const complete=await t.run(ctx=>ctx.db.get(owner));
+  await t.run(async ctx=>{
+    for(const contactId of [firm,owner]) await ctx.db.insert("outreachMembers",{organizationId,listId:companyListId,contactId});
+    await ctx.db.patch(p.passId,{state:"waiting"});
+    await ctx.db.patch(firm,{emails:[{email:"old@"+host,source:"saved",checked:"unknown"}],
+      phones:[{number:"4325550199",source:"saved",dnc:true,type:"unknown"}]});
+  });
+  const args={organizationId,companyListId,passId:p.passId,generation:p.generation,expectedTotal:2};
+  await expect(t.mutation(internal.freePass.revisitCompany,{...args,expectedTotal:3})).rejects.toThrow();
+  request.mockClear();
+  await t.mutation(internal.freePass.revisitCompany,args);
+  await expect(t.mutation(internal.freePass.revisitCompany,args)).rejects.toThrow();
+  await finish();
+  expect(await report()).toMatchObject({state:"done",completed:2,managerSearches:1,emails:1,screen:1,savedChecks:p.savedChecks,totalCents:0});
+  expect((await read()).emails).toMatchObject([{email,verified:true},{email:"old@"+host,checked:"unknown"}]);
+  expect((await read()).phones).toEqual([expect.objectContaining({dnc:true})]);
+  expect(await t.run(ctx=>ctx.db.get(owner))).toEqual(complete);
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
+  expect(await t.run(ctx=>ctx.db.query("outreachDncBatches").first())).toBeNull();
+  expect(request.mock.calls.every(([url])=>String(url).startsWith("https://mcp.exa.ai/")||String(url).endsWith(":free")||String(url).includes(":free?"))).toBe(true);
+});
+
+test("an inconclusive named email and a rejected phone do not stop independent fallbacks",async()=>{
+  const queries:string[]=[], checks:string[]=[];
+  const result=await freeCompany({...freeArgs,token:undefined,byField:true,
+    input:{...freeArgs.input,person:{name:"Reyes, Dana",source:"roll"}},
+    phone:{number:"4325550199",source:"saved",type:"unknown"},
+    acceptPhone:async n=>n===office,
+    search:async q=>{
+      queries.push(q);
+      return [{url:"https://mesaridge.com",title:company,text:"Midland TX\nOwner: Dana Reyes\nOffice: "+office+"\ndana.reyes@mesaridge.com info@mesaridge.com"}];
+    },
+    verify:async address=>{checks.push(address);return {verdict:checks.length===1?"unsure":"valid"};}
+  });
+  expect(queries).toEqual([expect.stringContaining('"Dana Reyes"')]);
+  expect(checks).toEqual(["dana.reyes@mesaridge.com","info@mesaridge.com"]);
+  expect(result).toMatchObject({usedName:true,email:{email:checks[1],verified:true},phone:{number:office},retry:false});
+});
+
+test("a shortened website must corroborate the right officer and city",async()=>{
+  for(const text of ["Midland TX\nOwner: Erin Smith","Austin TX\nOwner: Dana Reyes","Midland TX\nOwner: Dana Reyes\nOwner: Erin Smith"]){
+    const result=await freeCompany({...freeArgs,byField:true,token:undefined,input:{...freeArgs.input,person:{name,source:"roll"}},
+      search:async()=>[{url:"https://mesaridge.com",title:company,text:text+"\nOffice: "+office}]});
+    expect(result.phone).toBeUndefined();
+  }
+});
+
+test("with a confirmed domain the manager lookup asks only for a missing email through free routes",async()=>{
+  const request=vi.fn<typeof fetch>(async (url,init)=>{
+    if(String(url).endsWith("people.email.find:free")){
+      expect(JSON.parse(String(init?.body))).toMatchObject({domain:host,full_name:name});
+      return Response.json({_treg:{served_by:"demo",outcome:"hit",charged_micro:0,domain_match:true},output:{email:"dana@"+host}},{headers});
+    }
+    return hit({});
+  });
+  const result=await freeCompany({...freeArgs,byField:true,needPhone:false,input:{...freeArgs.input,person:{name,source:"roll"}},
+    search:async()=>[{url:"https://"+host,title:company,text:"Midland TX"}],verify:async()=>({verdict:"valid"})},request);
+  expect(result.email).toMatchObject({email:"dana@"+host,verified:true});
+  for(const [url,init] of request.mock.calls){
+    expect(String(url)).toMatch(/:free$/);
+    expect(String(url)).not.toContain("phone");
+    expect(new Headers(init?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
   }
 });
