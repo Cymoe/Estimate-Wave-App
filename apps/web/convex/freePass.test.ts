@@ -204,3 +204,139 @@ test("two overlapping synthetic lists finish as 1,964 unique individuals without
   expect(await t.run(ctx => ctx.db.query("outreachQueue").first())).toBeNull();
   expect(await t.run(ctx => ctx.db.query("walletTransactions").first())).toBeNull();
 }, 20000);
+
+const publicText = 'Individual Owner · 1 Harbor Drive, Midland TX 79706 · individual.owner@example.com · (432) 555-0183';
+function page(text=publicText) {
+  return {url:'https://public.example/profile',title:'Individual Owner',text};
+}
+async function autoFixture() {
+  const f = await fixture();
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY","true");
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY","synthetic-starter");
+  vi.stubEnv("EXA_API_KEY","never-use");
+  const {as,organizationId,owner,request}=f;
+  const query={organizationId,automatic:true};
+  request.mockImplementation(async(url,init)=>{
+    if (url==="https://api.exa.ai/search") return Response.json({results:[page()]});
+    if (String(url).endsWith("people.email.verify:free") && new Headers(init?.headers).get("X-Treg-Route-Max-Cost")==="0")return verify();
+    throw new Error("Unexpected provider");
+  });
+  return {...f,run:(contactIds=[owner])=>as.mutation(api.freePass.start,{...query,contactIds,title:"Synthetic owners"}),
+    auto:async()=>(await as.query(api.freePass.status,query))!};
+}
+
+test("a separate automatic queue reuses private candidates, checks only individuals and never initiates paid work",async()=>{
+  const {t,as,organizationId,run,auto,start,status,firm,owner,request,finish}=await autoFixture();
+  await start([owner]);await finish();
+  const previous=await status();
+  expect(await auto()).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  await run([owner,firm,owner]);await finish();
+  const result=await auto();
+  expect(result).toMatchObject({total:2,skipped:1,state:"done",searches:1,screen:1,emails:1,noEmail:0});
+  expect(await status()).toEqual(previous);
+  expect(request).toHaveBeenCalledTimes(2);
+  const [url,init]=request.mock.calls[0];
+  expect(url).toBe("https://api.exa.ai/search");
+  expect(new Headers(init?.headers).get("x-api-key")).toBe("synthetic-starter");
+  expect(JSON.parse(String(init?.body))).toMatchObject({type:"lite",numResults:4});
+  expect(String(init?.body)).not.toMatch(/harbor|79706/i);
+  await t.run(async ctx=>{
+    const c=await ctx.db.get(owner);
+    expect(c?.emails?.[0]).toMatchObject({verified:true,email:"individual.owner@example.com"});
+    expect(JSON.stringify([c,result])).not.toContain(office);
+    expect((await ctx.db.query("outreachFreeCandidates").unique())?.phone?.number).toBe(office);
+    for(const table of ["outreachQueue","outreachDncBatches","walletTransactions","outreachIndividualBatches"] as const)
+      expect(await ctx.db.query(table).first()).toBeNull();
+  });
+  await expect(as.mutation(api.freePass.approve,{organizationId,passId:result.passId,generation:result.generation,mode:"missing",maxCents:100})).rejects.toThrow(/free only/);
+  await run();await finish();
+  expect((await auto()).searches).toBe(0);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test("an exhausted free allowance holds the same owner until next UTC month and stale jobs cannot advance it",async()=>{
+  const {t,run,auto,finish,request,as,organizationId}=await autoFixture();
+  await t.run(ctx=>ctx.db.insert("outreachLiteUsage",{month:"2026-11",reserved:2500}));
+  const passId=await run();await finish();
+  const waiting=await auto();
+  expect(waiting).toMatchObject({state:"waiting",completed:0,searches:0,wake:Date.parse("2026-12-01T00:05:00Z")});
+  expect(request).not.toHaveBeenCalled();
+  const job={generation:waiting.generation,passId};
+  await as.mutation(api.freePass.control,{...job,organizationId,action:"stop"});
+  vi.setSystemTime(waiting.wake!);
+  await t.mutation(internal.freePass.step,job);
+  expect(request).not.toHaveBeenCalled();
+  await as.mutation(api.freePass.control,{...job,organizationId,generation:(await auto()).generation,action:"resume"});
+  await finish();
+  expect(await auto()).toMatchObject({state:"done",completed:1,emails:1,screen:1});
+});
+
+test("a denied Treg check holds the email and retries just verification without a second search",async()=>{
+  const {t,request,finish,run,owner,auto}=await autoFixture();
+  request.mockResolvedValueOnce(Response.json({results:[page()]})).mockResolvedValueOnce(raw({valid:true,status:"valid"}));
+  const passId=await run();await finish();
+  const p=await auto();
+  expect(p).toMatchObject({state:"waiting",deferred:0,completed:0,emails:0});
+  expect((await t.run(ctx=>ctx.db.get(owner)))?.emails).toBeUndefined();
+  vi.setSystemTime(p.wake!);
+  await t.mutation(internal.freePass.step,{passId,generation:p.generation});await finish();
+  expect(await auto()).toMatchObject({state:"done",emails:1,screen:1,searches:1});
+  expect(request.mock.calls.map(([url])=>new URL(String(url)).hostname)).toEqual(["api.exa.ai","treg.to","treg.to"]);
+});
+
+test("default automation is keyless even with paid keys present, defers rejected requests, and never substitutes a paid source",async()=>{
+  const {run,auto,request,finish}=await autoFixture();
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY","");
+  request.mockResolvedValueOnce(new Response(null,{status:429}));
+  await run();await finish();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toBe("https://mcp.exa.ai/mcp");
+  expect(JSON.stringify(request.mock.calls)).not.toMatch(/synthetic-starter|never-use/);
+  expect(await auto()).toMatchObject({state:"waiting",starter:false,completed:0});
+});
+
+// Optional scale fixture. Mock transport only, empty public results for every owner.
+test("combines overlapping individual lists into a single automatic run",async()=>{
+  const {t,organizationId,run,auto,request,finish}=await autoFixture();
+  const count=process.env.TEST_WATERFALL_SCALE==="1"?1353:8;
+  const ids: Id<"outreachContacts">[]=[];
+  for(let offset=0;offset<count;offset+=150){
+    ids.push(...await t.run(async ctx=>{
+      const batch=[];
+      for(let i=offset;i<Math.min(count,offset+150);i++){
+        const suffix=String.fromCharCode(65+Math.floor(i/676),65+Math.floor(i/26)%26,65+i%26);
+        batch.push(await ctx.db.insert("outreachContacts",{
+          organizationId,mailing:{...mailing,address:(i+1)+" Example Ln"},properties:1,totalValueCents:0,why:"Test",
+          listIds:[],status:"new",kinds:["land"],createdAt:new Date().toISOString(),key:"synthetic-"+i,name:"Sample Person"+suffix,
+        }));
+      }
+      return batch;
+    }));
+  }
+  request.mockImplementation(async()=>Response.json({results:[]}));
+  const half=Math.floor(count/2);
+  await run([...ids.slice(0,half+2),...ids.slice(half)]);
+  for(let i=0;i<count*2+4 && (await auto()).state==="running";i++)await finish();
+  expect(await auto()).toMatchObject({state:"done",total:count,completed:count,searches:count,missing:count,neither:count});
+  expect(request).toHaveBeenCalledTimes(count);
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
+  expect(await t.run(ctx=>ctx.db.query("outreachQueue").first())).toBeNull();
+},240000);
+
+test("keyless Exa and zero-cost verification can complete a match without any Starter credentials", async () => {
+  const { run, auto, finish, request } = await autoFixture();
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "");
+  const rpc = (id: number, result: object) => Response.json({ jsonrpc: "2.0", id, result });
+  request
+    .mockResolvedValueOnce(rpc(1, { protocolVersion: "2025-06-18" }))
+    .mockResolvedValueOnce(new Response(null, { status: 202 }))
+    .mockResolvedValueOnce(rpc(2, { tools: [{ name: "web_search_exa", inputSchema: { properties: { query: {} } } }] }))
+    .mockResolvedValueOnce(rpc(3, { structuredContent: { results: [page()] } }));
+  await run();
+  await finish();
+  expect(await auto()).toMatchObject({ state: "done", starter: false, searches: 1, screen: 1, emails: 1 });
+  expect(request).toHaveBeenCalledTimes(5);
+  expect(request.mock.calls.slice(0,4).every(([url]) => url === "https://mcp.exa.ai/mcp")).toBe(true);
+  expect(JSON.stringify(request.mock.calls)).not.toMatch(/never-use|harbor|79706/i);
+});

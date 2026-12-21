@@ -13,7 +13,9 @@ import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CRE
 import { discoveryVendors } from "./lib/freeDiscovery";
 import { free } from "./lib/treg";
 import { freeCompany } from "./lib/freeCompany";
-import { exaSearch } from "./lib/exa";
+import { starterKey, ownerMatch } from "./lib/ownerSearch";
+import type { Email, Phone } from "./lib/skipTrace";
+import { liteSearch, exaSearch } from "./lib/exa";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
@@ -624,5 +626,65 @@ export const verifyIndividual = internalAction({
     const valid=verdict?.valid===true && /^(valid|deliverable)$/i.test(String(verdict.status));
     const rejected=verdict?.valid===false || /^(invalid|undeliverable|catch.all|unknown)$/i.test(String(verdict?.status));
     await ctx.runMutation(internal.individualPass.record,{...args,email,decision:valid?"valid":rejected||email===""?"reject":"pause"});
+  },
+});
+
+// A separate action from the commercial stack. No generic vendor fetch, paid
+// fallbacks, message sending, or screening. A quota pause keeps the cursor.
+export const searchOwner = internalAction({
+  args: { passId: v.id("outreachFreePasses"), generation: v.number() },
+  handler: async (ctx, args): Promise<void> => {
+    const input = await ctx.runQuery(internal.freePass.ownerInput, args);
+    if (!input) return;
+    const { job, lookup, starter } = input;
+    const save = async (result: {wait?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
+      await ctx.runMutation(internal.freePass.save, {...job,...result});
+    };
+    if (input.wait) return save({wait:input.wait});
+    let pending = input.pending;
+    let phone: Phone | undefined;
+    try {
+      if (lookup && !pending && (input.phone || input.email)) {
+        let pages;
+        if (starter) {
+          const key = starterKey(process.env);
+          if (!key) return save({wait:"configuration"});
+          const result = await liteSearch(lookup.query, key);
+          if (typeof result === "string") return save({wait:result});
+          pages = result;
+        } else {
+          const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
+          if (wait < 0) return save({wait:"limited"});
+          if (wait) await new Promise(resolve => setTimeout(resolve,wait));
+          if (await ctx.runQuery(internal.outreach.exaPaused, {})) return save({wait:"limited"});
+          const fresh = await ctx.runQuery(internal.freePass.ownerInput,args);
+          if (!fresh || fresh.job.identity !== job.identity || !fresh.lookup) return save({wait:fresh?.wait});
+          const result = await exaSearch(lookup.query, fetch, true);
+          if (result.limited) {
+            await ctx.runMutation(internal.outreach.exaSlot, { limited:true });
+            return save({wait:"limited"});
+          }
+          pages = result.pages;
+        }
+        const found = ownerMatch(lookup, pages);
+        if (input.phone && found.phone) phone = {number:found.phone, type:"unknown", line:"personal", source:"exa"};
+        if (input.email && found.email) pending = {email:found.email, source:"exa"};
+      }
+      if (pending) {
+        // Stop asking after the free verifier refuses a request this round.
+        if (job.blocked.includes("verify")) return save({phone, pending, retry:true});
+        const fresh = await ctx.runQuery(internal.freePass.ownerInput,args);
+        if (!fresh || fresh.job.identity !== job.identity || !fresh.email) return save({phone,wait:fresh?.wait});
+        const token = tregToken(process.env);
+        const answer = token ? await free(token,"people.email.verify",{email:pending.email},fetch) : undefined;
+        if (answer?.valid === true && /^(valid|deliverable)$/i.test(String(answer.status)))
+          return save({phone, email:{...pending,verified:true}});
+        if (answer?.valid !== false && !/^(invalid|undeliverable|catch.all|unknown)$/i.test(String(answer?.status)))
+          return save({phone, pending, retry:true});
+      }
+      return save({phone});
+    } catch {
+      return save({wait:"error"});
+    }
   },
 });

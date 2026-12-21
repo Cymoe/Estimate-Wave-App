@@ -5,7 +5,7 @@ import type { FreePassStatus, OutreachContact, OutreachListSummary } from '../..
 import { FreePass } from '../FreePass';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const row = (id: string) => ({ id, status: 'new', kinds:['land'], enrichment: {} } as OutreachContact);
+const row = (id: string) => ({ id, name: 'Owner Example', status: 'new', kinds:['land'], enrichment: {} } as OutreachContact);
 const lists = ['Large parcels', 'Small parcels'].map((title, i) =>
   ({ id: 'list' + i, who: 'land', title, rowCount: 2 } as OutreachListSummary));
 let report: Partial<FreePassStatus> | null;
@@ -20,7 +20,7 @@ jest.mock('../../../lib/api', () => ({ individualAPI: {
   },
   prepare:(...args:unknown[])=>mockPrepare(...args),
 }, outreachAPI: {
-  watchFreePass: (_: string, onChange: (v: unknown) => void) => { onChange(report); return () => {}; },
+  watchFreePass: (_: string, onChange: (v: unknown) => void, _error:unknown, automatic=false) => { onChange(automatic ? null : report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
   approveFreePage: (...args: []) => mockApprove(...args),
@@ -87,9 +87,23 @@ test('individual batch is opt-in with a balance and confirmation before preparat
     field.dispatchEvent(new Event('input',{bubbles:true}));
   });
   expect(button('Prepare up to 33').disabled).toBe(true);
-  await act(async()=>el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await act(async()=>el.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[1].click());
   await click('Prepare up to 33');
   expect(mockPrepare).toHaveBeenCalledWith({organizationId:'org',passId:'pass'},'spur',100,33);
   expect(mockApprove).not.toHaveBeenCalled();
   expect(mockStart).not.toHaveBeenCalled();
+});
+
+test('individual waterfall combines both land lists with no handoff or paid mutation and needs explicit confirmation',async()=>{
+  report={...completed,state:'waiting'};
+  await open();
+  await act(async()=>el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await act(async()=>el.querySelector<HTMLInputElement>('details input')!.click());
+  await click('Run free waterfall');
+  expect(document.body.textContent).toContain('3 unique owners');
+  expect(mockStart).not.toHaveBeenCalled();
+  await click('Confirm waterfall');
+  expect(mockStart).toHaveBeenCalledWith('org',['1','2','3'],'Large parcels + Small parcels · Individuals only',true);
+  expect(mockApprove).not.toHaveBeenCalled();
+  expect(mockPrepare).not.toHaveBeenCalled();
 });

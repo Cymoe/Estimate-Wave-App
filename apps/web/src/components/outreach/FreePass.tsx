@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { individual } from '../../../convex/lib/ownerSearch';
 import { IndividualPass } from './IndividualPass';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { outreachAPI, type FreeMode, type FreePassStatus, type OutreachContact, type OutreachListSummary } from '../../lib/api';
@@ -24,20 +25,25 @@ type Props = {
 };
 
 export function FreePass({ organizationId, rows, list, lists, filtered, disabled, onRunning, onRefresh }: Props) {
-  const [pass, setPass] = useState<FreePassStatus | null>(null);
+  const [standard, setPass] = useState<FreePassStatus | null>(null);
+  const [automatic, setAutomatic] = useState<FreePassStatus | null>(null);
   const [personalOnly, setPersonalOnly] = useState(false);
   const [extra, setExtra] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirm, dialog] = useConfirm();
+  const land = !list || list.who === 'land';
+  const pass = personalOnly ? automatic : standard;
+  const autoBusy = automatic?.state === 'running' || automatic?.state === 'waiting';
   const active = pass?.state === 'running' || pass?.state === 'waiting';
   const [stalled, setStalled] = useState(false);
   useEffect(() => outreachAPI.watchFreePass(organizationId, setPass, e => setError(e.message)), [organizationId]);
+  useEffect(() => outreachAPI.watchFreePass(organizationId, setAutomatic, e => setError(e.message), true), [organizationId]);
   useEffect(() => {
-    onRunning(active || busy || !!pass?.batchOpen);
+    onRunning(!!(autoBusy || standard?.state === 'running' || standard?.state === 'waiting' || busy || standard?.batchOpen));
     return () => onRunning(false);
-  }, [active, busy, onRunning, pass?.batchOpen]);
+  }, [autoBusy, busy, onRunning, standard?.state, standard?.batchOpen]);
   useEffect(() => {
     setStalled(false);
     if (pass?.state !== 'running') return;
@@ -54,7 +60,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     finally { setBusy(false); }
   };
   const start = () => action(async () => {
-    const included = (r: OutreachContact) => eligible(r) && (!personalOnly || (!r.company && r.kinds?.includes('land')));
+    const included = (r: OutreachContact) => eligible(r) && (!personalOnly || (!!r.kinds && individual(r)));
     const ids = new Set(rows.filter(included).map(r => r.id));
     for (const other of selected) {
       const contacts = await outreachAPI.contacts(organizationId, other.id);
@@ -65,12 +71,13 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     if (ids.size > 5000) throw new Error('Narrow the selection to 5,000 owners or fewer.');
     const title = [list?.title ?? 'All contacts', ...selected.map(l => l.title)].join(' + ') + (filtered ? ' (filtered)' : '') + (personalOnly ? ' · Individuals only' : '');
     if (!await confirm({
-      title: 'Start a free pass for ' + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll identify missing contacts locally. You choose which free batches to prepare.' : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
-      tone: 'default', confirmLabel: 'Start free pass · $0',
+      tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
-    await outreachAPI.startFreePass(organizationId, [...ids], title);
+    if (personalOnly) await outreachAPI.startFreePass(organizationId, [...ids], title, true);
+    else await outreachAPI.startFreePass(organizationId, [...ids], title);
     setExtra([]);
   });
   const control = (kind: 'resume' | 'stop' | 'finish') => action(async () => {
@@ -101,25 +108,36 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   });
   const done = pass?.state === 'done';
   const status = !pass ? 'Check for contacts before spending' : done ? 'Review results' :
-    (pass.state === 'waiting' ? 'Waiting for daily limits' : pass.state === 'stopped' || stalled ? 'Paused' : 'Checking') +
+    (pass.state === 'waiting' ? 'Waiting for free capacity' : pass.state === 'stopped' || stalled ? 'Paused' : 'Checking') +
     ' · ' + number(pass.completed) + ' of ' + number(pass.total);
   return (
     <section className="border border-[#334556] bg-[#111a23] text-sm text-gray-300" data-testid="free-pass">
       <button type="button" className="flex w-full flex-wrap gap-x-3 gap-y-1 items-center px-3 py-2.5 text-left hover:bg-[#336699]/10"
         aria-expanded={open} onClick={() => setOpen(!open)}>
         <span className="inline-flex items-center gap-2 text-white font-medium"><ShieldCheck className="w-4 h-4 text-[#90c4f6]" />Free first pass</span>
-        <span className="text-[#99caff]">{status}</span>
+        <span className="text-[#99caff]">{!personalOnly && autoBusy && automatic ? 'Individual waterfall · ' + number(automatic.completed) + ' of ' + number(automatic.total) : status}</span>
         <ChevronDown className={'ml-auto w-4 h-4 ' + (open ? 'rotate-180' : '')} />
       </button>
       {open && <div className="border-t border-[#334556] p-3 space-y-3">
+        {land && <div className="border-b border-[#334556] pb-2">
+          <label className="flex gap-2 items-center min-h-[42px] text-white font-medium">
+            <input type="checkbox" disabled={busy} checked={personalOnly} onChange={e=>setPersonalOnly(e.target.checked)} />
+            Individual landowners only · Automated waterfall
+          </label>
+          {personalOnly ? <p>Reuse saved contacts, search Exa and verify emails with free Treg checks. No CSVs. Phones stay private for separate screening. No paid fallback or messages.</p>
+            : <p>{automatic ? 'View the individual waterfall · ' + number(automatic.completed) + ' of ' + number(automatic.total) : 'Select for automatic public searches across one or more land lists.'}</p>}
+        </div>}
         {pass && <>
           <p className="text-white break-words">{pass.title} · {number(pass.total)} owners</p>
           {!done && <progress className="w-full h-2 accent-[#75aee5]" max={pass.total} value={pass.completed} aria-label="Owners checked" />}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            {([['Verified emails added', pass.emails], ['Decision makers added', pass.people], ['Awaiting screening', pass.screen], ['Missing phones', pass.missing]] as const)
+            {([['Verified emails added', pass.emails], [personalOnly ? 'Search attempts' : 'Decision makers added', personalOnly ? (pass.searches ?? 0) : pass.people], ['Awaiting screening', pass.screen], ['Missing phones', pass.missing]] as const)
               .map(([label, n]) => <div key={label}><strong className="block text-lg text-white tabular-nums">{number(n)}</strong>{label}</div>)}
           </div>
+          {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
+          {personalOnly && pass.waitReason && <p role="status">{pass.waitReason}</p>}
           {!!pass.skipped && <p>{number(pass.skipped)} skipped because their status changed or they were ineligible.</p>}
+          {personalOnly && done && <button className={button} disabled={busy} onClick={() => action(async () => { await onRefresh(); })}>Refresh owner records</button>}
           {!!pass.errors && <p className="text-amber-300">A source was unavailable for {number(pass.errors)} owners.</p>}
           {!pass.treg && <p className="text-amber-300">Treg is disconnected. Free email verification is unavailable.</p>}
           {pass.state === 'waiting' && <p>Free searches resume {new Date(pass.wake!).toLocaleString()}. Only unfinished owners will be checked.</p>}
@@ -129,9 +147,9 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             {(pass.state === 'stopped' || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
             {(pass.state !== 'running' || stalled) && <button className={button} disabled={busy} onClick={() => control('finish')}>Finish with saved results</button>}
           </div>}
-          <IndividualPass key={pass.passId} organizationId={organizationId} pass={pass} />
+          {!personalOnly && !autoBusy && <IndividualPass key={pass.passId} organizationId={organizationId} pass={pass} />}
           {pass.batchOpen && <p>Finish or close the individual batch before starting a new pass or approving paid work.</p>}
-          {done && !pass.batchOpen && <>
+          {done && !personalOnly && !pass.batchOpen && <>
             <p>Currently, {number(pass.noEmail)} lack an email and {number(pass.neither)} lack both an email and a phone candidate. {pass.screened + pass.submitted > 0 && number(pass.screened + pass.submitted) + ' submitted for follow-up.'}</p>
             <p>Free pass cost <strong className="text-white">$0</strong>. Remaining phone unlocks cost up to <strong className="text-white">{money(pass.totalCents)}</strong> from your Outreach wallet, including screening. Each option below shows its maximum if started next.</p>
             {!pass.dncReady && !!(pass.screen + pass.missing) && <p className="text-amber-300">Phone approvals are paused until Tracerfy screening is available.</p>}
@@ -145,11 +163,8 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
         {!active && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>
+            {!personalOnly && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
-          {(!list || list.who==='land') && <label className="flex gap-2 items-center min-h-[42px]">
-            <input type="checkbox" disabled={busy} checked={personalOnly} onChange={e=>setPersonalOnly(e.target.checked)} />Individual landowners only
-          </label>}
           {others.length > 0 && <details><summary className="cursor-pointer text-[#99caff]">Include other lists ({selected.length} selected)</summary>
             <div className="max-h-52 overflow-y-auto">{others.map(l => <label key={l.id} className="flex items-center min-h-[42px] gap-2">
               <input type="checkbox" checked={extra.includes(l.id)} disabled={busy || !!l.filling}
@@ -157,7 +172,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
               {l.title} · {number(l.rowCount)} saved
             </label>)}</div>
           </details>}
-          <button type="button" className={primary} disabled={busy || disabled || !rows.length || selected.some(l => l.filling)} onClick={start}>Review free pass · $0</button>
+          <button type="button" className={primary} disabled={busy || disabled || !rows.length || selected.some(l => l.filling)} onClick={start}>{personalOnly ? 'Run free waterfall · $0' : 'Review free pass · $0'}</button>
         </>}
         {error && <p role="alert" className="text-amber-300">{error}</p>}
       </div>}

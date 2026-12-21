@@ -1783,10 +1783,10 @@ export const individualAPI = {
 export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
 export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {
-  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void) =>
-    watchOn(api.freePass.status, { organizationId }, update, error),
-  startFreePass: (organizationId: string, contactIds: string[], title: string): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title }),
+  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false) =>
+    watchOn(api.freePass.status, { organizationId, automatic }, update, error),
+  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false): Promise<string> =>
+    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic }),
   controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
     run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
   approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):

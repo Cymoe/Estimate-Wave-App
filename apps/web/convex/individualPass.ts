@@ -6,7 +6,8 @@ import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { toolsUnlocked } from "./lib/tools";
-import { isCompanyName, splitName, STATE_NAMES, tregToken } from "./lib/skipTrace";
+import { individual } from "./lib/ownerSearch";
+import { splitName, STATE_NAMES, tregToken } from "./lib/skipTrace";
 import {
   availableRows,
   providers,
@@ -54,14 +55,7 @@ async function history(ctx: QueryCtx, p: Pass) {
 const usage = (all: Batch[], provider: IndividualProvider) =>
   all.reduce((sum, b) => sum + (b.provider === provider.id && b.period === period(provider) ? b.units : 0), 0);
 function personal(c: Owner, p: Pass) {
-  return (
-    eligible(c, p) &&
-    c.kinds.includes("land") &&
-    !c.company &&
-    !c.kinds.includes("realtor") &&
-    !isCompanyName(c.name) &&
-    !/\b(?:ESTATE|HEIRS?|TRUSTEES?|BANK|FOUNDATION|DECEASED|ET AL|DECD|CHURCH|ASSOCIATION)\b/i.test(c.name)
-  );
+  return eligible(c, p) && individual(c);
 }
 const identity = (c: Owner) => JSON.stringify([freeIdentity(c), c.property?.parcelId, c.property?.address]);
 function address(c: Owner) {
@@ -126,6 +120,9 @@ export const prepare = mutation({
   args: { ...context, provider: v.string(), freeUnits: v.number(), limit: v.number(), confirmedFreeOnly: v.boolean() },
   handler: async (ctx, args) => {
     const { pass: p, user } = await authorize(ctx, args);
+    const automatic = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId",p.organizationId))
+      .filter(q => q.eq(q.field("automatic"),true)).first();
+    if (p.automatic || (automatic && automatic.state !== "done")) fail("INVALID","Finish the free waterfall first.");
     if (!["done", "waiting"].includes(p.state)) fail("INVALID", "Wait for the initial pass to finish.");
     if (process.env.OUTREACH_FREE_DISCOVERY === "off" || !args.confirmedFreeOnly) fail("INVALID", "Confirm free access first.");
     const provider = providerFor(args.provider);

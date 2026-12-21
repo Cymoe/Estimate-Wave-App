@@ -2111,6 +2111,8 @@ export const readiness = internalQuery({
       sources: on(vendors(env)),
       freeDiscovery: freeDiscoveryStatus(env),
       freePassHasRuns: Boolean(await ctx.db.query("outreachFreePasses").first()),
+      automaticPassExists: Boolean(await ctx.db.query("outreachFreePasses").filter(q => q.eq(q.field("automatic"), true)).first()),
+      starterSearch: process.env.OUTREACH_EXA_STARTER_ONLY === "true" && Boolean(process.env.OUTREACH_EXA_STARTER_KEY?.trim()),
       individualBatchesExist: Boolean(await ctx.db.query("outreachIndividualBatches").first()),
       phoneCheckers: on(phoneCheckers(env)),
       doNotCallScrub: phoneScrub(env).connected,

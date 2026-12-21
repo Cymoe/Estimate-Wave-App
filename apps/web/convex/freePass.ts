@@ -8,8 +8,9 @@ import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from "./lib/outreach";
 import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
-import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, savedFreeCandidate } from "./outreach";
+import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
 import { outreachEmail, outreachPerson, outreachPhone } from "./schema";
+import { individual, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
 type Pass = Doc<"outreachFreePasses">;
@@ -17,8 +18,9 @@ type Contact = Doc<"outreachContacts">;
 const org = { organizationId: v.id("organizations") };
 const work = { passId: v.id("outreachFreePasses"), generation: v.number() };
 const DAY = 86400000;
-const latest = (ctx: QueryCtx, organizationId: Id<"organizations">) =>
-  ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", organizationId)).order("desc").first();
+const latest = (ctx: QueryCtx, organizationId: Id<"organizations">, automatic = false) =>
+  ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", organizationId))
+    .filter(q => automatic ? q.eq(q.field("automatic"), true) : q.neq(q.field("automatic"), true)).order("desc").first();
 
 export function eligible(c: Contact, p: Pass) {
   return c.organizationId === p.organizationId && !c.leadId && !c.clientId && !isSampleRun(c) && !c.afterLookup &&
@@ -48,7 +50,8 @@ async function schedule(ctx: MutationCtx, p: Pass) {
     if (!p.deferred.length) p.state = "done";
     else {
       // Preserve the completed owners. Tomorrow only the capped requests need another turn.
-      const stalled = p.round > 0 && p.deferred.length === p.ids.length;
+      const stalled = !p.automatic && p.round > 0 && p.deferred.length === p.ids.length;
+      if (p.automatic) p.waitReason = "Waiting for free email verification";
       p.ids = p.deferred;
       p.deferred = [];
       p.cursor = 0;
@@ -62,7 +65,7 @@ async function schedule(ctx: MutationCtx, p: Pass) {
   p.generation++;
   await ctx.db.replace(p._id, p);
   if (p.state === "running" || p.state === "waiting")
-    await ctx.scheduler.runAfter(p.wake ? Math.max(0, p.wake - Date.now()) : 0, internal.freePass.step,
+    await ctx.scheduler.runAfter(p.wake ? Math.min(20 * DAY, Math.max(0, p.wake - Date.now())) : 0, internal.freePass.step,
       { passId: p._id, generation: p.generation });
 }
 
@@ -72,20 +75,25 @@ async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
 }
 
 export const start = mutation({
-  args: { ...org, contactIds: v.array(v.id("outreachContacts")), title: v.string() },
-  handler: async (ctx, { organizationId, contactIds, title }) => {
+  args: { ...org, automatic: v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
+  handler: async (ctx, { organizationId, contactIds, title, automatic }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
     if (!freeDiscoveryStatus(process.env).exa) fail("INVALID", "Free discovery is disabled");
     const ids = [...new Set(contactIds)];
     if (!ids.length || ids.length > 5000) fail("INVALID", "Choose between 1 and 5,000 owners per pass");
-    const prev = await latest(ctx, organizationId);
+    if (automatic) {
+      const batch = await ctx.db.query("outreachIndividualBatches").withIndex("by_org", q => q.eq("organizationId", organizationId)).order("desc").first();
+      if (batch && batch.state !== "closed") fail("INVALID", "Finish the manual batch first.");
+    }
+    const prev = await latest(ctx, organizationId, automatic);
     if (prev && (prev.state === "running" || prev.state === "waiting")) fail("INVALID", "A free pass is already active");
     if (prev) {
       await requireBatchClosed(ctx, prev);
       await ctx.db.delete(prev._id);
     }
     const passId = await ctx.db.insert("outreachFreePasses", {
+      ...(automatic ? { automatic: true, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
       deferred: [], blocked: [], generation: 0, updated: Date.now(), round: 0, state: "running",
       skipped: 0, errors: 0, people: 0, emails: 0, screen: [], missing: [], missingCompanies: 0,
@@ -109,6 +117,11 @@ export const control = mutation({
     if (p.generation !== args.generation || p.state === "running" && Date.now() - p.updated < 12 * 60_000)
       fail("INVALID", "Refresh the free pass before continuing");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
+    if (p.automatic) {
+      p.waitReason = undefined;
+      p.failures = 0;
+      p.starter = !!starterKey(process.env);
+    }
     p.requestedBy = user._id;
     p.state = "running";
     p.wake = undefined;
@@ -128,7 +141,12 @@ export const step = internalMutation({
   args: work,
   handler: async (ctx, { passId, generation }) => {
     const p = await ctx.db.get(passId);
-    if (!p || p.generation !== generation || !["running", "waiting"].includes(p.state) || (p.wake ?? 0) > Date.now()) return;
+    if (!p || p.generation !== generation || !["running", "waiting"].includes(p.state)) return;
+    if (p.wake && p.wake > Date.now()) {
+      // A full calendar month can exceed a 32-bit scheduler delay.
+      await ctx.scheduler.runAfter(Math.min(20 * DAY, p.wake - Date.now()), internal.freePass.step, {passId, generation});
+      return;
+    }
     const org = await ctx.db.get(p.organizationId);
     const user = await ctx.db.get(p.requestedBy);
     const membership = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
@@ -140,14 +158,39 @@ export const step = internalMutation({
     }
     p.state = "running";
     p.wake = undefined;
-    // Personal owners stay local. Never send a home address to a business search.
+    p.waitReason = undefined;
+    // The automatic queue is always opt-in. A legacy pass never visits this branch.
+    const known = p.automatic ? await knownOf(ctx, p.organizationId) : null;
     for (let i = 0; i < 48 && p.cursor < p.ids.length; i++) {
       const c = await ctx.db.get(p.ids[p.cursor]);
       if (!c || !eligible(c, p)) { p.skipped++; p.cursor++; continue; }
+      if (p.automatic && (!individual(c) || (known && knownFor(c, known)))) {
+        p.skipped++; p.cursor++; continue;
+      }
       const company = isCompany(c);
       const cached = await savedFreeCandidate(ctx, c);
       const open = needs(c);
-      if (company && !p.blocked.includes("finish") && (!c.person || (open.phone && !cached?.phone) || open.email)) {
+      if (p.automatic && !p.blocked.includes("finish")) {
+        const pending = open.email ? cached?.pending : undefined;
+        const search = !pending && ((open.phone && !cached?.phone) || open.email);
+        if (search && !searchIdentity(c)) { p.skipped++; p.cursor++; continue; }
+        if (pending || search) {
+          if (search && p.starter && !await reserveLite(ctx)) {
+            await waitForFree(ctx, p, "exhausted");
+            return;
+          }
+          p.updated = Date.now();
+          p.generation++;
+          if (search) p.searches = (p.searches ?? 0) + 1;
+          await ctx.db.replace(passId, p);
+          const job = { passId, generation: p.generation };
+          await ctx.scheduler.runAfter(0, internal.skipTrace.searchOwner, job);
+          // Actions are at-most-once. Recover a lost worker without accepting stale results.
+          await ctx.scheduler.runAfter(120000, internal.freePass.recoverOwner, job);
+          return;
+        }
+      }
+      if (!p.automatic && company && !p.blocked.includes("finish") && (!c.person || (open.phone && !cached?.phone) || open.email)) {
         p.updated = Date.now();
         p.generation++;
         await ctx.db.replace(passId, p);
@@ -168,14 +211,20 @@ export const step = internalMutation({
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
+    wait: v.optional(v.string()), automatic: v.optional(v.boolean()),
     person: v.optional(outreachPerson), retry: v.boolean(), unavailable: v.boolean() },
   handler: async (ctx, args) => {
     const p = await ctx.db.get(args.passId);
     if (!p || p.state !== "running" || args.generation !== p.generation || p.ids[p.cursor] !== args.contactId) return;
+    if (!!p.automatic !== !!args.automatic) return;
+    if (p.automatic && args.wait) { await waitForFree(ctx, p, args.wait); return; }
+    if (p.automatic && !await allowedToRun(ctx,p)) { await waitForFree(ctx,p,"configuration"); return; }
+    p.failures = 0;
     const c = await ctx.db.get(args.contactId);
     p.cursor++;
-    p.blocked = args.blocked;
-    if (!c || !eligible(c, p) || freeIdentity(c) !== args.identity) p.skipped++;
+    p.blocked = p.automatic && args.retry ? ["verify"] : args.blocked;
+    if (!c || !eligible(c, p) || freeIdentity(c) !== args.identity ||
+      (p.automatic && (!individual(c) || knownFor(c, await knownOf(ctx, p.organizationId))))) p.skipped++;
     else {
       const open = needs(c);
       const at = new Date().toISOString();
@@ -196,15 +245,21 @@ export const save = internalMutation({
       if (patch.person || patch.emails)
         await ctx.db.patch(c._id, { ...patch, enrichment: cells, unlock: undefined, updatedAt: at });
       const prior = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
-      const existing = prior?.identity === args.identity && prior.organizationId === p.organizationId ? prior.phone : undefined;
+      const existing = prior?.identity === args.identity && prior.organizationId === p.organizationId &&
+        prior._creationTime > Date.now() - 90 * DAY ? prior.phone : undefined;
       const phone = open.phone ? existing ?? args.phone : undefined;
       const allowed = phone && !phone.dnc && !phone.litigator && !await onDoNotCall(ctx, phone.number, await listsState(ctx)) ? phone : undefined;
-      if (prior) await ctx.db.delete(prior._id);
       const pending = open.email && !patch.emails ? args.pending : undefined;
-      if (allowed || pending) {
-        const id = await ctx.db.insert("outreachFreeCandidates", { organizationId: p.organizationId, identity: args.identity,
-          contactId: c._id, phone: allowed, pending });
-        await ctx.scheduler.runAfter(20 * DAY, internal.freePass.expire, { id });
+      if (p.automatic && prior && prior.identity === args.identity && prior.organizationId === p.organizationId &&
+          prior._creationTime > Date.now() - 90 * DAY && (allowed || pending)) {
+        await ctx.db.patch(prior._id, { phone: allowed, pending });
+      } else {
+        if (prior) await ctx.db.delete(prior._id);
+        if (allowed || pending) {
+          const id = await ctx.db.insert("outreachFreeCandidates", { organizationId: p.organizationId, identity: args.identity,
+            contactId: c._id, phone: allowed, pending });
+          await ctx.scheduler.runAfter(20 * DAY, internal.freePass.expire, { id });
+        }
       }
       if (args.retry) p.deferred.push(c._id);
       else {
@@ -228,19 +283,20 @@ export const expire = internalMutation({
 });
 
 export const status = query({
-  args: org,
-  handler: async (ctx, { organizationId }) => {
+  args: { ...org, automatic: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, automatic }) => {
     const { organization } = await requireMember(ctx, organizationId);
-    const p = await latest(ctx, organizationId);
+    const p = await latest(ctx, organizationId, automatic);
     if (!p) return null;
     const done = p.state === "done";
-    const free = Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
+    const free = p.automatic ? 0 : Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
     const left = p.ids.length - p.cursor + p.deferred.length;
     const lastBatch = await ctx.db.query("outreachIndividualBatches").withIndex("by_pass", q => q.eq("passId", p._id)).order("desc").first();
-    const prices = [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];
+    const prices = p.automatic ? [] : [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];
     const individuals = p.individualScreens?.length ?? 0;
-    const screenPrices = [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
+    const screenPrices = p.automatic ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
+      automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
       batchOpen: !!lastBatch && lastBatch.state !== "closed",
       passId: p._id, generation: p.generation, state: p.state, title: p.title, round: p.round, wake: p.wake,
       total: p.total, completed: p.total - left, deferred: p.deferred.length, updated: p.updated,
@@ -249,7 +305,7 @@ export const status = query({
       emailOnly: p.emailOnly.length, screened: p.screened, submitted: p.submitted,
       screenCents: phonesCost(screenPrices, free), missingCents: phonesCost(prices, free),
       totalCents: phonesCost([...screenPrices, ...prices], free),
-      dncReady: phoneScrub(process.env).connected && !await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first(),
+      dncReady: !p.automatic && phoneScrub(process.env).connected && !await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first(),
       treg: freeDiscoveryStatus(process.env).treg,
     };
   },
@@ -264,6 +320,7 @@ export const approve = mutation({
     const p = await ctx.db.get(passId);
     if (!p || p.organizationId !== organizationId || p.state !== "done" || p.generation !== generation)
       fail("INVALID", "Review the latest totals before continuing");
+    if (p.automatic) fail("INVALID", "Automatic waterfalls are free only.");
     if (!Number.isSafeInteger(maxCents) || maxCents < 0) fail("INVALID", "Invalid maximum");
     if (mode !== "emailOnly" && (!phoneScrub(process.env).connected ||
         await ctx.db.query("sourceCredit").withIndex("by_source", q => q.eq("source", "tracerfy")).first()))
@@ -304,5 +361,68 @@ export const active = internalQuery({
   handler: async (ctx, { passId, generation }) => {
     const p = await ctx.db.get(passId);
     return p?.state === "running" && p.generation === generation;
+  },
+});
+
+// No credentials or contact details in scheduled function arguments. The worker
+// reads the current owner only while its generation is authorized.
+async function allowedToRun(ctx: QueryCtx, p: Pass) {
+  if (!freeDiscoveryStatus(process.env).exa) return false;
+  const org = await ctx.db.get(p.organizationId);
+  const user = await ctx.db.get(p.requestedBy);
+  if (!org || !toolsUnlocked(org) || !user) return false;
+  const membership = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
+    q.eq("organizationId", p.organizationId).eq("userId", p.requestedBy)).unique();
+  return isSuperAdmin(user) || ["owner", "admin"].includes(membership?.role ?? "");
+}
+
+// 2,500 x $0.004 in Starter credit across all organizations. No refund
+// on network failures, and a provider-side exhaustion response always wins.
+async function reserveLite(ctx: MutationCtx) {
+  const month = new Date().toISOString().slice(0, 7);
+  const row = await ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", month)).unique();
+  if (row && row.reserved >= 2500) return false;
+  if (row) await ctx.db.patch(row._id, { reserved: row.reserved + 1 });
+  else await ctx.db.insert("outreachLiteUsage", { month, reserved: 1 });
+  return true;
+}
+
+async function waitForFree(ctx: MutationCtx, p: Pass, reason: string) {
+  const failures = (p.failures ?? 0) + 1;
+  p.failures = failures;
+  p.waitReason = reason === "configuration" ? "Check free search settings and permissions" :
+    reason === "exhausted" ? "Waiting for the monthly Starter reset" :
+    reason === "limited" ? "Waiting for free search capacity" : "Search temporarily unavailable";
+  p.state = reason === "configuration" || (reason === "error" && failures >= 4) ? "stopped" : "waiting";
+  const delay = reason === "limited" ? (p.starter ? 60_000 : 3600000) : 30000;
+  p.wake = p.state === "stopped" ? undefined : reason === "exhausted" ? monthAfter(Date.now()) :
+    Date.now() + Math.min(DAY, delay * 2 ** Math.min(12, failures - 1));
+  await schedule(ctx, p);
+}
+
+export const recoverOwner = internalMutation({
+  args: work,
+  handler: async (ctx, {passId, generation}) => {
+    const p = await ctx.db.get(passId);
+    if (p?.automatic && p.state === "running" && p.generation === generation) await waitForFree(ctx, p, "error");
+  },
+});
+
+export const ownerInput = internalQuery({
+  args: work,
+  handler: async (ctx, {passId, generation}) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.automatic || p.state !== "running" || p.generation !== generation || p.blocked.includes("finish")) return null;
+    const contactId = p.ids[p.cursor];
+    const c = await ctx.db.get(contactId);
+    const job = {passId, generation, contactId, automatic: true, blocked: p.blocked, identity: c ? freeIdentity(c) : "",
+      retry: false, unavailable: false};
+    if (!await allowedToRun(ctx, p)) return {job, wait: "configuration"};
+    if (!c || !eligible(c,p) || !individual(c)) return {job};
+    const cached = await savedFreeCandidate(ctx, c);
+    const open = needs(c);
+    const lookup = searchIdentity(c);
+    const pending = open.email ? cached?.pending : undefined;
+    return {job, lookup, pending, phone: open.phone && !cached?.phone, email: open.email, starter: p.starter};
   },
 });

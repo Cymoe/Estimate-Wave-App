@@ -1,0 +1,141 @@
+// Only public search snippets. Never follow result URLs or query a contact-data API.
+// Names on the appraisal roll are surname first. Keep the street, ZIP and parcel
+// local: we use them to reject namesakes, not as search terms.
+import { splitName, STATE_NAMES, isCompanyName } from "./skipTrace";
+import { validEmail, validPhone } from "./individualProviders";
+
+export function individual(c: { name: string; company?: string; kinds: string[] }) {
+  return (
+    c.kinds.includes("land") &&
+    c.company === undefined &&
+    !c.kinds.includes("realtor") &&
+    !isCompanyName(c.name) &&
+    !/\b(?:ESTATE|HEIRS?|TRUSTEES?|BANK|FOUNDATION|DECEASED|ET AL|DECD|CHURCH|ASSOCIATION)\b/i.test(c.name)
+  );
+}
+
+type Owner = { name: string; mailing: { city?: string; state?: string; address?: string; zip?: string } };
+const norm = (s: string) =>
+  s
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+const street = (s: string) =>
+  norm(s)
+    .replace(
+      /\b(street|road|avenue|drive|lane|boulevard|court|north|south|west|east|place|highway|parkway|suite|apartment)\b/g,
+      (word) =>
+        ({
+          street: "st",
+          road: "rd",
+          avenue: "ave",
+          drive: "dr",
+          lane: "ln",
+          boulevard: "blvd",
+          court: "ct",
+          north: "n",
+          south: "s",
+          west: "w",
+          east: "e",
+          place: "pl",
+          highway: "hwy",
+          parkway: "pkwy",
+          suite: "ste",
+          apartment: "apt",
+        })[word] ?? word,
+    )
+    .replace(/\bp o box\b/g, "po box");
+export function searchIdentity(owner: Owner) {
+  const { first, last } = splitName(owner.name);
+  const { address, city, state, zip } = owner.mailing;
+  const st = state?.trim().toUpperCase();
+  const word = /^\p{L}[\p{L}'’.-]{1,44}$/u;
+  if (
+    !first ||
+    !last ||
+    !word.test(first) ||
+    !word.test(last) ||
+    !city ||
+    !/^[\p{L} .'-]{2,55}$/u.test(city) ||
+    !st ||
+    !/^[A-Z]{2}$/.test(st) ||
+    !STATE_NAMES[st] ||
+    !address ||
+    !/\d/.test(address) ||
+    street(address).length < 5
+  )
+    return;
+  const name = norm(first + " " + last);
+  if (norm(first).length < 2 || norm(last).length < 2) return;
+  return {
+    name,
+    first: norm(first),
+    last: norm(last),
+    street: street(address),
+    city: norm(city),
+    state: st.toLowerCase(),
+    zip: zip?.trim().match(/^\d{5}/)?.[0],
+    query: '"' + first + " " + last + '" "' + city.trim() + ", " + st + '" contact phone email',
+  };
+}
+type SearchIdentity = NonNullable<ReturnType<typeof searchIdentity>>;
+type Page = { title: string; text: string; url: string };
+const has = (text: string, phrase: string) => (" " + text + " ").includes(" " + phrase + " ");
+export function ownerMatch(owner: SearchIdentity, pages: Page[]) {
+  const phones = new Set<string>(),
+    emails = new Set<string>();
+  for (const page of pages) {
+    // Never combine identity signals across pages or across unrelated snippets.
+    for (const snippet of page.text.split(/\n\s*\n|…|\.{3}/)) {
+      if (
+        snippet.length > 850 ||
+        /\b(?:relatives?|associates?|neighbors?|previous address|other residents?|deceased|fax|obituary|litigator|do not call|opted out|dnc)\b/i.test(
+          snippet,
+        )
+      )
+        continue;
+      // A name inside an email address must never count as identity evidence.
+      const evidence = snippet.replace(/https?:\/\/\S+|\S+@\S+/gi, " ");
+      const line = norm(evidence);
+      if (
+        !has(line, owner.name) &&
+        !has(line, owner.last + " " + owner.first) &&
+        !new RegExp("\\b" + owner.first + " [a-z] " + owner.last + "\\b").test(line)
+      )
+        continue;
+      if (
+        !has(street(evidence), owner.street) ||
+        !(
+          has(line, owner.city + " " + owner.state) ||
+          has(line, owner.city + " " + norm(STATE_NAMES[owner.state.toUpperCase()])) ||
+          (owner.zip && has(line, owner.zip))
+        )
+      )
+        continue;
+      for (const match of snippet.matchAll(/[\w.+%'-]+@[\w.-]+\.[a-z]{2,63}/gi)) {
+        const email = validEmail(match[0]);
+        if (!email) continue;
+        const local = norm(email.split("@")[0]).replace(/ /g, "");
+        if (local.includes(owner.last) && (local.includes(owner.first) || local.startsWith(owner.first[0] + owner.last)))
+          emails.add(email);
+      }
+      for (const match of snippet.matchAll(/(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d\d\)?[ .-]?[2-9]\d\d[ .-]?\d{4}(?!\d)/g)) {
+        const phone = validPhone(match[0]);
+        if (phone && !/^8(?:00|33|44|55|66|77|88)/.test(phone)) phones.add(phone);
+      }
+    }
+  }
+  return { phone: phones.size === 1 ? [...phones][0] : undefined, email: emails.size === 1 ? [...emails][0] : undefined };
+}
+
+// Never borrow EXA_API_KEY or a general billing account. The explicit flag
+// certifies that the dedicated team has no paid credits or payment method.
+export const starterKey = (env: Record<string, string | undefined>) =>
+  env.OUTREACH_EXA_STARTER_ONLY === "true" ? env.OUTREACH_EXA_STARTER_KEY?.trim() || undefined : undefined;
+export const monthAfter = (time: number) => {
+  const d = new Date(time);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 5);
+};

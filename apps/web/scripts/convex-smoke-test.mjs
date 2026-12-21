@@ -26,10 +26,12 @@ function check(condition, message) {
 }
 
 // Read-only configuration check. Never run a lookup or print owner data during deploy.
-const { bulkDnc, freeDiscovery, freePassHasRuns, individualBatchesExist } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+const { bulkDnc, freeDiscovery, freePassHasRuns, individualBatchesExist, automaticPassExists, starterSearch } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
 check(typeof freeDiscovery?.exa === "boolean" && typeof freeDiscovery.treg === "boolean", "free discovery configuration is available");
 console.log(`Free pass has runs=${freePassHasRuns}`);
 check(typeof individualBatchesExist === "boolean", "individual owner batches are available");
+check(typeof automaticPassExists === "boolean", "automatic waterfall is available");
+console.log("Waterfall launched=" + automaticPassExists + " Starter configured=" + starterSearch);
 console.log(`Individual batches exist=${individualBatchesExist}`);
 console.log(`Free discovery enabled exa=${freeDiscovery.exa} treg=${freeDiscovery.treg}`);
 check(typeof bulkDnc?.connected === "boolean", "bulk DNC configuration is available");

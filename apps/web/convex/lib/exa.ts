@@ -1,4 +1,4 @@
-// Keyless trial only. No account, API key, OAuth, payment or fallback endpoint.
+// Default, keyless trial transport. No account, API key, OAuth, payment or fallback endpoint.
 const endpoint = "https://mcp.exa.ai/mcp";
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const maxBytes = 256 * 1024;
@@ -42,7 +42,7 @@ async function reply(response: Response, id: number): Promise<RecordValue> {
   }
 }
 
-function pagesOf(result: RecordValue): Page[] {
+function pagesOf(result: RecordValue, separate = false): Page[] {
   const content = Array.isArray(result.content) ? result.content.map((c) => str(record(c).text)).join("\n") : "";
   const structured = record(result.structuredContent);
   const failed = result.isError || result.error || structured.error;
@@ -59,7 +59,7 @@ function pagesOf(result: RecordValue): Page[] {
   if (Array.isArray(results)) {
     for (const item of results) {
       const { url, title, text, highlights, summary } = record(item);
-      add(str(url), str(title), str(text) || (Array.isArray(highlights) ? highlights.map(str).join("\n").trim() : str(highlights)) || str(summary));
+      add(str(url), str(title), str(text) || (Array.isArray(highlights) ? highlights.map(str).join(separate ? "\n\n" : "\n").trim() : str(highlights)) || str(summary));
     }
   }
   if (!pages.length) {
@@ -73,7 +73,7 @@ function pagesOf(result: RecordValue): Page[] {
   return pages;
 }
 
-export async function exaSearch(query: string, fetchFn = fetch): Promise<{ pages: Page[]; limited?: boolean }> {
+export async function exaSearch(query: string, fetchFn = fetch, strict = false): Promise<{ pages: Page[]; limited?: boolean }> {
   query = query.trim();
   if (!query || query.length > 512) return { pages: [] };
   const controller = new AbortController();
@@ -99,20 +99,41 @@ export async function exaSearch(query: string, fetchFn = fetch): Promise<{ pages
   try {
     const hello = await send("initialize", 1, { protocolVersion: versions[0], capabilities: {}, clientInfo: { name: "webb-leads", version: "1" } });
     const version = str(hello.protocolVersion);
-    if (!versions.includes(version)) return { pages: [] };
+    if (!versions.includes(version)) throw new Error();
     headers["MCP-Protocol-Version"] = version;
     await send("notifications/initialized");
     const { tools } = await send("tools/list", 2, {});
     const name = "web_search_exa";
     const tool = Array.isArray(tools) && tools.find((t) => record(t).name === name);
-    if (!tool) return { pages: [] };
+    if (!tool) throw new Error();
     const props = record(record(tool.inputSchema).properties);
     const args = { query, numResults: 4, ...(props.objective ? { objective: "Find relevant public sources." } : {}) };
-    return { pages: pagesOf(await send("tools/call", 3, { name, arguments: args })) };
+    const result = await send("tools/call", 3, { name, arguments: args });
+    const pages = pagesOf(result, strict);
+    if (strict && (result.isError || result.error || record(result.structuredContent).error)) throw new Error();
+    return { pages };
   } catch (err) {
+    if (strict && !(err instanceof Limited)) throw new Error("Search unavailable");
     return err instanceof Limited ? { pages: [], limited: true } : { pages: [] };
   } finally {
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+// Dedicated Starter credentials only. No Agent, summaries, enrichment or extra pages.
+export async function liteSearch(query: string, key: string, request = fetch) {
+  const res = await request("https://api.exa.ai/search", {
+    method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(12_000),
+    headers: { "Content-Type": "application/json", "x-api-key": key },
+    body: JSON.stringify({ query, type: "lite", numResults: 4, contents: { highlights: { maxCharacters: 2400 } } }),
+  });
+  if (res.status === 402) return "exhausted";
+  if (res.status === 429) return "limited";
+  if ([400, 401, 403].includes(res.status)) return "configuration";
+  if (!res.ok || res.redirected || Number(res.headers.get("content-length")) > maxBytes) throw new Error();
+  const data = record(await res.json());
+  if (!Array.isArray(data.results) || data.error) throw new Error();
+  if (Number(record(data.costDollars).total) > 0.004) return "configuration";
+  return pagesOf({ structuredContent: data }, true);
 }

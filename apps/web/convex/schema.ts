@@ -1910,7 +1910,17 @@ export default defineSchema({
     .index("by_contact_and_field", ["contactId", "field"]),
 
   // An opt-in pass has no wallet holds and no place in the paid worker queue.
+  // Deployment-wide reservation before each Lite request, including failed attempts.
+  outreachLiteUsage: defineTable({
+    month: v.string(), reserved: v.number(),
+  }).index("by_month", ["month"]),
+
   outreachFreePasses: defineTable({
+    automatic: v.optional(v.boolean()),
+    starter: v.optional(v.boolean()),
+    searches: v.optional(v.number()),
+    waitReason: v.optional(v.string()),
+    failures: v.optional(v.number()),
     organizationId: v.id("organizations"), requestedBy: v.id("users"), title: v.string(),
     ids: v.array(v.id("outreachContacts")), total: v.number(), cursor: v.number(),
     deferred: v.array(v.id("outreachContacts")), blocked: v.array(v.string()),
