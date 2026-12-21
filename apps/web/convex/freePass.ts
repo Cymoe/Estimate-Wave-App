@@ -65,6 +65,7 @@ async function schedule(ctx: MutationCtx, p: Pass) {
       }
       if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free email verification";
       if (p.automatic) p.waitReason = "Waiting for free email verification";
+      p.searchOnlyFrom = undefined;
       p.ids = p.deferred;
       p.deferred = [];
       p.cursor = 0;
@@ -197,6 +198,7 @@ export const revisitCompany = internalMutation({
     p.savedChecks.lastRemaining=undefined;
     await ctx.db.patch(p._id,{ids,cursor:0,deferred:[],blocked:[],round:0,skipped:0,errors:0,
       screen:[],missing:[],missingCompanies:0,neither:0,noEmail:0,emailOnly:[],managerSearches:0,
+      starter:undefined,searchOnlyFrom:undefined,searches:0,
       state:"running",waitReason:undefined,wake:undefined,generation:generation+1,savedChecks:p.savedChecks,updated:Date.now()});
     await ctx.scheduler.runAfter(0,internal.freePass.step,{passId,generation:generation+1});
     return {total:ids.length,generation:generation+1};
@@ -298,7 +300,7 @@ export const step = internalMutation({
         await ctx.db.replace(passId, p);
         await ctx.scheduler.runAfter(0, internal.skipTrace.freeOnly, {
           passId, generation: p.generation, contactId: c._id, identity: freeIdentity(c), blocked: p.blocked,
-          byField: !!p.companyListId, queuedEmail,
+          byField: !!p.companyListId, queuedEmail, searchOnly: p.searchOnlyFrom !== undefined && p.cursor >= p.searchOnlyFrom,
           input: { name: c.name, company: c.company, mailing: c.mailing, person: c.person, address: c.property?.address,
             needPhone: open.phone && !cached?.phone, needEmail: open.email, pending: cached?.pending },
         });
@@ -526,6 +528,32 @@ async function reserveLite(ctx: MutationCtx) {
   else await ctx.db.insert("outreachLiteUsage", { month, reserved: 1 });
   return true;
 }
+
+// Only the dedicated Starter-only account may cover a keyless cooldown.
+// Use the same deployment-wide monthly reservations as the individual queue.
+export const reserveCompanyLite = internalMutation({
+  args: work,
+  handler: async (ctx, {passId, generation}) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.companyListId || p.automatic || p.generation !== generation || p.state !== "running" ||
+        !starterKey(process.env) || !await allowedToRun(ctx,p) || !await listActive(ctx,p)) return false;
+    const c = p.ids[p.cursor] && await ctx.db.get(p.ids[p.cursor]);
+    if (!c || !inCompanyList(c,p) || knownFor(c,await knownOf(ctx,p.organizationId)) || !await reserveLite(ctx)) return false;
+    // When free capacity first becomes available mid-pass, give the earlier
+    // deferred rows a search-only turn. Never repeat capped company routes.
+    if (!p.starter && !p.round && !p.savedChecks?.queue.length && p.deferred.length) {
+      p.ids = p.ids.slice(p.cursor);
+      p.cursor = 0;
+      p.searchOnlyFrom = p.ids.length;
+      p.ids.push(...p.deferred);
+      p.deferred = [];
+    }
+    p.starter = true;
+    p.searches = (p.searches ?? 0) + 1;
+    await ctx.db.replace(passId,p);
+    return true;
+  },
+});
 
 async function waitForFree(ctx: MutationCtx, p: Pass, reason: string) {
   const failures = (p.failures ?? 0) + 1;

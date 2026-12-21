@@ -581,11 +581,12 @@ export const freeOnly = internalAction({
   args: {
     passId: v.id("outreachFreePasses"), generation: v.number(), contactId: v.id("outreachContacts"),
     identity: v.string(), blocked: v.array(v.string()), byField:v.optional(v.boolean()), queuedEmail:v.optional(v.boolean()),
+    searchOnly: v.optional(v.boolean()),
     input: v.object({ name: v.string(), company: v.optional(v.string()), person: v.optional(outreachPerson),
       mailing: v.object({ address: v.optional(v.string()), city: v.optional(v.string()), state: v.optional(v.string()), zip: v.optional(v.string()) }),
       address: v.optional(v.string()), needPhone: v.boolean(), needEmail: v.boolean(), pending: v.optional(outreachEmail) }),
   },
-  handler: async (ctx, { input, byField, queuedEmail, ...job }): Promise<void> => {
+  handler: async (ctx, { input, byField, queuedEmail, searchOnly, ...job }): Promise<void> => {
     const { passId, generation } = job;
     if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) {
       await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
@@ -599,17 +600,33 @@ export const freeOnly = internalAction({
       if (!input.person) fields.push("person");
       if (input.needPhone) fields.push("phone");
       if (input.needEmail && (byField || !input.pending)) fields.push("email");
-      const own = await ownRecords(ctx, who, fields, input.address);
+      const own = searchOnly ? [] : await ownRecords(ctx, who, fields, input.address);
       const tx = comptrollerTexas(process.env.TX_COMPTROLLER_API_KEY, sourcesFetch(ctx));
-      const local = await waterfall(who, [...own, tx], fields);
+      const local = searchOnly ? [] : await waterfall(who, [...own, tx], fields);
       const person = input.person ?? local.find(o => o.field === "person")?.found.person;
       const phones = local.find(o => o.field === "phone")?.found.phones ?? [];
       const emails = local.find(o => o.field === "email")?.found.emails ?? [];
       const phone = phones[0];
       const email = input.pending ?? emails[0];
       let limited = false;
+      let starterBlocked = job.blocked.includes("exa-starter");
+      const search = async (q:string) => {
+        let capped = false;
+        const pages = await publicSearch(ctx,q,()=>{ capped = true; });
+        if (!capped) return pages;
+        const key = byField && !starterBlocked && starterKey(process.env);
+        if (key && await ctx.runMutation(internal.freePass.reserveCompanyLite,{passId,generation})) {
+          try {
+            const results = await liteSearch(q,key);
+            if (Array.isArray(results)) return results;
+            starterBlocked = true;
+          } catch { limited = true; throw new Error("Free search unavailable"); }
+        }
+        limited = true;
+        return [];
+      };
       answer = await freeCompany({
-        input: { ...who, person }, token: tregToken(process.env), blocked: job.blocked,
+        input: { ...who, person }, token: searchOnly ? undefined : tregToken(process.env), blocked: job.blocked,
         needPhone: input.needPhone, needEmail: input.needEmail, phone, email, byField,
         otherEmails:byField ? emails.slice(input.pending ? 0 : 1) : [],
         otherPhones:byField ? phones.slice(1) : [],
@@ -619,9 +636,10 @@ export const freeOnly = internalAction({
           if (!await current()) return {verdict:"unsure"};
           return verifyFree(ctx,address,current,send);
         },
-        search: q => publicSearch(ctx, q, () => { limited = true; }),
+        search,
       });
-      if (limited && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
+      if (starterBlocked && !answer.blocked.includes("exa-starter")) answer.blocked.push("exa-starter");
+      if ((limited || searchOnly) && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
       if (queuedEmail) answer.retry = true;
       if (local.some(o => o.errors.length)) answer.unavailable = true;
     } catch {
