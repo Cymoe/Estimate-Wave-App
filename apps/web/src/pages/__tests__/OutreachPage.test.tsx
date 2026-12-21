@@ -127,7 +127,7 @@ const getConnections = jest.fn(async (_o: string, _c: string, name?: string) => 
   deals: true,
 }));
 const getPerson = jest.fn(async (_o: string, _c: string, name: string) => people[name] ?? { name, holds: [], holdsTotal: 0, sold: [], city: 'Midland', deals: true });
-const getProperties = jest.fn(async (_o: string, _id: string) => {
+const getProperties = jest.fn<Promise<Record<string, unknown>>, [string, string, string?]>(async () => {
   if (ownerProperties instanceof Error) throw ownerProperties;
   return ownerProperties;
 });
@@ -424,6 +424,25 @@ describe('the Outreach page', () => {
     await click('Yes, ask them');
     expect(retryNewSources).toHaveBeenLastCalledWith('o1', false);
     expect(panel.textContent).toContain('3 owners are being asked.');
+  });
+
+  it('shows staff which vendors use only free searches while Outreach pricing stays the same', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    sources.mockResolvedValueOnce(['exa', 'treg', 'tracerfy'].map((name) => ({ name, fields: ['email'], connected: name !== 'treg', stats: [] })));
+    await render('/outreach/l1');
+    await click('Data sources');
+    const rows = document.body.querySelectorAll('[data-testid="sources-panel"] li');
+    const note = 'Free searches only. Standard Outreach pricing still applies.';
+    expect(rows[0].textContent).toContain('Exa');
+    expect(rows[0].textContent).toContain('Keyless');
+    expect(rows[0].textContent).toContain(note);
+    expect(rows[1].textContent).toContain('Treg');
+    expect(rows[1].textContent).toContain('Add TREG_TOKEN in Convex');
+    expect(rows[1].textContent).toContain(note);
+    expect(rows[2].textContent).not.toContain(note);
+    expect(enrich).not.toHaveBeenCalled();
   });
 
   it('a source out of credit says so on Data sources: its lookups wait and start again by themselves', async () => {

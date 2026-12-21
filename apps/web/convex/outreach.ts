@@ -87,7 +87,7 @@ import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operator
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { toolsUnlocked } from "./lib/tools";
 import { WHO_RUNS_IT } from "./lib/research";
-import { BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
+import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, waitingOnCredit, fullTitle, isCompanyName, needsAttention, newlyConnected, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
@@ -2109,6 +2109,7 @@ export const readiness = internalQuery({
     return {
       simulatedLookups: simulating(),
       sources: on(vendors(env)),
+      freeDiscovery: freeDiscoveryStatus(env),
       phoneCheckers: on(phoneCheckers(env)),
       doNotCallScrub: phoneScrub(env).connected,
       bulkDnc: {
@@ -2149,7 +2150,12 @@ export const sources = query({
       { name: checker.name, fields: ["email" as const], connected: checker.connected },
     ];
     const credit = await ctx.db.query("sourceCredit").take(50);
-    return [...own, ...vendors(process.env), ...checks].map((s) => ({
+    const discovery = process.env.OUTREACH_FREE_DISCOVERY === "off" ? [] :
+      Object.entries(freeDiscoveryStatus(process.env)).map(([name, connected]) => ({
+        name, connected, fields: ["person", "email", "phone"] as const,
+      }));
+    const stack = withDiscovery<{ name: string; connected: boolean; fields: readonly Doc<"dataSourceStats">["field"][] }>(vendors(process.env), discovery);
+    return [...own, ...stack, ...checks].map((s) => ({
       name: s.name,
       fields: s.fields,
       connected: s.connected,
@@ -3143,6 +3149,7 @@ export const enrich = mutation({
         contactId: contact._id,
         fields: remaining,
         bulk: bulkDnc,
+        ...(isCompany(contact) && !isSampleRun(contact) && freeDiscoveryStatus(process.env).exa ? { discovery: true } : {}),
         at: now,
         notBefore: Date.now() + delay,
         state: "queued",
@@ -3274,7 +3281,7 @@ async function pumpQueue(ctx: MutationCtx) {
           continue;
         }
         await ctx.db.patch(row._id, { state: "active", startedAt: nowMs });
-        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
+        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.discovery ? { discovery: true } : {}), ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
         // The watchdog: should the lookup be killed before it writes anything, these cells still end up failed, with Retry.
         await ctx.scheduler.runAfter(GIVE_UP_AFTER_MS, internal.outreach.giveUp, { contactId: row.contactId, fields: row.fields, at: row.at, queueId: row._id });
         running.set(w.organizationId, (running.get(w.organizationId) ?? 0) + 1);
@@ -3393,6 +3400,31 @@ export const paceSlot = internalMutation({
     if (row) await ctx.db.patch(row._id, { nextAt: at + gapMs });
     else await ctx.db.insert("sourcePace", { source, nextAt: at + gapMs });
     return at - now;
+  },
+});
+
+// Keep anonymous Exa traffic modest across every worker. A refused free
+// request pauses the whole deployment, without any credit probes or retries.
+export const exaSlot = internalMutation({
+  args: { limited: v.optional(v.boolean()) },
+  handler: async (ctx, { limited }) => {
+    const now = Date.now();
+    const source = "exa-keyless";
+    const row = await ctx.db.query("sourcePace").withIndex("by_source", (q) => q.eq("source", source)).unique();
+    const wait = Math.max(0, (row?.nextAt ?? 0) - now);
+    if (!limited && wait > 45_000) return -1;
+    const nextAt = limited ? now + 60 * 60_000 : now + wait + 1_000;
+    if (row) await ctx.db.patch(row._id, { nextAt });
+    else await ctx.db.insert("sourcePace", { source, nextAt });
+    return limited ? -1 : wait;
+  },
+});
+
+export const exaPaused = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const row = await ctx.db.query("sourcePace").withIndex("by_source", (q) => q.eq("source", "exa-keyless")).unique();
+    return (row?.nextAt ?? 0) > Date.now() + 46_000;
   },
 });
 
@@ -4547,6 +4579,9 @@ export const sourceLabel = (s: string) =>
   ({
     roll: "Appraisal roll",
     permits: "City permits",
+    exa: "Exa",
+    treg: "Treg",
+    opensosdata: "OpenSOSData",
     batchdata: "BatchData",
     tracerfy: "Tracerfy",
     enformion: "EnformionGO",

@@ -89,7 +89,9 @@ export type Vendor = {
   followUp?: boolean;
   /** A paid source still asked in practice mode (no phone source yet): the owner chose to pay for it there too. */
   practiceOk?: boolean;
-  trace: (input: TraceInput) => Promise<Found>;
+  /** Free business discovery answers only the requested field. It never displaces an existing hit. */
+  discovery?: boolean;
+  trace: (input: TraceInput, field?: Field) => Promise<Found>;
 };
 
 type Fetch = typeof fetch;
@@ -788,7 +790,7 @@ export function comptrollerTexas(
   };
 }
 
-const STATE_NAMES: Record<string, string> = {
+export const STATE_NAMES: Record<string, string> = {
   AL: "alabama", AK: "alaska", AZ: "arizona", AR: "arkansas", CA: "california", CO: "colorado", CT: "connecticut", DE: "delaware", DC: "district of columbia", FL: "florida",
   GA: "georgia", HI: "hawaii", ID: "idaho", IL: "illinois", IN: "indiana", IA: "iowa", KS: "kansas", KY: "kentucky", LA: "louisiana", ME: "maine",
   MD: "maryland", MA: "massachusetts", MI: "michigan", MN: "minnesota", MS: "mississippi", MO: "missouri", MT: "montana", NE: "nebraska", NV: "nevada", NH: "new hampshire",
@@ -1094,6 +1096,19 @@ export function leadMagicMobile(key: string | undefined, fetchFn: Fetch = fetch,
 export const sosDataKey = (env: Record<string, string | undefined>) => env.Sosdata || env.SOSDATA_API_KEY || env.OPENSOSDATA_API_KEY || undefined;
 /** The Tracerfy key, under the name the owner saved it ("Tracerfy") or the conventional one. */
 export const tracerfyKey = (env: Record<string, string | undefined>) => env.Tracerfy || env.TRACERFY_API_KEY || undefined;
+
+// These two sources are attached only to explicit company lookups. They do not
+// count as standalone phone vendors or trigger the hourly new-source backfill.
+export const tregToken = (env: Record<string, string | undefined>) =>
+  env.TREG_TOKEN?.trim() || env.TREG_API_KEY?.trim() || env.TREG_TEAM_TOKEN?.trim();
+export function freeDiscoveryStatus(env: Record<string, string | undefined>) {
+  const enabled = env.OUTREACH_FREE_DISCOVERY !== "off";
+  return { exa: enabled, treg: enabled && Boolean(tregToken(env)) };
+}
+export function withDiscovery<T extends { name: string }>(stack: T[], extra: T[]): T[] {
+  const firstPaid = stack.findIndex((v) => v.name === "tx-comptroller") + 1;
+  return [...stack.slice(0, firstPaid), ...extra, ...stack.slice(firstPaid)];
+}
 
 /** slowFetch: for a source that can take minutes to answer (OpenSOSData reads a state's site live). */
 export function vendors(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), slowFetch: Fetch = guarded(fetch, SLOW_CALL_TIMEOUT_MS)): Vendor[] {
@@ -1585,11 +1600,9 @@ const hitNote = (field: Field, found: Found) => {
 };
 
 /**
- * Runs the stack for the fields asked for, in the order person → phone →
- * email, so a person found for a company is who the phone vendors look
- * up. Each source is called at most once per contact; its answer feeds
- * every field it covers. A source that throws is skipped (its message
- * kept), so one outage doesn't fail the unlock.
+ * Resolve the company representative, then the email, then the phone.
+ * Traditional skip traces answer both contact fields in one paid request.
+ * Discovery uses the resolved identity and only looks up missing fields.
  */
 /** A phone or email already paid for on a related owner with the same decision maker: copied, so no source is asked. */
 export type Reuse = (field: "phone" | "email", input: TraceInput) => Promise<{ found: Found; note: string } | undefined>;
@@ -1622,7 +1635,8 @@ export function newlyConnected(tries: Array<{ source: string; outcome: string; n
 
 export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false): Promise<Outcome[]> {
   const answers = new Map<string, Promise<Found>>();
-  const ask = (vendor: Vendor) => {
+  const ask = (vendor: Vendor, field: Field) => {
+    if (vendor.discovery) return vendor.trace(input, field);
     let p = answers.get(vendor.name);
     if (!p) {
       p = vendor.trace(input);
@@ -1666,7 +1680,7 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
         continue;
       }
       // A free source is still asked for the person once one is found: two sources naming the same one is the best confidence there is.
-      const corroborating = Boolean(result) && field === "person" && vendor.free === true;
+      const corroborating = Boolean(result) && field === "person" && vendor.free === true && !vendor.discovery;
       if (result && !corroborating) {
         tries.push({ source: vendor.name, outcome: "skipped", note: "Not needed, already found" });
         continue;
@@ -1678,7 +1692,7 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
       }
       if (progress) await progress(field, [...tries], vendor.name).catch(() => {});
       try {
-        const found = await ask(vendor);
+        const found = await ask(vendor, field);
         if (corroborating) {
           const first = result!.found.person!;
           if (!found.person) tries.push({ source: vendor.name, outcome: "miss", note: "No match" });

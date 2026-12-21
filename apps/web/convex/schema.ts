@@ -1923,6 +1923,8 @@ export default defineSchema({
     notBefore: v.number(),
     state: v.union(v.literal("queued"), v.literal("active"), v.literal("screening")),
     bulk: v.optional(v.boolean()),
+    // Set by an explicit company lookup only, never on a cron or automatic retry.
+    discovery: v.optional(v.boolean()),
     screen: v.optional(dncCandidates),
     startedAt: v.optional(v.number()),
     // A sample run: free, so it holds none of the balance.

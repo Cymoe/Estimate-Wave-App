@@ -26,7 +26,9 @@ function check(condition, message) {
 }
 
 // Read-only configuration check. Never run a lookup or print owner data during deploy.
-const { bulkDnc } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+const { bulkDnc, freeDiscovery } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+check(typeof freeDiscovery?.exa === "boolean" && typeof freeDiscovery.treg === "boolean", "free discovery configuration is available");
+console.log(`Free discovery enabled exa=${freeDiscovery.exa} treg=${freeDiscovery.treg}`);
 check(typeof bulkDnc?.connected === "boolean", "bulk DNC configuration is available");
 console.log(`Bulk DNC configured=${bulkDnc.connected} creditHold=${bulkDnc.creditHold} screening=${bulkDnc.screening}`);
 

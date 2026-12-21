@@ -9,13 +9,15 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField } from "./schema";
-import { KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { discoveryVendors } from "./lib/freeDiscovery";
+import { exaSearch } from "./lib/exa";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
+type TraceArgs = { discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -86,7 +88,7 @@ async function retryWhenBusy(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, o: 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
   /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
   handler: async (ctx, args: TraceArgs): Promise<null> => {
     const { queueId } = args;
     try {
@@ -104,7 +106,7 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk, discovery }: TraceArgs) {
   const input = await ctx.runQuery(internal.outreach.contactForTrace, { contactId });
   if (!input) return;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
@@ -144,7 +146,20 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
-  const stack = [...own, ...external, ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
+  const free = discovery && queueId && input.company && !attempt
+    ? discoveryVendors(process.env, async (query) => {
+        const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
+        if (wait < 0) return [];
+        if (wait > 0) {
+          await new Promise((resolve) => setTimeout(resolve, wait));
+          if (await ctx.runQuery(internal.outreach.exaPaused, {})) return [];
+        }
+        const result = await exaSearch(query);
+        if (result.limited) await ctx.runMutation(internal.outreach.exaSlot, { limited: true });
+        return result.pages;
+      })
+    : [];
+  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
   // A sister entity may already have either field for the same decision maker.
@@ -224,7 +239,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
         if (t.outcome === "hit" || t.outcome === "miss") await ctx.runMutation(internal.outreach.recordCheck, { contactId, source: t.source, field: "phone", hit: t.outcome === "hit" });
       }
     }
-    if (field === "phone" && phones?.length && bulkDnc && queueId) {
+    // Every new discovery phone goes through the fail-closed scrub, even on a single-owner request.
+    if (field === "phone" && phones?.length && (bulkDnc || o.source === "exa" || o.source === "treg") && queueId) {
       // The DNC queue owns only this field. Finish the email now and release the worker.
       await ctx.runMutation(internal.outreachDnc.stage, { queueId, screen: { phones, source: o.source, tries } });
       continue;

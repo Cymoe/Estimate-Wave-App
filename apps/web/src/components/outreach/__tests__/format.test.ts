@@ -1,4 +1,9 @@
-import { mailingLine, oneLineAddress, parcelSize } from '../format';
+import { askingText, mailingLine, oneLineAddress, parcelSize, sourceName } from '../format';
+
+it.each([['exa', 'Exa'], ['treg', 'Treg']])('names %s in results and live progress', (key, name) => {
+  expect(sourceName(key)).toBe(name);
+  expect(askingText(key)).toBe(`Searching with ${name}`);
+});
 
 describe('addresses on one line', () => {
   it('writes a mailing address as an envelope has it: no comma between the state and the zip', () => {

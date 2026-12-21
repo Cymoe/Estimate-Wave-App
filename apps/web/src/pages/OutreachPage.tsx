@@ -158,7 +158,7 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
               <span className="text-gray-300">
                 {i + 1}. {sourceName(s.name)}
               </span>
-              <span className={s.connected ? 'text-[#7fb0e0]' : 'text-amber-300'}>{s.connected ? 'Connected' : 'Not connected'}</span>
+              <span className={s.connected ? 'text-[#7fb0e0]' : 'text-amber-300'}>{s.connected ? (s.name === 'exa' ? 'Keyless' : 'Connected') : 'Not connected'}</span>
               {s.stats.map((st) => (
                 <span key={st.field} className="tabular-nums">
                   {FIELD[st.field]}: {st.hits} / {st.attempts}
@@ -166,6 +166,12 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
                   {st.chargedCents ? ` · ${dollars(st.chargedCents)}` : ''}
                 </span>
               ))}
+              {(s.name === 'exa' || s.name === 'treg') && (
+                <span className="text-gray-400">
+                  Free searches only. Standard Outreach pricing still applies.
+                  {s.name === 'treg' && !s.connected && ' Add TREG_TOKEN in Convex to enable Treg.'}
+                </span>
+              )}
               {s.outOfCredit && (
                 <span className="basis-full text-amber-300" data-testid="source-credit">
                   Out of credit since {new Date(s.outOfCredit).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Its lookups are
