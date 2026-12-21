@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkBalances','freePass:control'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -14,7 +14,7 @@ function run(name,args,user){
     const diagnosis=(r.stderr??'').match(/too many (?:bytes|documents|reads|writes)|UNAUTHENTICATED|FORBIDDEN|INVALID|NOT_FOUND|timed out|[0-9]+ (?:MiB|bytes)|SyntaxError|[A-Za-z]+Error|conflict|exceeded|unauthorized|limit exceeded|not a function|invalid arguments|already active/ig);
     output('diagnosis',{name,exit:r.status,diagnosis,code:r.error?.code}); throw Error('Convex request failed');
   }
-  if(name==="freePass:status" && !r.stdout.trim())return null;
+  if((name==="freePass:control"||name==="freePass:status") && !r.stdout.trim())return null;
   try{return JSON.parse(r.stdout)}catch{throw Error('Unexpected reply')}
 }
 const read=q=>run('--inline-query',q);
@@ -62,18 +62,24 @@ function envNames(){
  return names.filter(n=>/^[a-z0-9_]+$/i.test(n)&&/ZEROBOUNCE|BOUNCELAYER|EMAIL_?VALIDATION|REOON|OUTREACH_FREE_EMAIL_ACCOUNTS|TREG_TOKEN|TREG_API_KEY|TREG_TEAM_TOKEN/i.test(n));
 }
 output("configured names",envNames());
-for(const host of ["api.bouncelayer.com","bouncelayer.com"]){
- const r=await fetch("https://"+host+"/openapi.json",{redirect:"error",signal:AbortSignal.timeout(8000)}).catch(()=>null);
- const api=await r?.json().catch(()=>null);
- if(!api?.paths){output("spec",{host,http:r?.status});continue}
- const schema=(s)=>s?.$ref ? api.components?.schemas?.[s.$ref.split('/').pop()] :s;
- const shape=(item,depth=0)=>{
-   const s=schema(item);
-   if(!s?.properties||depth>2)return s?.enum??s?.type??s?.$ref??'unknown';
-   return Object.fromEntries(Object.entries(s.properties).map(([k,v])=>[k,shape(v,depth+1)]));
- };
- for(const [path,op] of Object.entries(api.paths).filter(([p])=>/\/verify\/single$|\/credits$|\/verify$/.test(p))){
-   const spec=op.post||op.get;
-   output("spec",{host,path,request:shape(spec.requestBody?.content?.['application/json']?.schema),response:shape(spec.responses?.['200']?.content?.['application/json']?.schema)});
- }
+const current=status();
+check(current.state==="waiting" && current.total===180 && current.savedChecks?.remaining>0 &&
+      current.totalCents===0 && !current.automatic && !current.screened && !current.submitted && !current.batchOpen &&
+      process.env.GITHUB_RUN_ATTEMPT==="1","Current queue cannot be resumed");
+const safe=read(base+`
+ const p=await ctx.db.get(${json(current.passId)});
+ if(!p||p.companyListId!==${json(l.id)}||p.organizationId!==organizationId||p._creationTime!==1797839321966.2024)return false;
+ const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",p.companyListId)).collect();
+ const m=new Set(members.map(r=>r.contactId));
+ return m.size===180 && [...p.ids,...p.deferred,...p.savedChecks.queue.flatMap(r=>r.contacts)].every(id=>m.has(id));
+`);
+check(safe,"Investor scope changed");
+const positive=balances.some(b=>current.verifiers.includes(b.name) && (/^[1-9]\d* credits left$/.test(b.status)||/^[1-9]\d* daily|· [1-9]\d* instant/.test(b.status)));
+check(positive,"No new verified free capacity");
+run("freePass:control",{organizationId,passId:current.passId,generation:current.generation,action:"resume"},userId);
+for(let n=0;n<2;n++){
+ await new Promise(r=>setTimeout(r,10000));
+ const p=status();
+ output("investors",{state:p.state,completed:p.completed,savedChecks:p.savedChecks,screened:p.screened,submitted:p.submitted,wake:p.wake});
+ if(p.state!=="running")break;
 }
