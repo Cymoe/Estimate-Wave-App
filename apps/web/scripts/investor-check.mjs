@@ -66,7 +66,7 @@ const target={organizationId,companyListId:l.id};
 const status=()=>run("freePass:status",target,userId);
 for(const [automatic,total] of [[false,1963],[true,1352]]){
  const p=run("freePass:status",{organizationId,automatic},userId);
- output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed});
+ output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed,starter:p?.starter});
  check(p?.state==="stopped"&&p.total===total&&!p.batchOpen,"Land not paused");
 }
 function coverage(){
@@ -116,12 +116,6 @@ function progress(){
  return p;
 }
 let p=progress();
-for(let i=0; i<2 && p.state==="running";i++){
- await new Promise(resolve=>setTimeout(resolve,20000));
- const prior=p;
- p=progress();
- if (p.state!=="running"||p.updated===prior.updated && Date.now()-p.updated>180000) break;
-}
 coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
@@ -131,7 +125,8 @@ const audit=read(base+`
  const refs=[...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
  const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
- return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
+ const exa=await ctx.db.query("sourcePace").withIndex("by_source",q=>q.eq("source","exa-keyless")).first();
+ return {keylessNext:exa?.nextAt,used:${json(used)},scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
