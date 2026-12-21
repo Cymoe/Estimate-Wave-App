@@ -250,7 +250,7 @@ const reportLabels: Record<string,string>={
   phoneDuplicateOrBlocked:'Duplicate or suppressed phone',emailDuplicateOrBlocked:'Duplicate or suppressed email',
   phoneMalformed:'Unrecognized number',phoneFlagged:'Flagged number',exhausted:'Free sources exhausted',recovered:'Recheck verified',
 };
-const labels:Record<string,string>={attempt:'Searches',limited:'Limited or on cooldown',held:'Held phone',verified:'Verified email',verifier:'Email checks',recheck:'Rechecks',error:'Unavailable'};
+const labels:Record<string,string>={attempt:'Searches',limited:'Limited or on cooldown',held:'Held phone',verified:'Verified email',verifier:'Email checks',recheck:'Rechecks',timeout:'Timed out',error:'Unavailable'};
 const sourceLabels:Record<string,string>={starter:'Exa Starter',exa:'Exa',tdlr:'Texas TDLR',chamber:'Midland Chamber', 'portfolio-permits':'Portfolio permits','officer-address':'Name and address','treg-companies-enrich':'Treg company data','treg-people-email-verify':'Treg email verification',akta:'Akta',companyenrich:'CompanyEnrich',dropleads:'Dropleads',forager:'Forager',jobspipe:'JobsPipe'};
 function Counts({stats}:{stats:Record<string,number>}){
   return <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">

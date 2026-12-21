@@ -51,7 +51,7 @@ async function direct(token: string, id: Direct, data: Row, request: typeof fetc
   const get = id === "hunter.domain-finder" || discover.some((x) => x === id);
   if (get) for (const [key, value] of Object.entries(data)) url.searchParams.set(key, String(value));
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8_000);
+  const timer = setTimeout(() => controller.abort(), id === "forager.companies.autocomplete" ? 18_000 : 8_000);
   try {
     const res = await request(url.href, {
       method: get ? "GET" : "POST",
@@ -217,7 +217,7 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
       }
       return response;
     } catch {
-      note(stats, "error-" + label);
+      note(stats, (options?.signal?.aborted ? "timeout-" : "error-") + label);
       unavailable = true;
       throw new Error("Unavailable");
     }
@@ -408,6 +408,13 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
           '"' + company + '" ' + city + " official company website owner managing member contact office phone email",
         ),
       );
+    // Only start on unresolved portfolios. Overlap the slow autocomplete
+    // routes with the remaining public-record searches. Never trust a hint
+    // over a domain independently confirmed while the searches run.
+    const hints =
+      portfolio && token && !domain && (missing() || !person)
+        ? suggestions(token, company, request).catch(() => undefined)
+        : undefined;
     if (portfolio && missing()) {
       const alt = [portfolio.alias, ...portfolio.peers]
         .filter((x): x is string => !!x && /^[\p{L}\d .,'’&()-]{3,100}$/u.test(x))
@@ -427,9 +434,10 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
         await inspect(await search('site:business.midlandtxchamber.com/list/member/ "' + company + '" Midland phone'));
       }
     }
+    const suggested = await hints;
     if (token && (missing() || !person)) {
       if (portfolio && !domain) {
-        const hint = (await suggestions(token, company, request)) ?? portfolio.domains.find((d) => matchesBrand(d, company));
+        const hint = suggested ?? portfolio.domains.find((d) => matchesBrand(d, company));
         if (hint) {
           note(stats, "domainHint");
           await inspect(await search("site:" + hint + ' "' + company + '" ' + city + " contact"), hint);

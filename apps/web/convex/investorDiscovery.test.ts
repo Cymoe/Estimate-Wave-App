@@ -76,3 +76,38 @@ test("new zero-price routes require independent identity evidence, no paid or re
     expect(new Headers(init?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
   }
 });
+test("slow free autocomplete can finish after eight seconds while public records are searched", async () => {
+  vi.useFakeTimers();
+  try {
+    let responseAt = 0;
+    let publicAt = 0;
+    const stats: Record<string, number> = {};
+    const request: typeof fetch = async (url, init) => {
+      if (String(url).includes("/forager.")) {
+        await new Promise((resolve) => setTimeout(resolve, 11_500));
+        init?.signal?.throwIfAborted();
+        responseAt = Date.now();
+      }
+      return Response.json({}, { headers: { "X-Treg-Cost-Micro": "0" } });
+    };
+    const answer = freeCompany(
+      {
+        ...args,
+        stats,
+        token: "fake",
+        search: async (q) => {
+          if (q.includes("TABS/")) publicAt = Date.now();
+          return [];
+        },
+      },
+      request,
+    );
+    await vi.runAllTimersAsync();
+    await answer;
+    expect(publicAt).toBeGreaterThan(0);
+    expect(responseAt).toBeGreaterThan(publicAt);
+    expect(stats["timeout-forager"]).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
