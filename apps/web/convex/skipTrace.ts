@@ -12,6 +12,8 @@ import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
+import { addressKey } from "./lib/parcels";
+import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
 import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
@@ -581,17 +583,19 @@ export const freeOnly = internalAction({
   args: {
     passId: v.id("outreachFreePasses"), generation: v.number(), contactId: v.id("outreachContacts"),
     identity: v.string(), blocked: v.array(v.string()), byField:v.optional(v.boolean()), queuedEmail:v.optional(v.boolean()),
+    searchOnly: v.optional(v.boolean()),
     input: v.object({ name: v.string(), company: v.optional(v.string()), person: v.optional(outreachPerson),
       mailing: v.object({ address: v.optional(v.string()), city: v.optional(v.string()), state: v.optional(v.string()), zip: v.optional(v.string()) }),
       address: v.optional(v.string()), needPhone: v.boolean(), needEmail: v.boolean(), pending: v.optional(outreachEmail) }),
   },
-  handler: async (ctx, { input, byField, queuedEmail, ...job }): Promise<void> => {
+  handler: async (ctx, { input, byField, queuedEmail, searchOnly, ...job }): Promise<void> => {
     const { passId, generation } = job;
     if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) {
       await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
       return;
     }
     let answer: Awaited<ReturnType<typeof freeCompany>>;
+    const stats:Report|undefined=byField?{}:undefined;
     try {
       if (process.env.OUTREACH_FREE_DISCOVERY === "off") throw new Error("Disabled");
       const who: TraceInput = { name: input.name, company: input.company, mailing: input.mailing, person: input.person };
@@ -599,36 +603,92 @@ export const freeOnly = internalAction({
       if (!input.person) fields.push("person");
       if (input.needPhone) fields.push("phone");
       if (input.needEmail && (byField || !input.pending)) fields.push("email");
-      const own = await ownRecords(ctx, who, fields, input.address);
+      const own = searchOnly ? [] : await ownRecords(ctx, who, fields, byField?undefined:input.address);
       const tx = comptrollerTexas(process.env.TX_COMPTROLLER_API_KEY, sourcesFetch(ctx));
-      const local = await waterfall(who, [...own, tx], fields);
+      const local = searchOnly ? [] : await waterfall(who, [...own, tx], fields);
       const person = input.person ?? local.find(o => o.field === "person")?.found.person;
       const phones = local.find(o => o.field === "phone")?.found.phones ?? [];
       const emails = local.find(o => o.field === "email")?.found.emails ?? [];
+      let portfolio:Portfolio|undefined;
+      if(byField){
+        const streets=new Map<string,string>();
+        let cursor:string|null=null;
+        do{
+          const batch: {next:string|null;streets:string[];parcels:number;info:Omit<Portfolio,"streets">}|null=await ctx.runQuery(internal.freePass.portfolioPage,{passId,generation,cursor});
+          if(!batch)throw new Error("Pass changed");
+          portfolio??={...batch.info,streets:[]};
+          for(const s of batch.streets)if(addressKey(s))streets.set(addressKey(s),s);
+          note(stats,"parcels",batch.parcels);
+          cursor=batch.next;
+        }while(cursor);
+        if(!portfolio)throw new Error("Portfolio unavailable");
+        portfolio.streets=[...streets.values()];
+        if(!searchOnly&&(input.needPhone||input.needEmail)){
+          const keys=[...streets.keys()];
+          for(let i=0;i<keys.length;i+=8)await Promise.all(keys.slice(i,i+8).map(async key=>{
+            let page:string|null=null;
+            do{
+              const result: {next:string|null;count:number;entries:{email?:string;number?:string}[]}|null=await ctx.runQuery(internal.freePass.permitPage,{passId,generation,key,cursor:page});
+              if(!result)throw new Error("Pass changed");
+              note(stats,"permits",result.count);
+              note(stats,"ownerMatches",result.entries.length);
+              for(const entry of result.entries){
+                if(entry.email)emails.push({email:entry.email,source:"portfolio-permits"});
+                if(entry.number)phones.push({number:entry.number,type:"unknown",line:"work",source:"portfolio-permits"});
+              }
+              page=result.next;
+            }while(page);
+          }));
+          note(stats,"addresses",keys.length);
+        }
+      }
       const phone = phones[0];
       const email = input.pending ?? emails[0];
       let limited = false;
+      let starterBlocked = job.blocked.includes("exa-starter");
+      const search = async (q:string) => {
+        let capped = false;
+        const pages = await publicSearch(ctx,q,()=>{ capped = true; });
+        if (!capped) {note(stats,"attempt-exa"); note(stats,"pages",pages.length); return pages;}
+        note(stats,"limited-exa");
+        const key = byField && !starterBlocked && starterKey(process.env);
+        if (key && await ctx.runMutation(internal.freePass.reserveCompanyLite,{passId,generation})) {
+          try {
+            note(stats,"attempt-starter");
+            const results = await liteSearch(q,key);
+            if (Array.isArray(results)){note(stats,"pages",results.length);return results;}
+            starterBlocked = true;
+          } catch { note(stats,"error-starter"); limited = true; throw new Error("Free search unavailable"); }
+        }
+        note(stats,"limited-starter");
+        limited = true;
+        return [];
+      };
       answer = await freeCompany({
-        input: { ...who, person }, token: tregToken(process.env), blocked: job.blocked,
+        portfolio,stats,input: { ...who, person }, token: searchOnly ? undefined : tregToken(process.env), blocked: job.blocked,
         needPhone: input.needPhone, needEmail: input.needEmail, phone, email, byField,
         otherEmails:byField ? emails.slice(input.pending ? 0 : 1) : [],
         otherPhones:byField ? phones.slice(1) : [],
         acceptPhone:byField ? number=>ctx.runQuery(internal.freePass.active,{ passId,generation,number }) : undefined,
         verify: async (address,send) => {
           const current = () => ctx.runQuery(internal.freePass.active,{passId,generation,address});
-          if (!await current()) return {verdict:"unsure"};
-          return verifyFree(ctx,address,current,send);
+          if (!await current()){note(stats,"emailDuplicateOrBlocked");return {verdict:"unsure"};}
+          const result=await verifyFree(ctx,address,current,send);
+          note(stats,"verifier-"+(result.provider??result.verdict));
+          return result;
         },
-        search: q => publicSearch(ctx, q, () => { limited = true; }),
+        search,
       });
-      if (limited && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
+      if (starterBlocked && !answer.blocked.includes("exa-starter")) answer.blocked.push("exa-starter");
+      if ((limited || searchOnly) && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
       if (queuedEmail) answer.retry = true;
       if (local.some(o => o.errors.length)) answer.unavailable = true;
     } catch {
-      await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
+      note(stats,"workerError");
+      await ctx.runMutation(internal.freePass.save, { ...job, stats, unavailable: true, retry: !!byField });
       return;
     }
-    await ctx.runMutation(internal.freePass.save, { ...job, ...answer });
+    await ctx.runMutation(internal.freePass.save, { ...job, stats, ...answer });
   },
 });
 

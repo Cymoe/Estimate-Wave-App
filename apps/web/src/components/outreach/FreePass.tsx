@@ -89,7 +89,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll look for missing phones and verified emails separately, using decision makers on this list. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. We’ll check portfolio permits, decision makers and public business listings, then recheck inconclusive addresses. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
@@ -169,11 +169,13 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             <p>{number(pass.savedChecks.valid)} verified · {number(pass.savedChecks.invalid)} invalid · {number(pass.savedChecks.unsure)} inconclusive · {number(pass.savedChecks.remaining)} pending · {number(pass.savedChecks.skipped)} skipped</p>
             {pass.managerSearches != null && <p>Searches using a decision maker · {number(pass.managerSearches)} attempts</p>}
             <p>We look for verified emails and phones separately. New numbers stay private until screened.</p>
+            {!!pass.rechecks?.total && <p>Rechecking inconclusive addresses · {number(pass.rechecks.valid)} recovered · {number(pass.rechecks.invalid)} invalid · {number(pass.rechecks.unsure)} still inconclusive · {number(pass.rechecks.remaining)} pending · {number(pass.rechecks.skipped)} skipped</p>}
             {pass.savedChecks.reason && <p>{pass.savedChecks.reason}</p>}
           </div>}
+          {companyListId && pass.stats && <CompanyReport key={String(pass.cycle)} stats={pass.stats} rows={rows} organizationId={organizationId} listId={companyListId}/>}
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
           {personalOnly && pass.includeAge && <p>{number(pass.agesAdded ?? 0)} birth years added · Check the Confirmed Boomers tab for owners born in 1946–1964.</p>}
-          {personalOnly && pass.waitReason && <p role="status">{pass.waitReason}</p>}
+          {(personalOnly || companyListId) && pass.waitReason && <p role="status">{pass.waitReason}</p>}
           {!!pass.skipped && <p>{number(pass.skipped)} skipped because their status changed or they were ineligible.</p>}
           {(personalOnly || pass.savedChecks) && done && <button className={button} disabled={busy} onClick={() => action(async () => { await onRefresh(); })}>Refresh owner records</button>}
           {!!pass.errors && <p className="text-amber-300">A source was unavailable for {number(pass.errors)} owners.</p>}
@@ -182,7 +184,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
           {pass.state === 'running' && !!pass.deferred && <p>{number(pass.deferred)} waiting for free capacity.</p>}
           {!done && <div className="flex gap-2 flex-wrap">
             {active && !stalled && <button className={button} disabled={busy} onClick={() => control('stop')}>Pause pass</button>}
-            {(pass.state === 'stopped' || (pass.state === 'waiting' && !!pass.savedChecks?.remaining) || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
+            {(pass.state === 'stopped' || (pass.state === 'waiting' && !!(pass.savedChecks?.remaining || pass.rechecks?.remaining)) || stalled) && <button className={primary} disabled={busy} onClick={() => control('resume')}>Resume free pass</button>}
             {(pass.state !== 'running' || stalled) && <button className={button} disabled={busy} onClick={() => control('finish')}>Finish with saved results</button>}
           </div>}
           {!personalOnly && !pass.savedChecks && !autoBusy && <IndividualPass key={pass.passId} organizationId={organizationId} pass={pass} />}
@@ -201,7 +203,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
         {(!active || personalOnly) && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
             <p className="font-medium text-white">{active ? 'Ages only' : pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
-            {!personalOnly && companyListId && <p className="mt-1">Verify saved emails and use decision makers to find missing emails and phones on this list. Free sources only. New phone numbers stay private. No messages go out.</p>}
+            {!personalOnly && companyListId && <p className="mt-1">Search by decision maker, check permits across each portfolio and recheck inconclusive emails. Free sources only. New phone numbers stay private. No messages go out.</p>}
             {!personalOnly && !companyListId && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
           {personalOnly && !active && <label className="flex items-center min-h-[42px] gap-2">
@@ -236,4 +238,54 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
       {dialog}
     </section>
   );
+}
+
+const reportLabels: Record<string,string>={
+  parcels:'Parcel records read', addresses:'Property addresses checked', permits:'Permits read', ownerMatches:'Owner contacts on permits',
+  pages:'Search results reviewed', domainHint:'Possible company websites',affiliationConfirmed:'Officer affiliations confirmed',
+  phoneCandidate:'Phone candidates', emailCandidate:'Email candidates', pendingEmail:'Waiting for email verification',
+  invalidEmail:'Invalid email',inconclusiveEmail:'Inconclusive email',locationMissing:'Missing or ambiguous location',
+  workerError:'Interrupted lookups',workerTimeout:'Timed out',noCorroboration:'Searches without a corroborated contact',
+  noConfirmedDomain:'No confirmed website', ambiguousPhone:'Multiple phone lines',mailboxMismatch:'Mailbox did not match',
+  phoneDuplicateOrBlocked:'Duplicate or suppressed phone',emailDuplicateOrBlocked:'Duplicate or suppressed email',
+  phoneMalformed:'Unrecognized number',phoneFlagged:'Flagged number',exhausted:'Free sources exhausted',recovered:'Recheck verified',
+};
+const labels:Record<string,string>={attempt:'Searches',limited:'Limited or on cooldown',held:'Held phone',verified:'Verified email',verifier:'Email checks',recheck:'Rechecks',error:'Unavailable'};
+const sourceLabels:Record<string,string>={starter:'Exa Starter',exa:'Exa',tdlr:'Texas TDLR',chamber:'Midland Chamber', 'portfolio-permits':'Portfolio permits','officer-address':'Name and address','treg-companies-enrich':'Treg company data','treg-people-email-verify':'Treg email verification',akta:'Akta',companyenrich:'CompanyEnrich',dropleads:'Dropleads',forager:'Forager',jobspipe:'JobsPipe'};
+function Counts({stats}:{stats:Record<string,number>}){
+  return <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
+    {Object.entries(stats).filter(([k,n])=>n>0&&k!=='awaitingVerification').sort(([a],[b])=>a.localeCompare(b)).map(([k,n])=>{
+      const [kind,...rest]=k.split('-'), source=rest.join('-');
+      return <div key={k} className="contents"><dt className="break-words">{reportLabels[k]??[labels[kind]??kind,sourceLabels[source]??source.replace(/-/g,' ')].join(' · ')}</dt>
+      <dd className="text-white tabular-nums">{number(n)}</dd></div>;
+    })}
+  </dl>;
+}
+function CompanyReport({stats,rows,organizationId,listId}:{stats:Record<string,number>;rows:OutreachContact[];organizationId:string;listId:string}){
+  const [id,select]=useState('');
+  const [result,set]=useState<Awaited<ReturnType<typeof outreachAPI.fieldReview>>>();
+  const [failed,fail]=useState(false);
+  const [refresh,update]=useState(0);
+  useEffect(()=>{
+    let current=true;
+    set(undefined);fail(false);
+    if(id)void outreachAPI.fieldReview(organizationId,listId,id).then(r=>{if(current)set(r);},()=>{if(current)fail(true);});
+    return ()=>{current=false;};
+  },[id,organizationId,listId,refresh]);
+  return <details className="border border-[#334556] px-3 py-2">
+    <summary className="cursor-pointer text-[#99caff] py-1">Waterfall report</summary>
+    <p className="my-2 text-xs text-gray-400">Counts include retries. A single investor may have several candidates.</p>
+    <Counts stats={stats}/>
+    <label className="block mt-4 text-white">Review one investor
+      <select value={id} onChange={e=>select(e.target.value)} className="block mt-1 w-full text-sm bg-black border border-[#334556] p-2">
+        <option value="">Choose an investor</option>
+        {rows.map(r=><option key={r.id} value={r.id}>{r.company??r.name}</option>)}
+      </select>
+    </label>
+    {id&&<div className="mt-2 space-y-2">
+      <p>{failed?'Report unavailable':result===undefined?'Loading…':result===null?'No discovery recorded this pass. This row may be complete, excluded or still queued.':result.result+' · '+new Date(result.at).toLocaleString()}</p>
+      {result&&<Counts stats={result.stats}/>}
+      <button type="button" className={button} onClick={()=>update(n=>n+1)}>Refresh report</button>
+    </div>}
+  </details>;
 }

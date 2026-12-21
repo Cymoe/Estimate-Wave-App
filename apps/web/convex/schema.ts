@@ -1941,12 +1941,21 @@ export default defineSchema({
     lastInstant: v.optional(v.number()),
   }).index("by_provider", ["provider"]),
 
+  outreachFreeReviews: defineTable({
+    organizationId:v.id("organizations"), listId:v.id("outreachLists"), contactId:v.id("outreachContacts"),
+    passId:v.id("outreachFreePasses"), cycle:v.number(), stats:v.record(v.string(),v.number()),
+    result:v.string(), at:v.number(),
+  }).index("by_contact_list",["contactId","listId"]),
   outreachFreePasses: defineTable({
+    cycle:v.optional(v.number()),
+    stats:v.optional(v.record(v.string(),v.number())),
+    rechecks:v.optional(v.object({total:v.number(),valid:v.number(),invalid:v.number(),unsure:v.number(),skipped:v.number()})),
     managerSearches: v.optional(v.number()),
+    searchOnlyFrom: v.optional(v.number()),
     // Isolated company-list runs never replace the general or individual queues.
     companyListId: v.optional(v.id("outreachLists")),
     savedChecks: v.optional(v.object({
-      queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")) })),
+      queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")), recheck:v.optional(v.boolean()) })),
       total: v.number(), valid: v.number(), invalid: v.number(), unsure: v.number(), skipped: v.number(),
       byVerifier: v.optional(v.record(v.string(), v.number())),
       deferred: v.optional(v.number()), consecutiveErrors: v.optional(v.number()), prioritized: v.optional(v.boolean()),

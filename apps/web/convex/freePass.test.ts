@@ -698,3 +698,102 @@ test("with a confirmed domain the manager lookup asks only for a missing email t
     expect(new Headers(init?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
   }
 });
+
+test("a capped keyless company search shares the dedicated Starter cap and ignores general keys",async()=>{
+  const {t,firm,owner,request,launch,finish,report}=await investors();
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY","true");
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY","dedicated");
+  vi.stubEnv("EXA_API_KEY","never-use");
+  await t.run(async ctx=>{
+    for (const id of [firm,owner]) await ctx.db.patch(id,{emails:[]});
+    await ctx.db.insert("outreachLiteUsage",{month:"2026-11",reserved:2499});
+  });
+  const base=request.getMockImplementation()!;
+  request.mockImplementation(async(url,init)=>{
+    if(String(url).startsWith("https://mcp.exa.ai/")) return new Response(null,{status:429});
+    if(String(url)==="https://api.exa.ai/search") return Response.json({results:[{url:"https://"+host,title:company,highlights:["Midland TX",email]}]});
+    return base(url,init);
+  });
+  await launch();await finish();
+  expect(await report()).toMatchObject({starter:true,searches:1,emails:2,totalCents:0});
+  const paidOrLite=request.mock.calls.filter(([url])=>String(url).includes("api.exa.ai"));
+  expect(paidOrLite).toHaveLength(1);
+  expect(new Headers(paidOrLite[0][1]?.headers).get("x-api-key")).toBe("dedicated");
+  expect(JSON.parse(String(paidOrLite[0][1]?.body))).toMatchObject({type:"lite",query:expect.stringContaining(name)});
+  expect((await t.run(ctx=>ctx.db.query("outreachLiteUsage").unique()))?.reserved).toBe(2500);
+});
+
+test("new Starter capacity gives previously deferred companies one search turn without replaying capped providers",async()=>{
+  const {t,firm,owner,request,launch,finish,report}=await investors();
+  vi.stubEnv("OUTREACH_EXA_STARTER_ONLY","true");
+  vi.stubEnv("OUTREACH_EXA_STARTER_KEY","dedicated");
+  await t.run(async ctx=>{
+    for(const id of [firm,owner]) await ctx.db.patch(id,{emails:[]});
+  });
+  await launch();
+  const p=await report();
+  await t.run(ctx=>ctx.db.patch(p.passId,{cursor:1,deferred:[firm]}));
+  const base=request.getMockImplementation()!;
+  request.mockImplementation(async(url,init)=>{
+    if(String(url).startsWith("https://mcp.exa.ai/")) return new Response(null,{status:429});
+    if(String(url)==="https://api.exa.ai/search") return Response.json({results:[{url:"https://"+host,title:company,highlights:["Midland TX",email]}]});
+    return base(url,init);
+  });
+  await finish();
+  expect(await report()).toMatchObject({state:"done",completed:2,searches:2,emails:2,totalCents:0});
+  expect(request.mock.calls.filter(([u])=>String(u).includes("treg.to")&&!String(u).endsWith("verify:free"))).toHaveLength(0);
+});
+
+test("whole portfolio uses the last parcel beyond the first page and excludes third parties and retired sites",async()=>{
+  const {t,as,organizationId,companyListId,firm,owner,launch,finish,report,read}=await investors();
+  await t.run(async ctx=>{
+    await ctx.db.patch(owner,{status:"skip"});
+    await ctx.db.patch(firm,{emails:[],phones:[]});
+    const at=new Date().toISOString();
+    for(let i=0;i<85;i++){
+      const addressKey=i+" MAIN ST";
+      await ctx.db.insert("parcels",{county:"Midland",cadId:String(i),useCode:"C",siteAddress:addressKey,addressKey,
+        owner:company,ownerKey:"firm",mailing,ownerOccupied:false,companyOwned:true,importedAt:at,retiredAt:i===2?at:undefined});
+      if([1,2,84].includes(i))await ctx.db.insert("permits",{source:"city",permitNumber:String(i),name:"Permit",addressKey,
+        county:"Midland",city:"Midland",appliedAt:at,importedAt:at,trades:[],contacts:[
+          {role:i===1?"Contractor":"Owner",company,email:i===84?email:"wrong@"+host,phone:i===84?office:"4325550199"}]});
+    }
+  });
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"done",totalCents:0,emails:1,screen:1,stats:{parcels:85,addresses:84,permits:2,ownerMatches:1}});
+  expect((await read()).emails?.[0]).toMatchObject({email,verified:true});
+  expect((await read()).phones).toEqual([]);
+  const review=await as.query(api.freePass.fieldReview,{organizationId,companyListId,contactId:firm});
+  expect(review?.stats["held-portfolio-permits"]).toBe(1);
+  expect(JSON.stringify([p,review])).not.toContain(office);
+  expect(await t.run(ctx=>ctx.db.query("outreachDncBatches").first())).toBeNull();
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
+});
+
+test("deduplicate inconclusive rechecks after alternatives, never retry invalid, no paid unlock",async()=>{
+  const {t,firm,owner,launch,request,finish,report,read}=await investors();
+  await t.run(async ctx=>{
+    for(const id of [firm,owner])await ctx.db.patch(id,{emails:[{email,source:"saved",checked:"unknown"},{email:"bad@"+host,verified:false,source:"saved"}]});
+  });
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"done",totalCents:0,rechecks:{total:1,remaining:0,valid:1},emails:2,noEmail:0});
+  expect((await read()).emails?.[0].verified).toBe(true);
+  const calls=request.mock.calls.filter(([url])=>String(url).includes("people.email.verify"));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(String(calls[0][1]?.body)).email).toBe(email);
+  expect(JSON.stringify(request.mock.calls)).not.toContain("bad@");
+});
+
+test("inconclusive recheck on a limited account retains its own position without reopening discovery",async()=>{
+  const {t,firm,owner,launch,request,finish,report}=await investors();
+  await t.run(async ctx=>{
+    await ctx.db.patch(owner,{status:"skip"});
+    await ctx.db.patch(firm,{emails:[{email,source:"saved",checked:"unknown"}]});
+  });
+  const mock=request.getMockImplementation()!;
+  request.mockImplementation(async(u,init)=>String(u).endsWith("people.email.verify:free")?new Response(null,{status:429}):mock(u,init));
+  await launch(); await finish();
+  expect(await report()).toMatchObject({state:"waiting",rechecks:{total:1,valid:0,remaining:1},totalCents:0});
+});

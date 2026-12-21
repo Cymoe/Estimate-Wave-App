@@ -51,8 +51,8 @@ export const street = (s: string) =>
         })[word] ?? word,
     )
     .replace(/\bp o box\b/g, "po box");
-export function searchIdentity(owner: Owner) {
-  const { first, last } = splitName(owner.name, owner.kinds?.includes("realtor") ? "person" : "roll");
+export function searchIdentity(owner: Owner, order?: "person"|"roll") {
+  const { first, last } = splitName(owner.name, order ?? (owner.kinds?.includes("realtor") ? "person" : "roll"));
   const { address, city, state, zip } = owner.mailing;
   const st = state?.trim().toUpperCase();
   const word = /^\p{L}[\p{L}'’.-]{1,44}$/u;
