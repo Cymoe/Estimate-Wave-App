@@ -69,6 +69,7 @@ function coverage(){
  const listId=${json(l.id)};
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
  const known=await knownOf(ctx,organizationId);
+ const gapNames=new Set(),identities=new Set();
  const stats={},contactIds=[],emails=new Set(),verifiedEmails=new Set();
  for(const m of members){
   const c=await ctx.db.get(m.contactId);
@@ -92,19 +93,25 @@ function coverage(){
   const report=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",listId)).first();
   const current=report?.cycle===1797894613534&&report.organizationId===organizationId;
   const fresh=cached&&cached._creationTime>=1797894613534;
-  const data={newPhoneRecords:fresh&&cached.phone,newHeldEmailRecords:fresh&&cached.pending,newCandidateRecords:fresh&&(cached.phone||cached.pending),review:current,waiting:current&&report.result==="Waiting for free capacity",noHit:current&&report.result==="Free sources exhausted",unavailable:current&&report.result==="Source unavailable",total:true,readyPhone,goodEmail,bothReady:readyPhone&&goodEmail,managerGap:allowed&&c.person?.name&&(oe||op),eligibleComplete:allowed&&c.person&&!(oe||op),under5:c.properties<5,shared:c.listIds.length>1,senior:c.ageHints?.identity===identity&&c.ageHints?.seniorRoll,birth:age,band:c.ageHints?.identity===identity&&c.ageHints?.band,manager:c.person?.name,hasEmail:c.emails?.length,invalid:c.emails?.some(e=>e.verified===false),unsure:c.emails?.some(e=>e.checked==="unknown"),email,verified,hasPhone:c.phones?.length,callOk:phone,both:email&&phone,neither:!email&&!phone,verifiedBoth:verified&&phone,simulated:isSampleRun(c)||Object.values(cells).some(x=>x?.simulated)||email&&isSampleAddress(email),pending:cached?.pending,hidden:cached?.phone,eligible:allowed,needEmail:allowed&&oe,needPhone:allowed&&op,canSearch:allowed&&person&&searchIdentity(c),freeGap:allowed&&((company&&(!c.person||op||oe))||(person&&searchIdentity(c)&&(op||oe))),newSearch:allowed&&person&&searchIdentity(c)&&!cached?.pending&&c.freeSearch?.identity!==identity,invalidOnly:!email&&c.emails?.length,mail:c.mailing.address&&c.mailing.city&&c.mailing.state&&c.mailing.zip};
+  const target=allowed&&c.person?.name&&(oe||op);
+  const a=c.person?.address||"";
+  if(target){
+    const name=norm(c.person.name.trim().replace(/^([^,]+),\\s*(.+)$/, "$2 $1"));
+    gapNames.add(name);identities.add(name+"|"+norm(a));
+  }
+  const data={officerReview:current&&report.stats.officerRows,officerAddress:target&&a,officerPO:target&&/P\\.?\\s*O\\.?\\s*Box/i.test(a),officerAgent:target&&/agent/i.test(c.person.title),officerZip:target&&/\\d{5}(-\\d{4})?$/.test(a),officerNeedP:target&&op,officerNeedE:target&&oe,officerQueued:target&&cached?.pending,newPhoneRecords:fresh&&cached.phone,newHeldEmailRecords:fresh&&cached.pending,newCandidateRecords:fresh&&(cached.phone||cached.pending),review:current,waiting:current&&report.result==="Waiting for free capacity",noHit:current&&report.result==="Free sources exhausted",unavailable:current&&report.result==="Source unavailable",total:true,readyPhone,goodEmail,bothReady:readyPhone&&goodEmail,managerGap:allowed&&c.person?.name&&(oe||op),eligibleComplete:allowed&&c.person&&!(oe||op),under5:c.properties<5,shared:c.listIds.length>1,senior:c.ageHints?.identity===identity&&c.ageHints?.seniorRoll,birth:age,band:c.ageHints?.identity===identity&&c.ageHints?.band,manager:c.person?.name,hasEmail:c.emails?.length,invalid:c.emails?.some(e=>e.verified===false),unsure:c.emails?.some(e=>e.checked==="unknown"),email,verified,hasPhone:c.phones?.length,callOk:phone,both:email&&phone,neither:!email&&!phone,verifiedBoth:verified&&phone,simulated:isSampleRun(c)||Object.values(cells).some(x=>x?.simulated)||email&&isSampleAddress(email),pending:cached?.pending,hidden:cached?.phone,eligible:allowed,needEmail:allowed&&oe,needPhone:allowed&&op,canSearch:allowed&&person&&searchIdentity(c),freeGap:allowed&&((company&&(!c.person||op||oe))||(person&&searchIdentity(c)&&(op||oe))),newSearch:allowed&&person&&searchIdentity(c)&&!cached?.pending&&c.freeSearch?.identity!==identity,invalidOnly:!email&&c.emails?.length,mail:c.mailing.address&&c.mailing.city&&c.mailing.state&&c.mailing.zip};
   for(const group of ["all",company?"business":person?"person":"uncertain"]){
    const t=stats[group]??={};
    for(const [k,v] of Object.entries(data))t[k]=(t[k]??0)+(v?1:0);
   }
  }
- return {contactIds,stats,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
+ return {contactIds,stats,names:gapNames.size,identities:identities.size,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
  `);
  check(summary&&summary.contactIds.length===l.rows,"Membership changed");
  const {contactIds,...totals}=summary;
 
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
- output("coverage",{...totals.stats.all,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
+ output("coverage",{...totals.stats.all,names:totals.names,identities:totals.identities,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
  return totals.stats.all;
 }
 function progress(){
