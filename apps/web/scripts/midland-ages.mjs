@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('MIDLAND',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','ageChecks:status','ageChecks:start'].includes(name),'Unsupported operation');
+  check(['--inline-query','ageChecks:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -97,8 +97,7 @@ output("snapshot",info);
 check(current.ready && current.keys===1964 && current.sizes[0]===970 && current.sizes[1]===1036 && current.stats.individual===1353 && eligible.length===1306,"Scope changed");
 const state=run("ageChecks:status",{organizationId},userId);
 output("config",{lead:state.lead,usa:state.usa,prior:!!state.report});
-check(!state.report&&!current.prior&&process.env.GITHUB_RUN_ATTEMPT==="1","Existing run or retry");
-const started=run("ageChecks:start",{organizationId,contactIds:eligible,useTrial:state.usa==="ready"},userId);
+check(current.same && state.report,"No matching run");const started=state.report.id;
 let report;
 for(let i=0;i<28;i++){
   report=run("ageChecks:status",{organizationId},userId).report;
@@ -112,3 +111,30 @@ const result=snapshot();
 check(result?.same,"Membership changed");
 output("results",{byList:result.byList,debits:result.debits});
 check(report.state==="done"&&report.cursor===eligible.length&&report.seniors===result.byList.unique.senior&&result.debits===0,"Review job");
+const counts={};
+for(let i=0;i<eligible.length;i+=200){
+ const part=read(`
+ const p=await ctx.db.get(${json(started)});
+ if(p.state!=="done"||p.organizationId!==${json(organizationId)})return null;
+ const totals={checked:0,land:0,landWithId:0,home:0,homestead:0,seniorHome:0,linked:0,indicator:0};
+ for(const id of p.ids.slice(${i},${i+200})){
+   const c=await ctx.db.get(id);
+   if(!c||c.organizationId!==p.organizationId)return null;
+   const holdings=(await ctx.db.query("parcels").withIndex("by_county_and_owner_key",q=>q.eq("county","Midland").eq("ownerKey",c.key)).collect()).filter(x=>!x.retiredAt&&!x.companyOwned);
+   const land=holdings.filter(x=>/^[CDEO][0-9]?$/.test(x.useCode)&&!x.buildings?.some(b=>["COMM","OFC","WHSE","RES","RES2","MH"].includes(b)));
+   const homes=holdings.filter(x=>/^A[1-5]$/.test(x.useCode));
+   const senior=homes.filter(x=>x.homestead&&x.over65);
+   totals.checked++;
+   if(land.length)totals.land++;
+   if(land.some(x=>x.ownerId&&x.rollAt))totals.landWithId++;
+   if(homes.length)totals.home++;
+   if(homes.some(x=>x.homestead))totals.homestead++;
+   if(senior.length)totals.seniorHome++;
+   if(senior.some(x=>land.some(l=>l.rollAt&&l.ownerId&&l.rollAt===x.rollAt&&l.ownerId===x.ownerId)))totals.linked++;
+   if(c.ageHints?.seniorRoll)totals.indicator++;
+ }
+ return totals;`);
+ check(part,"Scope changed");
+ for(const [k,v] of Object.entries(part))counts[k]=(counts[k]??0)+v;
+}
+output("cad",counts);
