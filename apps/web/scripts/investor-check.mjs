@@ -112,7 +112,7 @@ function coverage(){
 
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
  output("coverage",{...totals.stats.all,names:totals.names,identities:totals.identities,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary});
- return totals.stats.all;
+ return {...totals.stats.all,names:totals.names,identities:totals.identities};
 }
 function progress(){
  const p=status();
