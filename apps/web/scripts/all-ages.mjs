@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','ageChecks:status','ageChecks:start'].includes(name),'Unsupported operation');
+  check(['--inline-query','ageChecks:status'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -100,17 +100,20 @@ function snapshot(){
  const tally=(arr)=>Object.fromEntries(["person","ok","year","band","confirmed","likely","senior","both","any"].map(k=>[k,arr.filter(c=>k==="both"?c.senior&&(c.confirmed||c.likely):k==="any"?c.senior||c.confirmed||c.likely:c[k]).length]));
  const original=c=>c.groups.some(i=>ids.includes(lists[i].id));
  const kinds=[...new Set(lists.map(l=>l.kind))];
+ const land=c=>c.groups.some(i=>lists[i].kind==="land");
+ const other=c=>c.groups.some(i=>lists[i].kind!=="land");
+ output("disjoint", {landOnly:tally(eligible.filter(c=>!other(c))),both:tally(eligible.filter(c=>land(c)&&other(c))),nonLandOnly:tally(eligible.filter(c=>!land(c)))});
+
  output("totals",{unique:rows.length,shared:rows.filter(c=>c.groups.length>1).length,sharedEligible:eligible.filter(c=>c.groups.length>1).length,all:tally(rows),eligible:tally(eligible),original:tally(eligible.filter(original)),other:tally(eligible.filter(c=>!original(c))),differences:sizes.filter((n,i)=>n!==lists[i].n).length});
  output("categories",kinds.map(k=>{const sub=rows.filter(c=>c.groups.some(i=>lists[i].kind===k)),t=tally(sub);return [k,lists.filter(l=>l.kind===k).length,sub.length,t.ok,t.confirmed,t.likely,t.senior]}));
  check(sizes.every((n,i)=>n===lists[i].n),"List sizes differ");
  return eligible.map(c=>c.id);
 }
 const contacts=snapshot();
-check(process.env.GITHUB_RUN_ATTEMPT==="1"&&prior?.state==="done"&&prior.updated===1797837095219&&lists.length===13&&contacts.length===3517,"Scope changed or already processed");
-const since=read('return Date.now();');
+check(prior?.state==="done"&&prior.total===contacts.length&&prior.checked===contacts.length,"Check not complete");
 const audit=()=>read(base+`
  const job=await ctx.db.query("outreachAgeChecks").withIndex("by_org",q=>q.eq("organizationId",organizationId)).order("desc").first();
- const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",${since})).collect();
+ const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",job._creationTime)).collect();
  return {ids:job.ids,key:job._id,debits:ledger.filter(w=>w.amountCents<0).length};
 `);
 const checkJob=(id,selected)=>{
@@ -120,24 +123,4 @@ const checkJob=(id,selected)=>{
  check(!a.debits,"Unexpected debits");
 };
 
-let complete=0, seniors=0;
-for(let i=0;i<contacts.length;i+=3517){
- const selected=contacts.slice(i,i+3517);
- const id=run("ageChecks:start",{organizationId,contactIds:selected,useTrial:false},userId);
- let report;
- for(let n=0;n<65;n++){
-   report=status().report;
-   check(report?.id===id && report.total===selected.length,"Unexpected job");
-   if(report.state!=="running"||n%4===0)output("progress",summary(report));
-   if(report.state!=="running")break;
-   await new Promise(resolve=>setTimeout(resolve,5000));
- }
- check(report.state==="done"&&report.cursor===selected.length,"Review job");
- checkJob(id,selected);
- complete+=report.checked;
- seniors+=report.seniors;
- output("processed",{complete,seniors});
-}
-check(json(scope())===json(initial),"Lists changed");
-check(json(snapshot())===json(contacts),"Contacts changed");
-check(complete===contacts.length,"Review skipped contacts");
+checkJob(prior.id,contacts);
