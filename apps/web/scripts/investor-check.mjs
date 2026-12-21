@@ -113,7 +113,7 @@ function progress(){
  return p;
 }
 let p=progress();
-for(let i=0; i<2 && p.state==="running";i++){
+for(let i=0; i<1 && p.state==="running";i++){
  await new Promise(resolve=>setTimeout(resolve,13000));
  p=progress();
 }
@@ -126,6 +126,6 @@ const audit=read(base+`
  const refs=[...p.ids,...p.deferred,...p.screen,...p.missing,...p.emailOnly,...p.savedChecks.queue.flatMap(r=>r.contacts)];
  const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
- return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
+ return {scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,priority:!!p.savedChecks.prioritized,blocked:p.blocked,round:p.round,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
