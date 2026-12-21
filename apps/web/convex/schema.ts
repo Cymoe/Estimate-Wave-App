@@ -1909,6 +1909,25 @@ export default defineSchema({
     .index("by_organization", ["organizationId"])
     .index("by_contact_and_field", ["contactId", "field"]),
 
+  // An opt-in pass has no wallet holds and no place in the paid worker queue.
+  outreachFreePasses: defineTable({
+    organizationId: v.id("organizations"), requestedBy: v.id("users"), title: v.string(),
+    ids: v.array(v.id("outreachContacts")), total: v.number(), cursor: v.number(),
+    deferred: v.array(v.id("outreachContacts")), blocked: v.array(v.string()),
+    generation: v.number(), updated: v.number(), round: v.number(), wake: v.optional(v.number()),
+    state: v.union(v.literal("running"), v.literal("waiting"), v.literal("stopped"), v.literal("done")),
+    skipped: v.number(), errors: v.number(), emails: v.number(), people: v.number(),
+    // Snapshot of the work left. These IDs never contain private phone values.
+    screen: v.array(v.id("outreachContacts")), missing: v.array(v.id("outreachContacts")),
+    missingCompanies: v.number(), noEmail: v.number(), neither: v.number(), emailOnly: v.array(v.id("outreachContacts")),
+    screened: v.number(), submitted: v.number(),
+  }).index("by_org", ["organizationId"]),
+
+  outreachFreeCandidates: defineTable({
+    organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), identity: v.string(),
+    phone: v.optional(outreachPhone), pending: v.optional(outreachEmail),
+  }).index("by_contact", ["contactId"]),
+
   // Lookups waiting their turn and the ones running now (outreach.ts pump):
   // only so many run at once across every company, shared out in turn, so
   // a big batch neither floods the sources nor times out waiting in line.

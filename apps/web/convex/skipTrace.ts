@@ -8,9 +8,10 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
-import { outreachField } from "./schema";
-import { withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { outreachField, outreachPerson, outreachEmail } from "./schema";
+import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { discoveryVendors } from "./lib/freeDiscovery";
+import { freeCompany } from "./lib/freeCompany";
 import { exaSearch } from "./lib/exa";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
@@ -147,17 +148,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
   const free = discovery && queueId && input.company && !attempt
-    ? discoveryVendors(process.env, async (query) => {
-        const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
-        if (wait < 0) return [];
-        if (wait > 0) {
-          await new Promise((resolve) => setTimeout(resolve, wait));
-          if (await ctx.runQuery(internal.outreach.exaPaused, {})) return [];
-        }
-        const result = await exaSearch(query);
-        if (result.limited) await ctx.runMutation(internal.outreach.exaSlot, { limited: true });
-        return result.pages;
-      })
+    ? discoveryVendors(process.env, (query) => publicSearch(ctx, query))
     : [];
   const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -322,7 +313,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
  * Our own records, first and free: the home the company's mail goes to, and the permits it pulled. Only read when a
  * field they can answer is wanted.
  */
-async function ownRecords(ctx: ActionCtx, input: TraceInput, wanted: Field[]): Promise<Vendor[]> {
+async function ownRecords(ctx: ActionCtx, input: TraceInput, wanted: Field[], address = input.property?.address): Promise<Vendor[]> {
   const own: Vendor[] = [];
   if (!input.company || !wanted.some((f) => f !== "research")) return own;
   const company = input.company;
@@ -336,7 +327,7 @@ async function ownRecords(ctx: ActionCtx, input: TraceInput, wanted: Field[]): P
     applies: () => ("why" in home ? home.why : undefined),
     trace: async () => ("person" in home ? { person: home.person } : {}),
   });
-  const permits = input.property ? await ctx.runQuery(internal.outreach.permitContactsAt, { address: input.property.address, company }) : { found: { phones: [], emails: [] } as Found, permits: 0, matched: 0 };
+  const permits = address ? await ctx.runQuery(internal.outreach.permitContactsAt, { address, company }) : { found: { phones: [], emails: [] } as Found, permits: 0, matched: 0 };
   const has: Found = permits.found;
   own.push({
     name: "permits",
@@ -563,5 +554,63 @@ export const tryPerson = internalAction({
       }
     }
     return out;
+  },
+});
+
+async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void) {
+  const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
+  if (wait < 0) { limited?.(); return []; }
+  if (wait > 0) {
+    await new Promise(resolve => setTimeout(resolve, wait));
+    if (await ctx.runQuery(internal.outreach.exaPaused, {})) { limited?.(); return []; }
+  }
+  const result = await exaSearch(query);
+  if (result.limited) {
+    await ctx.runMutation(internal.outreach.exaSlot, { limited: true });
+    limited?.();
+  }
+  return result.pages;
+}
+
+// An isolated allowlist. Never use the paid stack, paid checkers, DNC upload,
+// research or the regular retry path in response to a miss here.
+export const freeOnly = internalAction({
+  args: {
+    passId: v.id("outreachFreePasses"), generation: v.number(), contactId: v.id("outreachContacts"),
+    identity: v.string(), blocked: v.array(v.string()),
+    input: v.object({ name: v.string(), company: v.optional(v.string()), person: v.optional(outreachPerson),
+      mailing: v.object({ address: v.optional(v.string()), city: v.optional(v.string()), state: v.optional(v.string()), zip: v.optional(v.string()) }),
+      address: v.optional(v.string()), needPhone: v.boolean(), needEmail: v.boolean(), pending: v.optional(outreachEmail) }),
+  },
+  handler: async (ctx, { input, ...job }): Promise<void> => {
+    const { passId, generation } = job;
+    if (!await ctx.runQuery(internal.freePass.active, { passId, generation })) return;
+    let answer: Awaited<ReturnType<typeof freeCompany>>;
+    try {
+      if (process.env.OUTREACH_FREE_DISCOVERY === "off") throw new Error("Disabled");
+      const who: TraceInput = { name: input.name, company: input.company, mailing: input.mailing, person: input.person };
+      const fields: Field[] = [];
+      if (!input.person) fields.push("person");
+      if (input.needPhone) fields.push("phone");
+      if (input.needEmail && !input.pending) fields.push("email");
+      const own = await ownRecords(ctx, who, fields, input.address);
+      const tx = comptrollerTexas(process.env.TX_COMPTROLLER_API_KEY, sourcesFetch(ctx));
+      const local = await waterfall(who, [...own, tx], fields);
+      const person = input.person ?? local.find(o => o.field === "person")?.found.person;
+      const phone = local.find(o => o.field === "phone")?.found.phones?.[0];
+      const email = input.pending ?? local.find(o => o.field === "email")?.found.emails?.[0];
+      let limited = false;
+      answer = await freeCompany({
+        input: { ...who, person }, token: tregToken(process.env), blocked: job.blocked,
+        needPhone: input.needPhone, needEmail: input.needEmail, phone, email,
+        search: q => publicSearch(ctx, q, () => { limited = true; }),
+      });
+      if (limited && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
+      if (local.some(o => o.errors.length)) answer.unavailable = true;
+    } catch {
+      await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
+      return;
+    }
+    await ctx.runMutation(internal.freePass.save, { ...job, ...answer });
   },
 });

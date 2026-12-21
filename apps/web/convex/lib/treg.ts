@@ -3,14 +3,14 @@
 // https://treg.to/skill.md  https://treg.to/routing.md
 import type { Email, Person, Phone } from "./skipTrace";
 
-type Route = "companies.search" | "people.search" | "people.email.find" | "people.email.verify" | "people.phone.find";
+type Route = "companies.enrich" | "companies.search" | "people.search" | "people.email.find" | "people.email.verify" | "people.phone.find";
 type Row = Record<string, unknown>;
 const row = (x: unknown): x is Row => !!x && typeof x === "object" && !Array.isArray(x);
 const str = (x: unknown) => typeof x === "string" ? x.trim() : "";
 const rows = (x: unknown) => Array.isArray(x) ? x.filter(row) : [];
 const origin = "https://treg.to/call/treg.";
 
-async function free(token: string, route: Route, input: Row, request: typeof fetch): Promise<Row | undefined> {
+export async function free(token: string, route: Route, input: Row, request: typeof fetch): Promise<Row | undefined> {
   if (!token.trim()) return;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);

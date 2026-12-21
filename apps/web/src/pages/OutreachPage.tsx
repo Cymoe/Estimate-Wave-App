@@ -15,6 +15,7 @@ import { ListPicker } from '../components/outreach/ListPicker';
 import { inMoney, landTotals, rememberList, UNLISTED } from '../components/outreach/listsStore';
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
+import { FreePass } from '../components/outreach/FreePass';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
@@ -641,6 +642,7 @@ const OutreachLists: React.FC = () => {
   const [start, setStart] = useState<{ preset: Preset } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, confirmDialog, choose] = useConfirm();
+  const [freeRunning, setFreeRunning] = useState(false);
   /** Manage lists: every list as a card, to pin or rename. */
   const managing = searchParams.get('lists') === '1';
   const openManage = () => setSearchParams({ lists: '1' });
@@ -1540,7 +1542,7 @@ const OutreachLists: React.FC = () => {
               <button
                 type="button"
                 onClick={() => (freeTry ? void tryFree() : short ? addFunds() : void enrichAll())}
-                disabled={busy || extending || Boolean(data.partial)}
+                disabled={busy || freeRunning || extending || Boolean(data.partial)}
                 className={`${action} ${wrapOnPhone} bg-[#336699] hover:bg-[#2a5580]`}
                 title={freeTry ? 'Your first phones found are free' : short ? `Your balance is ${dollars(balanceCents)}; finding these costs ${costOf(listNeeding)}` : costOf(listNeeding)}
                 data-testid="find-all"
@@ -1638,6 +1640,11 @@ const OutreachLists: React.FC = () => {
           </div>
         )}
       </header>
+      {data && (data.rows.length > 0 || list) && (
+        <FreePass key={organizationId + (listId ?? '')} organizationId={organizationId} list={list} lists={lists ?? []}
+          rows={scope} filtered={filterOn} disabled={busy || extending || !!data.partial || !!list?.filling}
+          onRunning={setFreeRunning} onRefresh={load} />
+      )}
       {error && (
         <p className="text-sm text-red-400" role="alert">
           {error}

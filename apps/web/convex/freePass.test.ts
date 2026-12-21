@@ -1,0 +1,206 @@
+import { afterEach, expect, test, vi } from "vitest";
+import type { Id } from "./_generated/dataModel";
+import { api, internal } from "./_generated/api";
+import { setup, signUp } from "./test.setup";
+import { freeCompany } from "./lib/freeCompany";
+
+const company = "Mesa Ridge Land LLC";
+const host = "mesaridgeland.com";
+const name = "Dana Reyes";
+const office = "4325550183";
+const email = "office@" + host;
+const mailing = { address: "1 HARBOR DR", city: "MIDLAND", state: "TX", zip: "79706" };
+const profile = { company_name: company, company_url: host, company_phone: office, home_page_email: email,
+  city: "Midland", region_code: "TX", country_code: "US" };
+const headers = { "X-Treg-Cost-Micro": "0", "X-Treg-Served-By": "demo" };
+const hit = (output: object) => Response.json({ _treg: { served_by: "demo", outcome: "hit", charged_micro: 0 }, output }, { headers });
+const raw = (data: unknown) => Response.json(data, { headers });
+const verify = () => hit({ valid: true, status: "valid" });
+const freeArgs = { token: "test", input: { name: company, company, mailing }, needPhone: true, needEmail: true,
+  blocked: [], search: async () => [] };
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+async function fixture() {
+  vi.useFakeTimers({ now: Date.parse("2026-11-05T15:00:00Z"), toFake: ["Date"] });
+  vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
+  vi.stubEnv("TREG_TOKEN", "only-a-test");
+  // Even with every paid service enabled, this path must never call one.
+  for (const key of ["Tracerfy", "BATCHDATA_API_KEY", "LEADMAGIC_API_KEY", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY",
+    "ANTHROPIC_API_KEY", "HUNTER_API_KEY", "COBALT_API_KEY", "SOSDATA_API_KEY"]) vi.stubEnv(key, "mock");
+  vi.stubEnv("TX_COMPTROLLER_API_KEY", "");
+  const t = setup();
+  const { as, userId, organizationId } = await signUp(t, "owner@test.example");
+  const at = new Date().toISOString();
+  const [firm, owner] = await t.run(async ctx => {
+    await ctx.db.patch(organizationId, { toolsUnlockedAt: at, walletBalanceCents: 10000, outreachFreeUsed: 5 });
+    const base = { organizationId, mailing, properties: 1, totalValueCents: 0, why: "Land", listIds: [], status: "new" as const, createdAt: at };
+    return [
+      await ctx.db.insert("outreachContacts", { ...base, kinds: ["land"], key: "firm", company, name: company }),
+      await ctx.db.insert("outreachContacts", { ...base, kinds: ["land"], key: "owner", name: "Owner Individual" }),
+    ];
+  });
+  const request = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+    if (String(url).startsWith("https://mcp.exa.ai/")) return new Response("", { status: 503 });
+    const path = new URL(String(url)).pathname;
+    switch (path) {
+      case "/call/hunter.domain-finder:free": return raw({ data: [{ domain: host, company_name: company }] });
+      case "/call/quickenrich.people.search:free": return raw({ data: [profile] });
+      case "/call/treg.people.search:free": return hit({ people: [{ name, company_domain: host, title: "Owner", country: "US" }] });
+      case "/call/treg.people.email.verify:free": return verify();
+      case "/call/hlrlookup.people.phone.validate:free":
+        return raw({ results: [{ detected_telephone_number: "1" + office, error: "NONE", telephone_number_type: "MOBILE", credits_spent: 0 }] });
+      default: throw new Error("Unexpected provider");
+    }
+  });
+  vi.stubGlobal("fetch", request);
+  const start = (contactIds = [firm, owner, firm]) => as.mutation(api.freePass.start, { organizationId, contactIds, title: "Combined land" });
+  const status = async () => (await as.query(api.freePass.status, { organizationId }))!;
+  const read = () => t.run(async ctx => (await ctx.db.get(firm))!);
+  const finish = () => t.finishAllScheduledFunctions(() => {});
+  return { t, as, organizationId, userId, firm, owner, request, read, start, finish, status };
+}
+
+test("only an explicit free pass runs, counts each owner once and stores no unscreened phone in the contact or report", async () => {
+  const { t, organizationId, request, read, start, finish, status } = await fixture();
+  await finish();
+  expect(await status()).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  await start();
+  await finish();
+  const result = await status();
+  expect(result).toMatchObject({ total: 2, completed: 2, state: "done", people: 1, emails: 1, screen: 1, missing: 1,
+    noEmail: 1, neither: 1, totalCents: 300, missingCents: 100, screenCents: 200 });
+  const c = await read();
+  expect(c.person).toMatchObject({ name, source: "treg" });
+  expect(c.emails).toEqual([{ email, verified: true, source: "quickenrich" }]);
+  expect(c.phones).toBeUndefined();
+  expect(JSON.stringify([result, c])).not.toContain(office);
+  expect(c.enrichment?.phone.status).toBe("locked");
+  await t.run(async ctx => {
+    expect((await ctx.db.query("outreachFreeCandidates").unique())?.phone).toMatchObject({ number: office, line: "work", type: "mobile" });
+    expect(await ctx.db.query("outreachQueue").collect()).toEqual([]);
+    expect(await ctx.db.query("outreachDncBatches").collect()).toEqual([]);
+    expect(await ctx.db.query("walletTransactions").collect()).toEqual([]);
+    expect(await ctx.db.get(organizationId)).toMatchObject({ walletBalanceCents: 10000, outreachFreeUsed: 5 });
+  });
+  expect(request).toHaveBeenCalledTimes(6);
+  for (const [url, options] of request.mock.calls) {
+    expect(String(url) + String(options?.body)).not.toMatch(/Individual|HARBOR|79706/);
+    if (String(url) === "https://mcp.exa.ai/mcp") continue;
+    expect(String(url)).toMatch(/^https:\/\/treg\.to\/call\/[a-z.-]+:free(?:\?|$)/);
+    expect(new Headers(options?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
+    expect(options?.redirect).toBe("error");
+  }
+});
+
+test("a screening hold and a changed wallet ceiling block payment, then only the approved phone reaches DNC", async () => {
+  const { t, as, organizationId, start, finish, status, request } = await fixture();
+  await start();
+  await finish();
+  const { passId, generation } = await status();
+  const entry = { passId, generation, organizationId, mode: "screen" as const, maxCents: 200 };
+  const id = await t.run(ctx => ctx.db.insert("sourceCredit", { source: "tracerfy", note: "Low", since: new Date().toISOString(), probeAt: Date.now() }));
+  await expect(as.mutation(api.freePass.approve, entry)).rejects.toThrow(/Tracerfy/);
+  await t.run(ctx => ctx.db.delete(id));
+  await expect(as.mutation(api.freePass.approve, { ...entry, maxCents: 0 })).rejects.toThrow(/Price changed/);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  request.mockClear();
+  expect(await as.mutation(api.freePass.approve, entry)).toMatchObject({ queued: 1, chargedAtMost: 200 });
+  await expect(as.mutation(api.freePass.approve, entry)).rejects.toThrow(/latest totals/);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").unique())).toMatchObject({
+    state: "screening", fields: ["phone"], screen: { phones: [{ number: office }] },
+  });
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("a daily verification cap defers only the affected company and protects the candidate until tomorrow", async () => {
+  const { t, request, start, status, finish, read } = await fixture();
+  const mock = request.getMockImplementation()!;
+  let blocked = true;
+  request.mockImplementation(async (u, options) => {
+    if (blocked && String(u).includes("email.verify")) return new Response("", { status: 429 });
+    return mock(u, options);
+  });
+  await start();
+  await finish();
+  const p = await status();
+  expect(p).toMatchObject({ state: "waiting", completed: 1, total: 2, missing: 1, emails: 0 });
+  expect((await read()).emails).toBeUndefined();
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  blocked = false;
+  request.mockClear();
+  vi.setSystemTime(p.wake! + 1);
+  await t.mutation(internal.freePass.step, { passId: p.passId, generation: p.generation });
+  await finish();
+  expect(await status()).toMatchObject({ state: "done", completed: 2, missing: 1, screen: 1, emails: 1 });
+  expect(request.mock.calls.map(([u]) => u)).toEqual(["https://treg.to/call/treg.people.email.verify:free"]);
+});
+
+test("paused or cross-organization work cannot run, and the owner can finish with local results", async () => {
+  const { t, as, organizationId, request, start, finish, status } = await fixture();
+  const outsider = await signUp(t, "other@test.example");
+  const id = await start();
+  const args = { organizationId, passId: id, generation: 0 };
+  await expect(outsider.as.query(api.freePass.status, { organizationId })).rejects.toThrow(/access/);
+  await expect(outsider.as.mutation(api.freePass.control, { ...args, action: "stop" })).rejects.toThrow(/access/);
+  await as.mutation(api.freePass.control, { ...args, action: "stop" });
+  await finish();
+  const paused = await status();
+  expect(paused.state).toBe("stopped");
+  await as.mutation(api.freePass.control, { ...args, generation: paused.generation, action: "finish" });
+  await finish();
+  expect(await status()).toMatchObject({ state: "done", missing: 2, completed: 2 });
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("Crustdata and the company allowance can recover an office contact after a domain miss", async () => {
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(raw({ data: [] }))
+    .mockResolvedValueOnce(raw([{ matches: [{ confidence_score: 1, company_data: { basic_info: { name: company, primary_domain: host } } }] }]))
+    .mockResolvedValueOnce(raw({ data: [{ ...profile, city: "Odessa" }] }))
+    .mockResolvedValueOnce(hit({ name: company, domain: host, location: "Midland, TX", phone: office, emails: [email] }))
+    .mockResolvedValueOnce(raw({ results: [] })).mockResolvedValueOnce(verify());
+  const found = await freeCompany({ ...freeArgs, input: { ...freeArgs.input, person: { name, source: "roll" } } }, request);
+  expect(found.phone).toMatchObject({ number: office, source: "treg-company" });
+  expect(found.email).toMatchObject({ email, source: "treg-company", verified: true });
+  expect(request.mock.calls[1][0]).toContain("crustdata.companies.identify:free");
+  expect(JSON.parse(String(request.mock.calls[3][1]?.body))).toEqual({ domain: host });
+});
+
+test("reject nonzero receipts, wrong locations and free verification without a clear deliverability verdict", async () => {
+  const request = vi.fn<typeof fetch>().mockImplementation(async u => {
+    if (String(u).includes("quickenrich")) return Response.json({ data: [profile] }, { headers: { "X-Treg-Cost-Micro": "1" } });
+    if (String(u).includes("companies.enrich")) return hit({ name: company, domain: host, location: "Midland, MI", phone: office });
+    return hit({ valid: true, status: "catch-all" });
+  });
+  const found = await freeCompany({ ...freeArgs, email: { email, source: "permits" } }, request);
+  expect(found.email).toBeUndefined();
+  expect(found.phone).toBeUndefined();
+  expect(request.mock.calls.every(([u]) => String(u).includes(":free"))).toBe(true);
+});
+
+
+test("two overlapping synthetic lists finish as 1,964 unique individuals without requests or wallet activity", async () => {
+  const { t, organizationId, request, start, finish, status } = await fixture();
+  const ids: Id<"outreachContacts">[] = [];
+  for (let offset = 0; offset < 1964; offset += 200) {
+    ids.push(...await t.run(async ctx => {
+      const batch = [];
+      for (let i = offset; i < Math.min(1964, offset + 200); i++) {
+        batch.push(await ctx.db.insert("outreachContacts", {
+          organizationId, mailing, properties: 1, totalValueCents: 0, why: "Test", listIds: [], status: "new",
+          kinds: ["land"], createdAt: new Date().toISOString(), key: "synthetic-" + i, name: "Test Individual " + i,
+        }));
+      }
+      return batch;
+    }));
+  }
+  await start([...ids.slice(0, 970), ...ids.slice(928)]);
+  // convex-test yields after 20 idle turns. This fixture spans 41 scheduled batches.
+  for (let i = 0; i < 5 && (await status()).state === "running"; i++) await finish();
+  expect(await status()).toMatchObject({ state: "done", total: 1964, completed: 1964, missing: 1964, neither: 1964, totalCents: 196400 });
+  expect(request).not.toHaveBeenCalled();
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").first())).toBeNull();
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").first())).toBeNull();
+}, 20000);

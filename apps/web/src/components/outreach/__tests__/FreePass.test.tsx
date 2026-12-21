@@ -1,0 +1,68 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { FreePassStatus, OutreachContact, OutreachListSummary } from '../../../lib/api';
+import { FreePass } from '../FreePass';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const row = (id: string) => ({ id, status: 'new', enrichment: {} } as OutreachContact);
+const lists = ['Large parcels', 'Small parcels'].map((title, i) =>
+  ({ id: 'list' + i, who: 'land', title, rowCount: 2 } as OutreachListSummary));
+let report: Partial<FreePassStatus> | null;
+const mockContacts = jest.fn(async () => ({ rows: [row('2'), row('3'), { ...row('4'), known: true }] }));
+const mockStart = jest.fn();
+const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
+jest.mock('../../../lib/api', () => ({ outreachAPI: {
+  watchFreePass: (_: string, onChange: (v: unknown) => void) => { onChange(report); return () => {}; },
+  contacts: (...args: []) => mockContacts(...args),
+  startFreePass: (...args: unknown[]) => mockStart(...args),
+  approveFreePage: (...args: []) => mockApprove(...args),
+} }));
+
+let root: Root;
+let el: HTMLDivElement;
+beforeEach(() => {
+  jest.clearAllMocks();
+  report = null;
+  el = document.createElement('div');
+  document.body.append(el);
+  root = createRoot(el);
+});
+afterEach(() => { act(() => root.unmount()); el.remove(); });
+const button = (text: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.includes(text))!;
+const click = async (text: string) => act(async () => button(text).click());
+async function open() {
+  await act(async () => root.render(<FreePass organizationId="org" rows={[row('1'), row('2')]} list={lists[0]} lists={lists}
+    filtered={false} disabled={false} onRunning={jest.fn()} onRefresh={jest.fn()} />));
+  await click('Free first pass');
+}
+test('combining lists only starts after confirming the unique, eligible owner count', async () => {
+  await open();
+  await act(async () => el.querySelector('input')!.click());
+  expect(mockContacts).not.toHaveBeenCalled();
+  await click('Review free pass');
+  expect(document.body.textContent).toContain('3 unique owners');
+  expect(mockStart).not.toHaveBeenCalled();
+  await click('Start free pass');
+  expect(mockStart).toHaveBeenCalledWith('org', ['1', '2', '3'], 'Large parcels + Small parcels');
+  expect(mockApprove).not.toHaveBeenCalled();
+});
+const completed = { passId: 'pass', generation: 10, title: 'Large parcels', state: 'done' as const,
+  total: 2, completed: 2, screen: 1, missing: 1, emails: 0, people: 1, noEmail: 2, neither: 1,
+  screenCents: 200, missingCents: 100, totalCents: 300, emailOnly: 0, submitted: 0, screened: 0 };
+test('screening needs a separate confirmation with a price ceiling', async () => {
+  report = { ...completed, dncReady: true };
+  await open();
+  await click('Screen 1 saved');
+  await click('Cancel');
+  expect(mockApprove).not.toHaveBeenCalled();
+  await click('Screen 1 saved');
+  await click('Approve screening');
+  expect(mockApprove).toHaveBeenCalledWith('org', 'pass', 10, 'screen', 200);
+});
+test('a credit hold blocks both phone actions', async () => {
+  report = { ...completed, dncReady: false };
+  await open();
+  expect(button('Screen 1 saved').disabled).toBe(true);
+  expect(button('Look up 1 missing').disabled).toBe(true);
+  expect(mockApprove).not.toHaveBeenCalled();
+});

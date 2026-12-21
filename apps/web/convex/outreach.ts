@@ -1440,7 +1440,7 @@ export const cellFor = (cells: NonNullable<Doc<"outreachContacts">["enrichment"]
  * so its sister entities are kin and the person behind it is to be found.
  * A realtor's `company` is the brokerage they work with, not what they are.
  */
-const isCompany = (c: { company?: string; kinds: Doc<"outreachContacts">["kinds"] }) => c.company !== undefined && !c.kinds.includes("realtor");
+export const isCompany = (c: { company?: string; kinds: Doc<"outreachContacts">["kinds"] }) => c.company !== undefined && !c.kinds.includes("realtor");
 /** What a found phone costs for this owner: $2 for a company (its decision maker), $1 for a person. */
 const phoneCents = (c: { company?: string; kinds: Doc<"outreachContacts">["kinds"] }) => (isCompany(c) ? COMPANY_UNLOCK_CENTS : UNLOCK_CENTS);
 
@@ -2110,6 +2110,7 @@ export const readiness = internalQuery({
       simulatedLookups: simulating(),
       sources: on(vendors(env)),
       freeDiscovery: freeDiscoveryStatus(env),
+      freePassHasRuns: Boolean(await ctx.db.query("outreachFreePasses").first()),
       phoneCheckers: on(phoneCheckers(env)),
       doNotCallScrub: phoneScrub(env).connected,
       bulkDnc: {
@@ -2857,6 +2858,8 @@ export const backfillFiling = internalMutation({
 async function dropOwner(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
   await clearProgress(ctx, contactId, ["phone", "email", "person", "research"]);
   await leaveLists(ctx, contactId);
+  const candidate = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", contactId)).first();
+  if (candidate) await ctx.db.delete(candidate._id);
   const retry = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", contactId)).first();
   if (retry) await ctx.db.delete(retry._id);
   const c = await ctx.db.get(contactId);
@@ -3069,6 +3072,13 @@ export const migrateRows = internalMutation({
 
 const FIELDS: Doc<"dataSourceStats">["field"][] = ["person", "phone", "email", "research"];
 
+export const freeIdentity = (c: Doc<"outreachContacts">) =>
+  JSON.stringify([c.key, c.name, c.company, c.mailing.address, c.mailing.city, c.mailing.state, c.mailing.zip]);
+export async function savedFreeCandidate(ctx: QueryCtx, c: Doc<"outreachContacts">) {
+  const row = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
+  return row && row.organizationId === c.organizationId && row.identity === freeIdentity(c) ? row : null;
+}
+
 /**
  * Queues the stack for each contact and field, for an admin with the
  * balance to cover the phones. The charge (UNLOCK_CENTS for a person,
@@ -3076,7 +3086,7 @@ const FIELDS: Doc<"dataSourceStats">["field"][] = ["person", "phone", "email", "
  * free. A field already found or running is skipped; person only applies
  * to company owners.
  */
-export const enrich = mutation({
+const enrichDef = mutationDef({
   args: {
     organizationId: v.id("organizations"),
     contactIds: v.array(v.id("outreachContacts")),
@@ -3142,7 +3152,20 @@ export const enrich = mutation({
       // cells to fill: dropping it (as asking for research while the phone waited once did) left those cells running for good.
       // Only a leftover with nothing still running on it goes.
       for (const stale of rows) if (!stale.fields.some((f) => cellFor(cellsOf(contact), f).status === "running" && !open.includes(f))) await ctx.db.delete(stale._id);
-      const remaining = await reuseTrace(ctx, contact, open, now);
+      // Only this explicit unlock can submit a privately held free-pass number.
+      // Cron retries and the free pass never reach this branch.
+      let remaining = await reuseTrace(ctx, contact, open, now);
+      if (remaining.includes("phone")) {
+        const candidate = await savedFreeCandidate(ctx, contact);
+        if (candidate?.phone) {
+          const source = candidate.phone.source;
+          await queueScreen(ctx, contact, now, { source, phones: [candidate.phone], tries: [
+            { source, outcome: "hit", note: "Saved during the free first pass" },
+          ] });
+          await ctx.db.delete(candidate._id);
+          remaining = remaining.filter(f => f !== "phone");
+        }
+      }
       if (!remaining.length) continue;
       await ctx.db.insert("outreachQueue", {
         organizationId,
@@ -3161,6 +3184,9 @@ export const enrich = mutation({
     return { queued: jobs.length, costCents: cost, at: now };
   },
 });
+
+export const enrich = mutation(enrichDef);
+export const enqueueApproved = enrichDef.handler;
 
 export const DNC_REUSE_MS = 24 * 60 * 60_000;
 
@@ -3197,7 +3223,7 @@ export async function scheduleDncBatch(ctx: MutationCtx, organizationId: Id<"org
 }
 
 /** The most the company's running lookups can still charge: a phone or a research answer each, sample runs aside. */
-async function heldLookups(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+export async function heldLookups(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   // Each running phone's price (a queue row from before prices differed holds UNLOCK_CENTS), and the research answers.
   const held = { phones: [] as number[], research: 0 };
   // From the queue (waiting and running), whose rows keep only the fields still to land: no read of every owner.

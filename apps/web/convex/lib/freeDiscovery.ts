@@ -9,7 +9,7 @@ type Location = { company: string; city: string; state: string };
 type Site = { domain: string; person?: Person; emails: string[]; phones: string[] };
 type Search = (query: string) => Promise<Page[]>;
 
-function location(input: TraceInput): Location | undefined {
+export function location(input: TraceInput): Location | undefined {
   const company = input.company?.trim();
   const address = input.mailing.city && input.mailing.state ? input.mailing : input.property;
   const city = address?.city?.trim();
@@ -20,9 +20,9 @@ function location(input: TraceInput): Location | undefined {
   return { company, city, state };
 }
 
-const brand = (s: string) => plainName(cleanCompany(s)).replace(/(?: (?:LLC|LLP|PLLC|LTD|LP|INC|CORP|CO))+$/, "");
+export const brand = (s: string) => plainName(cleanCompany(s)).replace(/(?: (?:LLC|LLP|PLLC|LTD|LP|INC|CORP|CO))+$/, "");
 const whole = (text: string, term: string) => (" " + text + " ").includes(" " + term + " ");
-function matchesBrand(domain: string, company: string) {
+export function matchesBrand(domain: string, company: string) {
   const key = brand(company).replaceAll(" ", "").toLowerCase();
   if (key.length < 5 || /^(gmail|icloud|outlook|yahoo|hotmail|google|facebook|linkedin|instagram|yelp|zillow|bizapedia|opencorporates|wordpress|wixsite)$/.test(key)) return false;
   return /^[a-z0-9-]+\.(com|net|org|co|us|biz|land|realty|properties|ventures|holdings)$/.test(domain)
@@ -73,7 +73,7 @@ export function companySite(place: Location, pages: Page[]): Site | undefined {
   return { domain: [...domains][0], person: people.size === 1 ? [...people.values()][0] : undefined, emails: [...emails], phones: [...phones] };
 }
 
-function fromSite(site: Site, who: TraceInput, field: Field): Found {
+export function fromSite(site: Site, who: TraceInput, field: Field): Found {
   if (field === "person") return site.person ? { person: site.person } : {};
   if (field === "phone" && site.phones.length === 1) {
     return { phones: [{ number: site.phones[0], type: "unknown", line: "work", source: "exa" }] };

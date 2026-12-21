@@ -1,0 +1,163 @@
+// Only fixed, zero-cost Treg routes. A blocked allowance delays that route,
+// never the rest of today's owners and never by switching to a paid endpoint.
+import { brand, companySite, fromSite, location, matchesBrand } from "./freeDiscovery";
+import { free, tregDomain, tregPerson } from "./treg";
+import { normalizePhone, phoneType, plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
+
+type Direct = "hunter.domain-finder" | "crustdata.companies.identify" | "quickenrich.people.search" | "hlrlookup.people.phone.validate";
+type Row = Record<string, unknown>;
+const record = (x: unknown): Row => x != null && typeof x === "object" && !Array.isArray(x) ? x as Row : {};
+const rows = (x: unknown) => Array.isArray(x) ? x.map(record) : [];
+const str = (x: unknown) => typeof x === "string" ? x.trim() : "";
+type Place = NonNullable<ReturnType<typeof location>>;
+
+async function direct(token: string, id: Direct, data: Row, request: typeof fetch): Promise<unknown> {
+  const url = new URL("https://treg.to/call/" + id + ":free");
+  const get = id === "hunter.domain-finder";
+  if (get) for (const [key, value] of Object.entries(data)) url.searchParams.set(key, String(value));
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await request(url.href, {
+      method: get ? "GET" : "POST", credentials: "omit", redirect: "error", signal: controller.signal,
+      headers: { "X-Treg-Token": token, "X-Treg-Route-Max-Cost": "0", "Content-Type": "application/json" },
+      ...(get ? {} : { body: JSON.stringify(data) }),
+    });
+    if (res.status !== 200 || res.redirected || res.headers.get("X-Treg-Cost-Micro") !== "0" ||
+        res.headers.has("X-Treg-Error") || res.headers.has("X-Treg-Served-Via")) return;
+    return await res.json();
+  } catch { return; } finally { clearTimeout(timer); }
+}
+
+const sameBrand = (place: Place, name: unknown) => brand(str(name)) === brand(place.company);
+const hostOf = (x: unknown) => str(x).toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/$/, "");
+const unique = (hosts: string[]) => new Set(hosts).size === 1 ? hosts[0] : undefined;
+function samePlace(p: Place, city: unknown, state: unknown) {
+  return plainName(str(city)) === plainName(p.city) && [p.state, STATE_NAMES[p.state].toUpperCase()].includes(plainName(str(state)));
+}
+
+async function website(token: string, place: Place, request: typeof fetch) {
+  const hunter = record(await direct(token, "hunter.domain-finder", { company: place.company, limit: 3, perfect_match: true }, request));
+  const found = unique(rows(hunter.data).filter(r => sameBrand(place, r.company_name)).map(r => hostOf(r.domain)));
+  if (found && matchesBrand(found, place.company)) return found;
+  const crust = await direct(token, "crustdata.companies.identify", { names: [place.company] }, request);
+  const hosts = rows(crust).flatMap(r => rows(r.matches)).filter(r => typeof r.confidence_score === "number" && r.confidence_score >= 0.95)
+    .map(r => record(record(r.company_data).basic_info)).filter(r => sameBrand(place, r.name)).map(r => hostOf(r.primary_domain));
+  const candidate = unique(hosts);
+  if (candidate && matchesBrand(candidate, place.company)) return candidate;
+}
+
+// No employee's private data or availability flag is used as a company contact.
+const office = (raw: unknown, source: string): Phone | undefined => {
+  const number = normalizePhone(str(raw));
+  if (number && /^[2-9]\d{2}[2-9]\d{6}$/.test(number) && /^\+?[\d ().-]+$/.test(str(raw)))
+    return { number, line: "work", type: "unknown", source };
+};
+function inbox(host: string, values: unknown[], who: TraceInput, source: string) {
+  const emails = values.map(v => str(v).toLowerCase()).filter(e => /^[a-z0-9][a-z0-9._-]{0,63}@[^@]+$/.test(e) && e.split("@")[1] === host);
+  const hit = fromSite({ domain: host, emails, phones: [] }, who, "email").emails?.[0];
+  if (hit) return { ...hit, source };
+}
+
+export type CompanyRequest = {
+  input: TraceInput; token?: string; needPhone: boolean; needEmail: boolean;
+  phone?: Phone; email?: Email; blocked: string[];
+  search: (q: string) => Promise<Array<{ title: string; text: string; url: string }>>;
+};
+export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
+  const { input, token, needPhone, needEmail } = job;
+  let { phone, email } = job;
+  let person = input.person;
+  const place = location(input);
+  const blocked = new Set(job.blocked), limited = new Set<string>();
+  let unavailable = false;
+  // Treg enforces the shared daily allowance. Stop asking an exhausted
+  // route for this round, even if other routes are still usable.
+  const request: typeof fetch = async (url, options) => {
+    const route = String(url).split("/call/")[1]?.split(":")[0];
+    if (!route || !String(url).startsWith("https://treg.to/call/" + route + ":free")) throw new Error("Free endpoint required");
+    if (blocked.has(route)) {
+      limited.add(route);
+      throw new Error("Daily limit");
+    }
+    try {
+      const response = await fetchFn(url, options);
+      if (response.status === 429 || response.status === 402) {
+        blocked.add(route);
+        limited.add(route);
+      } else if ([401, 403].includes(response.status) || response.status >= 500) unavailable = true;
+      return response;
+    } catch { unavailable = true; throw new Error("Unavailable"); }
+  };
+  const missing = () => (needPhone && !phone) || (needEmail && !email);
+  if (place && (missing() || !person)) {
+    const site = companySite(place, await job.search('"' + place.company + '" ' + place.city + ', ' + place.state +
+      " official company website owner managing member contact office phone email"));
+    if (site) {
+      person ??= site.person;
+      if (needPhone) phone ??= fromSite(site, input, "phone").phones?.[0];
+      if (needEmail) email ??= fromSite(site, { ...input, person }, "email").emails?.[0];
+    }
+    if (token && (missing() || !person)) {
+      let domain = site?.domain ?? await website(token, place, request);
+      // A domain finder alone is insufficient evidence for a namesake LLC.
+      let confirmed = Boolean(site);
+      if (!domain) {
+        const candidate = await tregDomain(token, place.company, place.city, place.state, request);
+        if (candidate && matchesBrand(candidate, place.company)) {
+          domain = candidate;
+          confirmed = true;
+        }
+      }
+      const quick = record(await direct(token, "quickenrich.people.search", {
+        ...(domain ? { company_url: { include: [domain] } } : { company_name: { include: [place.company] } }),
+        city: { include: [place.city] }, country_code: { include: ["US"] }, per_page: 5,
+      }, request));
+      const matches = rows(quick.data).filter(r => sameBrand(place, r.company_name) && samePlace(place, r.city, r.region_code) &&
+        str(r.country_code).toUpperCase() === "US" && matchesBrand(hostOf(r.company_url), place.company) &&
+        (!domain || domain === hostOf(r.company_url)));
+      const host = unique(matches.map(r => hostOf(r.company_url)));
+      if (host) {
+        domain = host;
+        confirmed = true;
+        if (needPhone) phone ??= office(unique(matches.map(r => normalizePhone(str(r.company_phone)) ?? "").filter(Boolean)), "quickenrich");
+        if (needEmail) email ??= inbox(host, matches.map(r => r.home_page_email), { ...input, person }, "quickenrich");
+      }
+      if (missing()) {
+        const result = await free(token, "companies.enrich", domain ? { domain } : { name: place.company }, request);
+        const host = hostOf(result?.domain);
+        const address = record(result?.address), where = record(result?.location);
+        const here = samePlace(place, address.city ?? where.city, address.state ?? where.state) ||
+          [place.state, STATE_NAMES[place.state]].some(s => (" " + plainName(str(result?.location) || str(result?.address)) + " ")
+            .includes(" " + plainName(place.city + " " + s) + " "));
+        if (result && sameBrand(place, result.name) && matchesBrand(host, place.company) && (!domain || domain === host) &&
+            (here || (confirmed && !address.city && !where.city && !str(result.location)))) {
+          domain = host;
+          confirmed = true;
+          if (needPhone) phone ??= office(result.phone, "treg-company");
+          if (needEmail && Array.isArray(result.emails)) email ??= inbox(host, result.emails, { ...input, person }, "treg-company");
+        }
+      }
+      if (!person && domain && confirmed) person = await tregPerson(token, domain, request);
+    }
+  }
+  // An HLR format check is never a DNC clearance or evidence of live service.
+  if (token && phone && phone.type === "unknown") {
+    const number = "1" + phone.number;
+    const data = record(await direct(token, "hlrlookup.people.phone.validate", { telephone_number: number }, request));
+    const result = rows(data.results)[0];
+    if (result?.error === "NONE" && result.credits_spent === 0 && str(result.detected_telephone_number) === number)
+      phone = { ...phone, type: phoneType(result.telephone_number_type) };
+  }
+  let pending: Email | undefined;
+  if (email && !email.verified) {
+    const verdict = token && await free(token, "people.email.verify", { email: email.email }, request);
+    if (verdict && verdict.valid === true && /^(valid|deliverable)$/i.test(str(verdict.status))) email = { ...email, verified: true };
+    else {
+      if (limited.has("treg.people.email.verify")) pending = email;
+      email = undefined;
+    }
+  }
+  const retry = Boolean(pending || (missing() && [...limited].some(x => x !== "treg.people.email.verify" && !x.startsWith("hlrlookup."))));
+  return { person, phone, email, pending, retry, blocked: [...blocked], unavailable };
+}

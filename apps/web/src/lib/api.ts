@@ -1765,7 +1765,18 @@ export const landAPI = {
     run('query', api.landDeals.list, defined({ organizationId, cursor })),
 };
 
+export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
+export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {
+  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void) =>
+    watchOn(api.freePass.status, { organizationId }, update, error),
+  startFreePass: (organizationId: string, contactIds: string[], title: string): Promise<string> =>
+    run('mutation', api.freePass.start, { organizationId, contactIds, title }),
+  controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
+    run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
+  approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):
+    Promise<{ generation: number; more: boolean; chargedAtMost: number; queued: number }> =>
+    run('mutation', api.freePass.approve, { organizationId, passId, generation, mode, maxCents }),
   lists: (organizationId: string): Promise<OutreachListSummary[]> => run('query', api.outreach.lists, { organizationId }),
   /**
    * Every contact, or those on one list, with the balance for unlocks. Read a page at a time, so a view of any size

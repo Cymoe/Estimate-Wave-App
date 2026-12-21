@@ -162,6 +162,7 @@ const mockLandAPI = {
 jest.mock('../../lib/api', () => ({
   get landAPI() { return mockLandAPI; },
   outreachAPI: {
+    watchFreePass: () => () => {},
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
     person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
     connections: (...args: unknown[]) => getConnections(...(args as [string, string, string?])),
