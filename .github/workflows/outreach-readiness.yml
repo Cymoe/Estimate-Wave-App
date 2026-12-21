@@ -1,0 +1,52 @@
+name: Check Outreach provider settings
+
+# Confirm key changes on the deployed backend without deploying, looking up
+# owners, calling providers, or printing any credential or contact data.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/outreach-readiness.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read production provider flags
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: |
+          node <<'NODE'
+          const { spawnSync } = require("node:child_process");
+          const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
+          const deployment = key?.match(/^prod:([a-z0-9-]+)\|.+$/)?.[1];
+          if (!deployment) throw new Error("Production deployment key required");
+          const result = spawnSync("../../node_modules/.bin/convex", ["run", "outreach:readiness"], {
+            encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key },
+          });
+          if (result.status !== 0) throw new Error("Convex readiness query failed");
+          let config;
+          try { config = JSON.parse(result.stdout); } catch { throw new Error("Invalid readiness response"); }
+          const { exa, treg } = config?.freeDiscovery ?? {};
+          const { connected, creditHold, screening } = config?.bulkDnc ?? {};
+          if (![exa, treg, connected, creditHold].every(v => typeof v === "boolean") || !Number.isSafeInteger(screening)) {
+            throw new Error("Missing provider settings");
+          }
+          console.log("Deployment", deployment);
+          console.log("Free discovery enabled", { exa, treg });
+          console.log("Bulk DNC", { connected, creditHold, screening });
+          NODE
