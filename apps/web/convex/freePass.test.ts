@@ -743,3 +743,57 @@ test("new Starter capacity gives previously deferred companies one search turn w
   expect(await report()).toMatchObject({state:"done",completed:2,searches:2,emails:2,totalCents:0});
   expect(request.mock.calls.filter(([u])=>String(u).includes("treg.to")&&!String(u).endsWith("verify:free"))).toHaveLength(0);
 });
+
+test("whole portfolio uses the last parcel beyond the first page and excludes third parties and retired sites",async()=>{
+  const {t,as,organizationId,companyListId,firm,owner,launch,finish,report,read}=await investors();
+  await t.run(async ctx=>{
+    await ctx.db.patch(owner,{status:"skip"});
+    await ctx.db.patch(firm,{emails:[],phones:[]});
+    const at=new Date().toISOString();
+    for(let i=0;i<85;i++){
+      const addressKey=i+" MAIN ST";
+      await ctx.db.insert("parcels",{county:"Midland",cadId:String(i),useCode:"C",siteAddress:addressKey,addressKey,
+        owner:company,ownerKey:"firm",mailing,ownerOccupied:false,companyOwned:true,importedAt:at,retiredAt:i===2?at:undefined});
+      if([1,2,84].includes(i))await ctx.db.insert("permits",{source:"city",permitNumber:String(i),name:"Permit",addressKey,
+        county:"Midland",city:"Midland",appliedAt:at,importedAt:at,trades:[],contacts:[
+          {role:i===1?"Contractor":"Owner",company,email:i===84?email:"wrong@"+host,phone:i===84?office:"4325550199"}]});
+    }
+  });
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"done",totalCents:0,emails:1,screen:1,stats:{parcels:85,addresses:84,permits:2,ownerMatches:1}});
+  expect((await read()).emails?.[0]).toMatchObject({email,verified:true});
+  expect((await read()).phones).toEqual([]);
+  const review=await as.query(api.freePass.fieldReview,{organizationId,companyListId,contactId:firm});
+  expect(review?.stats["held-portfolio-permits"]).toBe(1);
+  expect(JSON.stringify([p,review])).not.toContain(office);
+  expect(await t.run(ctx=>ctx.db.query("outreachDncBatches").first())).toBeNull();
+  expect(await t.run(ctx=>ctx.db.query("walletTransactions").first())).toBeNull();
+});
+
+test("deduplicate inconclusive rechecks after alternatives, never retry invalid, no paid unlock",async()=>{
+  const {t,firm,owner,launch,request,finish,report,read}=await investors();
+  await t.run(async ctx=>{
+    for(const id of [firm,owner])await ctx.db.patch(id,{emails:[{email,source:"saved",checked:"unknown"},{email:"bad@"+host,verified:false,source:"saved"}]});
+  });
+  await launch();await finish();
+  const p=await report();
+  expect(p).toMatchObject({state:"done",totalCents:0,rechecks:{total:1,remaining:0,valid:1},emails:2,noEmail:0});
+  expect((await read()).emails?.[0].verified).toBe(true);
+  const calls=request.mock.calls.filter(([url])=>String(url).includes("people.email.verify"));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(String(calls[0][1]?.body)).email).toBe(email);
+  expect(JSON.stringify(request.mock.calls)).not.toContain("bad@");
+});
+
+test("inconclusive recheck on a limited account retains its own position without reopening discovery",async()=>{
+  const {t,firm,owner,launch,request,finish,report}=await investors();
+  await t.run(async ctx=>{
+    await ctx.db.patch(owner,{status:"skip"});
+    await ctx.db.patch(firm,{emails:[{email,source:"saved",checked:"unknown"}]});
+  });
+  const mock=request.getMockImplementation()!;
+  request.mockImplementation(async(u,init)=>String(u).endsWith("people.email.verify:free")?new Response(null,{status:429}):mock(u,init));
+  await launch(); await finish();
+  expect(await report()).toMatchObject({state:"waiting",rechecks:{total:1,valid:0,remaining:1},totalCents:0});
+});

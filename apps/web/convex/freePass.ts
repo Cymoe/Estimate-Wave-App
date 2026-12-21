@@ -5,13 +5,15 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
-import { COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from "./lib/outreach";
+import { cityOf, companyKey, COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from "./lib/outreach";
 import { isSampleAddress } from "./lib/emailOutreach";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { balance, enabledVerifiers, freeKey, limits, names, providers } from "./lib/freeEmail";
 import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
 import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
+import { businessDomain, note } from "./lib/investorDiscovery";
+import { plainName } from "./lib/skipTrace";
 import { ageBand, outreachEmail, outreachPerson, outreachPhone } from "./schema";
 import {begin as beginAgeCheck} from "./ageChecks";
 import { combineBands, validBirthYear } from "./lib/ownerAge";
@@ -52,7 +54,9 @@ function tally(p: Pass, c: Contact, cached: boolean) {
 }
 
 async function schedule(ctx: MutationCtx, p: Pass) {
-  if (p.cursor >= p.ids.length) {
+  const verifyLast = p.savedChecks?.queue[0]?.recheck && !p.blocked.includes(VERIFY) &&
+    p.savedChecks.queue.length > (p.savedChecks.deferred??0);
+  if (p.cursor >= p.ids.length && !verifyLast) {
     if (!p.deferred.length && !p.savedChecks?.queue.length) p.state = "done";
     else {
       // Preserve the completed owners. Tomorrow only the capped requests need another turn.
@@ -63,6 +67,7 @@ async function schedule(ctx: MutationCtx, p: Pass) {
         p.savedChecks.deferred = 0;
         p.savedChecks.consecutiveErrors = 0;
       }
+      if (p.companyListId) p.waitReason = stalled ? "No progress on the last free retry" : "Waiting for free discovery capacity";
       if (p.savedChecks?.queue.length) p.waitReason = "Waiting for free email verification";
       if (p.automatic) p.waitReason = "Waiting for free email verification";
       p.searchOnlyFrom = undefined;
@@ -113,6 +118,7 @@ export const start = mutation({
     const savedChecks = companyListId ? await planChecks(ctx, organizationId, companyListId, ids) : undefined;
     const passId = await ctx.db.insert("outreachFreePasses", {
       companyListId, savedChecks,
+      ...(companyListId && savedChecks ? {cycle:Date.now(), stats:{}, rechecks:reviewCounts(savedChecks.queue)} : {}),
       ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
       deferred: [], blocked: [], generation: 0, updated: Date.now(), round: 0, state: "running",
@@ -152,7 +158,12 @@ export const control = mutation({
       p.deferred = [];
       p.cursor = 0;
       p.blocked = ["finish"];
-      if (p.savedChecks) { p.savedChecks.skipped += p.savedChecks.queue.length; p.savedChecks.queue = []; }
+      if (p.savedChecks) {
+        const reviews=p.savedChecks.queue.filter(x=>x.recheck).length;
+        p.savedChecks.skipped+=p.savedChecks.queue.length-reviews;
+        if(p.rechecks)p.rechecks.skipped+=reviews;
+        p.savedChecks.queue=[];
+      }
     }
     if (args.action === "resume" && p.savedChecks?.queue.length) {
       // Resume the saved inbox queue even when all company discovery is complete.
@@ -195,8 +206,13 @@ export const revisitCompany = internalMutation({
       if(!c || c.organizationId!==organizationId || !c.listIds.includes(companyListId) || !isCompany(c))
         fail("INVALID","Company list membership changed.");
     }
+    const fresh=await planChecks(ctx,organizationId,companyListId,ids,true);
+    p.savedChecks.queue=fresh.queue;
     p.savedChecks.lastRemaining=undefined;
-    await ctx.db.patch(p._id,{ids,cursor:0,deferred:[],blocked:[],round:0,skipped:0,errors:0,
+    p.savedChecks.deferred=0;
+    p.savedChecks.consecutiveErrors=0;
+    p.savedChecks.reason=undefined;
+    await ctx.db.patch(p._id,{ids,stats:{},cycle:Date.now(),rechecks:reviewCounts(fresh.queue),cursor:0,deferred:[],blocked:[],round:0,skipped:0,errors:0,
       screen:[],missing:[],missingCompanies:0,neither:0,noEmail:0,emailOnly:[],managerSearches:0,
       starter:undefined,searchOnlyFrom:undefined,searches:0,
       state:"running",waitReason:undefined,wake:undefined,generation:generation+1,savedChecks:p.savedChecks,updated:Date.now()});
@@ -240,7 +256,7 @@ export const step = internalMutation({
         (item.contacts.some(id => !seen.has(id)) ? first : other).push(item);
         for (const id of item.contacts) seen.add(id);
       }
-      checks.queue = [...first, ...other];
+      checks.queue = [...first, ...other].sort((a,b)=>Number(!!a.recheck)-Number(!!b.recheck));
       checks.prioritized = true;
       // An in-flight pass from before per-address deferral may already
       // have stopped on a network failure. Never clear a quota refusal.
@@ -249,7 +265,7 @@ export const step = internalMutation({
         deferAddress(checks);
       }
     }
-    if (checks && checks.queue.length > (checks.deferred ?? 0) && !p.blocked.includes(VERIFY)) {
+    if (checks && (!checks.queue[0]?.recheck || p.cursor>=p.ids.length) && checks.queue.length > (checks.deferred ?? 0) && !p.blocked.includes(VERIFY)) {
       p.updated = Date.now();
       p.generation++;
       await ctx.db.replace(passId, p);
@@ -292,12 +308,13 @@ export const step = internalMutation({
       // If queued verification could resolve this email, finish the other
       // fields now and revisit this one after the shared verdict is available.
       const queuedEmail = !!(p.companyListId && open.email &&
-        p.savedChecks?.queue.some(item=>item.contacts.includes(c._id)));
+        p.savedChecks?.queue.some(item=>!item.recheck && item.contacts.includes(c._id)));
       if (queuedEmail) open.email = false;
       if (!p.automatic && company && !p.blocked.includes("finish") && (!c.person || (open.phone && !cached?.phone) || open.email)) {
         p.updated = Date.now();
         p.generation++;
         await ctx.db.replace(passId, p);
+        if(p.companyListId) await ctx.scheduler.runAfter(300000,internal.freePass.recoverCompany,{passId,generation:p.generation});
         await ctx.scheduler.runAfter(0, internal.skipTrace.freeOnly, {
           passId, generation: p.generation, contactId: c._id, identity: freeIdentity(c), blocked: p.blocked,
           byField: !!p.companyListId, queuedEmail, searchOnly: p.searchOnlyFrom !== undefined && p.cursor >= p.searchOnlyFrom,
@@ -316,7 +333,7 @@ export const step = internalMutation({
 
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
-    verifier: v.optional(v.string()), usedName:v.optional(v.boolean()),
+    verifier: v.optional(v.string()), usedName:v.optional(v.boolean()), stats:v.optional(v.record(v.string(),v.number())),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
     band:v.optional(ageBand),ageConflict:v.optional(v.boolean()), searchedAge:v.optional(v.boolean()),
     birth: v.optional(v.object({year:v.number(),domain:v.string()})),
@@ -390,6 +407,23 @@ export const save = internalMutation({
           await ctx.scheduler.runAfter(20 * DAY, internal.freePass.expire, { id });
         }
       }
+      if(p.companyListId && args.stats){
+        const still=gaps({...c,...patch},p);
+        const incomplete=still.email||(still.phone&&!allowed)||!(c.person||patch.person);
+        const stats=args.stats;
+        const result=args.retry ? "Waiting for free capacity" : !incomplete ? "Fields covered" :
+          args.unavailable ? "Source unavailable" : "Free sources exhausted";
+        if(incomplete&&!args.retry&&!args.unavailable)note(stats,"exhausted");
+        if(pending)note(stats,"awaitingVerification");
+        const listId=p.companyListId;
+        const previous=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",listId)).first();
+        const cycle=p.cycle??p._creationTime;
+        const event={organizationId:p.organizationId,passId:p._id,contactId:c._id,listId,cycle,stats,result,at:Date.now()};
+        if(previous)await ctx.db.replace(previous._id,event);
+        else await ctx.db.insert("outreachFreeReviews",event);
+        const totals=p.stats??={};
+        for(const [key,count] of Object.entries(stats))note(totals,key,count);
+      }
       if (args.retry) p.deferred.push(c._id);
       else {
         if (args.unavailable) p.errors++;
@@ -426,8 +460,9 @@ export const status = query({
     const individuals = p.individualScreens?.length ?? 0;
     const screenPrices = freeOnly ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
-      verifiers: enabledVerifiers(process.env), managerSearches:p.managerSearches,
-      savedChecks: p.savedChecks && { byVerifier:p.savedChecks.byVerifier, total:p.savedChecks.total, remaining:p.savedChecks.queue.length,
+      verifiers: enabledVerifiers(process.env), managerSearches:p.managerSearches, stats:p.stats, cycle:p.cycle,
+      rechecks:p.rechecks&&{...p.rechecks,remaining:p.savedChecks?.queue.filter(x=>x.recheck).length??0},
+      savedChecks: p.savedChecks && { byVerifier:p.savedChecks.byVerifier, total:p.savedChecks.total, remaining:p.savedChecks.queue.filter(x=>!x.recheck).length,
         valid:p.savedChecks.valid, invalid:p.savedChecks.invalid, unsure:p.savedChecks.unsure,
         skipped:p.savedChecks.skipped, attempts:p.savedChecks.attempts, reason:p.savedChecks.reason },
       includeAge:p.includeAge, agesAdded:p.agesAdded, automatic: p.automatic, starter: p.starter, searches: p.searches, waitReason: p.waitReason,
@@ -541,7 +576,7 @@ export const reserveCompanyLite = internalMutation({
     if (!c || !inCompanyList(c,p) || knownFor(c,await knownOf(ctx,p.organizationId)) || !await reserveLite(ctx)) return false;
     // When free capacity first becomes available mid-pass, give the earlier
     // deferred rows a search-only turn. Never repeat capped company routes.
-    if (!p.starter && !p.round && !p.savedChecks?.queue.length && p.deferred.length) {
+    if (!p.starter && !p.round && !p.savedChecks?.queue.some(x=>!x.recheck) && p.deferred.length) {
       p.ids = p.ids.slice(p.cursor);
       p.cursor = 0;
       p.searchOnlyFrom = p.ids.length;
@@ -632,11 +667,18 @@ const suppressed = async (ctx: QueryCtx, organizationId: Pass["organizationId"],
   !!await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
     q => q.eq("organizationId", organizationId).eq("email", email)).first();
 
-async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId"], companyListId: Id<"outreachLists">, ids: Pass["ids"]) {
+function reviewCounts(queue:{recheck?:boolean}[]){
+  return {total:queue.filter(x=>x.recheck).length,valid:0,invalid:0,unsure:0,skipped:0};
+}
+function uncertain(e:NonNullable<Contact["emails"]>[number]){
+  return e.checked==="unknown"&&e.verified===undefined&&e.grade!=="F"&&e.nameMatch!==false&&
+    !isSampleAddress(e.email.trim())?validEmail(e.email):undefined;
+}
+async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId"], companyListId: Id<"outreachLists">, ids: Pass["ids"], reviewsOnly=false) {
   const scope = { organizationId, companyListId };
   if (!await listActive(ctx, scope)) fail("INVALID","Choose an active company list.");
   if (!enabledVerifiers(process.env).length) fail("INVALID","Connect a free email verifier first.");
-  const unique = new Map<string,Set<Contact["_id"]>>();
+  const unique = new Map<string,Set<Contact["_id"]>>(),reviews=new Map<string,Set<Contact["_id"]>>();
   const known = await knownOf(ctx, organizationId);
   for (const id of ids) {
     const c = await ctx.db.get(id);
@@ -644,6 +686,12 @@ async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId
       fail("INVALID","Refresh the selected company list.");
     if (!eligible(c, scope) || knownFor(c, known)) continue;
     for (const e of c.emails ?? []) {
+      const prior=uncertain(e);
+      if(prior&&!c.emails?.some(x=>x.verified&&x.grade!=="F"&&x.nameMatch!==false)){
+        const group=reviews.get(prior)??new Set<Contact["_id"]>();
+        group.add(id);reviews.set(prior,group);
+      }
+      if(reviewsOnly)continue;
       const email = unchecked(e);
       if (!email) continue;
       const contacts = unique.get(email) ?? new Set<Contact["_id"]>();
@@ -655,7 +703,10 @@ async function planChecks(ctx: MutationCtx, organizationId: Pass["organizationId
   for (const [email, contacts] of unique) {
     if (!await suppressed(ctx, organizationId, email)) queue.push({ email, contacts: [...contacts] });
   }
-  return {queue,total:queue.length,valid:0,invalid:0,unsure:0,skipped:0,attempts:0};
+  const total=queue.length;
+  for(const [email,contacts] of reviews)if(!unique.has(email)&&!await suppressed(ctx,organizationId,email))
+    queue.push({email,contacts:[...contacts],recheck:true});
+  return {queue,total,valid:0,invalid:0,unsure:0,skipped:0,attempts:0};
 }
 
 async function remainingMatches(ctx: QueryCtx, p: Pass) {
@@ -665,7 +716,7 @@ async function remainingMatches(ctx: QueryCtx, p: Pass) {
   const known = await knownOf(ctx,p.organizationId);
   for (const id of item.contacts) {
     const c = await ctx.db.get(id);
-    if (c && inCompanyList(c,p) && !knownFor(c,known) && c.emails?.some(e=>unchecked(e) === item.email)) matches.push(c);
+    if (c && inCompanyList(c,p) && !knownFor(c,known) && (!item.recheck||gaps(c,p).email)&&c.emails?.some(e=>(item.recheck?uncertain(e):unchecked(e))===item.email)) matches.push(c);
   }
   return matches;
 }
@@ -698,7 +749,10 @@ export const saveCheck = internalMutation({
       return;
     }
     const checks=p.savedChecks;
-    if (verdict !== "skip") checks.attempts++;
+    const recheck=checks.queue[0].recheck;
+    const totals=recheck&&p.rechecks?p.rechecks:checks;
+    if (verdict !== "skip"&&!recheck) checks.attempts++;
+    if(recheck&&verdict!=="skip")note(p.stats,"recheck-"+(provider??verdict));
     if (verdict === "pause") {
       // Leave this item pending. Other free sources can still fill gaps.
       checks.reason=reason;
@@ -712,16 +766,26 @@ export const saveCheck = internalMutation({
       const contacts = verdict === "skip" ? [] : await remainingMatches(ctx,p);
       const {email}=checks.queue.shift()!;
       checks.reason=undefined;
-      if (verdict === "skip" || !contacts.length) checks.skipped++;
+      if (verdict === "skip" || !contacts.length) totals.skipped++;
       else {
-        checks[verdict]++;
-        if (provider) {
+        totals[verdict]++;
+        if (provider&&!recheck) {
           const counts = checks.byVerifier ??= {};
           counts[provider] = (counts[provider] ?? 0) + 1;
         }
         for (const c of contacts) {
-          const emails=c.emails!.map(e=>unchecked(e)!==email ? e :
-            verdict==="unsure" ? {...e,checked:"unknown"} : {...e,verified:verdict==="valid"});
+          const emails=c.emails!.map(e=>(recheck?uncertain(e):unchecked(e))!==email ? e :
+            verdict==="unsure" ? {...e,checked:"unknown"} : {...e,checked:undefined,verified:verdict==="valid"});
+          if(recheck&&verdict==="valid"){
+            p.emails++;
+            if(!p.deferred.includes(c._id)&&!p.ids.slice(p.cursor).includes(c._id)){
+              p.noEmail=Math.max(0,p.noEmail-1);
+              p.emailOnly=p.emailOnly.filter(id=>id!==c._id);
+              if(p.missing.includes(c._id))p.neither=Math.max(0,p.neither-1);
+            }
+            const r=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",p.companyListId!)).first();
+            if(r?.passId===p._id)await ctx.db.patch(r._id,{result:"Saved email verified on recheck",stats:{...r.stats,recovered:1}});
+          }
           await ctx.db.patch(c._id,{emails,updatedAt:new Date().toISOString()});
         }
       }
@@ -814,5 +878,84 @@ export const checkBalances = action({
       if (!b) return {name,status:"Balance unavailable or outside free limits"};
       return {name,status:id==="reoon" ? b.remaining+" daily · "+b.instant+" instant" : b.remaining+" credits left"};
     }));
+  }
+});
+
+// A provider timeout must never silently lose the rest of a company list.
+export const recoverCompany=internalMutation({
+  args:work,
+  handler:async(ctx,{passId,generation})=>{
+    const p=await ctx.db.get(passId);
+    if(!p?.companyListId||p.state!=="running"||generation!==p.generation||!p.ids[p.cursor])return;
+    p.deferred.push(p.ids[p.cursor++]);p.errors++;
+    note(p.stats,"workerTimeout");
+    await schedule(ctx,p);
+  }
+});
+
+export const fieldReview=query({
+  args:{...org,companyListId:v.id("outreachLists"),contactId:v.id("outreachContacts")},
+  handler:async(ctx,{organizationId,companyListId,contactId})=>{
+    await requireMember(ctx,organizationId);
+    const c=await ctx.db.get(contactId);
+    const p=await latest(ctx,organizationId,false,companyListId);
+    if(!c||!p||!inCompanyList(c,p))return null;
+    const r=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>
+      q.eq("contactId",contactId).eq("listId",companyListId)).first();
+    if(!r||r.organizationId!==organizationId||r.passId!==p._id||r.cycle!==(p.cycle??p._creationTime))return null;
+    return {result:r.result,stats:r.stats,at:r.at};
+  }
+});
+
+// Read every current parcel through its owner index. Each page is independently
+// authorized and small enough to stay below Convex transaction limits.
+export const portfolioPage=internalQuery({
+  args:{...work,cursor:v.union(v.null(),v.string())},
+  handler:async(ctx,{passId,generation,cursor})=>{
+    const p=await ctx.db.get(passId);
+    if(!p?.companyListId||p.state!=="running"||p.generation!==generation)return null;
+    const c=await ctx.db.get(p.ids[p.cursor]);
+    const list=await ctx.db.get(p.companyListId);
+    if(!list||!c||!inCompanyList(c,p)||!await listActive(ctx,p))return null;
+    const county=list.definition.county;
+    const peers=new Set<string>();
+    if(!cursor&&c.person){
+      if(c.person.via)peers.add(c.person.via);
+      if(c.home){
+        const linked=await ctx.db.query("outreachContacts").withIndex("by_organization_and_home",q=>
+          q.eq("organizationId",p.organizationId).eq("home",c.home)).take(50);
+        for(const peer of linked)if(peer._id!==c._id&&peer.company&&peer.person&&eligible(peer,p)&&
+          plainName(peer.person.name)===plainName(c.person.name))peers.add(peer.company);
+      }
+    }
+    const batch=await ctx.db.query("parcels").withIndex("by_county_and_owner_key",q=>
+      q.eq("county",county).eq("ownerKey",c.key)).paginate({cursor,numItems:60});
+    const streets=batch.page.filter(x=>!x.retiredAt&&x.siteAddress).map(x=>x.siteAddress);
+    if(!cursor&&c.property?.address)streets.push(c.property.address);
+    const domains=(c.emails??[]).filter(x=>x.verified!==false&&x.nameMatch!==false&&x.grade!=="F")
+      .map(x=>validEmail(x.email)?.split("@")[1]).filter((s):s is string=>!!s&&businessDomain(s));
+    return {next:batch.isDone?null:batch.continueCursor,streets,parcels:batch.page.length,
+      info:{city:cityOf(county),county,alias:c.brand,peers:[...peers],domains}};
+  }
+});
+
+// One pagination stream per address. The source must name the owner company,
+// or identify its officer as the owner applicant. Never import a builder.
+export const permitPage=internalQuery({
+  args:{...work,key:v.string(),cursor:v.union(v.null(),v.string())},
+  handler:async(ctx,{passId,generation,key,cursor})=>{
+    const p=await ctx.db.get(passId);
+    if(!p?.companyListId||p.state!=="running"||p.generation!==generation)return null;
+    const c=await ctx.db.get(p.ids[p.cursor]),list=await ctx.db.get(p.companyListId);
+    if(!list||!c?.company||!inCompanyList(c,p)||!await listActive(ctx,p))return null;
+    const batch=await ctx.db.query("permits").withIndex("by_county_and_address_key",q=>
+      q.eq("county",list.definition.county).eq("addressKey",key)).paginate({cursor,numItems:100});
+    const wanted=companyKey(c.company);
+    const entries=batch.page.flatMap(x=>x.contacts??[]).filter(a=>{
+      if(/contractor|designer|architect|engineer|plumber|electrician/i.test(a.role))return false;
+      return !!wanted&&companyKey(a.company)===wanted ||
+        !!(c.person&&a.person&&/\bowner\b/i.test(a.role)&&plainName(a.person)===plainName(c.person.name));
+    });
+    return {next:batch.isDone?null:batch.continueCursor,count:batch.page.length,entries:entries.map(a=>({email:a.email,number:a.phone}))};
   }
 });
