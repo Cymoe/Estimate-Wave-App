@@ -33,8 +33,9 @@ jobs:
           node <<'NODE'
           const { spawnSync } = require("node:child_process");
           const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
-          const deployment = key?.match(/^prod:([a-z0-9-]+)\|.+$/)?.[1];
-          if (!deployment) throw new Error("Production deployment key required");
+          const deployment = key?.match(/^(?:dev|prod|preview):([a-z0-9-]+)\|.+$/)?.[1];
+          // Match the live web app, regardless of the Convex environment label.
+          if (deployment !== "basic-owl-573") throw new Error("Expected the Webb Leads deployment");
           const result = spawnSync("../../node_modules/.bin/convex", ["run", "outreach:readiness"], {
             encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key },
           });
