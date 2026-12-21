@@ -1452,6 +1452,13 @@ function ageOf(c: Doc<"outreachContacts">) {
   return {year:b.year, recordedAt:b.recordedAt, domain:b.domain};
 }
 
+function hintsOf(c:Doc<"outreachContacts">) {
+  const h=c.ageHints;
+  if(!h || !individual(c) || h.identity!==freeIdentity(c))return;
+  const exact=c.ownerBirth?.identity===h.identity;
+  if(exact&&c.ownerBirth?.year===null)return;
+  return {seniorRoll:h.seniorRoll,band:exact?undefined:h.band,conflict:exact?undefined:h.conflict};
+}
 const contactView = (
   c: Doc<"outreachContacts">,
   signals: SignalBadge[],
@@ -1468,6 +1475,7 @@ const contactView = (
   /** What a phone found for this owner costs: $2 for a company's decision maker, $1 for a person or a realtor. */
   phoneCents: phoneCents(c),
   ownerAge: ageOf(c),
+  ageHints: hintsOf(c),
   mailing: c.mailing,
   property: c.property,
   properties: c.properties,
@@ -2189,7 +2197,7 @@ export const setBirthYear = mutation({
     if (!c || c.organizationId !== organizationId || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual landowner.");
     if (year !== null && !validBirthYear(year)) fail("INVALID","Enter a valid adult birth year.");
     const recordedAt = nowIso();
-    await ctx.db.patch(contactId,{ownerBirth:{year,identity:freeIdentity(c),recordedAt},updatedAt:recordedAt});
+    await ctx.db.patch(contactId,{ownerBirth:{year,identity:freeIdentity(c),recordedAt},...(year===null?{ageHints:undefined}:{}),updatedAt:recordedAt});
     return year === null ? null : {year, recordedAt};
   },
 });

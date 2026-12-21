@@ -44,16 +44,66 @@ Starter mode is configured.
 
 ### Owner age
 
-**Find birth years and highlight Baby Boomers** is selected by default when
+**Include age checks and highlight Baby Boomers** is selected by default when
 reviewing a new individual waterfall. It uses the same Exa search as phone
 and email discovery. With this option enabled, owners who already have both
 contact fields can still use one free search for their missing birth year.
 Existing jobs retain their original scope.
 
 Only an explicit birth year tied to the matched name and mailing address is
-accepted. Conflicting or missing years stay unknown. Open an owner to check
+accepted as an exact year. Conflicting or missing years stay unknown. Open an owner to check
 the source domain or enter, correct or remove the year. A removal prevents
 automatic re-import for the same identity. Outreach retains the year only,
 without a full birth date. The age range changes each January. The **Baby
 Boomers** tab covers 1946–1964 inclusive. Like the other list filters, it
 affects which owners are in view and never starts a search or sends a message.
+
+### Free age checks
+
+Open a land list, expand **Free first pass**, and choose **Individual landowners only**.
+Select additional lists before confirming. **Check ages only** runs the CAD and configured
+provider checks without restarting Exa or the email queue. **Run free waterfall** also
+looks for dated public age evidence during the existing Exa searches. Opening the list,
+deploying, or resuming an older run never starts an age check. The age job has its own
+stop button. Stopping cannot recall a submitted trial batch.
+
+- **Baby Boomers** requires an exact birth year in 1946–1964.
+- **Likely Boomers** requires the whole range of possible years to fall in 1946–1964.
+  A dated age of 70 in 2026 implies 1955 or 1956. Undated text, broad ranges like 65+,
+  conflicting estimates and ages reported more than ten years ago do not qualify.
+- **Senior exemption** matches a separate active Midland homestead by the landowner's
+  indexed name and mailing key, district owner ID and certified roll. The exemption can
+  apply to a surviving spouse. It never sets age. This filter can overlap the other two.
+  Refresh the check after a new roll. Full dates of birth are never imported.
+
+Provider settings belong in the production Convex environment. Scope them by setting
+`OUTREACH_AGE_ORG_ID` to the intended organization ID. Both sources default off.
+No age job submits to a paid fallback or unlocks contact data.
+
+**LeadPost** — Automated matching of existing free enrichment results only. The public
+[plan](https://try.leadpost.com/data-enrichment) describes a list upload and an age-range
+field at two credits per row. No free ordering API or hard per-call spending limit was
+verified. No LeadPost orders are made. Supply a private, signed HTTPS GET URL for an
+existing export in Cloudflare R2 or S3 as `OUTREACH_LEADPOST_FREE_RESULTS_URL`.
+The check reads the file once, in memory, without transmitting names to that service.
+The signed link must remain valid during the check. Replace it after expiry. Use at
+most 5,000 rows and 2 MB, with columns First Name, Last Name, Mailing Address, Mailing City,
+Mailing State, Mailing Zip, Age Range and As Of Year. If the year is omitted, set
+`OUTREACH_LEADPOST_AS_OF_YEAR` to the verified reference year of the export.
+Duplicate identities and conflicting columns are rejected. The app never creates a file
+or stores the export.
+
+**USASkips** — [Public API](https://usaskips.com/skip-tracing-api/). Only configure
+`OUTREACH_USASKIPS_TRIAL_KEY` and `OUTREACH_USASKIPS_TRIAL_ONLY=true` for a
+dedicated never-funded account with the initial 25 credits, no card or recharge and no
+plan. Disable before changing the account. The trial checkbox defaults off. The balance
+must explicitly identify the 25 credits as free or trial and show a total of 25.
+A total alone, a combined balance, prior manual reservations, or an unknown response
+blocks submission. The API's public docs do not guarantee a free-credit breakdown.
+If the balance is inconclusive leave this source off. Never substitute a general API key.
+The deployment reserves at most one job of up to 25 eligible owners. Names and mailing
+addresses are sent with random references after confirmation. The job is never automatically
+resubmitted, even on timeout. Completed rows require a matching reference, returned name
+and current address. No phones, emails, or provider responses are saved by the age job.
+
+Run `npm run test:convex -- convex/ageChecks.test.ts` for the isolated synthetic tests.

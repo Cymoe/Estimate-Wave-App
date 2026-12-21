@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { individual } from '../../../convex/lib/ownerSearch';
 import { IndividualPass } from './IndividualPass';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
-import { outreachAPI, type FreeMode, type FreePassStatus, type OutreachContact, type OutreachListSummary } from '../../lib/api';
+import { outreachAPI, type AgeCheckStatus, type FreeMode, type FreePassStatus, type OutreachContact, type OutreachListSummary } from '../../lib/api';
 import { useConfirm } from '../common/ConfirmDialog';
 
 const number = (n: number) => n.toLocaleString('en-US');
@@ -28,6 +28,11 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const [standard, setPass] = useState<FreePassStatus | null>(null);
   const [automatic, setAutomatic] = useState<FreePassStatus | null>(null);
   const [includeAge, setIncludeAge] = useState(true);
+  const [ages,setAges]=useState<AgeCheckStatus>();
+  const [useTrial,setUseTrial]=useState(false);
+  const report=ages?.report;
+  const checking=report?.state==='running';
+  const trial=useTrial && ages?.usa==='ready';
   const [personalOnly, setPersonalOnly] = useState(false);
   const [extra, setExtra] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
@@ -39,12 +44,13 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const autoBusy = automatic?.state === 'running' || automatic?.state === 'waiting';
   const active = pass?.state === 'running' || pass?.state === 'waiting';
   const [stalled, setStalled] = useState(false);
+  useEffect(()=>outreachAPI.watchAgeChecks(organizationId,setAges,e=>setError(e.message)),[organizationId]);
   useEffect(() => outreachAPI.watchFreePass(organizationId, setPass, e => setError(e.message)), [organizationId]);
   useEffect(() => outreachAPI.watchFreePass(organizationId, setAutomatic, e => setError(e.message), true), [organizationId]);
   useEffect(() => {
-    onRunning(!!(autoBusy || standard?.state === 'running' || standard?.state === 'waiting' || busy || standard?.batchOpen));
+    onRunning(!!(checking || autoBusy || standard?.state === 'running' || standard?.state === 'waiting' || busy || standard?.batchOpen));
     return () => onRunning(false);
-  }, [autoBusy, busy, onRunning, standard?.state, standard?.batchOpen]);
+  }, [checking, autoBusy, busy, onRunning, standard?.state, standard?.batchOpen]);
   useEffect(() => {
     setStalled(false);
     if (pass?.state !== 'running') return;
@@ -60,7 +66,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     catch (err) { setError(err instanceof Error ? err.message : 'Unable to update the free pass.'); }
     finally { setBusy(false); }
   };
-  const start = () => action(async () => {
+  const start = (ageOnly=false) => action(async () => {
     const included = (r: OutreachContact) => eligible(r) && (!personalOnly || (!!r.kinds && individual(r)));
     const ids = new Set(rows.filter(included).map(r => r.id));
     for (const other of selected) {
@@ -71,13 +77,19 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     if (!ids.size) throw new Error('No eligible owners in this view.');
     if (ids.size > 5000) throw new Error('Narrow the selection to 5,000 owners or fewer.');
     const title = [list?.title ?? 'All contacts', ...selected.map(l => l.title)].join(' + ') + (filtered ? ' (filtered)' : '') + (personalOnly ? ' · Individuals only' : '');
+    const ageNote=' Check Midland CAD for a separate senior homestead.'+(ages?.lead?' Match available LeadPost results.':'')+(trial?' Send names and mailing addresses for up to 25 owners to USASkips only if the free trial is verified.':'');
+    if(ageOnly){
+      if(await confirm({title:'Check ages for '+number(ids.size)+' unique owners?',message:title+'.'+ageNote+' No Exa searches, phone screening, messages or paid lookups.',tone:'default',confirmLabel:'Confirm age check · $0'}))
+        await outreachAPI.checkAges(organizationId,[...ids],!!trial);
+      return;
+    }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' : '') : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with Treg’s free route. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : '. We’ll check companies using free sources. Individual landowners stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
-    if (personalOnly) await outreachAPI.startFreePass(organizationId, [...ids], title, true, includeAge);
+    if (personalOnly) await outreachAPI.startFreePass(organizationId, [...ids], title, true, includeAge, !!trial);
     else await outreachAPI.startFreePass(organizationId, [...ids], title);
     setExtra([]);
   });
@@ -128,6 +140,18 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
           {personalOnly ? <p>Reuse saved contacts, search Exa and verify emails with free Treg checks. No CSVs. Phones stay private for separate screening. No paid fallback or messages.</p>
             : <p>{automatic ? 'View the individual waterfall · ' + number(automatic.completed) + ' of ' + number(automatic.total) : 'Select for automatic public searches across one or more land lists.'}</p>}
         </div>}
+        {personalOnly && <div className="space-y-2 border-b border-[#334556] pb-3">
+          <p className="text-white font-medium">Age checks · Free only</p>
+          <p>Midland CAD · {ages?.lead?'LeadPost results connected':'LeadPost results not connected'} · USASkips {ages?.usa==='ready'?'trial configured':ages?.usa==='reserved'?'trial reserved':'trial off'}</p>
+          <p className="text-xs text-gray-400">Check ages only uses saved data and connected sources without repeating Exa searches. Senior exemptions and likely matches have separate filters.</p>
+          {ages?.usa==='ready' && !checking && <label className="flex gap-2 items-center min-h-[42px]"><input type="checkbox" checked={useTrial} onChange={e=>setUseTrial(e.target.checked)} disabled={busy}/>Include the one-time USASkips free trial · up to 25 owners</label>}
+          {report && <div role="status">
+            <p>Age check {report.state} · {number(report.cursor)} of {number(report.total)} reviewed · {number(report.cursor-report.checked)} skipped · {number(report.seniors)} senior exemptions</p>
+            <p>LeadPost {report.lead} · {report.leadMatches} matches · USASkips {report.usa} · {report.usaMatches} matches</p>
+            {checking ? <button className={button} disabled={busy} onClick={()=>action(()=>outreachAPI.stopAgeCheck(organizationId,report.id))}>Stop age check</button> :
+              <button className={button} disabled={busy} onClick={()=>action(async()=>{await onRefresh()})}>Refresh age results</button>}
+          </div>}
+        </div>}
         {pass && <>
           <p className="text-white break-words">{pass.title} · {number(pass.total)} owners</p>
           {!done && <progress className="w-full h-2 accent-[#75aee5]" max={pass.total} value={pass.completed} aria-label="Owners checked" />}
@@ -162,14 +186,14 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             </div>
           </>}
         </>}
-        {!active && !pass?.batchOpen && <>
+        {(!active || personalOnly) && !pass?.batchOpen && <>
           <div className={pass ? 'border-t border-[#334556] pt-3' : ''}>
-            <p className="font-medium text-white">{pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
+            <p className="font-medium text-white">{active ? 'Ages only' : pass ? 'New free pass' : 'Free sources only'} · {filtered ? 'Filtered view' : list?.title ?? 'All contacts'} · {number(rows.length)} showing</p>
             {!personalOnly && <p className="mt-1">Check company records and websites for decision makers, verified emails and office phones. For individuals, choose a free batch from LeadPost, Spur, PropWire, USASkips or Leads by Alex after the initial check. Phone numbers stay private until screening is approved. No messages go out.</p>}
           </div>
-          {personalOnly && <label className="flex items-center min-h-[42px] gap-2">
+          {personalOnly && !active && <label className="flex items-center min-h-[42px] gap-2">
             <input type="checkbox" disabled={busy} checked={includeAge} onChange={e=>setIncludeAge(e.target.checked)} />
-            Find birth years and highlight Baby Boomers (1946–1964)
+            Include age checks and highlight Baby Boomers (1946–1964)
           </label>}
           {others.length > 0 && <details><summary className="cursor-pointer text-[#99caff]">Include other lists ({selected.length} selected)</summary>
             <div className="max-h-52 overflow-y-auto">{others.map(l => <label key={l.id} className="flex items-center min-h-[42px] gap-2">
@@ -178,7 +202,10 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
               {l.title} · {number(l.rowCount)} saved
             </label>)}</div>
           </details>}
-          <button type="button" className={primary} disabled={busy || disabled || !rows.length || selected.some(l => l.filling)} onClick={start}>{personalOnly ? 'Run free waterfall · $0' : 'Review free pass · $0'}</button>
+          <div className="flex flex-wrap gap-2">
+            {!active && <button type="button" className={primary} disabled={busy || disabled || !rows.length || selected.some(l => l.filling) || (personalOnly && includeAge && checking)} onClick={()=>start()}>{personalOnly ? 'Run free waterfall · $0' : 'Review free pass · $0'}</button>}
+            {personalOnly && <button type="button" className={button} disabled={checking || busy || disabled || !rows.length || selected.some(l => l.filling)} onClick={()=>start(true)}>Check ages only · $0</button>}
+          </div>
         </>}
         {error && <p role="alert" className="text-amber-300">{error}</p>}
       </div>}

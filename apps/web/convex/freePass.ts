@@ -9,8 +9,9 @@ import { COMPANY_UNLOCK_CENTS, freeLookupsLeft, phonesCost, UNLOCK_CENTS } from 
 import { freeDiscoveryStatus, phoneScrub } from "./lib/skipTrace";
 import { toolsUnlocked } from "./lib/tools";
 import { cellsOf, enqueueApproved, freeIdentity, heldLookups, isCompany, isSampleRun, knownOf, knownFor, savedFreeCandidate } from "./outreach";
-import { outreachEmail, outreachPerson, outreachPhone } from "./schema";
-import { validBirthYear } from "./lib/ownerAge";
+import { ageBand, outreachEmail, outreachPerson, outreachPhone } from "./schema";
+import {begin as beginAgeCheck} from "./ageChecks";
+import { combineBands, validBirthYear } from "./lib/ownerAge";
 import { individual, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
@@ -23,7 +24,7 @@ const latest = (ctx: QueryCtx, organizationId: Id<"organizations">, automatic = 
   ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", organizationId))
     .filter(q => automatic ? q.eq(q.field("automatic"), true) : q.neq(q.field("automatic"), true)).order("desc").first();
 
-export function eligible(c: Contact, p: Pass) {
+export function eligible(c: Contact, p: Pick<Pass,"organizationId">) {
   return c.organizationId === p.organizationId && !c.leadId && !c.clientId && !isSampleRun(c) && !c.afterLookup &&
     !["skip", "not_interested", "lead", "client", "done"].includes(c.status) && c.email?.state !== "opted_out" &&
     !Object.values(cellsOf(c)).some(x => x?.status === "running" || x?.simulated);
@@ -76,8 +77,8 @@ async function requireBatchClosed(ctx: QueryCtx, p: Pass) {
 }
 
 export const start = mutation({
-  args: { ...org, automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
-  handler: async (ctx, { organizationId, contactIds, title, automatic, includeAge }) => {
+  args: { ...org, automatic: v.optional(v.boolean()), includeAge:v.optional(v.boolean()), ageSources:v.optional(v.boolean()), useTrial:v.optional(v.boolean()), contactIds: v.array(v.id("outreachContacts")), title: v.string() },
+  handler: async (ctx, { organizationId, contactIds, title, automatic, includeAge, ageSources, useTrial }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach is locked");
     if (!freeDiscoveryStatus(process.env).exa) fail("INVALID", "Free discovery is disabled");
@@ -93,6 +94,7 @@ export const start = mutation({
       await requireBatchClosed(ctx, prev);
       await ctx.db.delete(prev._id);
     }
+    if(automatic && includeAge && ageSources)await beginAgeCheck(ctx,organizationId,user._id,ids,!!useTrial);
     const passId = await ctx.db.insert("outreachFreePasses", {
       ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
       organizationId, requestedBy: user._id, title: title.trim().slice(0, 160), ids, total: ids.length, cursor: 0,
@@ -212,6 +214,7 @@ export const step = internalMutation({
 export const save = internalMutation({
   args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
+    band:v.optional(ageBand),ageConflict:v.optional(v.boolean()),
     birth: v.optional(v.object({year:v.number(),domain:v.string()})),
     wait: v.optional(v.string()), automatic: v.optional(v.boolean()),
     person: v.optional(outreachPerson), retry: v.boolean(), unavailable: v.boolean() },
@@ -248,7 +251,11 @@ export const save = internalMutation({
         patch.ownerBirth = { ...args.birth, recordedAt: at, identity: args.identity };
         p.agesAdded = (p.agesAdded ?? 0) + 1;
       }
-      if (patch.person || patch.emails || patch.ownerBirth)
+      if(!patch.ownerBirth && needsYear(c,p)&&(args.band||args.ageConflict)){
+        const prior=c.ageHints?.identity===args.identity?c.ageHints:{identity:args.identity};
+        patch.ageHints={...prior,...(args.ageConflict?{conflict:true,band:undefined}:combineBands(prior,args.band!))};
+      }
+      if (patch.person || patch.emails || patch.ownerBirth || patch.ageHints)
         await ctx.db.patch(c._id, { ...patch, ...(patch.person || patch.emails ? {enrichment:cells,unlock:undefined} : {}), updatedAt: at });
       const prior = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", c._id)).first();
       const existing = prior?.identity === args.identity && prior.organizationId === p.organizationId &&
@@ -434,7 +441,7 @@ export const ownerInput = internalQuery({
     const lookup = searchIdentity(c);
     const pending = open.email ? cached?.pending : undefined;
     const age = needsYear(c,p);
-    if (age && lookup) lookup.query += " birth year";
+    if (age && lookup) lookup.query += " age born";
     return {job, lookup, pending, age, phone: open.phone && !cached?.phone, email: open.email, starter: p.starter};
   },
 });

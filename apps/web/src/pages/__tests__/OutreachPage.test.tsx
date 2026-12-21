@@ -162,6 +162,7 @@ const mockLandAPI = {
 jest.mock('../../lib/api', () => ({
   get landAPI() { return mockLandAPI; },
   outreachAPI: {
+    watchAgeChecks: () => () => {},
     watchFreePass: () => () => {},
     setBirthYear: async (_org:string,_id:string,_key:string,year:number|null)=>year?{year,recordedAt:'2026-12-21'}:null,
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
@@ -318,6 +319,21 @@ describe('the Outreach page', () => {
     await click('Save year');
     expect(button('Baby Boomers').textContent).toContain('0');
     expect(rows()).toHaveLength(0);
+  });
+
+  it('keeps ranges, senior homesteads and confirmed years in their own filters',async()=>{
+    lists=[{...list,who:'land',definition:{who:'land',county:'Midland'}}];
+    const person={company:undefined,kinds:['land']};
+    contacts={...twoContacts(),rows:[
+      contact('r1',{...person,name:'Sample Janet',ageHints:{band:{min:65,max:74,asOf:2025,source:'LeadPost'}}}),
+      contact('r2',{...person,name:'Other Sam',ageHints:{seniorRoll:'2025-11-04'}}),
+    ]};
+    await render('/outreach/l1');
+    expect(button('Baby Boomers').textContent).toContain('0');
+    await click('Likely Boomers');
+    expect(document.querySelector('[data-testid="contact-row"]')?.textContent).toContain('Age 65–74');
+    await click('Senior exemption');
+    expect(document.querySelector('[data-testid="contact-row"]')?.textContent).toContain('Midland CAD');
   });
 
   it('filters a saved land list by individual parcel acreage, keeping its other criteria and saving separately', async () => {

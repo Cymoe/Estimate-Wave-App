@@ -1,8 +1,18 @@
 import { useState } from 'react';
-import { ageRange, isBoomer, validBirthYear, type OwnerAge } from '../../../convex/lib/ownerAge';
+import { likelyBoomer, ageRange, isBoomer, validBirthYear, type OwnerAge } from '../../../convex/lib/ownerAge';
 import { outreachAPI, type OutreachContact } from '../../lib/api';
 
-export function AgeBadge({ age }: { age?: OwnerAge }) {
+export function AgeBadge({ age, hints }: { age?: OwnerAge; hints?: OutreachContact['ageHints'] }) {
+  const b=hints?.band;
+  return <>
+    {age ? <ExactAge age={age}/> : hints?.conflict ? <span className="block text-xs text-gray-400">Conflicting age reports</span> : b ?
+      <span className="mt-1 block w-fit text-xs text-sky-200" title={b.source + ' · Reported age in ' + b.asOf}>
+        {likelyBoomer(hints)?'Likely Boomer · ':''}Age {b.min}{b.max===b.min?'':b.max===115?'+':'–'+b.max} in {b.asOf}
+      </span> : null}
+    {hints?.seniorRoll && <span className="block text-xs text-gray-300" title="Midland CAD senior exemption on a separate homestead. A spouse may qualify.">Senior exemption · Midland CAD</span>}
+  </>;
+}
+function ExactAge({age}:{age:OwnerAge}) {
   if (!age || !validBirthYear(age.year)) return null;
   const boomer = isBoomer(age.year);
   return (
@@ -52,7 +62,7 @@ export function OwnerAgeEditor({
   return (
     <section aria-label="Owner age" className="border-l-2 border-[#336699] pl-3 text-sm text-gray-300">
       <div className="flex items-center justify-between gap-3">
-        {age ? <AgeBadge age={age} /> : <span>Age unknown</span>}
+        {age || row.ageHints?.seniorRoll || row.ageHints?.band || row.ageHints?.conflict ? <AgeBadge age={age} hints={row.ageHints} /> : <span>Age unknown</span>}
         {!editing && (
           <button
             type="button"
@@ -73,6 +83,8 @@ export function OwnerAgeEditor({
           {age.recordedAt.slice(0, 10)}
         </p>
       )}
+      {!age && row.ageHints?.band && <p className="text-xs text-gray-400">Reported by {row.ageHints.band.source}. An age estimate does not confirm a birth year.</p>}
+      {row.ageHints?.seniorRoll && <p className="text-xs text-gray-400">Midland CAD roll imported {row.ageHints.seniorRoll.slice(0,10)}. An exemption can also cover a qualifying spouse.</p>}
       {editing && (
         <div>
           <div className="flex items-center gap-3 flex-wrap py-2">

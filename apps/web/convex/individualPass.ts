@@ -126,6 +126,7 @@ export const prepare = mutation({
     if (!["done", "waiting"].includes(p.state)) fail("INVALID", "Wait for the initial pass to finish.");
     if (process.env.OUTREACH_FREE_DISCOVERY === "off" || !args.confirmedFreeOnly) fail("INVALID", "Confirm free access first.");
     const provider = providerFor(args.provider);
+    if(provider.id==="usaskips" && await ctx.db.query("outreachAgeTrials").first())fail("INVALID","USASkips free trial already reserved.");
     const all = await history(ctx, p);
     const last = all.find((b) => b.passId === p._id);
     if (last && last.state !== "closed") fail("INVALID", "Finish the current batch first.");

@@ -10,6 +10,7 @@ const lists = ['Large parcels', 'Small parcels'].map((title, i) =>
   ({ id: 'list' + i, who: 'land', title, rowCount: 2 } as OutreachListSummary));
 let report: Partial<FreePassStatus> | null;
 const mockContacts = jest.fn(async () => ({ rows: [row('2'), row('3'), { ...row('4'), known: true }] }));
+const mockAges=jest.fn();
 const mockStart = jest.fn();
 const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
 const mockPrepare=jest.fn();
@@ -20,6 +21,8 @@ jest.mock('../../../lib/api', () => ({ individualAPI: {
   },
   prepare:(...args:unknown[])=>mockPrepare(...args),
 }, outreachAPI: {
+  watchAgeChecks: (_:string, cb:(v:unknown)=>void)=>{cb({lead:false,usa:'off',report:null});return ()=>{}},
+  checkAges:(...args:unknown[])=>mockAges(...args),
   watchFreePass: (_: string, onChange: (v: unknown) => void, _error:unknown, automatic=false) => { onChange(automatic ? null : report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
@@ -103,7 +106,19 @@ test('individual waterfall combines both land lists with no handoff or paid muta
   expect(document.body.textContent).toContain('3 unique owners');
   expect(mockStart).not.toHaveBeenCalled();
   await click('Confirm waterfall');
-  expect(mockStart).toHaveBeenCalledWith('org',['1','2','3'],'Large parcels + Small parcels · Individuals only',true,true);
+  expect(mockStart).toHaveBeenCalledWith('org',['1','2','3'],'Large parcels + Small parcels · Individuals only',true,true,false);
   expect(mockApprove).not.toHaveBeenCalled();
   expect(mockPrepare).not.toHaveBeenCalled();
+});
+
+test('age checks require separate confirmation and do not run the contact pass',async()=>{
+  await open();
+  await act(async()=>el.querySelector<HTMLInputElement>('input[type=checkbox]')!.click());
+  await act(async()=>el.querySelector<HTMLInputElement>('details input')!.click());
+  await click('Check ages only');
+  expect(mockAges).not.toHaveBeenCalled();
+  await click('Confirm age check');
+  expect(mockAges).toHaveBeenCalledWith('org',['1','2','3'],false);
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(mockApprove).not.toHaveBeenCalled();
 });

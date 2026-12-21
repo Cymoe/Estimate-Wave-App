@@ -2,7 +2,7 @@
 // Names on the appraisal roll are surname first. Keep the street, ZIP and parcel
 // local: we use them to reject namesakes, not as search terms.
 import { splitName, STATE_NAMES, isCompanyName } from "./skipTrace";
-import { birthEvidence, validBirthYear } from "./ownerAge";
+import { birthEvidence, validBirthYear, combineBands, reportedAges, years, type AgeHints } from "./ownerAge";
 import { validEmail, validPhone } from "./individualProviders";
 
 export function individual(c: { name: string; company?: string; kinds: string[] }) {
@@ -16,7 +16,7 @@ export function individual(c: { name: string; company?: string; kinds: string[] 
 }
 
 type Owner = { name: string; mailing: { city?: string; state?: string; address?: string; zip?: string } };
-const norm = (s: string) =>
+export const norm = (s: string) =>
   s
     .normalize("NFKD")
     .replace(/\p{M}/gu, "")
@@ -24,7 +24,7 @@ const norm = (s: string) =>
     .replace(/['’]/g, "")
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
-const street = (s: string) =>
+export const street = (s: string) =>
   norm(s)
     .replace(
       /\b(street|road|avenue|drive|lane|boulevard|court|north|south|west|east|place|highway|parkway|suite|apartment)\b/g,
@@ -83,10 +83,21 @@ export function searchIdentity(owner: Owner) {
   };
 }
 type SearchIdentity = NonNullable<ReturnType<typeof searchIdentity>>;
-type Page = { title: string; text: string; url: string };
+type Page = { title: string; text: string; url: string; publishedDate?: string };
 const has = (text: string, phrase: string) => (" " + text + " ").includes(" " + phrase + " ");
-export function ownerMatch(owner: SearchIdentity, pages: Page[], includeAge = false) {
-  const birthYears = new Map<number,string>();
+export function ownerMatch(
+  owner: SearchIdentity,
+  pages: Page[],
+  includeAge = false,
+): {
+  phone?: string;
+  email?: string;
+  birth?: { year: number; domain: string };
+  band?: AgeHints["band"];
+  ageConflict?: boolean;
+} {
+  let hints: AgeHints = {};
+  const birthYears = new Map<number, string>();
   const phones = new Set<string>(),
     emails = new Set<string>();
   for (const page of pages) {
@@ -118,19 +129,26 @@ export function ownerMatch(owner: SearchIdentity, pages: Page[], includeAge = fa
       )
         continue;
       if (includeAge) {
-        for (const year of birthEvidence(line,owner.first,owner.last)) {
+        for (const b of reportedAges(line, owner.first, owner.last, new URL(page.url).hostname, page.publishedDate))
+          hints = combineBands(hints, b);
+        for (const year of birthEvidence(line, owner.first, owner.last)) {
           const domain = new URL(page.url).hostname;
-          birthYears.set(year,domain);
+          birthYears.set(year, domain);
         }
       }
       for (const match of snippet.matchAll(/[\w.+%'-]+@[\w.-]+\.[a-z]{2,63}/gi)) {
         const email = validEmail(match[0]);
         if (!email) continue;
         const local = norm(email.split("@")[0]).replace(/ /g, "");
-        if (local.includes(owner.last) && (local.includes(owner.first) || local.startsWith(owner.first[0] + owner.last)))
+        if (
+          local.includes(owner.last) &&
+          (local.includes(owner.first) || local.startsWith(owner.first[0] + owner.last))
+        )
           emails.add(email);
       }
-      for (const match of snippet.matchAll(/(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d\d\)?[ .-]?[2-9]\d\d[ .-]?\d{4}(?!\d)/g)) {
+      for (const match of snippet.matchAll(
+        /(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d\d\)?[ .-]?[2-9]\d\d[ .-]?\d{4}(?!\d)/g,
+      )) {
         const phone = validPhone(match[0]);
         if (phone && !/^8(?:00|33|44|55|66|77|88)/.test(phone)) phones.add(phone);
       }
@@ -138,8 +156,16 @@ export function ownerMatch(owner: SearchIdentity, pages: Page[], includeAge = fa
   }
   const [year] = birthYears.keys();
   const domain = birthYears.get(year);
-  const birth = birthYears.size === 1 && validBirthYear(year) && domain ? {year,domain} : undefined;
-  return { ...(birth ? {birth} : {}), phone: phones.size === 1 ? [...phones][0] : undefined, email: emails.size === 1 ? [...emails][0] : undefined };
+  const conflict =
+    hints.conflict ||
+    birthYears.size > 1 ||
+    (hints.band && year && (years(hints.band)[0] > year || years(hints.band)[1] < year));
+  const birth = !conflict && birthYears.size === 1 && validBirthYear(year) && domain ? { year, domain } : undefined;
+  return {
+    ...(birth ? { birth } : conflict ? { ageConflict: true } : hints.band ? { band: hints.band } : {}),
+    phone: phones.size === 1 ? [...phones][0] : undefined,
+    email: emails.size === 1 ? [...emails][0] : undefined,
+  };
 }
 
 // Never borrow EXA_API_KEY or a general billing account. The explicit flag

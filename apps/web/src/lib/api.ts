@@ -1473,6 +1473,7 @@ export type OutreachResearch = { question: string; answer: string; sources: Arra
 export type OutreachSignal = { kind: 'code_violation' | 'dilapidated' | 'demolition' | 'stalled_permit'; date: string; detail: string; /** First seen in the last week. */ fresh?: boolean };
 /** One owner in a company's CRM: pulled by one or more lists, with what the company has paid to learn. */
 export type OutreachContact = {
+  ageHints?: import('../../convex/lib/ownerAge').AgeHints;
   ownerAge?: import('../../convex/lib/ownerAge').OwnerAge;
   id: string;
   key: string;
@@ -1781,13 +1782,20 @@ export const individualAPI = {
   manage: (ctx:BatchContext,action:'retry'|'close') => run('mutation',api.individualPass.manage,{...ctx,action}),
 };
 
+export type AgeCheckStatus = import('convex/server').FunctionReturnType<typeof api.ageChecks.status>;
 export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
 export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {
+  watchAgeChecks: (organizationId:string, update:(s:AgeCheckStatus)=>void, error:(e:Error)=>void) =>
+    watchOn(api.ageChecks.status,{organizationId},update,error),
+  checkAges:(organizationId:string,contactIds:string[],useTrial:boolean):Promise<string> =>
+    run('mutation',api.ageChecks.start,{organizationId,contactIds,useTrial}),
+  stopAgeCheck:(organizationId:string,id:string):Promise<void> =>
+    run('mutation',api.ageChecks.stop,{organizationId,id}),
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false) =>
     watchOn(api.freePass.status, { organizationId, automatic }, update, error),
-  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge }),
+  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false): Promise<string> =>
+    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
   controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
     run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
   approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):

@@ -4,7 +4,7 @@ const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const maxBytes = 256 * 1024;
 const limitMessage = /rate[ _-]*limit|too many requests|quota exceeded|unauthori[sz]ed|(?:auth(?:entication|orization)?|api[ _-]?key|login|sign[ -]?in)[ _-]*(?:is )?required|requires? (?:an? )?(?:api key|authentication)|please (?:sign in|log in|authenticate)|\b(?:401|402|403|429)\b/i;
 class Limited extends Error {}
-type Page = { url: string; title: string; text: string };
+type Page = { url: string; title: string; text: string; publishedDate?:string };
 type RecordValue = Record<string, unknown>;
 const record = (value: unknown): RecordValue => value && typeof value === "object" ? value as RecordValue : {};
 const str = (value: unknown) => typeof value === "string" ? value.trim() : "";
@@ -49,17 +49,17 @@ function pagesOf(result: RecordValue, separate = false): Page[] {
   if ((failed || (!Array.isArray(structured.results) && !/^Title:/m.test(content))) && limitMessage.test(JSON.stringify(result))) throw new Limited();
   if (failed) return [];
   const pages: Page[] = [];
-  const add = (url: string, title: string, text: string) => {
+  const add = (url: string, title: string, text: string, publishedDate?:string) => {
     if (pages.length >= 4 || !text || url.length > 2048 || !URL.canParse(url)) return;
     const link = new URL(url);
     if (!/^https?:$/.test(link.protocol) || link.username || link.password || pages.some((p) => p.url === url)) return;
-    pages.push({ url, title: title.slice(0, 300), text: text.slice(0, 4000) });
+    pages.push({ url, title: title.slice(0, 300), text: text.slice(0, 4000), ...(publishedDate ? {publishedDate}: {}) });
   };
   const results = structured.results;
   if (Array.isArray(results)) {
     for (const item of results) {
       const { url, title, text, highlights, summary } = record(item);
-      add(str(url), str(title), str(text) || (Array.isArray(highlights) ? highlights.map(str).join(separate ? "\n\n" : "\n").trim() : str(highlights)) || str(summary));
+      add(str(url), str(title), str(text) || (Array.isArray(highlights) ? highlights.map(str).join(separate ? "\n\n" : "\n").trim() : str(highlights)) || str(summary),str(record(item).publishedDate));
     }
   }
   if (!pages.length) {

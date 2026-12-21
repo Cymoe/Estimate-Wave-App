@@ -551,6 +551,7 @@ export const landDealEvent = v.object({
   note: v.optional(v.string()),
 });
 
+export const ageBand = v.object({min:v.number(),max:v.number(),asOf:v.number(),source:v.string()});
 export const outreachProperty = v.object({
   parcelId: v.id("parcels"),
   address: v.string(),
@@ -1630,6 +1631,7 @@ export default defineSchema({
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
   outreachContacts: defineTable({
+    ageHints: v.optional(v.object({identity:v.string(),band:v.optional(ageBand),conflict:v.optional(v.boolean()),seniorRoll:v.optional(v.string())})),
     // No full DOB. A manual dismissal blocks reimport for this identity.
     ownerBirth: v.optional(v.object({
       identity: v.string(), year: v.union(v.number(), v.null()), recordedAt: v.string(), domain: v.optional(v.string()),
@@ -1915,6 +1917,16 @@ export default defineSchema({
 
   // An opt-in pass has no wallet holds and no place in the paid worker queue.
   // Deployment-wide reservation before each Lite request, including failed attempts.
+  outreachAgeChecks: defineTable({
+    organizationId:v.id("organizations"), requestedBy:v.id("users"),
+    ids:v.array(v.id("outreachContacts")), cursor:v.number(), checked:v.number(),
+    seniors:v.number(), leadMatches:v.number(), usaMatches:v.number(),
+    state:v.union(v.literal("running"),v.literal("done"),v.literal("stopped")),
+    lead:v.string(), usa:v.string(), updated:v.number(), job:v.optional(v.string()),
+    trial:v.optional(v.array(v.object({ref:v.string(),id:v.id("outreachContacts"),identity:v.string()}))),
+    attempts:v.optional(v.number()),
+  }).index("by_org",["organizationId"]),
+  outreachAgeTrials: defineTable({checkId:v.id("outreachAgeChecks")}),
   outreachLiteUsage: defineTable({
     month: v.string(), reserved: v.number(),
   }).index("by_month", ["month"]),

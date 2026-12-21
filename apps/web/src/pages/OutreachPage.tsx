@@ -2,7 +2,7 @@ import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
-import { isBoomer } from '../../convex/lib/ownerAge';
+import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource } from '../lib/api';
@@ -46,10 +46,12 @@ const dollars = (cents: number) => `$${(cents / 100).toLocaleString('en-US', { m
 const STATUS_FILTERS: OutreachRowStatus[] = ['new', 'lead', 'skip'];
 const OLD_STATUSES: OutreachRowStatus[] = ['no_answer', 'callback', 'interested', 'not_interested', 'client', 'sent', 'done'];
 /** The quick filters over the table: what a row has, or what it needs from you. */
-type Show = 'all' | 'boomers' | 'new' | 'signal' | 'ready' | 'personal' | 'work' | 'email' | 'replied' | 'mail' | 'needs';
+type Show = 'all' | 'boomers' | 'likely' | 'senior' | 'new' | 'signal' | 'ready' | 'personal' | 'work' | 'email' | 'replied' | 'mail' | 'needs';
 const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => boolean }> = [
   { value: 'all', label: 'All', has: () => true },
   { value: 'boomers', label: 'Baby Boomers', has: (r) => isBoomer(r.ownerAge?.year) },
+  { value: 'likely', label: 'Likely Boomers', has: r => !r.ownerAge && likelyBoomer(r.ageHints) },
+  { value: 'senior', label: 'Senior exemption', has: r => !!r.ageHints?.seniorRoll },
   /** A signal first seen this week: the lists are watched, and this is what changed. Shown only when there is one. */
   { value: 'new', label: 'New this week', has: (r) => r.signals.some((x) => x.fresh) },
   /** A code violation, a demolition order or a stalled permit on the property: the warmest calls on any list. */
@@ -1467,7 +1469,7 @@ const OutreachLists: React.FC = () => {
   const ownerSheet = (
     <ContactSheet
       row={open}
-      onAge={(id,ownerAge)=>setData(d=>d && {...d,rows:d.rows.map(r=>r.id===id?{...r,ownerAge}:r)})}
+      onAge={(id,ownerAge)=>setData(d=>d && {...d,rows:d.rows.map(r=>r.id===id?{...r,ownerAge,ageHints:ownerAge?{seniorRoll:r.ageHints?.seniorRoll}:undefined}:r)})}
       listId={savedListId}
       isLand={list?.definition.who === 'land'}
       onLand={(contactId, parcelId) => setLandView({ mode: 'owner', selection: { contactId, parcelId, listId: savedListId } })}
@@ -1821,7 +1823,7 @@ const OutreachLists: React.FC = () => {
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
           <ChipRow>
             {SHOWS.map((s) =>
-              s.value === 'boomers' && list?.who !== 'land' && !counts.boomers && show !== 'boomers' ? null :
+              ['boomers','likely','senior'].includes(s.value) && list?.who !== 'land' && !counts[s.value] && show !== s.value ? null :
               (s.value === 'needs' || s.value === 'new' || s.value === 'mail' || s.value === 'personal' || s.value === 'work' || s.value === 'replied') && counts[s.value] === 0 ? null : (
                 <button
                   key={s.value}
@@ -1840,6 +1842,8 @@ const OutreachLists: React.FC = () => {
           </ChipRow>
         </div>
       )}
+      {show === 'likely' && <p className="text-sm text-gray-400">The reported age and year place every possible birth year within 1946–1964. Exact birth year unknown.</p>}
+      {show === 'senior' && <p className="text-sm text-gray-400">The same owner has a Midland homestead with a senior exemption. A spouse can qualify. These owners may appear in other filters.</p>}
       {show === 'boomers' && <p className="text-sm text-gray-400">Born from 1946 through 1964. Owners with unknown birth years are excluded. Ages are ranges because only the year is saved.</p>}
       {/* Said once here rather than on every row: while no phone source is connected, every result on the page is simulated. */}
       {rows.some(isSimulated) && (

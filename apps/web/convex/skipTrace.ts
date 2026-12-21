@@ -638,8 +638,9 @@ export const searchOwner = internalAction({
     if (!input) return;
     const { job, lookup, starter } = input;
     let birth: { year:number; domain:string } | undefined;
+    let band:import("./lib/ownerAge").AgeBand|undefined,ageConflict:boolean|undefined;
     const save = async (result: {wait?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
-      await ctx.runMutation(internal.freePass.save, {...job,...result,birth});
+      await ctx.runMutation(internal.freePass.save, {...job,...result,birth,band,ageConflict});
     };
     if (input.wait) return save({wait:input.wait});
     let pending = input.pending;
@@ -669,6 +670,7 @@ export const searchOwner = internalAction({
         }
         const found = ownerMatch(lookup, pages, input.age);
         birth = found.birth;
+        band=found.band; ageConflict=found.ageConflict;
         if (input.phone && found.phone) phone = {number:found.phone, type:"unknown", line:"personal", source:"exa"};
         if (input.email && found.email) pending = {email:found.email, source:"exa"};
       }
