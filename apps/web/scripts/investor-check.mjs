@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkBalances','freePass:revisitCompany'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkBalances'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -115,8 +115,8 @@ function progress(){
  output("investors",{...p,passId:undefined});
  return p;
 }
-const p=progress();
-const baseline=coverage();
+let p=progress();
+coverage();
 const audit=read(base+`
  const p=await ctx.db.get(${json(p.passId)});
  if(!p||p.organizationId!==organizationId||p.companyListId!==${json(l.id)})return null;
@@ -126,21 +126,143 @@ const audit=read(base+`
  const ledger=await ctx.db.query("walletTransactions").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const dnc=await ctx.db.query("outreachDncBatches").withIndex("by_organization",q=>q.eq("organizationId",organizationId).gte("_creationTime",p._creationTime)).collect();
  const exa=await ctx.db.query("sourcePace").withIndex("by_source",q=>q.eq("source","exa-keyless")).first();
- return {keylessNext:exa?.nextAt,used:${json(used)},scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
+ return {cycle:p.cycle,keylessNext:exa?.nextAt,used:${json(used)},scope:m.size,externalRefs:refs.filter(id=>!m.has(id)).length,blocked:p.blocked,round:p.round,remainingDeferred:p.deferred.length,cursor:p.cursor,ids:p.ids.length,started:p._creationTime,now:Date.now(),debits:ledger.filter(t=>t.amountCents<0).length,dnc:dnc.length};
 `);
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
 
-check(process.env.GITHUB_RUN_ATTEMPT==='1' && p.state==='waiting' && p.generation===1365 &&
-  p.total===180 && p.savedChecks.total===460 && !p.savedChecks.remaining && !p.batchOpen &&
-  !audit.debits && !audit.dnc && baseline.manager===165 && baseline.eligible===177 &&
-  baseline.total===180 && !baseline.under5 && baseline.hidden===2 && baseline.pending===1 &&
-  p.verifiers.every(x=>['Email-Validation.org','BounceLayer','Reoon','Treg'].includes(x)),
-  "Unexpected investor pass");
-const b=run("freePass:checkBalances",{organizationId},userId);
-output("freebalances",b);
-check(b.some(x=>x.name==="ZeroBounce"&&x.status==="Not enabled"),"ZeroBounce must stay disabled");
-const accepted=run("freePass:revisitCompany",{...target,passId:p.passId,generation:p.generation,expectedTotal:180});
-output("accepted",accepted);
-await new Promise(r=>setTimeout(r,10000));
-progress();
+// Diagnostic queries only. Return counters, never a person, address, phone, email or parcel.
+const more=ts.transpileModule([
+ snippet(lib("parcels"),"const WORDS:","const DIRECTIONS"),
+ snippet(lib("outreach"),"export const companyKey =","/** A company's part"),
+ snippet(trace,"const SAME_WORD:","/** Words that only say"),
+ snippet(lib("freeDiscovery"),"export function location(","// Only a named officer")
+].join("\n").replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
+async function analyze(ctx,organizationId,listId,passId,mode,offset) {
+ const p=await ctx.db.get(passId);
+ if(!p||p.organizationId!==organizationId||p.companyListId!==listId||p.total!==180)return null;
+ const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
+ if(members.length!==180)return null;
+ const known=await knownOf(ctx,organizationId), data={},rows=[];
+ const inc=(k,n=1)=>data[k]=(data[k]||0)+n;
+ const normName=x=>String(x||"").toUpperCase().replace(/[^A-Z0-9]+/g," ").trim();
+ const key=x=>{const {first,last}=splitName(x||"","person");return first&&last?normName(first+" "+last):"";};
+ const okPhone=x=>!x.dnc&&!x.litigator&&x.grade!=="F"&&validPhone(x.number);
+ const okEmail=x=>x.verified===true&&x.nameMatch!==false&&x.grade!=="F"&&validEmail(x.email)&&!isSampleAddress(x.email);
+ const names=new Set(), gaps=new Set(),gapNames=new Set(),allVerified=new Set(),allGoodPhones=new Set();
+ for(const m of members){
+  const c=await ctx.db.get(m.contactId);
+  if(!c||c.organizationId!==organizationId||!c.listIds.includes(listId))return null;
+  const name=(c.person?.name||"").trim().replace(/^([^,]+),\s*(.+)$/, "$2 $1").replace(/\s+/g," ");
+  const mail=(c.emails||[]).filter(okEmail),phone=(c.phones||[]).filter(okPhone);
+  const eligibleHere=eligible(c,{organizationId})&&!knownFor(c,known), needP=!phone.length,needE=!mail.length;
+  if(name)names.add(normName(name));
+  for(const x of mail)allVerified.add(validEmail(x.email));
+  for(const x of phone)allGoodPhones.add(validPhone(x.number));
+  const row={c,name,mail,phone,needP,needE,eligibleHere,gap:eligibleHere&&(needP||needE||!name)};
+  rows.push(row);
+ }
+ if(mode==="profile"){
+  inc("distinctNames",names.size);inc("distinctVerifiedAddresses",allVerified.size);inc("distinctUnflaggedNumbers",allGoodPhones.size);
+  const agents=await ctx.db.query("realtors").withIndex("by_county_and_type",q=>q.eq("county","Midland")).take(3500);
+  const agentKeys=new Set(agents.filter(a=>a.first&&a.last&&a.type!=="brokerage").map(a=>normName(a.first+" "+a.last)));
+  inc("trecRead",agents.length);
+  for(const {c,name,needP,needE,gap,eligibleHere} of rows){
+   const cat=["roll","permits","tx-comptroller","treg","exa","sosdata","opensosdata","tracerfy","batchdata"].includes(c.person?.source)?c.person.source:"other";
+   if(name)inc("named_"+cat);
+   if(!gap)continue;
+   inc("gaps");inc(name?"namedGap":"unnamedGap");
+   if(needP)inc("needPhone");if(needE)inc("needEmail");if(needP&&needE)inc("needBoth");
+   if(name&&needP)inc("namedNeedP");if(name&&needE)inc("namedNeedE");
+   if(name&&needP&&needE)inc("namedNeedBoth");
+   if(p.ids.includes(c._id))inc("retry");
+   if(location(c))inc("locationEligible");
+   if(c.mailing.city?.trim().toUpperCase()==="MIDLAND"&&c.mailing.state==="TX")inc("midlandMail");
+   if(c.mailing.state&&c.mailing.state!=="TX")inc("otherState");
+   if(c.brand)inc("alias");
+   if(c.person?.address)inc("namedAddress");
+   if(c.person?.confirmedBy?.length)inc("corroborated");
+   if(c.person?.via)inc("sisterSource");
+   if(name){
+    inc("gap_"+cat);gaps.add(normName(name));gapNames.add(key(name));
+    if(location(c)&&name.length<=100&&!isCompanyName(name)&&!/\b(?:unknown|redacted|trustee|deceased|estate|heirs)\b/i.test(name)&&/^\p{L}[\p{L}.'’-]+(?: [\p{L}.'’-]+){1,4}$/u.test(name))inc("nameAndPlaceEligible");
+    if(key(name)&&agentKeys.has(key(name)))inc("trecNameOnly");
+    const peers=rows.filter(r=>r.c._id!==c._id&&r.eligibleHere&&r.name&&normName(r.name)===normName(name));
+    if(peers.length)inc("sameNameOnList");
+    if(peers.some(r=>needP&&r.phone.length||needE&&r.mail.length))inc("sameNamePossible");
+    if(peers.some(r=>(needP&&r.phone.length||needE&&r.mail.length)&&(c.home&&r.c.home===c.home||c.mail&&r.c.mail===c.mail)))inc("sameAddressPossible");
+   }
+   if(needE){
+    if(!c.emails?.length)inc("noSaved");
+    else if(c.emails.some(e=>e.checked==="unknown"))inc("inconclusive");
+    else inc("otherSaved");
+   }
+   if(needP&&c.phones?.length)inc("flaggedOnly");
+   const hosts=(c.emails||[]).map(e=>e.email.split("@")[1]?.toLowerCase()).filter(Boolean);
+   if(hosts.some(h=>matchesBrand(h,c.company)))inc("exactSavedHost");
+   if(hosts.some(h=>!(/^(gmail|yahoo|outlook|hotmail|icloud|aol|msn|sbcglobal|att|live|me|mac|ymail|protonmail|grandecom|suddenlink|earthlink|windstream|mail|verizon)\./.test(h))))inc("nonCommonHost");
+   const held=await ctx.db.query("outreachFreeCandidates").withIndex("by_contact",q=>q.eq("contactId",c._id)).first();
+   if(held?.organizationId===organizationId&&held.identity===freeIdentity(c)){
+    for(const [type,value] of [["phone",held.phone],["email",held.pending]])if(value)inc(type+"Source_"+(["exa","permits","treg","quickenrich","treg-company"].includes(value.source)?value.source:"other"));
+    if(held.phone&&held.pending)inc("sameHeld");
+    if(held.phone&&allGoodPhones.has(validPhone(held.phone.number)))inc("alreadyHeldNumber");
+    if(held.pending&&allVerified.has(validEmail(held.pending.email)))inc("alreadyHeldEmail");
+   }
+  }
+  inc("distinctGapNames",gaps.size);inc("firstLastGapKeys",gapNames.size);
+ }else{
+  const slice=rows.filter(r=>r.gap).slice(offset,offset+12);
+  for(const {c,name,needP,needE} of slice){
+   inc("rows");
+   const related=new Map();
+   if(c.home)for(const r of await ctx.db.query("outreachContacts").withIndex("by_organization_and_home",q=>q.eq("organizationId",organizationId).eq("home",c.home)).take(30))related.set(r._id,r);
+   if(c.mail)for(const r of await ctx.db.query("outreachContacts").withIndex("by_organization_and_mail",q=>q.eq("organizationId",organizationId).eq("mail",c.mail)).take(30))related.set(r._id,r);
+   const peers=[...related.values()].filter(r=>name&&r._id!==c._id&&r.person?.name&&normName(r.person.name)===normName(c.person.name)&&eligible(r,{organizationId})&&!knownFor(r,known));
+   if(peers.length)inc("sharedPersonAddress");
+   if(needP&&peers.some(r=>r.phones?.some(okPhone)))inc("crossPhone");
+   if(needE&&peers.some(r=>r.emails?.some(okEmail)))inc("crossEmail");
+   const parcels=await ctx.db.query("parcels").withIndex("by_county_and_owner_key",q=>q.eq("county","Midland").eq("ownerKey",c.key)).take(81);
+   if(parcels.length>80)inc("parcelCap");
+   const primary=addressKey(c.property?.address);
+   const keys=new Set(parcels.slice(0,80).filter(x=>!x.retiredAt&&x.addressKey).map(x=>x.addressKey));
+   inc("additional",keys.size-(keys.has(primary)?1:0));
+   if(primary)keys.add(primary);
+   const flags=new Set();
+   for(const k of keys){
+    const permits=await ctx.db.query("permits").withIndex("by_county_and_address_key",q=>q.eq("county","Midland").eq("addressKey",k)).take(50);
+    const bucket=k===primary?"primary":"other";
+    if(permits.length===50)inc("permitCap");
+    if(permits.length)flags.add(bucket+"Permits");
+    for(const permit of permits)for(const a of permit.contacts||[]){
+     flags.add(bucket+"Contacts");
+     const match=companyKey(a.company)&&companyKey(c.company)===companyKey(a.company);
+     const person=name&&key(name)&&a.person&&key(name)===key(a.person);
+     if(!match&&!person)continue;
+     if(match)flags.add(bucket+"Company");
+     if(person)flags.add(bucket+"Person");
+     if(needP&&a.phone&&validPhone(a.phone)&&!c.phones?.some(x=>validPhone(x.number)===validPhone(a.phone)))flags.add(bucket+"NewP");
+     if(needE&&a.email&&validEmail(a.email)&&!c.emails?.some(x=>validEmail(x.email)===validEmail(a.email)))flags.add(bucket+"NewE");
+    }
+   }
+   for(const f of flags)inc(f);
+  }
+ }
+ return data;
+}
+function analyzePart(mode,offset=0){
+ const source=base+helpers+rules+more+'\nreturn ('+analyze.toString()+')(ctx,organizationId,'+json(l.id)+','+json(p.passId)+','+json(mode)+','+offset+');';
+ check(source.length<125000,"Report too large");
+ const data=read(source);
+ check(data&&Object.values(data).every(Number.isInteger),"Aggregate only");
+ return data;
+}
+if(process.env.DETAILED_READ_ONLY==="true"){
+const profile=analyzePart("profile");
+output("profile",profile);
+const cross={};
+for(let i=0;i<profile.gaps;i+=12){
+ const part=analyzePart("cross",i);
+ for(const [k,n] of Object.entries(part))cross[k]=(cross[k]||0)+n;
+}
+output("cross",cross);
+}
