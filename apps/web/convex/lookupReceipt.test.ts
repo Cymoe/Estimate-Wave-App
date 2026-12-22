@@ -1,0 +1,151 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { analyzeReceipt, isAmbiguousTrace } from "./lib/lookupReceipt";
+import type { TraceInput } from "./lib/skipTrace";
+
+const input: TraceInput = {
+  name: "Example Partners LLC", company: "Example Partners LLC", person: { name: "Dana Reyes", source: "tx-comptroller" },
+  property: { address: "1 Test St", city: "Midland", state: "TX" }, mailing: {},
+};
+const person = { first_name: "Dana", last_name: "Reyes", emails: ["dana@example.test"], phones: [{ number: "4325550100" }] };
+const hit = { hit: true, credits_deducted: 5, persons: [person], meta: { request_id: "req_0123abcd" } };
+const trace = (data: unknown) => analyzeReceipt("tracerfy", JSON.stringify(data), 200, input);
+
+describe("offline lookup receipts", () => {
+  const network = vi.fn(() => { throw new Error("No network allowed"); });
+  beforeEach(() => vi.stubGlobal("fetch", network));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("retains the billed hit when a matching person's fields are empty, invalid or not recognized", async () => {
+    for (const details of [{}, { phones: [{ number: "123" }], emails: ["email@"] }, { mobile: "4325550123" }]) {
+      const result = await trace({ ...hit, persons: [{ first_name: "Dana", last_name: "Reyes", ...details }] });
+      expect(result).toEqual({ billed: "hit", credits: 5, requestId: "req_0123abcd", found: {}, reason: expect.stringMatching(/no usable/i) });
+    }
+    expect(await trace({ ...hit, persons: [] })).toMatchObject({ billed: "hit", reason: expect.stringMatching(/without a person/) });
+  });
+
+  it("tracks the four paid responses separately from one attributable result", async () => {
+    const responses = await Promise.all([
+      trace(hit),
+      trace({ ...hit, persons: [{ ...person, first_name: "Pat" }] }),
+      trace({ ...hit, persons: [person, person] }),
+      trace({ ...hit, persons: [{ last_name: "Reyes", emails: person.emails }] }),
+      trace({ hit: false, credits_deducted: 0, persons: [] }),
+    ]);
+    expect(responses.filter(r => r.billed === "hit")).toHaveLength(4);
+    expect(responses.reduce((n, r) => n + (r.credits ?? 0), 0)).toBe(20);
+    expect(responses.filter(r => r.found.emails?.length)).toHaveLength(1);
+    expect(responses.filter(r => r.reason)).toHaveLength(3);
+    expect(responses[4]).toEqual({ billed: "miss", credits: 0, found: {} });
+  });
+
+  it("a unique name excludes the other household members and preserves all positive blocks", async () => {
+    const actual = { ...person, phones: [
+      { number: "4325550100", dnc: false }, { number: "(432) 555-0100", tcpa: true }, { number: "4325550101", litigator: true },
+    ], emails: ["Dana@Example.Test", { email: "dana@example.test" }, "bad"] };
+    const body = JSON.stringify({ ...hit, persons: [
+      { ...person, first_name: "Pat", emails: ["pat@example.test"], phones: [{ number: "4325550123" }] }, actual,
+    ] });
+    const a = await analyzeReceipt("tracerfy", body, 200, input);
+    const b = await analyzeReceipt("tracerfy", body, 200, { name: "REYES DANA", mailing: {}, property: input.property });
+    expect(a).toEqual(b);
+    expect(a.found.phones).toMatchObject([{ number: "4325550100", dnc: true }, { number: "4325550101", dnc: true, litigator: true }]);
+    expect(a.found.emails).toEqual([{ email: "dana@example.test", source: "tracerfy" }]);
+    expect(await analyzeReceipt("tracerfy", body, 200, { ...input, person: undefined })).toMatchObject({ reason: expect.any(String), found: {} });
+  });
+
+  it("prevents live publication when the surname fallback would add someone else's details", () => {
+    const relative = { ...person, first_name: "Pat" };
+    const other = { ...person, last_name: "Smith" };
+    expect(isAmbiguousTrace(input, hit)).toBe(false);
+    expect(isAmbiguousTrace(input, { ...hit, persons: [person, other] })).toBe(false);
+    expect(isAmbiguousTrace(input, { ...hit, persons: [{ phones: person.phones }] })).toBe(false);
+    expect(isAmbiguousTrace(input, { hit: false })).toBe(false);
+    for (const persons of [[relative], [other], [relative, person], [person, person], [{ ...person, deceased: true }]]) {
+      expect(isAmbiguousTrace(input, JSON.stringify({ ...hit, persons }))).toBe(true);
+    }
+  });
+
+  it("recovers supported alternate representations only for a matched person and never guesses the price", async () => {
+    const fields = { ...person, phones: ["4325550100", { phone: "4325550101", dnc: true }], emails: [{ address: "dana@example.test" }] };
+    const result = await trace({ hit: true, persons: [fields] });
+    expect(result).toMatchObject({ billed: "unknown", reason: expect.stringMatching(/credit/) });
+    expect(result.credits).toBeUndefined();
+    expect(result.found.phones).toMatchObject([{ number: "4325550100" }, { number: "4325550101", dnc: true }]);
+    expect(result.found.emails).toEqual([{ source: "tracerfy", email: "dana@example.test" }]);
+    const mismatch = await trace({ ...hit, persons: [{ ...fields, first_name: "Pat" }] });
+    expect(mismatch.found).toEqual({});
+  });
+
+  it("withholds contradictory and incomplete hits and never leaks the provider error", async () => {
+    for (const data of [{ ...hit, hit: false }, { ...hit, persons_count: 2 }, { ...hit, credits_deducted: 0 }]) {
+      expect(await trace(data)).toMatchObject({ reason: expect.any(String), found: {} });
+    }
+    expect(await trace({ ...hit, hit: false })).toMatchObject({ credits: 5, billed: "hit" });
+    expect(await trace({ ...hit, persons: [{ ...person, deceased: true }] })).toMatchObject({ found: {}, reason: expect.any(String) });
+    for (const status of [200, 429]) {
+      const error = await analyzeReceipt("tracerfy", "secret@example.test", status, input, "secret@example.test");
+      expect(error).toMatchObject({ billed: "unknown", found: {}, reason: expect.any(String) });
+      expect(JSON.stringify(error)).not.toContain("secret");
+    }
+    const mismatch = await analyzeReceipt("tracerfy", JSON.stringify(hit), 200, input, "req_header");
+    expect(mismatch).toMatchObject({ billed: "hit", requestId: "req_header", reason: expect.any(String), found: {} });
+  });
+
+  it("never treats a different service's contact or DNC hit as a billed trace or verification", async () => {
+    const data = { results: { persons: [{
+      name: { first: "Dana", last: "Reyes" }, phoneNumbers: [{ number: "4325550100", reachable: true }],
+      emails: [{ email: "dana@example.test", verified: true }],
+    }] } };
+    const batch = await analyzeReceipt("batchdata", JSON.stringify(data), 200, input);
+    expect(batch.billed).toBe("unknown");
+    expect(batch.found.phones?.[0]).toEqual({ number: "4325550100", type: "unknown", source: "batchdata", line: "personal" });
+    expect(batch.found.emails).toEqual([{ source: "batchdata", email: "dana@example.test" }]);
+    for (const source of ["tracerfy-dnc", "zerobounce", "other"]) {
+      expect(await analyzeReceipt(source, JSON.stringify(hit), 200, input)).toEqual({ billed: "unknown", found: {}, requestId: "req_0123abcd" });
+    }
+  });
+
+  it("keeps explicit empty replies out of the review queue without inferring the invoice", async () => {
+    for (const [source, data] of [
+      ["batchdata", { results: { persons: [] } }], ["hunter", { data: { email: null } }],
+      ["enformion", { person: null }], ["leadmagic", { email: null }], ["leadmagic-mobile", { mobile_number: null }],
+      ["cobalt", { results: [] }], ["opensosdata", { success: true, total_results: 0 }],
+    ] as const) {
+      expect(await analyzeReceipt(source, JSON.stringify(data), 200, input)).toEqual({ billed: "unknown", found: {} });
+    }
+  });
+
+  it("uses the original inputs and local responses for other contact adapters", async () => {
+    const who = { first_name: "Dana", last_name: "Reyes", email: "dana@example.test" };
+    const original = { ...input, emails: [who.email] };
+    for (const [source, data] of [
+      ["enformion", { person: { ...who, emails: [{ email: who.email }] } }],
+      ["hunter", { data: { ...who, verification: { status: "valid" } } }],
+      ["leadmagic", { ...who, status: "valid" }],
+    ] as const) {
+      const result = await analyzeReceipt(source, JSON.stringify(data), 200, original);
+      expect(result.billed).toBe("unknown");
+      expect(result.found.emails).toEqual([{ email: who.email, source }]);
+    }
+    const mobile = await analyzeReceipt("leadmagic-mobile", JSON.stringify({ ...who, mobile_number: "4325550100" }), 200, original);
+    expect(mobile.found.phones).toEqual([{ number: "4325550100", line: "personal", type: "mobile", source: "leadmagic-mobile" }]);
+    const wrong = await analyzeReceipt("hunter", JSON.stringify({ data: { ...who, first_name: "Pat" } }), 200, original);
+    expect(wrong.found).toEqual({});
+  });
+
+  it("a registry reply cannot poll again or name the nearest company", async () => {
+    for (const data of [{ retryId: "request" }, { results: [{ title: "Example Other LLC", officers: [{ name: "Pat Reyes" }] }] }]) {
+      const result = await analyzeReceipt("cobalt", JSON.stringify(data), 200, input);
+      expect(result).toMatchObject({ found: {}, reason: expect.any(String), billed: "unknown" });
+    }
+    const response = { results: [{ title: input.company, officers: [{ name: "Dana Reyes" }] }] };
+    const found = await analyzeReceipt("cobalt", JSON.stringify(response), 200, input);
+    expect(found.found.person).toMatchObject({ name: "Dana Reyes", source: "cobalt" });
+    const registry = { success: true, data: { entityName: input.company, officers: [{ name: "Dana Reyes" }] } };
+    const state = await analyzeReceipt("opensosdata", JSON.stringify(registry), 200, input);
+    expect(state.found.person).toMatchObject({ name: "Dana Reyes", source: "opensosdata" });
+  });
+});

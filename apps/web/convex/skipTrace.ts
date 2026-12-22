@@ -11,10 +11,11 @@ import { oceanReviewArgs } from "./lib/oceanEvidence";
 import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
-import { budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
+import { receiptFetch } from "./outreachReceipts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
 import { discoveryVendors } from "./lib/freeDiscovery";
@@ -138,10 +139,22 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // Resolve the reservation on the server, including for a delayed retry
   // that no longer carries the original discovery flags.
   const spend = queueId ? await budgetForJob(ctx, queueId) : undefined;
-  const paid = spend ? (source: string, phone = false) => sourceFetch(
-    reserveSlot(ctx), process.env, budgetedFetch(source, id => spend(id, 1, phone)),
-    source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
-  ) : undefined;
+  // Record each actual response, including retries, before an adapter can
+  // discard a field. Keep the input the vendor saw after officer discovery.
+  const storageState = { failed: false, review: false };
+  const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
+    const send = budgetedFetch(source, id => {
+      // A metadata-only receipt can still yield fields from this reply.
+      // Deny further reservations across every adapter in the same job.
+      if (storageState.review) throw new ReceiptUnavailable("review");
+      if (storageState.failed) throw new ReceiptUnavailable();
+      return spend(id, 1, phone);
+    });
+    return sourceFetch(
+      reserveSlot(ctx), process.env, receiptFetch(ctx, queueId, contactId, source, who, send, storageState),
+      source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
+    );
+  } : undefined;
   const scope = spend ? { queueId } : {};
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   // First, and free: does this owner still own the property? The district's roll is posted twice a year, so a sale
@@ -260,7 +273,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       continue;
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
-    const queued = await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
+    const queued = storageState.failed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
     if (queued.length) {
       for (const f of queued) retrying.add(f);
       continue;

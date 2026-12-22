@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { fail, requireMemberOrStaff } from "./lib/access";
+import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
 import { tracerfyKey } from "./lib/skipTrace";
@@ -166,12 +167,16 @@ export async function recordResults(
 export const latest = query({
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")) },
   handler: async (ctx, { organizationId, listId }) => {
-    await requireMemberOrStaff(ctx, organizationId);
+    const { user } = await requireMemberOrStaff(ctx, organizationId);
     const b = await ctx.db.query("outreachBudgets").withIndex("by_org_list", q =>
       q.eq("organizationId", organizationId).eq("listId", listId)).order("desc").first();
     if (!b) return null;
     const active = !!await ctx.db.query("outreachQueue").withIndex("by_budget", q => q.eq("budgetId", b._id)).first();
     const { runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers } = b;
-    return { runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers, active, created: b._creationTime };
+    return {
+      runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers, active, created: b._creationTime,
+      ...(b.receipts && { receipts: b.receipts }),
+      ...(await hasReceiptReview(ctx, user, organizationId, listId) && { hasReceiptReview: true }),
+    };
   },
 });

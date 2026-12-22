@@ -1795,6 +1795,12 @@ export type OutreachCosts = import('convex/server').FunctionReturnType<typeof ap
 export const outreachAPI = {
   watchCosts: (organizationId: string, listId: string | undefined, update: (costs: OutreachCosts) => void, error: (e: Error) => void) =>
     watchOn(api.outreachCosts.latest, defined({ organizationId, listId }), update, error),
+  reviewReceipts: (organizationId: string, listId: string | undefined, cursor?: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.outreachReceipts.review>> =>
+    run('query', api.outreachReceipts.review, defined({ organizationId, listId, cursor })),
+  reprocessReceipt: (organizationId: string, listId: string | undefined, id: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.outreachReceipts.reprocess>> =>
+    run('action', api.outreachReceipts.reprocess, defined({ organizationId, listId, id })),
   watchAgeChecks: (organizationId:string, update:(s:AgeCheckStatus)=>void, error:(e:Error)=>void) =>
     watchOn(api.ageChecks.status,{organizationId},update,error),
   checkAges:(organizationId:string,contactIds:string[],useTrial:boolean):Promise<string> =>

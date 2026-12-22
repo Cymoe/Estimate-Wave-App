@@ -1,9 +1,13 @@
 import { outreachAPI } from '../api';
 
+const mockQuery = jest.fn();
+const mockAction = jest.fn();
 const mockMutation = jest.fn();
 const mockWatch = jest.fn();
 jest.mock('../convex', () => ({
   convex: {
+    query: (...args: unknown[]) => mockQuery(...args),
+    action: (...args: unknown[]) => mockAction(...args),
     mutation: (...args: unknown[]) => mockMutation(...args),
     watchQuery: (...args: unknown[]) => mockWatch(...args),
   },
@@ -11,6 +15,7 @@ jest.mock('../convex', () => ({
 jest.mock('../../../convex/_generated/api', () => ({
   api: {
     outreach: { enrich: 'enrich', retryFailed: 'retryFailed', retryNewSources: 'retryNewSources' },
+    outreachReceipts: { review: 'review', reprocess: 'reprocess' },
     outreachCosts: { latest: 'latest' },
   },
 }));
@@ -49,5 +54,15 @@ it('subscribes only to the selected list and stops delivering updates after it c
   expect(render).toHaveBeenCalledWith(report);
   stop();
   expect(unsub).toHaveBeenCalledTimes(1);
+  expect(mockMutation).not.toHaveBeenCalled();
+});
+
+it('reads only the requested receipt page and rechecks by ID without invoking a paid lookup', async () => {
+  await outreachAPI.reviewReceipts('org', 'selected', 'next');
+  await outreachAPI.reviewReceipts('org', undefined);
+  expect(mockQuery.mock.calls).toEqual([['review', { ...list, cursor: 'next' }], ['review', { organizationId: 'org' }]]);
+  expect(mockAction).not.toHaveBeenCalled();
+  await outreachAPI.reprocessReceipt('org', 'selected', 'one');
+  expect(mockAction.mock.calls).toEqual([['reprocess', { ...list, id: 'one' }]]);
   expect(mockMutation).not.toHaveBeenCalled();
 });

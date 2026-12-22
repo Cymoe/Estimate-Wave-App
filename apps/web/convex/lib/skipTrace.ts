@@ -99,8 +99,19 @@ export type Vendor = {
 type Fetch = typeof fetch;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-type PaidTransport = (source: string, phone?: boolean) => Fetch;
+type PaidTransport = (source: string, phone?: boolean, input?: TraceInput) => Fetch;
 class BudgetDenied extends Error {}
+
+// Losing the receipt for a possibly billed reply is terminal for this job.
+// Never expose the underlying encryption or database error to a contact cell.
+export class ReceiptUnavailable extends Error {
+  readonly review: boolean;
+  constructor(reason?: "review") {
+    super(reason === "review" ? "The returned identity needs review. Check Lookup costs before retrying."
+      : "Private lookup storage unavailable. Check the provider's billing before trying again.");
+    this.review = reason === "review";
+  }
+}
 
 /** Install *inside* guarded so every attempt (including a retry or poll)
  * must reserve its own allowance. A denial never reaches the network. */
@@ -134,7 +145,7 @@ function paidVendor(build: (send: Fetch) => Vendor, fallback: Fetch, paid?: Paid
   if (!paid) return provider;
   return {
     ...provider,
-    trace: (input, field) => build(paid(provider.name, field === "phone")).trace(input, field),
+    trace: (input, field) => build(paid(provider.name, field === "phone", input)).trace(input, field),
   };
 }
 
@@ -170,6 +181,7 @@ export function timedFetch(fetchFn: Fetch = fetch, timeoutMs = CALL_TIMEOUT_MS):
       const text = await response.text();
       return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (e) {
+      if (e instanceof ReceiptUnavailable) throw e;
       if (controller.signal.aborted) throw new TimeoutError(timeoutMs);
       throw e;
     } finally {
@@ -211,7 +223,7 @@ export function guarded(fetchFn: Fetch = fetch, timeoutMs = CALL_TIMEOUT_MS, wai
       } else return response;
     } catch (e) {
       // A timeout isn't retried: a vendor that hung once would hold the lookup twice as long.
-      if (e instanceof TimeoutError || e instanceof BudgetDenied || !read) throw e;
+      if (e instanceof TimeoutError || e instanceof BudgetDenied || e instanceof ReceiptUnavailable || !read) throw e;
       await wait(1000);
     }
     return once(url, init);
@@ -1257,6 +1269,7 @@ export async function checkEmails(emails: Email[], checker: Verifier): Promise<{
       else kept.push(e);
     }
   } catch (e) {
+    if (e instanceof ReceiptUnavailable) throw e;
     // A cap reached partway through must not restore rejected mailboxes or erase prior verdicts.
     const remaining = e instanceof BudgetDenied ? [...kept, ...emails.slice(checked - 1)] : emails;
     return { emails: remaining, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
@@ -1564,6 +1577,7 @@ export async function checkPhones(phones: Phone[], checker: PhoneChecker, expect
       kept.push({ ...p, type: line.type ?? p.type, line: owner ?? p.line, verified: true, name: line.name ?? p.name, score, grade: line.grade ?? p.grade, litigator: line.litigator ? true : p.litigator });
     }
   } catch (e) {
+    if (e instanceof ReceiptUnavailable) throw e;
     if (e instanceof BudgetDenied && checked - 1 > unknown) {
       // Keep completed checks and leave the remaining candidates unchecked.
       // A second checker must not buy the same answers all over again.
@@ -1789,6 +1803,9 @@ export async function waterfall(
           tries.push({ source: vendor.name, outcome: "miss", note: "No match" });
         }
       } catch (e) {
+        // Keep earlier successes (including an officer found on this pass)
+        // when a later reply was held for identity review.
+        if (e instanceof ReceiptUnavailable && !e.review) throw e;
         const text = e instanceof Error ? e.message : String(e);
         const message = `${vendor.name}: ${text}`;
         if (!errors.includes(message)) errors.push(message);

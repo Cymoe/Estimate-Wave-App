@@ -19,6 +19,7 @@ import {
 } from "./_generated/server";
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
+import { markReceiptSaved } from "./outreachReceipts";
 import { openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
@@ -4743,6 +4744,8 @@ const recordEnrichmentDef = mutationDef({
       }
     }
     const kept = found && !unpaid;
+    if (budgetId && kept && !shared && source && field !== "research")
+      await markReceiptSaved(ctx, budgetId, contactId, source, queueId);
     if (budgetId && kept && !shared && field !== "person")
       await recordResults(ctx, budgetId, c, field === "phone" ? phones : [], field === "email" ? emails : [], chargedCents);
     cells[field] = unpaid

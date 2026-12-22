@@ -2,6 +2,7 @@
 // bundled paid trace cannot race a still-unchecked free phone or mailbox.
 import {
   CHECK_AT_MOST,
+  ReceiptUnavailable,
   dedupeEmails,
   waterfall,
   type Email,
@@ -71,7 +72,8 @@ export function mailboxChecks(free: Options["freeCheck"], paid: Verifier, curren
         tries.push({ source: paid.name, outcome: verdict === "valid" ? "hit" : "miss", note: answer });
         return { verdict };
       })
-      .catch((): Check => {
+      .catch((error): Check => {
+        if (error instanceof ReceiptUnavailable) throw error;
         tries.push({ source: paid.name, outcome: "error", note: "Verification unavailable" });
         return { verdict: "pause" };
       });
