@@ -1751,7 +1751,7 @@ const OutreachLists: React.FC = () => {
           </div>
         )}
       </header>
-      {organizationId && <CampaignImport key={organizationId} organizationId={organizationId} companyName={selectedOrg?.name} onScheduled={(text) => setEmailNote({ text, good: true })} />}
+      {organizationId && <CampaignImport researchCampaignId={list?.researchCampaignId} key={organizationId} organizationId={organizationId} companyName={selectedOrg?.name} onScheduled={(text) => setEmailNote({ text, good: true })} />}
       {data && <LookupCosts key={viewKey} organizationId={organizationId} listId={savedListId} />}
       {showAges && data && (
         <AgeCheckSheet key={viewKey} organizationId={organizationId} rows={scope} list={list} lists={lists ?? []}

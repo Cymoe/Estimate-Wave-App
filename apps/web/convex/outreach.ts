@@ -863,6 +863,7 @@ type ListResults = { sent: number; estimates: number; sold: number; estimateCent
 const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = { sent: 0, estimates: 0, sold: 0 }, stranded = 0) => ({
   id: l._id,
   title: l.title,
+  researchCampaignId: l.research?.campaignId,
   who: l.definition.who,
   definition: l.definition,
   rowCount: l.rowCount,
@@ -1000,7 +1001,7 @@ export const create = mutation(createDef);
  */
 export const OWNER_CAP = 20_000;
 export const OWNER_CAP_ERROR = `This company has ${OWNER_CAP.toLocaleString("en-US")} owners loaded, the most Outreach holds right now. Delete a list you're done with to load more.`;
-async function roomFor(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, adding: number) {
+export async function roomFor(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, adding: number) {
   // Counted from the lists' own sizes (an owner on two lists counts twice): no read of the owners themselves.
   const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
   const held = lists.reduce((sum, l) => sum + l.rowCount, 0);
@@ -1017,7 +1018,7 @@ export const fillList = internalMutation({
   handler: async (ctx, { listId, offset, target }) => {
     const list = await ctx.db.get(listId);
     // Deleted while it was still filling: nothing more to add.
-    if (!list || list.removing) return null;
+    if (!list || list.research || list.removing) return null;
     const built = await buildRows(ctx, list.definition, offset, Math.min(FILL_ROWS, target - offset));
     await addRows(ctx, list.organizationId, listId, list.definition.who, built.rows, nowIso());
     const next = built.next;
@@ -1178,6 +1179,7 @@ export const extend = mutation({
     await requirePro(ctx, organizationId);
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
+    if (list.research) fail("INVALID", "Research lists have fixed membership.");
     // The background fill is still adding this list's first owners: the next page would run into it.
     if (list.filling) fail("INVALID", "Still adding owners to this list; load more once it's done");
     const built = await buildRows(ctx, list.definition, list.rowCount);
@@ -1218,7 +1220,7 @@ export const refreshLists = internalMutation({
     const onPlan = new Map<Id<"organizations">, boolean>();
     let due = 0;
     for (const l of page.page) {
-      if (l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land")) continue;
+      if (l.research || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land")) continue;
       const since = l.refreshedAt ?? l.createdAt;
       const changed = [await stampOf(ownersSource(l.definition.county)), DAILY_KINDS.has(l.definition.who) && l.definition.county === COUNTY ? await stampOf(REFRESH_SOURCE) : undefined];
       if (!changed.some((at) => at !== undefined && at > since)) continue;
@@ -1252,7 +1254,7 @@ export const refreshList = internalMutation({
   },
   handler: async (ctx, a) => {
     const list = await ctx.db.get(a.listId);
-    if (!list || list.archivedAt || list.filling || list.removing) return null;
+    if (!list || list.research || list.archivedAt || list.filling || list.removing) return null;
     const startedAt = a.startedAt ?? nowIso();
     const offset = a.offset ?? 0;
     const limit = Math.min(MAX_ROWS, Math.max(1, list.definition.limit ?? DEFAULT_ROWS));
@@ -4289,7 +4291,7 @@ export const lookUpList = internalMutation({
     const now = nowIso();
     const asked: string[] = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
-      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => l.definition.who === who);
+      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => !l.research && l.definition.who === who);
       if (!lists.length) continue;
       const ids = new Set(lists.map((l) => l._id as string));
       const contacts = (await contactsOf(ctx, org._id)).filter((c) => c.listIds.some((id) => ids.has(id)));

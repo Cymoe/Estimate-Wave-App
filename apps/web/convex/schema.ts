@@ -1557,6 +1557,9 @@ export default defineSchema({
 
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
+    research: v.optional(v.object({
+      campaignId: v.id("emailCampaigns"), digest: v.string(),
+    })),
     organizationId: v.id("organizations"),
     title: v.string(),
     definition: outreachDefinition,

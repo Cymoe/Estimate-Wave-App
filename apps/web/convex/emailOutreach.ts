@@ -7,6 +7,7 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
+import { toolsUnlocked } from "./lib/tools";
 import { parseCsv } from "./lib/ads";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
@@ -41,7 +42,7 @@ import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
 import { verifier, type Verdict } from "./lib/skipTrace";
-import { cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
+import { roomFor, cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
 import { siteUrl } from "./delivery";
 
 /** How many owners one batch drafts. */
@@ -400,14 +401,28 @@ export const saveImport = mutation({
     await requireMember(ctx, organizationId, "admin");
     const { ready, skipped } = await checkImport(ctx, organizationId, csv);
     if (!ready.length) fail("INVALID", "No new recipients left. Check saved drafts and email history.");
+    const campaignId = await storeDrafts(ctx, organizationId, user._id, ready);
+    return { campaignId, skipped };
+  },
+});
+
+async function storeDrafts(ctx: MutationCtx, organizationId: Id<"organizations">, createdBy: Id<"users">,
+  ready: Awaited<ReturnType<typeof checkImport>>["ready"],
+  research?: { title: string; county: string; digest: string }) {
     const now = nowIso();
     const campaignId = await ctx.db.insert("emailCampaigns", {
       organizationId,
-      createdBy: user._id,
+      createdBy,
       createdAt: now,
       followUps: [],
       status: "review",
       imported: true,
+    });
+    const listId = research && await ctx.db.insert("outreachLists", {
+      organizationId, createdBy, createdAt: now, title: research.title,
+      definition: { county: research.county, who: "custom" },
+      research: { campaignId, digest: research.digest },
+      rowCount: ready.length, total: ready.length, done: 0, truncated: false,
     });
     for (const row of ready) {
       const contactId =
@@ -420,13 +435,17 @@ export const saveImport = mutation({
           properties: 0,
           totalValueCents: 0,
           why: row.why,
-          kinds: [],
-          listIds: [],
-          onLists: 0,
+          kinds: listId ? ["custom"] : [],
+          listIds: listId ? [listId] : [],
+          onLists: listId ? 1 : 0,
           status: "new",
           emails: [{ email: row.to, source: "csv" }],
           createdAt: now,
         }));
+      if (listId) {
+        if (row.contactId) fail("INVALID", "Research requires a new contact.");
+        await ctx.db.insert("outreachMembers", { organizationId, listId, contactId });
+      }
       await ctx.db.insert("outreachEmails", {
         organizationId,
         campaignId,
@@ -440,9 +459,8 @@ export const saveImport = mutation({
       });
       await ctx.db.patch(contactId, { email: { state: "drafted", at: now }, updatedAt: now });
     }
-    return { campaignId, skipped };
-  },
-});
+    return campaignId;
+}
 
 export const savedImports = query({
   args: { organizationId: v.id("organizations") },
@@ -726,6 +744,7 @@ export const campaign = query({
         company: c.company,
         property: tidyCase(context ? context.property?.address : c.property?.address),
         to: list[0].to,
+        researchNote: campaign.imported ? c.why : undefined,
         sample: Boolean(list[0].sample),
         replied: c.email?.state === "replied",
         emails: list.sort((a, b) => a.step - b.step).map((e) => ({ id: e._id, step: e.step, subject: e.subject, body: e.body, status: e.status, writing: Boolean(e.writing), sendAt: e.sendAt, sentAt: e.sentAt, error: e.error })),
@@ -1404,5 +1423,76 @@ export const checkAddresses = internalAction({
       counts.left--;
     }
     return { ...counts, ...(stopped ? { stopped } : {}) };
+  },
+});
+
+// Only reachable with deployment credentials. The agent runner accepts no user,
+// organization ID, schedule, approval, verification status or function name.
+const researchArgs = {
+  sender: v.string(), company: v.string(), title: v.string(), county: v.string(), csv: v.string(),
+};
+type ResearchRequest = { sender: string; company: string; title: string; county: string; csv: string };
+async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
+  const { sender, company, title, county, csv } = request;
+  if (!validRecipient(sender) || !company.trim() || !title.trim() || title.length > 100 ||
+      !county.trim() || county.length > 60 || /[\r\n]/.test(title + county)) fail("INVALID", "Check list details.");
+  const mailbox = await ctx.db.query("mailboxes").filter(q =>
+    q.and(q.eq(q.field("email"), sender.toLowerCase()), q.eq(q.field("revokedAt"), undefined))).unique();
+  if (!mailbox) fail("FORBIDDEN", "Missing mailbox.");
+  const { organizationId, userId } = mailbox;
+  const org = await ctx.db.get(organizationId);
+  const member = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
+    q.eq("organizationId", organizationId).eq("userId", userId)).unique();
+  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !member || member.role === "member" ||
+      (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
+  const digest = await sha256(JSON.stringify([sender, company, title, county, csv]));
+  const lists = await ctx.db.query("outreachLists").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect();
+  const existing = lists.find(l => l.research?.digest === digest);
+  return { organizationId, userId, digest, existing, titleTaken: lists.some(l => l.title.trim().toLowerCase() === title.trim().toLowerCase()) };
+}
+
+export const createResearchList = internalMutation({
+  args: researchArgs,
+  handler: async (ctx, request) => {
+    const { organizationId, userId, digest, existing, titleTaken } = await researchTarget(ctx, request);
+    if (existing) return { state: "existing" };
+    if (titleTaken) fail("INVALID", "A list already uses this title.");
+    const { ready, skipped } = await checkImport(ctx, organizationId, request.csv);
+    // All or nothing. Never drop a recipient silently or refile an existing contact.
+    if (skipped.length || ready.some(r => r.contactId)) fail("INVALID", "Check duplicate, suppressed or existing recipients.");
+    await roomFor(ctx, organizationId, ready.length);
+    const recipients = new Set(ready.map(r => r.to));
+    for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
+      if (c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
+    }
+    await storeDrafts(ctx, organizationId, userId, ready, { title: request.title, county: request.county, digest });
+    return { state: "created" };
+  },
+});
+
+// A separate read after commit. No recipient information in the runner log.
+export const verifyResearchList = internalQuery({
+  args: researchArgs,
+  handler: async (ctx, request) => {
+    const { existing: list, organizationId } = await researchTarget(ctx, request);
+    if (!list?.research || list.removing || list.archivedAt) fail("NOT_FOUND", "Missing research list.");
+    const { campaignId } = list.research;
+    const batch = await ctx.db.get(campaignId);
+    const rows = campaignRows(request.csv);
+    const emails = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
+    const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", list._id)).collect();
+    if (batch?.status !== "review" || batch.organizationId !== organizationId || batch.followUps.length || batch.approvedAt ||
+        members.length !== rows.length || list.rowCount !== rows.length || emails.length !== rows.length ||
+        new Set(emails.map(e => e.contactId)).size !== rows.length) fail("INVALID", "Check saved campaign.");
+    for (const row of rows) {
+      const email = emails.find(e => e.to === row.to);
+      if (!email || email.organizationId !== organizationId || email.status !== "draft" || email.sendAt != null || email.sentAt != null ||
+          email.subject !== row.subject || email.body !== row.body || email.step !== 0 ||
+          !members.some(m => m.contactId === email.contactId && m.organizationId === organizationId)) fail("INVALID", "Check saved drafts.");
+      const contact = await ctx.db.get(email.contactId);
+      if (!contact || contact.organizationId !== organizationId || !contact.listIds.includes(list._id) ||
+          contact.name !== row.name || contact.why !== row.why) fail("INVALID", "Check saved contact.");
+    }
+    return { members: members.length, drafts: emails.length, scheduled: 0 };
   },
 });

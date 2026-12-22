@@ -520,6 +520,7 @@ const OwnerDraft: React.FC<{
             {owner.property ? ` · ${owner.property}` : ''}
             {owner.sample ? ' · sample address, not really sent' : ''}
           </p>
+          {owner.researchNote && <p className="mt-2 break-words text-xs text-gray-300">{owner.researchNote}</p>}
         </div>
         {first.status === 'draft' && (
           <button type="button" onClick={onRemove} aria-label={`Take ${owner.name} out`} className="w-9 h-9 -mr-2 inline-flex items-center justify-center text-gray-500 hover:text-white">
