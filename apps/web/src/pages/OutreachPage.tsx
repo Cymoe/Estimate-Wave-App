@@ -18,6 +18,7 @@ import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
 import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
 import { SavedMatches } from '../components/outreach/SavedMatches';
+import { TregProviders } from '../components/outreach/TregProviders';
 import { CampaignImport } from '../components/outreach/CampaignImport';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
@@ -217,6 +218,7 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
                   {s.name === 'treg' && !s.connected && ' Add TREG_TOKEN in Convex to enable Treg.'}
                 </span>
               )}
+              {s.name === 'treg' && <TregProviders rows={s.tregActivity} />}
               {s.name === 'tracerfy' && s.connected && <TracerfyCredits />}
               {s.outOfCredit && (
                 <span className="basis-full text-amber-300" data-testid="source-credit">

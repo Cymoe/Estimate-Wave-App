@@ -76,6 +76,12 @@ test("only an explicit free pass runs, counts each owner once and stores no unsc
     noEmail: 1, neither: 1, totalCents: 300, missingCents: 100, screenCents: 200 });
   const c = await read();
   expect(c.person).toMatchObject({ name, source: "treg" });
+  const tracker = await t.run(ctx => ctx.db.query("outreachTregStats").collect());
+  // The direct target is known. The fixture header says "demo" instead of
+  // Hunter, so the returned domain is not a confirmed provider hit.
+  expect(tracker).toContainEqual(expect.objectContaining({ organizationId, provider: "hunter", route: "hunter.domain-finder", unknown: 1, hit: 0 }));
+  expect(tracker.reduce((n, r) => n + r.hit + r.miss + r.error + r.unknown, 0))
+    .toBe(request.mock.calls.filter(([url]) => String(url).startsWith("https://treg.to/")).length);
   expect(c.emails).toEqual([{ email, verified: true, source: "quickenrich" }]);
   expect(c.phones).toBeUndefined();
   expect(JSON.stringify([result, c])).not.toContain(office);

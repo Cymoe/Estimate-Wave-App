@@ -658,7 +658,62 @@ describe('the Outreach page', () => {
     expect(rows[1].textContent).toContain('Treg');
     expect(rows[1].textContent).toContain('Add TREG_TOKEN in Convex');
     expect(rows[1].textContent).toContain(note);
+    expect(rows[1].textContent).toContain('No calls tracked yet');
     expect(rows[2].textContent).not.toContain(note);
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('shows Treg provider outcomes across all lists separately from direct Hunter and saved results', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    sources.mockResolvedValueOnce([
+      { name: 'treg', connected: true, stats: [{ field: 'email', hits: 0, attempts: 3, chargedCents: 0 }], tregActivity: [
+        { provider: 'hunter', route: 'hunter.domain-finder', hit: 0, miss: 0, unknown: 1, error: 0 },
+        { provider: 'hunter', route: 'treg.people.email.find', hit: 1, miss: 2, unknown: 0, error: 0 },
+        { provider: 'unknown', route: 'treg.people.email.verify', hit: 0, miss: 0, unknown: 0, error: 1 },
+      ] },
+      { name: 'hunter', connected: false, stats: [] },
+    ]);
+    await render('/outreach/l1');
+    await click('Data sources');
+    const [treg, hunter] = Array.from(document.querySelectorAll('[data-testid="sources-panel"] li'));
+    const detail = treg.querySelector('details')!;
+    expect(detail.open).toBe(false);
+    expect(detail.querySelector('summary')!.textContent).toContain('Treg providers · 5 calls');
+    await act(async () => detail.querySelector('summary')!.click());
+    expect(detail.open).toBe(true);
+    expect(detail.textContent).toContain('Across all lists in this organization since tracking began');
+    expect(detail.textContent).toContain('Outreach checks it before saving');
+    expect(Array.from(detail.querySelectorAll('dt')).map(dt => [dt.textContent, dt.nextElementSibling!.textContent])).toEqual([
+      ['Hunter · Domain finder · hunter.domain-finder', '1 unknown'],
+      ['Hunter · Email finder · treg.people.email.find', '1 hit · 2 misses'],
+      ['Unknown provider · Email verification · treg.people.email.verify', '1 error'],
+    ]);
+    expect(treg.textContent).toContain('email: 0 / 3');
+    expect(hunter.textContent).toContain('Not connected');
+    expect(hunter.querySelector('details')).toBeNull();
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Treg history with the specific field in How we found it and skips older cells', async () => {
+    lists = [list];
+    contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: {
+      person: { status: 'locked' }, research: { status: 'locked' },
+      email: { status: 'none', tries: [{ source: 'treg', outcome: 'miss' }] },
+      phone: { status: 'none', tries: [{ source: 'treg', outcome: 'miss' }],
+        tregActivity: [{ provider: 'leadmagic', route: 'treg.people.phone.find', hit: 1, miss: 0, unknown: 0, error: 0 }] },
+    } })] };
+    await render('/outreach/l1');
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
+    const ledger = document.querySelector('[data-testid="how-found"]')!;
+    expect(ledger.querySelectorAll('details')).toHaveLength(1);
+    const detail = ledger.querySelector('details')!;
+    expect(detail.closest('li')!.textContent).toContain('PhoneNone · free');
+    expect(detail.textContent).toContain('Treg providers · 1 call');
+    expect(detail.textContent).toContain('LeadMagic · Phone finder');
+    expect(detail.textContent).toContain('steps shared across fields');
+    expect(detail.textContent).not.toContain('Across all lists');
     expect(enrich).not.toHaveBeenCalled();
   });
 

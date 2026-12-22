@@ -18,6 +18,7 @@ import { budgetForJob } from "./outreachCosts";
 import { receiptFetch } from "./outreachReceipts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
+import { trackTreg, type TregObservation } from "./lib/tregTracking";
 import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { addressKey } from "./lib/parcels";
@@ -202,9 +203,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const search = lookupSearch(ctx, direct);
-  const send = memoTreg(current);
+  const { calls, observed } = observeTreg();
+  const send = memoTreg(current, observed);
   const free = discovery && queueId && input.company && !attempt
-    ? discoveryVendors(process.env, search, direct ? send : fetch)
+    ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
   const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson(spend)] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -228,13 +230,18 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
   const checker = verifier(process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
-  const outcomes = direct ? await contactWaterfall({
+  const execute = () => direct ? contactWaterfall({
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
     linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send),
     ocean: listId && oceanKey(listId)
       ? (who, needs) => waterfallOcean(ctx, { contactId, queueId: direct.queueId, listId }, who, { phone: needs.phone, email: needs.email })
       : undefined,
-  }, checks) : await waterfall(input, stack, requested, reuse, progress, bulkDnc);
+  }, checks) : waterfall(input, stack, requested, reuse, progress, bulkDnc);
+  const outcomes = await execute().finally(async () => {
+    // Diagnostic storage must never turn a completed provider call into a retry.
+    if (job && calls.length) await ctx.runMutation(internal.outreach.recordTreg, { ...job, calls })
+      .catch(() => console.warn("Treg tracking unavailable"));
+  });
   if (direct && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
@@ -673,7 +680,12 @@ function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" |
   };
 }
 
-function memoTreg(current: () => Promise<boolean>): typeof fetch {
+function observeTreg() {
+  const calls: TregObservation[] = [];
+  return { calls, observed: trackTreg(fetch, item => calls.push(item)) };
+}
+
+function memoTreg(current: () => Promise<boolean>, request: typeof fetch): typeof fetch {
   const cache = new Map<string, Promise<Response>>();
   return async (url, init) => {
     if (!/^https:\/\/treg\.to\/call\/[a-z0-9.-]+:free(?:\?|$)/.test(String(url)) ||
@@ -681,7 +693,7 @@ function memoTreg(current: () => Promise<boolean>): typeof fetch {
       throw new Error("Unavailable free route");
     }
     const key = JSON.stringify([String(url), init?.method, init?.body]);
-    if (!cache.has(key)) cache.set(key, fetch(url, init));
+    if (!cache.has(key)) cache.set(key, request(url, init));
     return (await cache.get(key)!).clone();
   };
 }
@@ -703,6 +715,7 @@ export const freeOnly = internalAction({
       await ctx.runMutation(internal.freePass.save, { ...job, unavailable: true, retry: false });
       return;
     }
+    const { calls, observed } = observeTreg();
     let answer: Awaited<ReturnType<typeof freeCompany>>;
     const stats:Report|undefined=byField?{}:undefined;
     try {
@@ -787,28 +800,29 @@ export const freeOnly = internalAction({
           return result;
         },
         search,
-      });
+      }, observed);
       if (starterBlocked && !answer.blocked.includes("exa-starter")) answer.blocked.push("exa-starter");
       if ((limited || searchOnly) && ((input.needPhone && !answer.phone) || (input.needEmail && !answer.email))) answer.retry = true;
       if (queuedEmail) answer.retry = true;
       if (local.some(o => o.errors.length)) answer.unavailable = true;
     } catch {
       note(stats,"workerError");
-      await ctx.runMutation(internal.freePass.save, { ...job, stats, unavailable: true, retry: !!byField });
+      await ctx.runMutation(internal.freePass.save, { ...job, calls, stats, unavailable: true, retry: !!byField });
       return;
     }
-    await ctx.runMutation(internal.freePass.save, { ...job, stats, ...answer });
+    await ctx.runMutation(internal.freePass.save, { ...job, calls, stats, ...answer });
   },
 });
 
 export const verifyIndividual = internalAction({
   args: {batchId:v.id("outreachIndividualBatches"),version:v.number()}, handler:async(ctx,args):Promise<void>=>{
     const email:string|null=await ctx.runQuery(internal.individualPass.next,args);
+    const { calls, observed } = observeTreg();
     const result: Check = email ? await verifyFree(ctx,email,
-      async () => await ctx.runQuery(internal.individualPass.next,args) === email)
+      async () => await ctx.runQuery(internal.individualPass.next,args) === email, observed)
       : {verdict:email===""?"invalid":"pause"};
     const decision = result.verdict === "valid" ? "valid" : result.verdict === "pause" ? "pause" : "reject";
-    await ctx.runMutation(internal.individualPass.record,{...args,email,decision,verifier:result.provider});
+    await ctx.runMutation(internal.individualPass.record,{...args,calls,email,decision,verifier:result.provider});
   },
 });
 
@@ -825,8 +839,9 @@ export const searchOwner = internalAction({
     let searchedAge: boolean | undefined;
     let birth: { year:number; domain:string } | undefined;
     let band:import("./lib/ownerAge").AgeBand|undefined,ageConflict:boolean|undefined;
+    const { calls, observed } = observeTreg();
     const save = async (result: {wait?:string; verifier?:string; phone?:Phone; email?:Email; pending?:Email; retry?:boolean}) => {
-      await ctx.runMutation(internal.freePass.save, {...job,...result,birth,band,ageConflict,searchedAge});
+      await ctx.runMutation(internal.freePass.save, {...job,...result,calls,birth,band,ageConflict,searchedAge});
     };
     if (input.wait) return save({wait:input.wait});
     let pending = input.pending;
@@ -870,7 +885,7 @@ export const searchOwner = internalAction({
           const current = await ctx.runQuery(internal.freePass.ownerInput,args);
           return current?.job.identity === job.identity && !!current?.email &&
             await ctx.runQuery(internal.freePass.active,{...args,address:pending!.email.trim().toLowerCase()});
-        });
+        }, observed);
         if (result.verdict === "valid")
           return save({phone, email:{...pending,verified:true},verifier:result.provider});
         if (result.verdict === "pause") return save({phone, pending, retry:true});
@@ -921,9 +936,10 @@ export const verifySaved = internalAction({
       await ctx.runMutation(internal.freePass.saveCheck,{...args,verdict:"skip"});
       return;
     }
+    const { calls, observed } = observeTreg();
     const result=await verifyFree(ctx,input.email,async()=>
-      (await ctx.runQuery(internal.freePass.savedInput,args))?.email === input.email);
-    await ctx.runMutation(internal.freePass.saveCheck,{...args,...result});
+      (await ctx.runQuery(internal.freePass.savedInput,args))?.email === input.email, observed);
+    await ctx.runMutation(internal.freePass.saveCheck,{...args,calls,...result});
   }
 });
 // Recheck an investor or a small page of saved candidates against current
@@ -975,6 +991,7 @@ export const searchOfficers = internalAction({
       if (!row) continue;
       const { input, identity, portfolio, records, needPhone, needEmail } = row;
       const stats: Report = onlyOcean ? {} : { ...records.stats };
+      const { calls, observed } = observeTreg();
       const plan = officerPlan(input, portfolio);
       let phone: Phone | undefined, email: Email | undefined, pending: Email | undefined, verifier: string | undefined;
       const keep = async (options: { phones: Phone[]; emails: Email[] }) => {
@@ -999,7 +1016,7 @@ export const searchOfficers = internalAction({
             if (!verdict) {
               if (verifyPaused) verdict = { verdict: "pause" };
               else {
-                verdict = await verifyFree(ctx, address, current, fetch, true);
+                verdict = await verifyFree(ctx, address, current, observed, true);
                 note(stats, "verifier-" + (verdict.provider ?? verdict.verdict));
                 if (verdict.verdict === "pause") verifyPaused = true;
               }
@@ -1095,7 +1112,7 @@ export const searchOfficers = internalAction({
         note(stats, "officerError");
       }
       for (const value of [phone, email, pending]) if (value) note(stats, "candidate-" + value.source);
-      results.push({ officer, identity, stats, phone, email, pending, verifier });
+      results.push({ officer, identity, calls, stats, phone, email, pending, verifier });
       if (onlyOcean && oceanIssue) break;
     }
     await ctx.runMutation(internal.freePass.saveOfficers, { ...job, results, verifyPaused, searchPaused, oceanIssue });

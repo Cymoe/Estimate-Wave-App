@@ -19,6 +19,7 @@ import {
 } from "./_generated/server";
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
+import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { markReceiptSaved } from "./outreachReceipts";
 import { openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
@@ -2187,6 +2188,10 @@ export const sources = query({
   handler: async (ctx, { organizationId }) => {
     await requireStaff(ctx);
     const stats = await ctx.db.query("dataSourceStats").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
+    const providerRows = await ctx.db.query("outreachTregStats")
+      .withIndex("by_organization_route", q => q.eq("organizationId", organizationId)).collect();
+    const tregActivity = providerRows.map(({ provider, route, hit, miss, unknown, error }) =>
+      ({ provider, route, hit, miss, unknown, error }));
     const checker = verifier(process.env);
     const scrub = phoneScrub(process.env);
     const own = [
@@ -2215,6 +2220,7 @@ export const sources = query({
       name: s.name,
       fields: s.fields,
       connected: s.connected,
+      ...(s.name === "treg" ? { tregActivity } : {}),
       outOfCredit: credit.find((r) => r.source === s.name)?.since,
       stats: s.fields.map((field) => {
         const row = stats.find((x) => x.source === s.name && x.field === field);
@@ -3198,6 +3204,29 @@ async function currentLookup(ctx: QueryCtx, { contactId, queueId, listId }: { co
   });
 }
 export const lookupCurrent = internalQuery({ args: lookupScope, handler: currentLookup });
+
+// Record once per active queue item. Authorization, organization and affected
+// fields come from the current job, never from the provider or the browser.
+export const recordTreg = internalMutation({
+  args: { ...lookupScope, calls: tregCalls },
+  handler: async (ctx, { calls, ...scope }) => {
+    if (!calls.length || !await currentLookup(ctx, scope)) return;
+    const job = await ctx.db.get(scope.queueId);
+    const contact = await ctx.db.get(scope.contactId);
+    if (!job || !contact || job.tregRecorded) return;
+    const rows = await countTreg(ctx, job.organizationId, calls);
+    if (!rows.length) return;
+    const cells = { ...cellsOf(contact) };
+    const grouped = byTregField(rows, job.fields);
+    for (const field of job.fields) {
+      if (field === "research" || !grouped[field]) continue;
+      const cell = cellFor(cells, field);
+      cells[field] = { ...cell, tregActivity: mergeTreg(cell.tregActivity, grouped[field]) };
+    }
+    await ctx.db.patch(contact._id, { enrichment: cells });
+    await ctx.db.patch(job._id, { tregRecorded: true });
+  },
+});
 
 // Recheck after the scheduler delay, just before the action can contact a
 // source. A paused retry releases its reservation without losing the failure
@@ -4720,7 +4749,8 @@ const recordEnrichmentDef = mutationDef({
     const found = field === "phone" ? phones.length > 0 : field === "email" ? emails.length > 0 : field === "person" ? Boolean(person) : Boolean(research);
     // Copied from a related owner with the same decision maker (already paid for there), or a sample run: no charge, no scorecard.
     const shared = source === "shared" || isSampleRun(c) || Boolean(simulated);
-    const mark = { budgetId, ...(simulated ? { simulated: true } : {}) };
+    const tregActivity = cellFor(cells, field).tregActivity;
+    const mark = { budgetId, ...(tregActivity ? { tregActivity } : {}), ...(simulated ? { simulated: true } : {}) };
     const price = shared ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
     let chargedCents = 0;
     let unpaid = false;

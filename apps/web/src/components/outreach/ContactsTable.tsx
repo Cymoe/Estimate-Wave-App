@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { TregProviders } from './TregProviders';
 import { AgeBadge, OwnerAgeEditor } from './OwnerAge';
 import { individual } from '../../../convex/lib/ownerSearch';
 import { connectionsPath } from './ConnectionsMap';
@@ -1131,6 +1132,7 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
             ) : (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">No source had it.</p>
             )}
+            {!!s.cell.tregActivity?.length && <TregProviders rows={s.cell.tregActivity} compact />}
           </li>
         ))}
       </ol>

@@ -1,6 +1,7 @@
 // Dedicated, opt-in work queue. No cron scans this queue. A free worker can
 // publish people and verified mailboxes, but never a phone or a paid job.
 import { v } from "convex/values";
+import { countTreg, tregCalls } from "./lib/tregStats";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -375,7 +376,7 @@ export const step = internalMutation({
 });
 
 export const save = internalMutation({
-  args: { ...work, contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
+  args: { ...work, calls: v.optional(tregCalls), contactId: v.id("outreachContacts"), identity: v.string(), blocked: v.array(v.string()),
     verifier: v.optional(v.string()), usedName:v.optional(v.boolean()), stats:v.optional(v.record(v.string(),v.number())),
     phone: v.optional(outreachPhone), email: v.optional(outreachEmail), pending: v.optional(outreachEmail),
     band:v.optional(ageBand),ageConflict:v.optional(v.boolean()), searchedAge:v.optional(v.boolean()),
@@ -392,6 +393,7 @@ export const save = internalMutation({
       return;
     }
     if (p.automatic && !await allowedToRun(ctx,p)) { await waitForFree(ctx,p,"configuration"); return; }
+    const activity = await countTreg(ctx, p.organizationId, args.calls);
     p.failures = 0;
     if (p.companyListId && args.usedName) p.managerSearches=(p.managerSearches??0)+1;
     const c = await ctx.db.get(args.contactId);
@@ -419,6 +421,10 @@ export const save = internalMutation({
         cells.email = { status: "found", at, source: args.email.source, chargedCents: 0,
           tries: [{ source: args.email.source, outcome: "hit" }, { source: (args.verifier ?? "treg")+"-verify", outcome: "hit", note: "Deliverable" }] };
         p.emails++;
+      }
+      if (activity.length) {
+        if (patch.emails) cells.email.tregActivity = activity;
+        else if (patch.person) cells.person.tregActivity = activity;
       }
       if (args.birth && needsYear(c,p) && validBirthYear(args.birth.year)) {
         patch.ownerBirth = { ...args.birth, recordedAt: at, identity: args.identity };
@@ -788,15 +794,16 @@ function deferAddress(checks: NonNullable<Pass["savedChecks"]>) {
 }
 
 export const saveCheck = internalMutation({
-  args: {...work, verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),
+  args: {...work, calls:v.optional(tregCalls), verdict:v.union(v.literal("valid"),v.literal("invalid"),v.literal("unsure"),
     v.literal("skip"),v.literal("pause")), reason:v.optional(v.string()), provider:v.optional(v.string())},
-  handler: async (ctx,{passId,generation,verdict,reason,provider}) => {
+  handler: async (ctx,{passId,generation,verdict,reason,provider,calls}) => {
     const p = await ctx.db.get(passId);
     if (!p?.savedChecks?.queue.length || p.generation !== generation || p.state !== "running") return;
     if (!await allowedToRun(ctx,p) || !await listActive(ctx,p)) {
       await ctx.db.patch(passId,{state:"stopped",generation:generation+1,updated:Date.now()});
       return;
     }
+    await countTreg(ctx, p.organizationId, calls);
     const checks=p.savedChecks;
     const recheck=checks.queue[0].recheck;
     const totals=recheck&&p.rechecks?p.rechecks:checks;
@@ -1516,6 +1523,7 @@ export const saveOfficers = internalMutation({
     results: v.array(
       v.object({
         officer: v.id("outreachContacts"),
+        calls: v.optional(tregCalls),
         identity: v.string(),
         stats: v.record(v.string(), v.number()),
         phone: v.optional(outreachPhone),
@@ -1541,6 +1549,7 @@ export const saveOfficers = internalMutation({
     const onlyOcean = p.officers.ocean === "only";
     for (const r of results) {
       if (!group.delete(r.officer)) continue;
+      const activity = await countTreg(ctx, p.organizationId, r.calls);
       const c = await ctx.db.get(r.officer);
       if (!c?.person || snapshot(c) !== r.identity || !inCompanyList(c, p) || knownFor(c, known)) {
         note(totals, onlyOcean ? "oceanSkipped" : "officerSkipped");
@@ -1573,6 +1582,7 @@ export const saveOfficers = internalMutation({
             status: "found",
             at,
             source: r.email.source,
+            ...(activity.length ? { tregActivity: activity } : {}),
             chargedCents: 0,
             tries: [
               { source: r.email.source, outcome: "hit" },

@@ -1,6 +1,7 @@
 // The five sites use the same balance for paid and free lookups or offer
 // dashboard access only. Never submit requests to a metered provider here.
 import { v } from "convex/values";
+import { countTreg, tregCalls } from "./lib/tregStats";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -387,6 +388,7 @@ export const record = internalMutation({
   args: {
     ...task,
     email: v.union(v.string(), v.null()),
+    calls: v.optional(tregCalls),
     verifier: v.optional(v.string()),
     decision: v.union(v.literal("valid"), v.literal("reject"), v.literal("pause")),
   },
@@ -394,6 +396,7 @@ export const record = internalMutation({
     const job = await target(ctx, args.batchId, args.version);
     if (!job) return;
     const { p, b, c, row } = job;
+    const activity = await countTreg(ctx, p.organizationId, args.calls);
     if (args.decision === "pause" || !("row" in job)) b.state = "paused";
     else {
       b.pending.shift();
@@ -406,6 +409,7 @@ export const record = internalMutation({
             status: "found",
             at,
             source: b.provider,
+            ...(activity.length ? { tregActivity: activity } : {}),
             chargedCents: 0,
             tries: [
               { source: b.provider, outcome: "hit" },
