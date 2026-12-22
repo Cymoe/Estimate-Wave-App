@@ -1,0 +1,25 @@
+name: Check pending company email searches
+on:
+  push:
+    branches: [ops/company-emails-da14]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/ops/company-emails-da14' && github.run_attempt == 1 && github.event.created && github.actor == 'Cymoe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check only missing company emails with a zero spending limit
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node ../../.github/company.cjs
