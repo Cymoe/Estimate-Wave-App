@@ -406,21 +406,28 @@ export function batchData(key: string | undefined, fetchFn: Fetch = fetch, base 
   };
 }
 
-/**
- * A street address written on one line ("771 TYLER DRIVE, AUBURN, CA, 95603"; "7201 W County Rd 46, Midland, TX"), in
- * parts; a PO box, a line with no city or one with no state that isn't a Texas zip, nothing.
- */
+/** Parse an officer's filed street and locality. Never guess where an undelimited street ends. */
 export function streetAddress(line: string | undefined): { address: string; city: string; state: string; zip?: string } | undefined {
-  if (!line) return undefined;
-  const parts = line.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 2) return undefined;
-  const [street, city, ...rest] = parts;
-  if (!/^\d/.test(street) || /\b(P\.?\s?O\.?\s?BOX|BOX)\b/i.test(street) || /\d/.test(city)) return undefined;
-  const words = rest.join(" ").split(/\s+/).filter(Boolean);
-  const zip = words.find((w) => /^\d{5}(-\d{4})?$/.test(w))?.slice(0, 5);
-  const state = words.find((w) => /^[A-Za-z]{2}$/.test(w))?.toUpperCase() ?? (zip && /^(7[5-9]|885)/.test(zip) ? "TX" : undefined);
-  if (!state) return undefined;
-  return { address: street, city, state, ...(zip ? { zip } : {}) };
+  if (!line || line.length > 300 || /\b(?:p\.?\s*o\.?\s*box|box|pmb|c\/o|care of)\b/i.test(line)) return;
+  const [street, ...parts] = line.split(/[,\r\n]/).map((p) => p.trim().replace(/\s+/g, " ")).filter(Boolean);
+  if (!street || !/^\d/.test(street) || !/\p{L}/u.test(street)) return;
+  // A separate suite belongs with the street. Don't turn other extra fields into city names.
+  const unit = /^(?:(?:apt|apartment|ste|suite|unit|bldg|building|floor|fl)\.? #?|#) ?[a-z\d-]+$/i;
+  const address = parts.length > 1 && unit.test(parts[0]) ? street + " " + parts.shift() : street;
+  const locality = parts.join(", ");
+  const postal = locality.match(/,? (\d{5})(?:-\d{4})?$/);
+  const zip = postal?.[1];
+  const cityState = postal ? locality.slice(0, postal.index) : locality;
+  const code = cityState.match(/,? ([a-z]{2})$/i);
+  // Accept a spelled-out state only as its own comma-separated field.
+  const full = !code && cityState.includes(", ")
+    ? Object.entries(STATE_NAMES).find(([, name]) => cityState.toLowerCase().endsWith(", " + name))
+    : undefined;
+  const state = code?.[1].toUpperCase() ?? full?.[0] ?? (zip && /^(7[5-9]|885)/.test(zip) ? "TX" : undefined);
+  if (!state || !STATE_NAMES[state]) return;
+  const city = code ? cityState.slice(0, code.index) : full ? cityState.slice(0, -(full[1].length + 2)) : cityState;
+  if (!/^\p{L}[\p{L} .’'-]{1,54}$/u.test(city) || (!code && STATE_NAMES[city.toUpperCase()])) return;
+  return { address, city, state, ...(zip ? { zip } : {}) };
 }
 
 /** A mailing address that is a street one (not a PO box), in parts. */

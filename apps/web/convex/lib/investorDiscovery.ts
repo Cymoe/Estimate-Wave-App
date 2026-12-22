@@ -3,7 +3,7 @@
 import { brand, matchesBrand } from "./freeDiscovery";
 import { ownerMatch, searchIdentity, street } from "./ownerSearch";
 import { validEmail, validPhone } from "./individualProviders";
-import { plainName, splitName, STATE_NAMES, type TraceInput } from "./skipTrace";
+import { plainName, splitName, streetAddress, STATE_NAMES, type TraceInput } from "./skipTrace";
 
 export type Page = { url: string; title: string; text: string };
 export type Report = Record<string, number>;
@@ -24,11 +24,8 @@ export type Portfolio = {
   domains: string[];
 };
 export function personLocation(input: TraceInput, name: string) {
-  // State filings use "street, city, TX, ZIP". The roll omits the ZIP.
-  const raw = input.person?.address?.trim();
-  const m = raw?.match(/^(.+?),\s*([\p{L} .’'-]+),?\s+([A-Z]{2})(?:,?\s+(\d{5})(?:-\d{4})?)?$/iu);
-  if (!m || /\bP\.?\s*O\.?\s*BOX\b/i.test(m[1])) return;
-  return searchIdentity({ name, mailing: { address: m[1], city: m[2].trim(), state: m[3], zip: m[4] } }, "person");
+  const mailing = streetAddress(input.person?.address);
+  return mailing && searchIdentity({ name, mailing }, "person");
 }
 const whole = (s: string, t: string) => !!t && (" " + s + " ").includes(" " + t + " ");
 const digits = /(?:\+?1[ .-]?)?\(?[2-9]\d{2}\)?[ .-][2-9]\d{2}[ .-]\d{4}\b/g;
