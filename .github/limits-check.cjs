@@ -81,38 +81,45 @@ function target(){
       }
     }
     totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
-    return {candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
+    return {organizationId,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
 const report={};
-async function docs(){
-  const r=await fetch("https://www.tracerfy.com/skip-tracing-api-documentation/download.md",{method:"GET",redirect:"error",signal:AbortSignal.timeout(12000)});
-  report.docsStatus=r.status;
-  if(!r.ok)return;
-  const md=await r.text();
-  const lines=md.split("\n");
-  report.queues=lines.filter(s=>/dnc\/(queue|jobs|history)|queues.*DNC|DNC.*queue/i.test(s)).map(s=>s.slice(0,195)).slice(-18);
-  report.endpoints=lines.filter(s=>/^\x60GET .*dnc/i.test(s)).slice(0,12);
-  const index=md.indexOf("## Fetch all DNC Queues");
-  if(index>=0)report.section=md.slice(index,index+600);
-  return md;
-}
-async function existing(md,t){
-  if(!md||t.totals.owners!==2||t.candidates.length!==2||t.outcomes["Incomplete or inconsistent"]!==2)return;
-  const path=["/v1/api/dnc/queues/","/v2/api/dnc/queues/","/v1/api/dnc/queue/","/v2/api/dnc/queue/","/v1/api/dnc/history/","/v2/api/dnc/history/"].find(s=>md.includes("GET "+s+"`")||md.includes("GET 'https://tracerfy.com"+s+"'"));
-  if(!path)return;
+// Only consider the two screening events within the same ledger interval.
+async function existing(t){
+  if(!t||!t.organizationId||t.totals.owners!==2||t.candidates.length!==2||t.outcomes["Incomplete or inconsistent"]!==2)return;
+  if(!Number.isFinite(t.from)||!Number.isFinite(t.to)||t.to<t.from||t.to-t.from>90000)return;
+  const start=BigInt(Math.floor(t.from))*1000000n, stop=BigInt(Math.ceil(t.to))*1000000n;
+  const events=new Set();
+  let cursor=start;
+  for(let page=0;page<3&&cursor<=stop;page++){
+    const url=new URL("https://basic-owl-573.convex.cloud/api/document_deltas");
+    url.searchParams.set("cursor",String(cursor));url.searchParams.set("tableName","outreachDncBatches");url.searchParams.set("format","json");
+    const delta=await fetch(url,{method:"GET",headers:{Authorization:"Convex "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});
+    report.history=delta.status;
+    if(!delta.ok)return;
+    const body=await delta.json();
+    if(!Array.isArray(body.values))return;
+    for(const d of body.values){
+      if((d._table&&d._table!=="outreachDncBatches")||d.organizationId!==t.organizationId||d._deleted||!(d._creationTime>=t.from&&d._creationTime<=t.to))continue;
+      if(!Array.isArray(d.numbers)||d.numbers.length!==1||!t.candidates.includes(d.numbers[0]))continue;
+      if(Number.isSafeInteger(d.jobId)&&d.jobId>0)events.add(d.jobId);
+    }
+    if(!body.hasMore||!body.cursor||BigInt(body.cursor)<=cursor)break;
+    cursor=BigInt(body.cursor);
+  }
+  report.matched=events.size;
+  if(events.size!==2)return;
   const token=(setting("Tracerfy")||setting("TRACERFY_API_KEY")).trim();
   if(!token)return;
-  const r=await fetch("https://www.tracerfy.com"+path,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+token,Accept:"application/json"},signal:AbortSignal.timeout(12000)});
-  report.jobList=r.status;
-  if(!r.ok)return;
-  const info=await r.json();
-  const rows=Array.isArray(info)?info:info.results??info.queues??info.dnc_queues??info.data;
-  if(!Array.isArray(rows))return;
-  const matches=rows.filter(j=>{
-    const time=Date.parse(j.created_at||j.created||j.submitted_at);
-    return time>=t.from-2000&&time<=t.to+2000&&j.pending===false&&Number(j.phones_checked)===1;
-  });
+  const matches=[];
+  for(const id of events){
+    const r=await fetch("https://www.tracerfy.com/v2/api/dnc/queue/"+id,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+token,Accept:"application/json"},signal:AbortSignal.timeout(12000)});
+    report.check=r.status;
+    if(!r.ok)return;
+    const j=await r.json();
+    if(j.id===id&&j.pending===false&&Number(j.phones_checked)===1)matches.push(j);
+  }
   report.count=matches.length;
   if(matches.length!==2)return;
   report.files=[];
@@ -131,14 +138,13 @@ async function existing(md,t){
     t.candidates=t.candidates.filter(x=>x!==number);
     const allowed=["phone","label","national_dnc","state_dnc","state_dnc_list","litigator","is_clean","phone_type","dma"];
     const label=v=>["true","false","1","0","y","n","yes","no","[]","none","null","-",""].includes(v)?v:"other";
-    report.files.push({headers:titles.map(k=>allowed.includes(k)?k:"other"),columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type"].includes(k)?label(cells[i]):"-"),clean:n(j.phones_clean)});
+    report.files.push({boolCounts:[typeof j.phones_checked,typeof j.phones_clean],headers:titles.map(k=>allowed.includes(k)?k:"other"),columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type"].includes(k)?label(cells[i]):"-"),clean:n(j.phones_clean)});
   }
 }
 (async()=>{
-  let t,md;
-  try{t=target();const {candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
-  try{md=await docs()}catch{report.docError=true}
-  try{await existing(md,t)}catch{report.resultReadFailed=true}
+  let t;
+  try{t=target();const {organizationId,candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
+  try{await existing(t)}catch{report.resultReadFailed=true}
   try{report.billing=await analytics()}catch{report.accountFailed=true}
   try{const r=JSON.parse(cli(["run","outreach:readiness"]));report.passes=r.passStatus;report.queue=r.lookupQueue}catch{report.checkFailed=true}
   const data=Buffer.from(JSON.stringify(report));
