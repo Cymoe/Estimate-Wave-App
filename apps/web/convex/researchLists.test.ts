@@ -52,3 +52,20 @@ test("a duplicate row blocks the entire import", async () => {
   await expect(t.mutation(internal.emailOutreach.createResearchList, { ...request, csv: request.csv + "\n" + request.csv.split("\n")[1] })).rejects.toThrow();
   expect(await as.query(api.outreach.lists, { organizationId })).toEqual([]);
 });
+
+test("the connected platform admin can save without a company membership, ordinary members cannot", async () => {
+  const { t, organizationId } = await fixture();
+  const member = await t.run(async (ctx) => {
+    const row = (await ctx.db.query("memberships").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique())!;
+    await ctx.db.patch(row._id, { role: "member" });
+    return row;
+  });
+  const create = internal.emailOutreach.createResearchList;
+  await expect(t.mutation(create, request)).rejects.toThrow(/Check company/);
+  await t.run((ctx) => ctx.db.delete(member._id));
+  await expect(t.mutation(create, request)).rejects.toThrow(/Check company/);
+  await t.run((ctx) => ctx.db.patch(member.userId, { role: "super_admin" }));
+  await expect(t.mutation(create, { ...request, company: "Wrong" })).rejects.toThrow();
+  expect((await t.mutation(create, request)).state).toBe("created");
+  expect(await t.query(internal.emailOutreach.verifyResearchList, request)).toEqual({ members: 1, drafts: 1, scheduled: 0 });
+});

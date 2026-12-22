@@ -13,7 +13,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, nowIso, requireMember } from "./lib/access";
+import { fail, isSuperAdmin, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
 import { FILL_INS, badFillIns, fill, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
@@ -1443,7 +1443,11 @@ async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
   const org = await ctx.db.get(organizationId);
   const member = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
     q.eq("organizationId", organizationId).eq("userId", userId)).unique();
-  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !member || member.role === "member" ||
+  // Same admin rule as requireMember(ctx, organizationId, "admin") for
+  // the verified mailbox connector. Never accept a caller-supplied user.
+  const connector = await ctx.db.get(userId);
+  const admin = connector && (isSuperAdmin(connector) || member?.role === "owner" || member?.role === "admin");
+  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !admin ||
       (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
   const digest = await sha256(JSON.stringify([sender, company, title, county, csv]));
   const lists = await ctx.db.query("outreachLists").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect();
