@@ -86,6 +86,15 @@ function target(){
         const fields=[...(!c.phones?.length?["phone"]:[]),...(!c.emails?.length?["email"]:[])];
         const attempts=fields.flatMap(k=>e[k].tries??[]);
         const trace=attempts.filter(t=>t.source==="tracerfy");
+        if(trace.length&&trace.every(t=>t.outcome==="skipped")) {
+          const reason=t=>t.note==="Missed before; not asked again"?"priorMiss":/credit/i.test(t.note||"")?"hold":/address/i.test(t.note||"")?"address":/connected/i.test(t.note||"")?"offline":/found/i.test(t.note||"")?"already":"other";
+          for (const why of new Set(trace.map(reason)))inc((f.length?"due-":"other-")+why);
+          if(!c.property?.address)inc("noProperty");
+          if(!c.person?.name)inc("noOfficer");
+          if(c.person?.address)inc("officerAddress");
+          if(c.phones?.length&&c.phones.some(p=>!p.dnc&&!p.litigator))inc("canAlreadyCall");
+        }
+        if(trace.some(t=>t.outcome==="miss")&&c.person?.name&&e.person.at&&fields.every(k=>e[k].at<e.person.at))inc("personChangedSinceMiss");
         const k=(f.length?"open":"recent")+"-"+fields.join("+")+"-"+["hit","miss","error","skipped"].filter(v=>trace.some(t=>t.outcome===v)).join("+");
         prior[k]=(prior[k]||0)+1;
         if(!paused.has(c._id))inc("staffEligibleGap");
