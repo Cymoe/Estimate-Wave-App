@@ -1,0 +1,30 @@
+name: Screen five already saved phones once
+on:
+  push:
+    branches: [ops/saved-five-7b6d]
+permissions:
+  contents: read
+concurrency: saved-five-7b6d
+jobs:
+  screen:
+    if: >-
+      github.repository == 'Cymoe/Estimate-Wave-App' &&
+      github.actor == 'Cymoe' && github.event.created &&
+      github.ref == 'refs/heads/ops/saved-five-7b6d' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify limits, screen only five approved saved phones, observe settlement
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node ../../.github/screenFive.cjs
