@@ -4,7 +4,7 @@ import { brand } from "./freeDiscovery";
 import { validEmail, validPhone } from "./individualProviders";
 import { mailbox, note, type Page, type Portfolio, type Report } from "./investorDiscovery";
 import { norm, ownerMatch, searchIdentity } from "./ownerSearch";
-import { isCompanyName, plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
+import { isCompanyName, plainName, streetAddress, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
 
 const suffix = /(?:^|[ ,]+)(jr|sr|ii|iii|iv)\.?$/i;
 const cityPattern = /^[\p{L} .'-]{2,55}$/u;
@@ -34,19 +34,13 @@ function identity(input: TraceInput) {
   if (norm(first).length < 2 || norm(last).length < 2 || parts.some((w) => !norm(w))) return;
   const name = [...parts, generation].filter(Boolean).join(" ");
   const short = first + " " + last;
-  // Parse from the right to preserve suites. A city or PO box helps with
-  // searching but can never serve as independent street corroboration.
-  const address = p.address
-    ?.trim()
-    .match(/^(?:(.+),\s*)?([\p{L} .'-]{2,55}?)(?:,\s*|\s+)([a-z]{2})(?:,?\s+(\d{5})(?:-\d{4})?)?$/iu);
-  const place =
-    address && STATE_NAMES[address[3].toUpperCase()]
-      ? { city: address[2].trim(), state: address[3].toUpperCase(), address: address[1]?.trim(), zip: address[4] }
-      : undefined;
-  const location =
-    place?.address && /^\d/.test(place.address) && !/\b(?:box|c\/o|care of)\b/i.test(place.address)
-      ? searchIdentity({ name: short, mailing: place }, "person")
-      : undefined;
+  // A city or PO box can narrow a search but cannot establish a street match.
+  const filed = streetAddress(p.address);
+  const locality = p.address?.trim().match(/(?:^|,\s*)([\p{L} .'-]{2,55}?)(?:,\s*|\s+)([a-z]{2})(?:,?\s+\d{5}(?:-\d{4})?)?$/iu);
+  const place = filed ?? (locality && STATE_NAMES[locality[2].toUpperCase()]
+    ? { city: locality[1].trim(), state: locality[2].toUpperCase() }
+    : undefined);
+  const location = filed && searchIdentity({ name: short, mailing: filed }, "person");
   return { name, short, first, last, middle: parts.slice(1, -1), generation, place, location };
 }
 
