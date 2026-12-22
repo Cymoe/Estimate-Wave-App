@@ -287,7 +287,7 @@ export const EmailSheet: React.FC<{
           <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] space-y-2" data-testid="email-approve">
             <p className="text-xs text-gray-400" data-testid="email-schedule">
               {connected && campaign!.schedule
-                ? `Sends up to ${connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
+                ? `Sends up to ${campaign!.mailbox?.dailyCap ?? connected.warmup?.limit ?? connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
                 : blocker}
             </p>
             <button type="button" disabled={busy || Boolean(blocker) || firsts === 0} onClick={() => void approve()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40" data-testid="approve-emails">
