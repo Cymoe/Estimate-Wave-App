@@ -57,6 +57,10 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
   const box = 'bg-[#1A1A1A] rounded-lg p-6 space-y-4';
   if (!m) return <div className={box}><p className="text-sm text-gray-500">Loading…</p></div>;
   const ready = m.setupMissing.length === 0;
+  const warmup = m.connected?.warmup;
+  const ceiling = m.connected?.dailyCap ?? 30;
+  const limit = warmup?.limit ?? Math.min(5, ceiling);
+  const daysLeft = 5 - (warmup?.cleanDays ?? 0);
   return (
     <div className={box} data-testid="email-setting">
       <div>
@@ -115,8 +119,31 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
               {m.supportsTestEmail ? 'Sends immediately without creating a lead or follow-ups. One per minute, up to five in 24 hours.' : 'Test sending is unavailable until the server update is live.'}
             </p>
           </div>
+          <section aria-label="Automatic warm-up" className="space-y-2">
+            <h3 className="text-sm font-semibold text-white">Automatic warm-up</h3>
+            <p className="text-sm text-gray-300">
+              {warmup ? `Today's limit is ${limit} of ${ceiling} emails, including follow-ups.` : `Preview · Warm-up will start at ${limit} emails a day after the server update.`}
+            </p>
+            {warmup && (
+              <div className="h-2 overflow-hidden rounded-full bg-[#333333]" role="meter" aria-label="Current daily limit" aria-valuemin={0} aria-valuemax={ceiling} aria-valuenow={limit}>
+                <div className="h-full bg-[#7fb0e0]" style={{ width: `${100 * limit / ceiling}%` }} />
+              </div>
+            )}
+            {warmup?.issue && (
+              <p className="text-sm text-amber-300" role="status">
+                {warmup.issue === 'error' ? 'Gmail reported a send error.' : 'A recipient unsubscribed.'} Progress reset. Today won’t count.
+              </p>
+            )}
+            <p className="text-sm text-gray-300">
+              {limit >= ceiling ? 'At your daily maximum.' :
+                `Next limit is ${Math.min(limit + 5, ceiling)} after ${daysLeft} more completed sending ${daysLeft === 1 ? 'day' : 'days'} without a send error or unsubscribe.`}
+            </p>
+            <p className="text-xs text-gray-400">
+              Idle days and tests don’t count. A send error or unsubscribe lowers the limit by five once a day, down to five or your lower maximum. Gmail’s send-only connection can’t see later bounces or spam reports.
+            </p>
+          </section>
           <label className="flex flex-wrap items-center gap-3 text-sm text-gray-300">
-            Send at most
+            Daily maximum
             <input
               type="number"
               min={1}
@@ -127,7 +154,7 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
               className="w-20 h-9 bg-black border border-[#333333] px-2 text-white text-base md:text-sm"
               aria-label="Emails a day"
             />
-            a day, on weekdays 8 to 5 Central
+            on weekdays 8 to 5 Central
             <button
               type="button"
               disabled={busy || Number(cap) === m.connected.dailyCap || !(Number(cap) >= 1)}
@@ -137,7 +164,7 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
               Save
             </button>
           </label>
-          <p className="text-xs text-gray-500">Around 30 a day keeps a new Gmail out of spam folders. Go higher slowly.</p>
+          <p className="text-xs text-gray-500">Set the maximum you want Outreach to reach. Raising it won’t skip warm-up.</p>
         </div>
       ) : (
         <div className="space-y-3">

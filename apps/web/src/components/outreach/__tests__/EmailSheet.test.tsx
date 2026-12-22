@@ -267,6 +267,15 @@ describe('writing from your own template', () => {
 });
 
 describe('the Email settings', () => {
+  it('shows the warm-up allowance separately from the daily maximum and explains setbacks', async () => {
+    mailbox = { ...connected, connected: { ...connected.connected!, warmup: { limit: 5, cleanDays: 0, issue: 'error' } } };
+    await show(<EmailSetting organizationId="o1" />);
+    expect(document.body.textContent).toContain("Today's limit is 5 of 30");
+    expect(document.body.textContent).toContain('Next limit is 10');
+    expect(document.body.textContent).toContain('Gmail reported a send error');
+    expect((document.querySelector('input[type=number]') as HTMLInputElement).value).toBe('30');
+  });
+
   it('sends a single test from the displayed mailbox and reports acceptance', async () => {
     mailbox = { ...connected, supportsTestEmail: true };
     await show(<EmailSetting organizationId="o1" />);

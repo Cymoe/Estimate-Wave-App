@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
-import { addressFor, centralDay, isAutoReply, isOpen, plan, replyText, svixOk, tokenFrom } from "./lib/emailOutreach";
+import { warmupFor, recordHealth, type Warmup, addressFor, centralDay, isAutoReply, isOpen, plan, replyText, svixOk, tokenFrom } from "./lib/emailOutreach";
 import { rawMessage } from "./lib/gmail";
 import { open, seal } from "./lib/secretBox";
 import { templateDraft, writeDraft } from "./lib/emailDraft";
@@ -217,6 +217,96 @@ test("a one-time Gmail test checks the sender and recipient without starting Out
   const blocked = fakeGoogle({ revoked: true });
   await expect(co.as.action(send, args)).rejects.toThrow(/Reconnect Gmail/);
   expect(blocked).toHaveLength(0);
+});
+
+describe("Gmail warm-up", () => {
+  test("only completed active days count, with no idle jumps or cap override", () => {
+    const box: { dailyCap: number; warmup?: Warmup } = { dailyCap: 30 };
+    const day = 86_400_000;
+    expect(warmupFor(box, NOW).limit).toBe(5);
+    for (const offset of [0, 1, 2, 3, 6]) {
+      for (let i = 0; i < 5; i++) box.warmup = recordHealth(box, NOW + offset * day, "accepted");
+      expect(box.warmup?.limit).toBe(5);
+    }
+    expect(warmupFor(box, NOW + 7 * day)).toMatchObject({ limit: 10, cleanDays: 0 });
+    expect(warmupFor(box, NOW + 30 * day).limit).toBe(10);
+    expect(warmupFor({ ...box, dailyCap: 8 }, NOW + 7 * day).limit).toBe(8);
+    expect(warmupFor({ dailyCap: 3 }, NOW).limit).toBe(3);
+    box.warmup = recordHealth(box, NOW + 7 * day, "error");
+    box.warmup = recordHealth(box, NOW + 7 * day, "accepted");
+    expect(warmupFor(box, NOW + 8 * day)).toMatchObject({ limit: 5, cleanDays: 0 });
+  });
+
+  test("the sixth day expands a queued batch, then an error drops the limit and reserves a retry", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    vi.stubEnv("MAILBOX_KEY", KEY);
+    const t = setup();
+    const co = await company(t);
+    const organizationId = co.organizationId;
+    fakeGoogle();
+    await connect(t, co);
+    await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+    const contactIds = [];
+    for (let i = 0; i < 8; i++) contactIds.push(await owner(t, organizationId, "queue" + i));
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId, contactIds, followUps: false });
+    await t.finishAllScheduledFunctions(() => {});
+    await co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    const first = await t.run(async ctx => {
+      const box = (await ctx.db.query("mailboxes").collect())[0];
+      await ctx.db.patch(box._id, { warmup: { day: "2026-11-09", accepted: true, limit: 5, cleanDays: 4 } });
+      return (await ctx.db.query("outreachEmails").collect()).find(e => e.sendAt === NOW)!;
+    });
+    const today = async () => (await t.run(async ctx => ctx.db.query("outreachEmails").collect())).filter(e => centralDay(e.sendAt!) === centralDay(NOW));
+    const emailId = first._id;
+    await t.mutation(internal.emailOutreach.claim, { emailId });
+    expect(await today()).toHaveLength(8);
+    await t.mutation(internal.emailOutreach.markFailed, { emailId, error: "temporary failure" });
+    expect(await today()).toHaveLength(5);
+    expect(await t.run(async ctx => ctx.db.get(emailId))).toMatchObject({ status: "scheduled", tries: 1 });
+    const info = await co.as.query(api.emailOutreach.mailbox, { organizationId });
+    expect(info.connected?.warmup).toMatchObject({ limit: 5, issue: "error", cleanDays: 0 });
+  });
+
+  test("caps an overdue queue, counts follow-ups and retries, and keeps progress on reconnect", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    vi.stubEnv("MAILBOX_KEY", KEY);
+    const t = setup();
+    const co = await company(t);
+    const organizationId = co.organizationId;
+    const sent = fakeGoogle();
+    await connect(t, co);
+    await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+    const contactIds = [];
+    for (let i = 0; i < 7; i++) contactIds.push(await owner(t, organizationId, "warm" + i));
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId, contactIds, followUps: false });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await co.as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.mailbox?.dailyCap).toBe(5);
+    await co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    const rows = await t.run(async ctx => ctx.db.query("outreachEmails").collect());
+    expect(rows.filter(r => centralDay(r.sendAt!) === centralDay(NOW))).toHaveLength(5);
+    await t.run(async ctx => {
+      for (const r of rows) await ctx.db.patch(r._id, { sendAt: NOW });
+      await ctx.db.patch(rows[0]._id, { step: 1 });
+      await ctx.db.patch(rows[1]._id, { tries: 1 });
+    });
+    expect(await t.action(internal.emailOutreach.sendDue, {})).toEqual({ sent: 5 });
+    expect(sent).toHaveLength(5);
+    const status = () => co.as.query(api.emailOutreach.mailbox, { organizationId });
+    expect(await status()).toMatchObject({ today: 5, connected: { dailyCap: 30, warmup: { limit: 5, accepted: true } } });
+    await co.as.mutation(api.emailOutreach.disconnect, { organizationId });
+    vi.setSystemTime(NOW + 86_400_000);
+    await connect(t, co);
+    expect((await status()).connected?.warmup).toMatchObject({ limit: 5, cleanDays: 1 });
+    await t.mutation(internal.emailOutreach.optOut, { token: rows[0].replyToken });
+    expect((await status()).connected?.warmup).toMatchObject({ cleanDays: 0, issue: "unsubscribe" });
+    await co.as.mutation(api.emailOutreach.setDailyCap, { organizationId, dailyCap: 2 });
+    expect((await status()).connected?.warmup.limit).toBe(2);
+  });
 });
 
 describe("emailing owners from the company's Gmail", () => {

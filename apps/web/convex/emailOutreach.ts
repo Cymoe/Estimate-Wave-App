@@ -16,6 +16,9 @@ import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
 import { FILL_INS, badFillIns, fill, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
+  warmupFor,
+  recordHealth,
+  isOpen,
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
   MAX_DAILY_CAP,
@@ -25,7 +28,6 @@ import {
   footerOf,
   isAutoReply,
   isSampleAddress,
-  nextOpen,
   plan,
   postalOf,
   replyAddress,
@@ -64,13 +66,18 @@ const optedOut = async (ctx: QueryCtx | MutationCtx, organizationId: Id<"organiz
   Boolean(await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email", (q) => q.eq("organizationId", organizationId).eq("email", email.toLowerCase())).first());
 
 /** How many emails each Central day already has from the company: what's booked and what went. */
-async function bookedDays(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+async function bookedDays(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, includeScheduled = true) {
   const booked: Record<string, number> = {};
   let last = 0;
   for (const status of ["scheduled", "sending", "sent"] as const) {
-    const rows = await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", status)).collect();
+    if (!includeScheduled && status === "scheduled") continue;
+    const since = new Date(Date.now() - DAY_MS).toISOString();
+    const rows = status === "sent"
+      ? await ctx.db.query("outreachEmails").withIndex("by_org_sent", q => q.eq("organizationId", organizationId).gte("sentAt", since)).collect()
+      : await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", status)).collect();
     for (const r of rows) {
-      const at = status === "sent" ? (r.sentAt ? Date.parse(r.sentAt) : 0) : (r.sendAt ?? 0);
+      if (r.sample || r.status !== status) continue;
+      const at = status === "sending" ? Date.now() : status === "sent" ? (r.sentAt ? Date.parse(r.sentAt) : 0) : (r.sendAt ?? 0);
       if (!at || at < Date.now() - DAY_MS) continue;
       booked[centralDay(at)] = (booked[centralDay(at)] ?? 0) + 1;
       if (status !== "sent") last = Math.max(last, at);
@@ -91,7 +98,7 @@ export const mailbox = query({
     const { booked } = await bookedDays(ctx, organizationId);
     return {
       supportsTestEmail: true,
-      connected: live ? { email: live.email, name: live.name, dailyCap: live.dailyCap, connectedAt: live.connectedAt } : null,
+      connected: live ? { email: live.email, name: live.name, warmup: warmupFor(live, Date.now()), dailyCap: live.dailyCap, connectedAt: live.connectedAt } : null,
       /** Disconnected, or Google took the permission back: what happened, to say so. */
       lost: !live && last?.revokedAt ? { email: last.email, why: last.lastError ?? "Disconnected" } : null,
       setupMissing: setupMissing(),
@@ -148,8 +155,9 @@ export const saveMailbox = internalMutation({
     const now = nowIso();
     const earlier = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", args.organizationId)).collect();
     const cap = earlier.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0]?.dailyCap ?? DEFAULT_DAILY_CAP;
+    const warmup = earlier.find(m => m.email === args.email.toLowerCase())?.warmup;
     for (const m of earlier) if (!m.revokedAt) await ctx.db.patch(m._id, { revokedAt: now, lastError: "Another Gmail was connected" });
-    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, connectedAt: now });
+    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, warmup, connectedAt: now });
     await replan(ctx, args.organizationId, "paused");
     return id;
   },
@@ -163,9 +171,15 @@ async function replan(ctx: MutationCtx, organizationId: Id<"organizations">, sta
     (a, b) => (a.sendAt ?? 0) - (b.sendAt ?? 0),
   );
   if (rows.length === 0) return 0;
-  const { booked, last } = await bookedDays(ctx, organizationId);
-  const times = plan(rows.length, { now: Date.now(), cap: mailbox.dailyCap, booked, after: status === "paused" ? last : undefined });
-  for (const [i, r] of rows.entries()) await ctx.db.patch(r._id, { status: "scheduled", sendAt: Math.max(times[i], r.sendAt && status === "paused" ? r.sendAt : 0) });
+  // Remove the old reservations before booking replacements. Follow-ups
+  // keep their earliest date even when a higher limit frees earlier slots.
+  const { booked } = await bookedDays(ctx, organizationId, status === "paused");
+  const cap = warmupFor(mailbox, Date.now()).limit;
+  const earliest = rows.map(r => r.step > 0 || r.tries ? r.sendAt ?? 0 : 0);
+  const times = plan(rows.length, { now: Date.now(), cap, booked, earliest });
+  for (const [i, row] of rows.entries()) {
+    await ctx.db.patch(row._id, { status: "scheduled", sendAt: times[i] });
+  }
   return rows.length;
 }
 
@@ -196,7 +210,9 @@ export const setDailyCap = mutation({
     if (!live) fail("NOT_FOUND", "Connect Gmail first");
     const cap = Math.round(dailyCap);
     if (!(cap >= 1 && cap <= MAX_DAILY_CAP)) fail("INVALID", `Pick 1 to ${MAX_DAILY_CAP} a day`);
-    await ctx.db.patch(live._id, { dailyCap: cap });
+    if (cap === live.dailyCap) return null;
+    const state = warmupFor(live, Date.now());
+    await ctx.db.patch(live._id, { dailyCap: cap, warmup: { ...state, limit: Math.min(state.limit, cap), cleanDays: 0 } });
     await replan(ctx, organizationId, "scheduled");
     return null;
   },
@@ -547,7 +563,7 @@ export const campaign = query({
     let schedule: { first: number; last: number; days: number } | null = null;
     if (mailbox && firsts > 0) {
       const { booked, last } = await bookedDays(ctx, organizationId);
-      const times = plan(firsts, { now: Date.now(), cap: mailbox.dailyCap, booked, after: last, rand: () => 0.5 });
+      const times = plan(firsts, { now: Date.now(), cap: warmupFor(mailbox, Date.now()).limit, booked, after: last, rand: () => 0.5 });
       schedule = { first: times[0], last: times[times.length - 1], days: new Set(times.map(centralDay)).size };
     }
     return {
@@ -556,7 +572,7 @@ export const campaign = query({
       followUps: campaign.followUps,
       owners,
       writing: owners.filter((o) => o.emails[0]?.writing).length,
-      mailbox: mailbox ? { email: mailbox.email, dailyCap: mailbox.dailyCap } : null,
+      mailbox: mailbox ? { email: mailbox.email, dailyCap: warmupFor(mailbox, Date.now()).limit } : null,
       postal: postalOf(organization) ?? null,
       footer: footerOf(organization),
       schedule,
@@ -639,7 +655,7 @@ export const approve = mutation({
       if (!(await stillLand(ctx, e))) fail("INVALID", `The parcel ${e.listContext?.property?.address ?? "on this draft"} no longer matches. Remove its owner from this batch before approving.`);
     }
     const { booked, last } = await bookedDays(ctx, organizationId);
-    const times = plan(firsts.length, { now: Date.now(), cap: mailbox.dailyCap, booked, after: last });
+    const times = plan(firsts.length, { now: Date.now(), cap: warmupFor(mailbox, Date.now()).limit, booked, after: last });
     const now = nowIso();
     for (const [i, e] of firsts.entries()) {
       await ctx.db.patch(e._id, { status: "scheduled", sendAt: times[i] });
@@ -694,7 +710,21 @@ export const claim = internalMutation({
       await sent(ctx, e, { gmailId: undefined, threadId: undefined, messageId: undefined });
       return null;
     }
-    await ctx.db.patch(emailId, { status: "sending" });
+    // Recheck inside the atomic claim. Old schedules, retries and concurrent
+    // workers all share today's allowance, including sends already in flight.
+    const now = Date.now();
+    if ((e.sendAt ?? 0) > now) return null;
+    const state = warmupFor(mailbox, now);
+    const { booked } = await bookedDays(ctx, e.organizationId, false);
+    if (!isOpen(now) || (booked[state.day] ?? 0) >= state.limit) {
+      await replan(ctx, e.organizationId, "scheduled");
+      return null;
+    }
+    await ctx.db.patch(emailId, { status: "sending", senderMailboxId: mailbox._id });
+    if (state.limit !== (mailbox.warmup?.limit ?? 5)) {
+      await ctx.db.patch(mailbox._id, { warmup: state });
+      await replan(ctx, e.organizationId, "scheduled");
+    }
     const domain = process.env.REPLY_DOMAIN ?? "webbleads.com";
     return {
       mailbox: { id: mailbox._id, email: mailbox.email, name: mailbox.name, refreshTokenEnc: mailbox.refreshTokenEnc, accessToken: mailbox.accessToken, accessExpiresAt: mailbox.accessExpiresAt },
@@ -726,16 +756,29 @@ async function sent(ctx: MutationCtx, e: Doc<"outreachEmails">, ids: { gmailId?:
     const after = days[f.step - 1];
     if (after === undefined) continue;
     const { booked } = await bookedDays(ctx, e.organizationId);
-    const [at] = plan(1, { now: Date.now() + after * DAY_MS, cap: mailbox?.dailyCap ?? DEFAULT_DAILY_CAP, booked });
+    const [at] = plan(1, { now: Date.now() + after * DAY_MS, cap: mailbox ? warmupFor(mailbox, Date.now()).limit : 5, booked });
     await ctx.db.patch(f._id, { status: "scheduled", sendAt: at, ...(ids.threadId ? { threadId: ids.threadId } : {}) });
   }
+}
+
+async function noteHealth(ctx: MutationCtx, e: Doc<"outreachEmails">, event: "accepted" | "error" | "unsubscribe") {
+  if (!e.senderMailboxId || e.sample) return;
+  const box = await liveMailbox(ctx, e.organizationId);
+  if (!box) return;
+  const sender = box._id === e.senderMailboxId ? box : await ctx.db.get(e.senderMailboxId);
+  if (sender?.email !== box.email) return;
+  const warmup = recordHealth(box, Date.now(), event);
+  await ctx.db.patch(box._id, { warmup });
+  if (warmup.limit !== (box.warmup?.limit ?? 5)) await replan(ctx, e.organizationId, "scheduled");
 }
 
 export const markSent = internalMutation({
   args: { emailId: v.id("outreachEmails"), gmailId: v.string(), threadId: v.string(), messageId: v.string() },
   handler: async (ctx, { emailId, ...ids }) => {
     const e = await ctx.db.get(emailId);
-    if (e) await sent(ctx, e, ids);
+    if (!e || e.status === "sent") return;
+    await noteHealth(ctx, e, "accepted");
+    await sent(ctx, e, ids);
   },
 });
 
@@ -746,8 +789,18 @@ export const markFailed = internalMutation({
     const e = await ctx.db.get(emailId);
     if (!e) return;
     const tries = (e.tries ?? 0) + 1;
-    if (tries < 2) await ctx.db.patch(emailId, { status: "scheduled", sendAt: nextOpen(Date.now() + RETRY_MS), tries, error });
-    else await ctx.db.patch(emailId, { status: "failed", tries, error });
+    // Release the in-flight slot before reserving the retry at the reduced limit.
+    await ctx.db.patch(emailId, { status: "failed", tries, error });
+    await noteHealth(ctx, e, "error");
+    if (tries >= 2) return;
+    const mailbox = await liveMailbox(ctx, e.organizationId);
+    if (!mailbox) {
+      await ctx.db.patch(emailId, { status: "paused" });
+      return;
+    }
+    const { booked } = await bookedDays(ctx, e.organizationId);
+    const [sendAt] = plan(1, { now: Date.now() + RETRY_MS, cap: warmupFor(mailbox, Date.now()).limit, booked });
+    await ctx.db.patch(emailId, { status: "scheduled", sendAt });
   },
 });
 
@@ -873,7 +926,10 @@ export const optOut = internalMutation({
     const e = await ctx.db.query("outreachEmails").withIndex("by_reply_token", (q) => q.eq("replyToken", token)).first();
     if (!e) return null;
     const org = await ctx.db.get(e.organizationId);
-    if (!(await optedOut(ctx, e.organizationId, e.to))) await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: nowIso(), how });
+    if (!(await optedOut(ctx, e.organizationId, e.to))) {
+      await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: nowIso(), how });
+      await noteHealth(ctx, e, "unsubscribe");
+    }
     await stopFor(ctx, e.contactId);
     const c = await ctx.db.get(e.contactId);
     if (c && c.email?.state !== "replied") await ctx.db.patch(e.contactId, { email: { state: "opted_out", at: nowIso() }, updatedAt: nowIso() });
@@ -941,6 +997,7 @@ export const recordReply = internalMutation({
     if (!contact) return { ok: false as const, why: "owner gone" };
     const words = replyText(text) || "(no text)";
     const campaign = await ctx.db.get(e.campaignId);
+    if (STOP_WORDS.test(words) && !(await optedOut(ctx, e.organizationId, e.to))) await noteHealth(ctx, e, "unsubscribe");
     const leadId = await ownerReplied(ctx, { contact, listContext: e.listContext, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
     return { ok: true as const, leadId };
   },
@@ -1034,7 +1091,7 @@ export const readinessSetup = internalQuery({
         organizationId: id,
         gmailConnected: Boolean(live),
         gmailLost: !live && Boolean(last?.revokedAt),
-        dailyCap: live?.dailyCap ?? null,
+        dailyCap: live ? warmupFor(live, Date.now()).limit : null,
         postalAddress: Boolean(org && postalOf(org)),
       });
     }

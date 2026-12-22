@@ -1753,6 +1753,13 @@ export default defineSchema({
     accessExpiresAt: v.optional(v.number()),
     /** How many it sends a working day. */
     dailyCap: v.number(),
+    warmup: v.optional(v.object({
+      day: v.string(),
+      limit: v.number(),
+      cleanDays: v.number(),
+      accepted: v.boolean(),
+      issue: v.optional(v.union(v.literal("error"), v.literal("unsubscribe"))),
+    })),
     testAttempts: v.optional(v.array(v.number())),
     connectedAt: v.string(),
     /** Disconnected, or Google took the permission back (lastError says which). */
@@ -1848,6 +1855,7 @@ export default defineSchema({
     to: v.string(),
     subject: v.string(),
     body: v.string(),
+    senderMailboxId: v.optional(v.id("mailboxes")),
     /** A made-up address from a sample run: it goes through the steps without being sent for real. */
     sample: v.optional(v.boolean()),
     /** Being written: the card shows a placeholder until the draft lands. */
@@ -1866,6 +1874,7 @@ export default defineSchema({
   })
     .index("by_campaign", ["campaignId"])
     .index("by_contact", ["contactId"])
+    .index("by_org_sent", ["organizationId", "sentAt"])
     .index("by_status_and_send_at", ["status", "sendAt"])
     .index("by_organization_and_status", ["organizationId", "status"])
     .index("by_reply_token", ["replyToken"]),

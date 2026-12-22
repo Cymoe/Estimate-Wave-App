@@ -1676,7 +1676,9 @@ export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsT
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
   supportsTestEmail?: boolean;
-  connected: { email: string; name?: string; dailyCap: number; connectedAt: string } | null;
+  connected: { email: string; name?: string; dailyCap: number; connectedAt: string;
+    warmup?: { limit: number; cleanDays: number; issue?: 'error' | 'unsubscribe' };
+  } | null;
   lost: { email: string; why: string } | null;
   /** What the server still needs before anyone can connect, in words. */
   setupMissing: string[];
