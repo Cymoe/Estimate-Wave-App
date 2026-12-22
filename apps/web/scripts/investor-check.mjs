@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkLeadOcean','freePass:runLeadOcean'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkLeadOcean'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -14,7 +14,7 @@ function run(name,args,user){
     const diagnosis=(r.stderr??'').match(/too many (?:bytes|documents|reads|writes)|UNAUTHENTICATED|FORBIDDEN|INVALID|NOT_FOUND|timed out|[0-9]+ (?:MiB|bytes)|SyntaxError|[A-Za-z]+Error|conflict|exceeded|unauthorized|limit exceeded|not a function|invalid arguments|already active/ig);
     output('diagnosis',{name,exit:r.status,diagnosis,code:r.error?.code}); throw Error('Convex request failed');
   }
-  if(!r.stdout.trim() && ["freePass:status","freePass:runLeadOcean"].includes(name))return null;
+  if(!r.stdout.trim() && name==="freePass:status")return null;
   try{return JSON.parse(r.stdout)}catch{throw Error('Unexpected reply')}
 }
 const read=q=>run('--inline-query',q);
@@ -70,7 +70,8 @@ function coverage(){
  const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
  const known=await knownOf(ctx,organizationId);
  const reported=new Set(),searched=new Set(),gotPages=new Set(),skips=new Set(),newPhones=new Set(),newEmails=new Set(),newHeld=new Set(),gapNames=new Set(),identities=new Set();
- const ocean=Object.fromEntries(["reviewed","searched","unclear","emails","phones","pending","matched","unmatched","uniquePhones","uniqueEmails","uniquePending","uniqueContacted","uniqueMatched"].map(k=>[k,new Set()]));
+ const ocean=Object.fromEntries(["reviewed","sized","searched","unclear","alreadyHeld","confirmed","probable","rejected","empty","capped","emails","phones","pending","matched","unmatched","uniquePhones","uniqueEmails","uniquePending","uniqueContacted","uniqueMatched"].map(k=>[k,new Set()]));
+ const freshReasons={},reusedReasons={};
  const stats={},contactIds=[],emails=new Set(),verifiedEmails=new Set();
  for(const m of members){
   const c=await ctx.db.get(m.contactId);
@@ -103,12 +104,23 @@ function coverage(){
     if(report.stats.officerVerified&&c.emails?.[0]?.verified)newEmails.add(c.emails[0].email);
     if(report.stats.officerPending&&cached?.pending)newHeld.add(cached.pending.email);
   }
-  if(current&&report.stats.oceanRows&&c.person?.name){
+  if(current&&report.passId===${json(p.passId)}&&report.stats.oceanV2&&report.stats.oceanRows&&c.person?.name){
     const who=norm(c.person.name.trim().replace(/^([^,]+),\\s*(.+)$/, "$2 $1"));
     const s=report.stats;
+    const tally=s.oceanReuse?reusedReasons:freshReasons;
+    for(const [field,count] of Object.entries(s)){
+      if(/^ocean(Reason|Missing|Confirmed|Rejected|Probable|Masked|Capped|Returned|Enriched|NoContacts|RevealRejected|NoMatch|Rows|Reuse|Empty|Searches|Counts|Refined)/.test(field))tally[field]=(tally[field]||0)+count;
+    }
     ocean.reviewed.add(who);
-    if(s.oceanSearches||s.oceanReuse)ocean.searched.add(who);
-    if(s.officerUnclear && !s.oceanSearches && !s.oceanReuse)ocean.unclear.add(who);
+    if(s.oceanCounts||s.oceanReuse||s.oceanSearches)ocean.sized.add(who);
+    else if(s.officerUnclear)ocean.unclear.add(who);
+    else if(s.officerAlreadyHeld)ocean.alreadyHeld.add(who);
+    if(s.oceanSearches || Object.keys(s).some(k=>k.startsWith("oceanProfile")))ocean.searched.add(who);
+    if(s.oceanEmpty||s.oceanReusedEmpty)ocean.empty.add(who);
+    if(s.oceanCapped||s.oceanReusedCapped)ocean.capped.add(who);
+    if(s.oceanConfirmed)ocean.confirmed.add(who);
+    if(s.oceanProbable)ocean.probable.add(who);
+    if(s.oceanRejected)ocean.rejected.add(who);
     if(s.oceanNoMatch)ocean.unmatched.add(who);
     if(s["candidate-LeadOcean"])ocean.matched.add(who);
     if(s.oceanVerified || s.oceanHeld || s.oceanPending)ocean.uniqueMatched.add(who);
@@ -133,7 +145,7 @@ function coverage(){
    for(const [k,v] of Object.entries(data))t[k]=(t[k]??0)+(v?1:0);
   }
  }
- return {contactIds,stats,ocean:Object.fromEntries(Object.entries(ocean).map(([k,v])=>[k,v.size])),officers:{reported:reported.size,searched:searched.size,gotPages:gotPages.size,
+ return {contactIds,stats,freshReasons,reusedReasons,ocean:Object.fromEntries(Object.entries(ocean).map(([k,v])=>[k,v.size])),officers:{reported:reported.size,searched:searched.size,gotPages:gotPages.size,
  skippedNames:skips.size,distinctNewPhones:newPhones.size,distinctNewEmails:newEmails.size,distinctPending:newHeld.size},names:gapNames.size,identities:identities.size,distinctAddresses:emails.size,verifiedPrimary:verifiedEmails.size};
  `);
  check(summary&&summary.contactIds.length===l.rows,"Membership changed");
@@ -142,6 +154,7 @@ function coverage(){
  check(new Set(contactIds).size===180 && totals.stats.business?.total===180 && !totals.stats.all.under5 && !totals.stats.all.simulated, "Scope mismatch");
  const data={...totals.stats.all,names:totals.names,identities:totals.identities,distinctAddresses:totals.distinctAddresses,verifiedPrimary:totals.verifiedPrimary,ocean:totals.ocean};
  output("coverage",data);
+ output("assessments",{fresh:totals.freshReasons,reused:totals.reusedReasons});
  return data;
 }
 function progress(){
@@ -154,6 +167,12 @@ function progress(){
 }
 let p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
+for(let i=0;i<30 && p.state==="running" && p.leadOcean?.running;i++){
+  await new Promise(resolve=>setTimeout(resolve,8000));
+  p=progress();
+  check(p?.cycle===1797894613534 && p.total===180 && !p.screened && !p.submitted && !p.totalCents && !p.verifiers.includes("ZeroBounce"),"Unexpected pass");
+  if(Date.now()-p.updated>310000)break;
+}
 for(const [automatic,total] of [[false,1963],[true,1352]]){
  const p=run("freePass:status",{organizationId,automatic},userId);
  output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed,starter:p?.starter});
@@ -176,23 +195,4 @@ const audit=read(base+`
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
 
-// Single-use authorization for the audited pre-upgrade generation only.
-// Never change configuration, continue an interrupted search or launch another pass.
-check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.generation===1744 && p.state==="waiting" &&
- p.wake===1797982622949 && !p.batchOpen && p.savedChecks.total===460 && p.savedChecks.remaining===0 &&
- p.rechecks.remaining===30 && audit.ids===97 && !audit.debits && !audit.dnc && !audit.oceanRemaining &&
- baseline.manager===165 && baseline.eligible===177 && baseline.names===84 && baseline.identities===84 &&
- baseline.managerGap===89 && p.stats?.oceanNames===84 && p.stats.oceanRows===89 && p.stats.oceanTotal===89 &&
- p.stats.oceanSearches===74 && p.stats.oceanReserved===370 && !p.stats.oceanV2 && !p.stats.oceanEnriched &&
- p.leadOcean?.configured && p.leadOcean.available && p.leadOcean.improvedRetry && !p.leadOcean.running &&
- audit.now<p.wake-3600000,"Review changed investor scope");
-const acct=run("freePass:checkLeadOcean",target,userId);
-output("account",acct);
-check(acct.ok===true && Number.isInteger(acct.remaining) && acct.remaining>=89*6 && acct.remaining<=1000,
- "Free plan or allowance not confirmed");
-run("freePass:runLeadOcean",{...target,passId:p.passId,generation:p.generation,improvedRetry:true},userId);
-output("queued",{investors:180,gapRows:89,decisionMakers:84});
-await new Promise(resolve=>setTimeout(resolve,4000));
-const started=progress();
-check(started.stats?.oceanV2===1 && started.stats.oceanPriorSearches===74 && started.stats.oceanNames===84 &&
- started.stats.oceanTotal===89 && started.generation>p.generation, "Review improved search status");
+if (p.state!=="running"&&p.leadOcean?.configured)output("account",run("freePass:checkLeadOcean",target,userId));
