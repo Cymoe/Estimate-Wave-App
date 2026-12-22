@@ -1,0 +1,30 @@
+name: Approved Outreach contact retry
+on:
+  push:
+    branches: [ops/approved-contacts-5daa]
+permissions:
+  contents: read
+concurrency: approved-contacts-5daa
+jobs:
+  retry:
+    if: >-
+      github.repository == 'Cymoe/Estimate-Wave-App' &&
+      github.actor == 'Cymoe' && github.event.created &&
+      github.ref == 'refs/heads/ops/approved-contacts-5daa' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify limits, request only approved missing fields once, observe settlement
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node ../../.github/approved-pair.cjs
