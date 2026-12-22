@@ -91,6 +91,11 @@ async function existing(t){
   if(!Number.isFinite(t.from)||!Number.isFinite(t.to)||t.to<t.from||t.to-t.from>90000)return;
   const start=BigInt(Math.floor(t.from))*1000000n, stop=BigInt(Math.ceil(t.to))*1000000n;
   const events=new Set();
+  const digits=value=>String(value).replace(/\D/g,"").replace(/^1(?=\d{10}$)/,"");
+  t.candidates=t.candidates.map(digits);
+  report.heldTimeGap=Math.round(Math.max(...t.observed)-Math.min(...t.observed));
+  report.numbers=[];
+  const order=new Map();
   report.shapes=[];
   function matchRows(body){
     if(!Array.isArray(body.values))return;
@@ -106,7 +111,13 @@ async function existing(t){
       if(!(d._creationTime>=t.from&&d._creationTime<=t.to))continue;
       stats.inRange++;
       if(Number.isSafeInteger(d.jobId)&&d.jobId>0)stats.withJob++;
-      if(!Array.isArray(d.numbers)||d.numbers.length!==1||!t.candidates.includes(d.numbers[0]))continue;
+      if(!Number.isSafeInteger(d.jobId)||d.jobId<=0)continue;
+      let ns=d.numbers;
+      if(typeof ns==="string"&&ns.startsWith("["))try{ns=JSON.parse(ns)}catch{}
+      const nsArray=Array.isArray(ns)?ns:[];
+      const valid=nsArray.filter(x=>t.candidates.includes(digits(x))).length;
+      report.numbers.push({phase:d.phase,kind:typeof ns,count:nsArray.length,valid});
+      if(!nsArray.length||valid!==nsArray.length)continue;
       stats.matching++;
       if(Number.isSafeInteger(d.jobId)&&d.jobId>0)events.add(d.jobId);
     }
@@ -137,6 +148,18 @@ async function existing(t){
       matchRows(body);
     }
   }
+  if(events.size!==2){
+    const snapshots=[];
+    for(const ts of t.observed){
+      const url=new URL("https://basic-owl-573.convex.cloud/api/list_snapshot");
+      url.searchParams.set("snapshot",String(BigInt(Math.floor(ts-1500))*1000000n));url.searchParams.set("tableName","outreachDncBatches");url.searchParams.set("format","json");
+      const r=await fetch(url,{method:"GET",headers:{Authorization:"Convex "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});
+      if(!r.ok)return;
+      const rows=(await r.json()).values?.filter(d=>d.organizationId===t.organizationId&&d._creationTime>=t.from&&d._creationTime<=t.to&&d.phase==="polling"&&Number.isSafeInteger(d.jobId)&&d.jobId>0);
+      if(rows?.length===1)snapshots.push(rows[0].jobId);
+    }
+    if(new Set(snapshots).size===2)for(const id of snapshots)events.add(id);
+  }
   report.matched=events.size;
   if(events.size!==2)return;
   const token=(setting("Tracerfy")||setting("TRACERFY_API_KEY")).trim();
@@ -147,11 +170,12 @@ async function existing(t){
     report.check=r.status;
     if(!r.ok)return;
     const j=await r.json();
-    if(j.id===id&&j.pending===false&&Number(j.phones_checked)===1)matches.push(j);
+    if(j.id===id&&j.pending===false)matches.push(j);
   }
   report.count=matches.length;
   if(matches.length!==2)return;
   report.files=[];
+  report.checks=matches.map(j=>[n(j.phones_checked),n(j.phones_clean),typeof j.phones_checked,typeof j.phones_clean]);
   for(const j of matches){
     const url=new URL(j.download_url);
     if(url.protocol!=="https:"||url.username||url.password||!["tracerfy.com","www.tracerfy.com","tracerfy.nyc3.cdn.digitaloceanspaces.com","tracerfy.nyc3.digitaloceanspaces.com"].includes(url.host))continue;
@@ -159,15 +183,16 @@ async function existing(t){
     if(!file.ok)continue;
     const text=(await file.text()).replace(/^\uFEFF/,"").trim();
     const [header,row,...other]=text.split(/\r?\n/);
-    if(other.length||!row)continue;
+    if(other.length||!row) {report.files.push({extraRows:other.length,empty:!row});continue}
     const fmt=s=>s.replace(/^"|"$/g,"").trim().toLowerCase();
     const titles=header.split(",").map(fmt), cells=row.split(",").map(fmt);
     const number=cells[titles.indexOf("phone")]?.replace(/\D/g,"").slice(-10);
-    if(!number||!t.candidates.includes(number))continue;
-    t.candidates=t.candidates.filter(x=>x!==number);
+    const matching=!!number&&t.candidates.includes(number);
+    const matchIndex=cells.findIndex(x=>t.candidates.includes(digits(x)));
+    if(matching)t.candidates=t.candidates.filter(x=>x!==number);
     const allowed=["phone","label","national_dnc","state_dnc","state_dnc_list","litigator","is_clean","phone_type","dma"];
     const label=v=>["true","false","1","0","y","n","yes","no","[]","none","null","-",""].includes(v)?v:"other";
-    report.files.push({boolCounts:[typeof j.phones_checked,typeof j.phones_clean],headers:titles.map(k=>allowed.includes(k)?k:"other"),columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type"].includes(k)?label(cells[i]):"-"),clean:n(j.phones_clean)});
+    report.files.push({matching,matchIndex,boolCounts:[typeof j.phones_checked,typeof j.phones_clean],headers:titles.map(k=>allowed.includes(k)?k:"other"),columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type"].includes(k)?label(cells[i]):"-"),clean:n(j.phones_clean)});
   }
 }
 (async()=>{
