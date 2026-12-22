@@ -1464,9 +1464,10 @@ export type OutreachField = 'phone' | 'email' | 'person' | 'research';
 /** One enrichment cell: locked until asked for; running through the stack; found (phone: charged), none (free) or failed (free). */
 /** One source's turn in a cell's waterfall, for the sheet's "How we found it". */
 export type OutreachTry = { source: string; outcome: 'hit' | 'miss' | 'error' | 'skipped'; note?: string };
+export type OutreachTregActivity = { provider: string; route: string; hit: number; miss: number; unknown: number; error: number };
 /** A running lookup's narration, kept apart from the owner: merged into its running cell on the page. */
 export type OutreachProgress = { contactId: string; field: OutreachField; asking?: string; tries: OutreachTry[] };
-export type OutreachCell = { status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean };
+export type OutreachCell = { status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; tregActivity?: OutreachTregActivity[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean };
 export type OutreachEnrichment = Record<OutreachField, OutreachCell>;
 /** What the AI found on the web about an owner, with where it read it. */
 export type OutreachResearch = { question: string; answer: string; sources: Array<{ title: string; url: string }>; at: string };
@@ -1630,6 +1631,7 @@ async function readContacts(organizationId: string, listId: string | undefined, 
 }
 /** A source in the stack, as staff see it: connected or not, and how it has done for this company. */
 export type OutreachSource = {
+  tregActivity?: OutreachTregActivity[];
   name: string;
   fields: OutreachField[];
   connected: boolean;

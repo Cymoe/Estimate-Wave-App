@@ -680,7 +680,12 @@ export const dncCandidates = v.object({
   tries: v.array(outreachTry),
 });
 export const dncResult = v.object({ number: v.string(), dnc: v.boolean(), litigator: v.boolean() });
+const tregCounts = {
+  provider: v.string(), route: v.string(),
+  hit: v.number(), miss: v.number(), unknown: v.number(), error: v.number(),
+};
 export const outreachCell = v.object({
+  tregActivity: v.optional(v.array(v.object(tregCounts))),
   // Keep the original authorization across delays, including credit recovery.
   budgetId: v.optional(v.id("outreachBudgets")),
   /** Preserve list screening if an empty source account delays the lookup. */
@@ -2078,6 +2083,7 @@ export default defineSchema({
   // a big batch neither floods the sources nor times out waiting in line.
   // `fields` are the ones still to land; the row goes when the lookup ends.
   outreachQueue: defineTable({
+    tregRecorded: v.optional(v.boolean()),
     budgetId: v.optional(v.id("outreachBudgets")),
     organizationId: v.id("organizations"),
     contactId: v.id("outreachContacts"),
@@ -2151,6 +2157,11 @@ export default defineSchema({
     source: v.string(),
     nextAt: v.number(),
   }).index("by_source", ["source"]),
+
+  // Counts only, never queries, contact data or provider responses.
+  outreachTregStats: defineTable({
+    organizationId: v.id("organizations"), ...tregCounts,
+  }).index("by_organization_route", ["organizationId", "route", "provider"]),
 
   // How each data source has done for a company, per field: the hit rate
   // on the Data sources panel and behind the "about $136" estimate is the
