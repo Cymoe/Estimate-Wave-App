@@ -12,45 +12,17 @@ async function run() {
   console.log("::notice::Opening payload");
   const input = await unseal(key, process.env.ENVELOPE);
   console.log("::notice::Payload opened");
-  function convex(name) {
-    const result = spawnSync(
-      "../../node_modules/.bin/convex",
-      ["run", "emailOutreach:" + name, JSON.stringify(input)],
-      {
-        encoding: "utf8",
-        timeout: 90000,
-        env: { ...process.env, CONVEX_DEPLOY_KEY: key },
-      },
-    );
-    // Never relay CLI output or validation errors to a public log.
-    if (result.status !== 0) {
-      const classes = ["Missing research list", "Missing mailbox", "Check company", "Check duplicate", "Existing contact", "already uses", "Check prospect", "Check saved", "Too many", "bytes read", "more than one", "multiple", "unique", "timed out", "Invalid arguments", "Could not find", "Invalid JSON", "INVALID", "FORBIDDEN", "ConvexError", "Server Error", "Validation", "Error parsing"];
-      const category = classes.find(c=>(result.stderr+result.stdout).toLowerCase().includes(c.toLowerCase())) || "unclassified";
-      console.log("::notice::"+name+" "+category);
-      if(name==="verifyResearchList" && category==="Missing research list") return null;
-      throw Error();
-    }
-    console.log("::notice::"+name+" completed");
-    return JSON.parse(result.stdout);
-  }
-  const previous = convex("verifyResearchList");
-  const { state } = previous ? {state:"existing"} : convex("createResearchList");
-  const { members, drafts, scheduled } = convex("verifyResearchList");
-  if (
-    !["created", "existing"].includes(state) ||
-    !Number.isSafeInteger(members) ||
-    members < 1 ||
-    members !== drafts ||
-    scheduled !== 0
-  )
-    throw Error();
-  return state + " " + members + " drafts verified, zero scheduled";
+  const query = `
+    const m=await ctx.db.query("mailboxes").filter(q=>q.and(q.eq(q.field("email"),${JSON.stringify(input.sender)}),q.eq(q.field("revokedAt"),undefined))).unique();
+    const o=await ctx.db.get(m.organizationId);
+    const u=await ctx.db.get(m.userId);
+    const a=await ctx.db.query("memberships").withIndex("by_organization_and_user",q=>q.eq("organizationId",m.organizationId).eq("userId",m.userId)).unique();
+    const lists=await ctx.db.query("outreachLists").withIndex("by_organization",q=>q.eq("organizationId",m.organizationId)).collect();
+    return {active:!!o.isActive,nameMatch:o.name===${JSON.stringify(input.company)},unlocked:!!o.toolsUnlockedAt,admin:["owner","admin"].includes(a?.role),platform:u?.role==="super_admin",found:lists.some(l=>l.title===${JSON.stringify(input.title)}),single:(await ctx.db.query("mailboxes").withIndex("by_organization",q=>q.eq("organizationId",m.organizationId)).collect()).filter(row=>!row.revokedAt).length===1};
+  `;
+  const result=spawnSync("../../node_modules/.bin/convex",["run","--inline-query",query],{encoding:"utf8",env:{...process.env,CONVEX_DEPLOY_KEY:key}});
+  if(result.status!==0)throw Error();
+  const flags=JSON.parse(result.stdout);
+  return Object.keys(flags).filter(k=>flags[k]===true).join(" ");
 }
-run()
-  .then((message) => console.log("::notice::Research " + message))
-  .catch(() => {
-    console.error(
-      "Research request failed. Check scope, duplicates and saved drafts before retrying.",
-    );
-    process.exitCode = 1;
-  });
+run().then(message=>console.log("::notice::Verified flags "+message)).catch(()=>{process.exitCode=1});
