@@ -97,7 +97,8 @@ export type Outgoing = {
   body: string;
   /** The company and its postal address, the law's footer. */
   footer: string;
-  unsubscribeUrl: string;
+  /** Null only for a one-time mailbox test outside any campaign. */
+  unsubscribeUrl: string | null;
   /** Where a reply goes, when the app catches replies (lib/emailOutreach.ts replyAddress). */
   replyTo?: string;
   /** This message's own id, and for a follow-up the first message's, to thread it. */
@@ -107,7 +108,7 @@ export type Outgoing = {
 
 /** The text a person reads: the body, then the footer and the way out. */
 export function textOf(m: Pick<Outgoing, "body" | "footer" | "unsubscribeUrl">): string {
-  return `${m.body.trim()}\n\n--\n${m.footer}\nDon't want these emails? Unsubscribe: ${m.unsubscribeUrl}`;
+  return `${m.body.trim()}\n\n--\n${m.footer}${m.unsubscribeUrl ? `\nDon't want these emails? Unsubscribe: ${m.unsubscribeUrl}` : ""}`;
 }
 
 export function htmlOf(m: Pick<Outgoing, "body" | "footer" | "unsubscribeUrl">): string {
@@ -116,7 +117,7 @@ export function htmlOf(m: Pick<Outgoing, "body" | "footer" | "unsubscribeUrl">):
     .split(/\n{2,}/)
     .map((p) => `<p style="margin:0 0 12px">${escapeHtml(p).replace(/\n/g, "<br>")}</p>`)
     .join("");
-  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222">${paras}<p style="margin:24px 0 0;font-size:12px;color:#777">${escapeHtml(m.footer)}<br>Don't want these emails? <a href="${escapeHtml(m.unsubscribeUrl)}" style="color:#777">Unsubscribe</a></p></div>`;
+  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#222">${paras}<p style="margin:24px 0 0;font-size:12px;color:#777">${escapeHtml(m.footer)}${m.unsubscribeUrl ? `<br>Don't want these emails? <a href="${escapeHtml(m.unsubscribeUrl)}" style="color:#777">Unsubscribe</a>` : ""}</p></div>`;
 }
 
 /** The whole message, as Gmail's send call takes it (base64url of the RFC 5322 text). */
@@ -130,8 +131,10 @@ export function rawMessage(m: Outgoing): string {
     `Message-ID: ${m.messageId}`,
     ...(m.inReplyTo ? [`In-Reply-To: ${m.inReplyTo}`, `References: ${m.inReplyTo}`] : []),
     ...(m.replyTo ? [`Reply-To: ${m.replyTo}`] : []),
-    `List-Unsubscribe: <${m.unsubscribeUrl}>`,
-    "List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+    ...(m.unsubscribeUrl ? [
+      `List-Unsubscribe: <${m.unsubscribeUrl}>`,
+      "List-Unsubscribe-Post: List-Unsubscribe=One-Click",
+    ] : []),
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ];

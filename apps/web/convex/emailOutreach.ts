@@ -10,7 +10,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
@@ -90,6 +90,7 @@ export const mailbox = query({
     const last = live ?? (await lastMailbox(ctx, organizationId));
     const { booked } = await bookedDays(ctx, organizationId);
     return {
+      supportsTestEmail: true,
       connected: live ? { email: live.email, name: live.name, dailyCap: live.dailyCap, connectedAt: live.connectedAt } : null,
       /** Disconnected, or Google took the permission back: what happened, to say so. */
       lost: !live && last?.revokedAt ? { email: last.email, why: last.lastError ?? "Disconnected" } : null,
@@ -765,6 +766,57 @@ export const saveAccess = internalMutation({
   args: { mailboxId: v.id("mailboxes"), accessToken: v.string(), accessExpiresAt: v.number() },
   handler: async (ctx, { mailboxId, ...access }) => {
     await ctx.db.patch(mailboxId, access);
+  },
+});
+
+const testArgs = { organizationId: v.id("organizations"), to: v.string(), expectedFrom: v.string() };
+
+// Reserve before contacting Google so concurrent taps cannot send twice.
+export const reserveTest = internalMutation({
+  args: testArgs,
+  handler: async (ctx, { organizationId, to, expectedFrom }) => {
+    const { organization } = await requireMember(ctx, organizationId, "admin");
+    const box = await liveMailbox(ctx, organizationId);
+    if (!box || box.email !== expectedFrom) fail("INVALID", "Check the connected Gmail address and try again.");
+    if (!postalOf(organization)) fail("INVALID", "Add your company's street address under General first.");
+    const recipient = to.trim().toLowerCase();
+    const [local, domain, ...extra] = recipient.split("@");
+    if (recipient.length > 254 || extra.length || !domain?.includes(".") ||
+        local.length > 64 || !/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*$/.test(local) ||
+        !domain.split(".").every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) {
+      fail("INVALID", "Enter one valid email address.");
+    }
+    if (await optedOut(ctx, organizationId, recipient)) fail("INVALID", "That address has opted out.");
+    const now = Date.now();
+    const attempts = (box.testAttempts ?? []).filter(at => now - at < 86_400_000);
+    if (attempts.length >= 5) fail("INVALID", "Only five tests are allowed in 24 hours.");
+    if (attempts.some(at => now - at < 60_000)) fail("INVALID", "Wait a minute between tests.");
+    await ctx.db.patch(box._id, { testAttempts: [...attempts, now] });
+    return {
+      recipient, refreshTokenEnc: box.refreshTokenEnc, footer: footerOf(organization),
+      from: { email: box.email, name: box.name ? `${box.name} (${organization.name})` : organization.name },
+    };
+  },
+});
+
+export const sendTest = action({
+  args: testArgs,
+  handler: async (ctx, args): Promise<null> => {
+    const job = await ctx.runMutation(internal.emailOutreach.reserveTest, args);
+    try {
+      const token = await refreshAccess(await open(job.refreshTokenEnc));
+      await sendRaw(token.access, rawMessage({
+        from: job.from, to: job.recipient, footer: job.footer,
+        subject: "Webb Leads delivery test",
+        body: "This is a one-time test of your Outreach Gmail connection. No reply is needed.",
+        messageId: `<${randomToken()}@webbleads.com>`,
+        unsubscribeUrl: null,
+      }));
+    } catch (err) {
+      if (isRevoked(err)) fail("INVALID", "Reconnect Gmail before sending another test.");
+      fail("INVALID", "Gmail did not confirm the send. Check the inbox and spam before trying again.");
+    }
+    return null;
   },
 });
 

@@ -16,6 +16,7 @@ const api = {
   approve: jest.fn(async () => ({ count: 2, first: Date.parse('2026-11-10T20:10:00Z'), last: Date.parse('2026-11-10T20:14:00Z') })),
   connect: jest.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?x=1'),
   disconnect: jest.fn(async () => null),
+  sendTest: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
   template: jest.fn(async () => ({ subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
   saveTemplate: jest.fn(async () => null),
@@ -44,6 +45,7 @@ jest.mock('../../../lib/api', () => ({
     approve: (...a: unknown[]) => api.approve(...(a as [])),
     connect: (...a: unknown[]) => api.connect(...(a as [])),
     disconnect: (...a: unknown[]) => api.disconnect(...(a as [])),
+    sendTest: (...a: unknown[]) => api.sendTest(...(a as [])),
     setDailyCap: (...a: unknown[]) => api.setDailyCap(...(a as [])),
     template: (...a: unknown[]) => api.template(...(a as [])),
     saveTemplate: (...a: unknown[]) => api.saveTemplate(...(a as [])),
@@ -265,6 +267,21 @@ describe('writing from your own template', () => {
 });
 
 describe('the Email settings', () => {
+  it('sends a single test from the displayed mailbox and reports acceptance', async () => {
+    mailbox = { ...connected, supportsTestEmail: true };
+    await show(<EmailSetting organizationId="o1" />);
+    const input = document.querySelector('#test-recipient') as HTMLInputElement;
+    expect(button('Send Test Email').disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'test@example.org');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button('Send Test Email').click());
+    expect(api.sendTest).toHaveBeenCalledTimes(1);
+    expect(api.sendTest).toHaveBeenCalledWith('o1', 'test@example.org', 'jo@gmail.com');
+    expect(document.body.textContent).toContain('Gmail accepted the test');
+  });
+
   it('connected: the address, the daily limit saved, Disconnect; the footer address shown', async () => {
     mailbox = connected;
     await show(<EmailSetting organizationId="o1" companyName="Webb Roofing" result="connected" />);

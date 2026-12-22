@@ -180,6 +180,45 @@ async function connect(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeo
   expect(res.headers.get("location")).toMatch(/\/outreach\?gmail=connected$/);
 }
 
+test("a one-time Gmail test checks the sender and recipient without starting Outreach", async () => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  vi.stubEnv("AUTH_GOOGLE_ID", "client");
+  vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+  vi.stubEnv("MAILBOX_KEY", KEY);
+  const t = setup();
+  const co = await company(t);
+  const organizationId = co.organizationId;
+  const sent = fakeGoogle();
+  await connect(t, co);
+  const args = { organizationId, to: "test+check@example.org", expectedFrom: "jo@gmail.com" };
+  const send = api.emailOutreach.sendTest;
+  await expect(co.as.action(send, args)).rejects.toThrow(/street address/);
+  await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+  await expect(t.action(send, args)).rejects.toThrow();
+  await expect(co.as.action(send, { ...args, expectedFrom: "other@example.org" })).rejects.toThrow(/connected Gmail/);
+  for (const to of ["a@example.com,b@example.com", "a@example.com\r\nBcc: b@example.com", "bad"]) {
+    await expect(co.as.action(send, { ...args, to })).rejects.toThrow(/one valid/);
+  }
+  await co.as.action(send, args);
+  await expect(co.as.action(send, args)).rejects.toThrow(/minute/);
+  expect(sent).toHaveLength(1);
+  const mail = decode(sent[0].raw);
+  expect(mail).toContain("jo@gmail.com");
+  expect(mail).toContain("To: test+check@example.org");
+  expect(mail).toContain("one-time test");
+  expect(mail).toContain("1 Main St");
+  expect(mail).not.toContain("Unsubscribe");
+  await t.run(async ctx => {
+    for (const table of ["emailCampaigns", "outreachEmails", "outreachContacts", "leads"] as const) {
+      expect(await ctx.db.query(table).collect()).toHaveLength(0);
+    }
+  });
+  vi.setSystemTime(Date.now() + 61_000);
+  const blocked = fakeGoogle({ revoked: true });
+  await expect(co.as.action(send, args)).rejects.toThrow(/Reconnect Gmail/);
+  expect(blocked).toHaveLength(0);
+});
+
 describe("emailing owners from the company's Gmail", () => {
   test("connect, draft, approve, send from Gmail with follow-ups planned; nothing for owners who can't be emailed", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
