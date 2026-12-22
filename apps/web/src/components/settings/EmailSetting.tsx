@@ -10,7 +10,7 @@ const errorText = (err: unknown) => (err instanceof Error && err.message ? err.m
  * send-only permission, which Outreach emails go out from; its daily limit,
  * and what's still missing (the street address the footer needs).
  */
-export const EmailSetting: React.FC<{ organizationId: string; result?: string | null }> = ({ organizationId, result }) => {
+export const EmailSetting: React.FC<{ organizationId: string; companyName?: string; result?: string | null }> = ({ organizationId, companyName, result }) => {
   const [m, setM] = useState<MailboxInfo | null>(null);
   const [cap, setCap] = useState('');
   const [busy, setBusy] = useState(false);
@@ -59,9 +59,10 @@ export const EmailSetting: React.FC<{ organizationId: string; result?: string | 
   return (
     <div className={box} data-testid="email-setting">
       <div>
-        <h2 className="text-lg font-semibold text-white">Email</h2>
+        <h2 className="text-lg font-semibold text-white">Email{companyName && ` for ${companyName}`}</h2>
         <p className="text-sm text-gray-400">
-          Outreach emails go out from your own Gmail, in your name. Webb Leads can only send: it never reads your inbox.
+          {!m.connected && 'Choose the Gmail address customers should see. It can differ from your Webb Leads login. '}
+          Webb Leads can send email but cannot read your inbox.
         </p>
       </div>
       {note && (
@@ -79,7 +80,7 @@ export const EmailSetting: React.FC<{ organizationId: string; result?: string | 
           <div className="flex flex-wrap items-center gap-3">
             <Mail className="w-5 h-5 text-[#7fb0e0]" aria-hidden />
             <div className="flex-1 min-w-0">
-              <p className="text-white">Connected as {m.connected.email}</p>
+              <p className="text-white break-all">Connected as {m.connected.email}</p>
               <p className="text-xs text-gray-500">
                 {m.today} sent or booked today · replies {m.replies ? 'come back to Outreach and go to Leads' : 'go straight to your Gmail'}
               </p>

@@ -23,19 +23,18 @@ export function setupMissing(env: Record<string, string | undefined> = process.e
   return missing;
 }
 
-export function authUrl(state: string, loginHint?: string, env: Record<string, string | undefined> = process.env): string {
+export function authUrl(state: string, env: Record<string, string | undefined> = process.env): string {
   const params = new URLSearchParams({
     client_id: env.AUTH_GOOGLE_ID ?? "",
     redirect_uri: gmailRedirect(),
     response_type: "code",
     scope: SCOPES.join(" "),
     access_type: "offline",
-    // Always the consent screen: without it Google sends no refresh token on a second connect.
-    prompt: "consent",
+    // Choose the sender separately from sign-in. Keep consent for offline access on reconnect.
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     state,
   });
-  if (loginHint) params.set("login_hint", loginHint);
   return `https://accounts.google.com/o/oauth2/v2/auth?${params}`;
 }
 
