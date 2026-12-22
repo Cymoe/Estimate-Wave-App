@@ -10,6 +10,7 @@ import { nowIso } from "./lib/access";
 import { BulkDncError, pollBulkDnc, submitBulkDnc } from "./lib/bulkDnc";
 import { CHECK_AT_MOST, rankPhones, tracerfyKey } from "./lib/skipTrace";
 import { bumpStat, cellsOf, DNC_REUSE_MS, queueScreen, scheduleDncBatch, settleAfterLookup, writeEnrichment } from "./outreach";
+import { reserveUsage } from "./outreachCosts";
 
 type Batch = Doc<"outreachDncBatches">;
 type Result = Batch["results"][number];
@@ -30,7 +31,7 @@ export const stage = internalMutation({
     if (cells.phone.status !== "running" || cells.phone.at !== row.at) return;
     const phones = rankPhones(screen.phones).slice(0, CHECK_AT_MOST);
     if (!phones.length) {
-      await writeEnrichment(ctx, { contactId: c._id, field: "phone", queueId, error: "No valid phone numbers to screen.", tries: screen.tries });
+      await writeEnrichment(ctx, { contactId: c._id, field: "phone", queueId, budgetId: row.budgetId, error: "No valid phone numbers to screen.", tries: screen.tries });
       return;
     }
     // Move the existing hold. A late watchdog or exception from the original lookup
@@ -38,12 +39,19 @@ export const stage = internalMutation({
     const at = new Date(Math.max(Date.now(), Date.parse(row.at) + 1)).toISOString();
     await ctx.db.patch(row._id, { fields: row.fields.filter((f) => f !== "phone") });
     await ctx.db.patch(c._id, { enrichment: { ...cells, phone: { ...cells.phone, at } }, updatedAt: at });
-    await queueScreen(ctx, c, at, { ...screen, phones }, row.free);
+    await queueScreen(ctx, c, at, { ...screen, phones }, row.free, row.budgetId);
   },
 });
 
 const waiting = (ctx: MutationCtx, organizationId: Id<"organizations">) =>
   ctx.db.query("outreachQueue").withIndex("by_state_and_organization", (q) => q.eq("state", "screening").eq("organizationId", organizationId));
+
+// An upload belongs to a single approval. Other runs (including legacy jobs
+// without a budget) stay queued and may reuse the resulting cached answers.
+async function nextGroup(ctx: MutationCtx, organizationId: Id<"organizations">) {
+  const rows = await waiting(ctx, organizationId).take(OWNERS_PER_JOB);
+  return rows.filter((row) => row.budgetId === rows[0].budgetId);
+}
 
 async function closeBatch(ctx: MutationCtx, batch: Batch) {
   await ctx.db.delete(batch._id);
@@ -63,7 +71,7 @@ export const claim = internalMutation({
     const batch = await ctx.db.get(batchId);
     if (batch?.phase !== "gathering") return null;
     const { organizationId } = batch;
-    const rows = await waiting(ctx, organizationId).take(OWNERS_PER_JOB);
+    const rows = await nextGroup(ctx, organizationId);
     if (!rows.length) {
       await closeBatch(ctx, batch);
       return null;
@@ -108,6 +116,26 @@ export const claim = internalMutation({
     if (!numbers.length) {
       await startSettlement(ctx, batch);
       return null;
+    }
+    // Reserve only the distinct numbers that need a provider check. This
+    // commits with the phase change, before any upload can leave the worker.
+    const budgetId = rows[0].budgetId;
+    if (budgetId) {
+      if (!tracerfyKey(process.env)?.trim()) {
+        await startSettlement(ctx, batch, "Tracerfy is not connected.");
+        return null;
+      }
+      const reservation = await reserveUsage(ctx, budgetId, organizationId, SOURCE, numbers.length, true);
+      if (!reservation.ok) {
+        await startSettlement(ctx, batch, reservation.error);
+        return null;
+      }
+      if (reservation.units < numbers.length) {
+        // Try one number per owner before buying second or third checks.
+        const first = new Set(rows.map(row => row.screen?.phones.find(p => !known.has(p.number))?.number));
+        numbers.sort((a, b) => Number(first.has(b)) - Number(first.has(a)));
+        numbers.length = reservation.units;
+      }
     }
     const nextAt = Date.now() + GAP_MS;
     if (pace) await ctx.db.patch(pace._id, { nextAt });
@@ -219,24 +247,31 @@ export const settle = internalMutation({
         const phones = [];
         for (const phone of screen.phones) {
           const result = answers.get(phone.number);
-          if (!result) break;
+          if (!result) continue;
           // An owner may opt out while the file is being processed.
           const dnc = Boolean(phone.dnc || result.dnc || await onDoNotCall(ctx, phone.number, lists));
           phones.push({ ...phone, dnc, litigator: Boolean(phone.litigator || result.litigator) });
         }
-        if (phones.length && phones.length === screen.phones.length) {
-          const clear = phones.filter((p) => !p.dnc && !p.litigator).length;
-          const outcome = clear ? "hit" : "miss";
-          const note = `Bulk Do Not Call screening · ${clear} of ${phones.length} clear`;
-          await writeEnrichment(ctx, { contactId, field: "phone", source: screen.source, phones, tries: [...screen.tries, { source: SOURCE, outcome, note }] });
-          await bumpStat(ctx, c.organizationId, SOURCE, "phone", clear > 0, 0, nowIso());
-        } else {
-          const error = batch.error ?? "Incomplete Do Not Call results. Phone numbers withheld.";
+        const clear = phones.filter((p) => !p.dnc && !p.litigator).length;
+        const missing = screen.phones.filter(p => !answers.has(p.number));
+        // A partial approval can leave some numbers unsubmitted. Only publish
+        // a partial answer if at least one is clear and no submitted result is
+        // missing. Keep unexamined candidates out of contacts and exports.
+        const partial = row.budgetId && clear > 0 && missing.length > 0 && missing.every(p => !batch.numbers.includes(p.number));
+        if (missing.length) {
           const old = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", contactId)).first();
           if (old) await ctx.db.delete(old._id);
-          const retryId = await ctx.db.insert("outreachDncRetries", { contactId, screen });
+          const retryId = await ctx.db.insert("outreachDncRetries", { contactId, screen: partial ? { ...screen, phones: missing } : screen });
           await ctx.scheduler.runAfter(DNC_REUSE_MS, internal.outreachDnc.forget, { id: retryId });
-          await writeEnrichment(ctx, { contactId, field: "phone", error, tries: [...screen.tries, { source: SOURCE, outcome: "error", note: error }] });
+        }
+        if (phones.length && (!missing.length || partial)) {
+          const outcome = clear ? "hit" : "miss";
+          const note = `Bulk Do Not Call screening · ${clear} of ${phones.length} clear` + (partial ? ` · ${missing.length} withheld` : "");
+          await writeEnrichment(ctx, { contactId, field: "phone", budgetId: row.budgetId, source: screen.source, phones, tries: [...screen.tries, { source: SOURCE, outcome, note }] });
+          await bumpStat(ctx, c.organizationId, SOURCE, "phone", clear > 0, 0, nowIso());
+        } else {
+          const error = batch.error ?? (row.budgetId ? "Provider spending cap reached. Unscreened numbers withheld." : "Incomplete Do Not Call results. Phone numbers withheld.");
+          await writeEnrichment(ctx, { contactId, field: "phone", budgetId: row.budgetId, error, tries: [...screen.tries, { source: SOURCE, outcome: "error", note: error }] });
         }
       }
       await ctx.db.delete(id);
@@ -254,7 +289,7 @@ export const expire = internalMutation({
     const batch = await ctx.db.get(batchId);
     if (!batch) return;
     if (batch.phase === "gathering") {
-      batch.queueIds = (await waiting(ctx, batch.organizationId).take(OWNERS_PER_JOB)).map((r) => r._id);
+      batch.queueIds = (await nextGroup(ctx, batch.organizationId)).map((r) => r._id);
     }
     await startSettlement(ctx, batch, batch.error ?? TIMEOUT);
   },

@@ -68,6 +68,8 @@ test.each([false, true])("one retry for both fields retains their progress, hold
   for (const k of ["BATCHDATA_API_KEY", "ENFORMION_AP_NAME", "HUNTER_API_KEY", "LEADMAGIC_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "ZEROBOUNCE_API_KEY"]) vi.stubEnv(k, "");
   vi.stubEnv("TRACERFY_API_KEY", "tf-test");
   vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api");
+  vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ "tracerfy-dnc": 1000 }));
   let lookups = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/trace/lookup/")) {
@@ -75,7 +77,7 @@ test.each([false, true])("one retry for both fields retains their progress, hold
       if (++lookups <= 2) return Response.json({ detail: "slow down", retry_after_seconds: 0.001 }, { status: 429 });
       return Response.json({ hit: true, persons: [{ phones: [{ number: "4325550300", type: "Mobile" }], emails: ["vance@company.example"] }] });
     }
-    if (url.endsWith("/dnc/lookup/")) return Response.json({ results: [{ phone: "4325550300", hit: false, is_clean: true, national_dnc: false, state_dnc: false, litigator: false }] });
+    if (url.endsWith("/dnc/scrub/")) return Response.json({ dnc_queue_id: 1 });
     throw new Error("Unexpected request");
   }));
   const first = await enrich(bulk);
@@ -91,11 +93,20 @@ test.each([false, true])("one retry for both fields retains their progress, hold
   expect(after.enrichment?.email.at).toBe(pending[0].at);
   expect(await t.mutation(internal.outreach.giveUp, { contactId, at: first.at, fields: ["phone", "email"] })).toEqual({ failed: 0 });
   expect(lookups).toBe(2);
-  if (bulk) return; // Bulk screening has its own lifecycle tests.
+  const budgetId = pending[0].budgetId!;
+  expect(await t.run(ctx => ctx.db.get(budgetId))).toMatchObject({ usedMicros: 200000 });
   vi.setSystemTime(Date.now() + BUSY_RETRY_MS[0] + 1);
   await t.mutation(internal.outreach.pump, {});
   await t.finishAllScheduledFunctions(() => {});
   expect(lookups).toBe(3);
+  // A single-owner request and a list both use the reserved screening path.
+  expect(await queue()).toMatchObject([{ state: "screening", budgetId, fields: ["phone"] }]);
+  expect((await read()).phones).toBeUndefined();
+  const batchId = await t.run(async ctx => (await ctx.db.query("outreachDncBatches").unique())!._id);
+  await t.action(internal.outreachDnc.submit, { batchId });
+  await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number: "4325550300", dnc: false, litigator: false }] });
+  await t.mutation(internal.outreachDnc.settle, { batchId });
+  expect(await t.run(ctx => ctx.db.get(budgetId))).toMatchObject({ usedMicros: 301000, walletCents: UNLOCK_CENTS });
   expect((await read()).enrichment).toMatchObject({ phone: { status: "found", chargedCents: UNLOCK_CENTS }, email: { status: "found" } });
   expect(await t.run(async (ctx) => ctx.db.query("walletTransactions").collect())).toHaveLength(1);
   expect(await queue()).toEqual([]);

@@ -681,6 +681,8 @@ export const dncCandidates = v.object({
 });
 export const dncResult = v.object({ number: v.string(), dnc: v.boolean(), litigator: v.boolean() });
 export const outreachCell = v.object({
+  // Keep the original authorization across delays, including credit recovery.
+  budgetId: v.optional(v.id("outreachBudgets")),
   /** Preserve list screening if an empty source account delays the lookup. */
   bulkDnc: v.optional(v.boolean()),
   status: v.union(v.literal("locked"), v.literal("running"), v.literal("found"), v.literal("none"), v.literal("failed")),
@@ -2016,11 +2018,37 @@ export default defineSchema({
     phone: v.optional(outreachPhone), pending: v.optional(outreachEmail),
   }).index("by_contact", ["contactId"]),
 
+  // One authorization for all pages and fields of a single confirmed lookup.
+  // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
+  outreachBudgets: defineTable({
+    organizationId: v.id("organizations"),
+    listId: v.optional(v.id("outreachLists")),
+    requestedBy: v.id("users"),
+    runKey: v.string(),
+    capCents: v.number(),
+    usedMicros: v.number(),
+    blocked: v.number(),
+    verifiedEmails: v.number(),
+    callablePhones: v.number(),
+    walletCents: v.number(),
+    providers: v.array(v.object({
+      source: v.string(), units: v.number(), usedMicros: v.number(), blocked: v.number(),
+    })),
+  })
+    .index("by_org_run", ["organizationId", "runKey"])
+    .index("by_org_list", ["organizationId", "listId"]),
+  // Run-scoped fingerprints keep shared results from inflating the yield.
+  outreachBudgetResults: defineTable({
+    budgetId: v.id("outreachBudgets"),
+    fingerprint: v.string(),
+  }).index("by_result", ["budgetId", "fingerprint"]),
+
   // Lookups waiting their turn and the ones running now (outreach.ts pump):
   // only so many run at once across every company, shared out in turn, so
   // a big batch neither floods the sources nor times out waiting in line.
   // `fields` are the ones still to land; the row goes when the lookup ends.
   outreachQueue: defineTable({
+    budgetId: v.optional(v.id("outreachBudgets")),
     organizationId: v.id("organizations"),
     contactId: v.id("outreachContacts"),
     fields: v.array(outreachField),
@@ -2053,6 +2081,7 @@ export default defineSchema({
     // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
     skip: v.optional(v.array(v.string())),
   })
+    .index("by_budget", ["budgetId"])
     .index("by_state_and_organization", ["state", "organizationId", "notBefore"])
     .index("by_contact", ["contactId"]),
 

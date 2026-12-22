@@ -78,6 +78,7 @@ import type * as ageChecks from "../ageChecks.js";
 import type * as waterfallDiscovery from "../waterfallDiscovery.js";
 import type * as waterfallOcean from "../waterfallOcean.js";
 import type * as freePass from "../freePass.js";
+import type * as outreachCosts from "../outreachCosts.js";
 import type * as outreachDnc from "../outreachDnc.js";
 import type * as skipTrace from "../skipTrace.js";
 import type * as outreach from "../outreach.js";
@@ -188,6 +189,7 @@ declare const fullApi: ApiFromModules<{
   waterfallDiscovery: typeof waterfallDiscovery;
   waterfallOcean: typeof waterfallOcean;
   freePass: typeof freePass;
+  outreachCosts: typeof outreachCosts;
   outreachDnc: typeof outreachDnc;
   skipTrace: typeof skipTrace;
   outreachRebuild: typeof outreachRebuild;

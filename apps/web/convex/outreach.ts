@@ -19,6 +19,7 @@ import {
 } from "./_generated/server";
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
+import { openBudget, providerBudget, recordResults, screeningPriced } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
 import { listsState, onDoNotCall } from "./calls";
@@ -1652,6 +1653,7 @@ export const contacts = query({
       /** Phones the company can still find free (its first FREE_LOOKUPS). */
       freeLookups: freeLookupsLeft(organization),
       bulkDnc: phoneScrub(process.env).connected && !simulating(),
+      screeningPriced: screeningPriced(),
       unlockCents: UNLOCK_CENTS,
       companyUnlockCents: COMPANY_UNLOCK_CENTS,
       researchCents: RESEARCH_CENTS,
@@ -1748,6 +1750,7 @@ export const contactsPage = query({
         balanceCents: organization.walletBalanceCents ?? 0,
         freeLookups: freeLookupsLeft(organization),
         bulkDnc: phoneScrub(process.env).connected && !simulating(),
+        screeningPriced: screeningPriced(),
         unlockCents: UNLOCK_CENTS,
         companyUnlockCents: COMPANY_UNLOCK_CENTS,
         researchCents: RESEARCH_CENTS,
@@ -2156,6 +2159,7 @@ export const readiness = internalQuery({
       phoneCheckers: on(phoneCheckers(env)),
       doNotCallScrub: phoneScrub(env).connected,
       bulkDnc: {
+        priced: screeningPriced(),
         connected: phoneScrub(env).connected,
         creditHold: Boolean(await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", "tracerfy")).first()),
         screening: waiting.filter((w) => w.state === "screening").length,
@@ -2692,7 +2696,7 @@ async function cancelWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, error
   const now = nowIso();
   for (const f of fields) {
     const cell = cellFor(cells, f);
-    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, error };
+    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, budgetId: cell.budgetId, error };
   }
   const patch = { enrichment: cells, ...(fields.includes("research") ? { researchQuestion: undefined } : {}), updatedAt: now };
   await ctx.db.patch(c._id, patch);
@@ -3245,6 +3249,7 @@ const enrichDef = mutationDef({
     organizationId: v.id("organizations"),
     contactIds: v.array(v.id("outreachContacts")),
     fields: v.optional(v.array(outreachField)),
+    providerBudget: v.optional(providerBudget),
     // null explicitly selects All contacts. Omitted by legacy callers and older approvals.
     listId: v.optional(v.union(v.id("outreachLists"), v.null())),
     /** The last page of a bulk request may contain just one owner. */
@@ -3252,7 +3257,7 @@ const enrichDef = mutationDef({
     /** For research: what to find out; the default question when left out. */
     question: v.optional(v.string()),
   },
-  handler: async (ctx, { organizationId, contactIds, fields = ["person", "phone", "email"], question, bulk, listId }) => {
+  handler: async (ctx, { organizationId, contactIds, fields = ["person", "phone", "email"], question, bulk, listId, providerBudget: approval }) => {
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
     if (listId) await requireLookupList(ctx, organizationId, listId);
@@ -3286,6 +3291,10 @@ const enrichDef = mutationDef({
       const free = held ? `${dollars(Math.max(0, balance - held))} available (${dollars(held)} held for lookups still running)` : `${dollars(balance)} available`;
       fail("INVALID", `Balance too low: ${dollars(cost)} needed for ${needs}, ${free}`);
     }
+    // All pages share the browser's approval key. Give older single requests
+    // the same server-side default. Standalone AI research is a separate tool.
+    const budgetId = jobs.some(j => j.fields.some(f => f !== "research"))
+      ? await openBudget(ctx, organizationId, user._id, listId ?? undefined, approval) : undefined;
     // Capture the screening requirement on enqueue. Losing the key in flight must not expose numbers.
     const bulkDnc = (bulk || contactIds.length > 1) && phoneScrub(process.env).connected;
     const asked = question?.trim().slice(0, 300) || DEFAULT_RESEARCH_QUESTION;
@@ -3300,7 +3309,7 @@ const enrichDef = mutationDef({
       const delay = turn * FAMILY_STAGGER_MS;
       later.add(delay);
       const cells = { ...cellsOf(contact) };
-      for (const f of open) cells[f] = { status: "running", at: now, requestedBy: user._id };
+      for (const f of open) cells[f] = { status: "running", at: now, requestedBy: user._id, budgetId };
       // Asked for on purpose: whatever a delete decided for it once its lookup landed no longer applies.
       await ctx.db.patch(contact._id, { enrichment: cells, unlock: undefined, afterLookup: undefined, ...(open.includes("research") ? { researchQuestion: asked } : {}), updatedAt: now });
       // A fresh run starts its narration over.
@@ -3312,14 +3321,14 @@ const enrichDef = mutationDef({
       for (const stale of rows) if (!stale.fields.some((f) => cellFor(cellsOf(contact), f).status === "running" && !open.includes(f))) await ctx.db.delete(stale._id);
       // Only this explicit unlock can submit a privately held free-pass number.
       // Cron retries and the free pass never reach this branch.
-      let remaining = await reuseTrace(ctx, contact, open, now);
+      let remaining = await reuseTrace(ctx, contact, open, now, false, budgetId);
       if (remaining.includes("phone")) {
         const candidate = await savedFreeCandidate(ctx, contact);
         if (candidate?.phone) {
           const source = candidate.phone.source;
           await queueScreen(ctx, contact, now, { source, phones: [candidate.phone], tries: [
             { source, outcome: "hit", note: "Saved during the free first pass" },
-          ] });
+          ] }, false, budgetId);
           if (candidate.pending) await ctx.db.patch(candidate._id, { phone: undefined });
           else await ctx.db.delete(candidate._id);
           remaining = remaining.filter(f => f !== "phone");
@@ -3330,7 +3339,7 @@ const enrichDef = mutationDef({
         organizationId,
         contactId: contact._id,
         fields: remaining,
-        bulk: bulkDnc,
+        bulk: bulkDnc, budgetId,
         ...(listId ? { listId } : {}),
         ...(listId !== undefined && !isSampleRun(contact) && remaining.some(f => f !== "research") ? { unified: true } : {}),
         ...((listId !== undefined || isCompany(contact)) && !isSampleRun(contact) && freeDiscoveryStatus(process.env).exa ? { discovery: true } : {}),
@@ -3352,22 +3361,22 @@ export const enqueueApproved = enrichDef.handler;
 export const DNC_REUSE_MS = 24 * 60 * 60_000;
 
 /** A retry within a day needs only another scrub. Use the same shortcut for staff and owner retries. */
-async function reuseTrace(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Doc<"outreachQueue">["fields"], at: string, free = false) {
+async function reuseTrace(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Doc<"outreachQueue">["fields"], at: string, free = false, budgetId?: Id<"outreachBudgets">) {
   const phone = cellsOf(c).phone;
   if (!fields.includes("phone") || phone.status !== "failed" || phone.tries?.at(-1)?.source !== "tracerfy-dnc") return fields;
   const retry = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", c._id)).first();
   if (!retry || retry._creationTime <= Date.now() - DNC_REUSE_MS) return fields;
-  await queueScreen(ctx, c, at, retry.screen, free);
+  await queueScreen(ctx, c, at, retry.screen, free, budgetId);
   await ctx.db.delete(retry._id);
   return fields.filter((f) => f !== "phone");
 }
 
 /** Keep only a phone hold while screening, so the owner lookup can give its worker slot back. */
-export async function queueScreen(ctx: MutationCtx, c: Doc<"outreachContacts">, at: string, screen: NonNullable<Doc<"outreachQueue">["screen"]>, free = false) {
+export async function queueScreen(ctx: MutationCtx, c: Doc<"outreachContacts">, at: string, screen: NonNullable<Doc<"outreachQueue">["screen"]>, free = false, budgetId?: Id<"outreachBudgets">) {
   const organizationId = c.organizationId;
   await ctx.db.insert("outreachQueue", {
     organizationId, contactId: c._id, fields: ["phone"], at, notBefore: Date.now(),
-    state: "screening", screen, ...(free ? { free: true } : { phoneCents: phoneCents(c) }),
+    state: "screening", screen, budgetId, ...(free ? { free: true } : { phoneCents: phoneCents(c) }),
   });
   const progress = await progressOf(ctx, c._id, "phone");
   const note = { asking: "tracerfy-dnc", tries: screen.tries };
@@ -3511,7 +3520,7 @@ export const failStuck = internalMutation({
     const cells = { ...cellsOf(c) };
     const now = nowIso();
     const failed = fields.filter((f) => cellFor(cells, f).status === "running" && !covered.has(f));
-    for (const f of failed) cells[f] = { status: "failed", at: now, requestedBy: cellFor(cells, f).requestedBy, error: STUCK_ERROR };
+    for (const f of failed) cells[f] = { status: "failed", at: now, requestedBy: cellFor(cells, f).requestedBy, budgetId: cellFor(cells, f).budgetId, error: STUCK_ERROR };
     if (failed.length) {
       await ctx.db.patch(contactId, { enrichment: cells, ...(failed.includes("research") ? { researchQuestion: undefined } : {}), updatedAt: now });
       await clearProgress(ctx, contactId, failed);
@@ -3650,7 +3659,8 @@ export const tryAgainLater = internalMutation({
     if (job) await ctx.db.patch(job._id, { fields: job.fields.filter((f) => !fields.includes(f)) });
     const price = job?.free || !cell.requestedBy ? { free: true } : field === "phone" ? { phoneCents: job?.phoneCents ?? phoneCents(c) } : {};
     await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId, fields, at, notBefore: Date.now() + wait, state: "queued", bulk: job?.bulk ?? bulk, ...(job?.listId ? {listId:job.listId} : {}), attempt: attempt + 1, ...price, ...(skip?.length ? { skip } : {}),
-      retryCells: job?.retryCells, staffRetryBy: job?.staffRetryBy,
+      retryCells: job?.retryCells, staffRetryBy: job?.staffRetryBy, budgetId: job?.budgetId ?? cell.budgetId,
+      unified: job?.unified, discovery: job?.discovery, oceanClaimed: job?.oceanClaimed,
     });
     await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
     for (const f of fields) {
@@ -3731,6 +3741,19 @@ function creditWaits(c: Doc<"outreachContacts">, source: string): Array<"person"
 async function requeueWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Array<"person" | "phone" | "email">) {
   const now = nowIso();
   const cells = { ...cellsOf(c) };
+  for (const budgetId of new Set(fields.map(f => cells[f].budgetId))) {
+    const group = fields.filter(f => cells[f].budgetId === budgetId);
+    const budget = budgetId && await ctx.db.get(budgetId);
+    if (budgetId && (!budget || budget.organizationId !== c.organizationId ||
+        (budget.listId && !c.listIds.includes(budget.listId)))) continue;
+    await requeueGroup(ctx, c, group, budget?.listId, now, cells);
+  }
+  await ctx.db.patch(c._id, { enrichment: cells, updatedAt: now });
+}
+
+async function requeueGroup(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Array<"person" | "phone" | "email">,
+  listId: Id<"outreachLists"> | undefined, now: string, cells: NonNullable<Doc<"outreachContacts">["enrichment"]>) {
+  const budgetId = cells[fields[0]].budgetId;
   const triesOf = (f: "person" | "phone" | "email") => {
     const cell = cellFor(cells, f);
     return "tries" in cell ? (cell.tries ?? []) : [];
@@ -3739,12 +3762,11 @@ async function requeueWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, fiel
   const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
   const bulk = cells.phone.bulkDnc;
   const requestedBy = fields.map((f) => cellFor(cells, f).requestedBy).find(Boolean);
-  for (const f of fields) cells[f] = { status: "running", at: now, ...(cellFor(cells, f).requestedBy ? { requestedBy: cellFor(cells, f).requestedBy } : {}) };
-  await ctx.db.patch(c._id, { enrichment: cells, updatedAt: now });
+  for (const f of fields) cells[f] = { status: "running", at: now, requestedBy: cells[f].requestedBy, budgetId };
   await clearProgress(ctx, c._id, [...fields]);
   const price = !requestedBy ? { free: true } : fields.includes("phone") ? { phoneCents: phoneCents(c) } : {};
   const retryCells = Object.fromEntries(fields.map(f => [f, cellFor(cellsOf(c), f)]));
-  await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", bulk, retryCells, ...price, ...(skip.length ? { skip } : {}) });
+  await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", bulk, retryCells, budgetId, listId, ...price, ...(skip.length ? { skip } : {}) });
 }
 
 /** The owners waiting on a source's credit, newest first, across every company; at most `limit`. */
@@ -3956,11 +3978,12 @@ const RETRY_FAILED_MAX = 500;
  * own accounts. Goes through the queue like any lookup.
  */
 export const retryNewSources = mutation({
-  args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), dryRun: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, listId, dryRun = false }) => {
-    await requireStaff(ctx);
+  args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), dryRun: v.optional(v.boolean()), providerBudget: v.optional(providerBudget) },
+  handler: async (ctx, { organizationId, listId, dryRun = false, providerBudget: approval }) => {
+    const staff = await requireStaff(ctx);
     if (listId) await requireLookupList(ctx, organizationId, listId);
-    return await queueNewSources(ctx, organizationId, dryRun, listId);
+    const budgetId = dryRun ? undefined : await openBudget(ctx, organizationId, staff._id, listId, approval);
+    return await queueNewSources(ctx, organizationId, dryRun, listId, budgetId, staff._id);
   },
 });
 
@@ -4134,7 +4157,8 @@ async function retryRows(ctx: QueryCtx, organizationId: Id<"organizations">, lis
   return rows.filter((c): c is Doc<"outreachContacts"> => !!c && c.organizationId === organizationId && c.listIds.includes(listId));
 }
 
-async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean, listId?: Id<"outreachLists">) {
+async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizations">, dryRun: boolean, listId?: Id<"outreachLists">,
+  budgetId?: Id<"outreachBudgets">, staffRetryBy?: Id<"users">) {
     const paused = await pausedOwners(ctx, organizationId);
     const now = nowIso();
     const connected = new Set(vendors(process.env).filter((s) => s.connected).map((s) => s.name));
@@ -4154,7 +4178,8 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
       };
       const fields = (["phone", "email"] as const).filter((f) => {
         const cell = cellFor(cells, f);
-        return cell.status === "none" && !cell.simulated && newlyConnected(triesOf(f), connected).length > 0;
+        // A background cron cannot spend against a completed approval.
+        return (staffRetryBy || !cell.budgetId) && cell.status === "none" && !cell.simulated && newlyConnected(triesOf(f), connected).length > 0;
       });
       if (!fields.length) continue;
       const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)));
@@ -4166,10 +4191,14 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
       const missed = (f: "phone" | "email") => new Set(triesOf(f).filter((t) => t.outcome === "miss").map((t) => t.source));
       const skip = [...missed(fields[0])].filter((s) => fields.every((f) => missed(f).has(s)));
       const next = { ...cells };
-      for (const f of fields) next[f] = { status: "running", at: now };
+      for (const f of fields) next[f] = { status: "running", at: now, budgetId };
       await ctx.db.patch(c._id, { enrichment: next, updatedAt: now });
       await clearProgress(ctx, c._id, [...fields]);
-      await ctx.db.insert("outreachQueue", { organizationId, ...(listId ? {listId} : {}), contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", bulk: phoneScrub(process.env).connected, free: true, ...(skip.length ? { skip } : {}) });
+      await ctx.db.insert("outreachQueue", {
+        organizationId, listId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued",
+        bulk: phoneScrub(process.env).connected, free: true, ...(skip.length ? { skip } : {}), budgetId, staffRetryBy,
+        retryCells: Object.fromEntries(fields.map(f => [f, cells[f]])),
+      });
     }
     if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
     return { asked, dryRun, more: asked >= RETRY_FAILED_MAX, sources: [...sources] };
@@ -4178,10 +4207,11 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
 // Count owners once, then retry only the failed fields that are not already
 // covered. Staff confirmation authorizes provider usage, never a wallet debit.
 export const retryFailed = mutation({
-  args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), dryRun: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, listId, dryRun = false }) => {
+  args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), dryRun: v.optional(v.boolean()), providerBudget: v.optional(providerBudget) },
+  handler: async (ctx, { organizationId, listId, dryRun = false, providerBudget: approval }) => {
     const staff = await requireStaff(ctx);
     if (listId) await requireLookupList(ctx, organizationId, listId);
+    const budgetId = dryRun ? undefined : await openBudget(ctx, organizationId, staff._id, listId, approval);
     const paused = await pausedOwners(ctx, organizationId);
     const now = nowIso();
     let asked = 0;
@@ -4198,15 +4228,15 @@ export const retryFailed = mutation({
       asked++;
       if (dryRun) continue;
       const enrichment = { ...cells };
-      for (const field of open) enrichment[field] = { status: "running", at: now };
+      for (const field of open) enrichment[field] = { status: "running", at: now, budgetId };
       await ctx.db.patch(c._id, { enrichment, updatedAt: now });
       await clearProgress(ctx, c._id, open);
-      const fields = await reuseTrace(ctx, c, open, now, true);
+      const fields = await reuseTrace(ctx, c, open, now, true, budgetId);
       if (fields.length) await ctx.db.insert("outreachQueue", {
         organizationId, listId, contactId: c._id, fields, at: now, notBefore: Date.now(), state: "queued",
         bulk: fields.includes("phone") && phoneScrub(process.env).connected,
         unified: true, discovery: freeDiscoveryStatus(process.env).exa,
-        staffRetryBy: staff._id, free: true,
+        staffRetryBy: staff._id, free: true, budgetId,
         retryCells: Object.fromEntries(fields.map(f => [f, cellFor(cells, f)])),
       });
     }
@@ -4463,7 +4493,7 @@ export const giveUp = internalMutation({
     for (const field of fields) {
       const cell = cellFor(cells, field);
       if (cell.status !== "running" || cell.at !== at) continue;
-      cells[field] = { status: "failed", at: nowIso(), requestedBy: cell.requestedBy, error: GIVE_UP_ERROR };
+      cells[field] = { status: "failed", at: nowIso(), requestedBy: cell.requestedBy, budgetId: cell.budgetId, error: GIVE_UP_ERROR };
       failed++;
     }
     if (failed) await ctx.db.patch(contactId, { enrichment: cells, ...(fields.includes("research") && cells.research?.status === "failed" ? { researchQuestion: undefined } : {}), updatedAt: nowIso() });
@@ -4665,10 +4695,11 @@ const recordEnrichmentDef = mutationDef({
     /** From the simulated chain (no phone source connected yet): kept apart, never charged. */
     simulated: v.optional(v.boolean()),
     bulkDnc: v.optional(v.boolean()),
+    budgetId: v.optional(v.id("outreachBudgets")),
     /** A failed trace may have handed its phone off to a separate screening job. */
     queueId: v.optional(v.id("outreachQueue")),
   },
-  handler: async (ctx, { contactId, field, source, phones = [], emails = [], person, research, error, tries, simulated, queueId, bulkDnc }) => {
+  handler: async (ctx, { contactId, field, source, phones = [], emails = [], person, research, error, tries, simulated, queueId, bulkDnc, budgetId }) => {
     const c = await ctx.db.get(contactId);
     if (!c) return null;
     const cells = { ...cellsOf(c) };
@@ -4676,13 +4707,17 @@ const recordEnrichmentDef = mutationDef({
     if (queueId) {
       const job = await ctx.db.get(queueId);
       if (!job || job.contactId !== contactId || job.at !== cellFor(cells, field).at || !job.fields.includes(field)) return null;
+      budgetId = job.budgetId;
     }
+    const cellBudget = cellFor(cells, field).budgetId;
+    if (budgetId && cellBudget && cellBudget !== budgetId) return null;
+    budgetId ??= cellBudget;
     const now = nowIso();
     const requestedBy = cellFor(cells, field).requestedBy;
     const found = field === "phone" ? phones.length > 0 : field === "email" ? emails.length > 0 : field === "person" ? Boolean(person) : Boolean(research);
     // Copied from a related owner with the same decision maker (already paid for there), or a sample run: no charge, no scorecard.
     const shared = source === "shared" || isSampleRun(c) || Boolean(simulated);
-    const mark = simulated ? { simulated: true } : {};
+    const mark = { budgetId, ...(simulated ? { simulated: true } : {}) };
     const price = shared ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
     let chargedCents = 0;
     let unpaid = false;
@@ -4706,6 +4741,8 @@ const recordEnrichmentDef = mutationDef({
       }
     }
     const kept = found && !unpaid;
+    if (budgetId && kept && !shared && field !== "person")
+      await recordResults(ctx, budgetId, c, field === "phone" ? phones : [], field === "email" ? emails : [], chargedCents);
     cells[field] = unpaid
       ? { status: "failed", at: now, requestedBy, source, error: UNPAID_ERROR, tries, ...mark }
       : found

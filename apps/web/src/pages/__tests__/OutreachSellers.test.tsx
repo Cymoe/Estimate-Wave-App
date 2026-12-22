@@ -29,6 +29,7 @@ jest.mock('../../components/market/tools', () => ({ useTools: () => ({ unlocked 
 jest.mock('../../components/market/WalletBar', () => ({}));
 jest.mock('../../lib/api', () => ({
   outreachAPI: {
+    watchCosts: jest.fn(() => () => {}),
     lists: async () => [],
     contacts: () => contacts(),
     preview: (...args: unknown[]) => preview(...(args as [])),

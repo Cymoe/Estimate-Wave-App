@@ -38,7 +38,7 @@ console.log("Waterfall launched=" + automaticPassExists + " Starter configured="
 console.log(`Individual batches exist=${individualBatchesExist}`);
 console.log(`Free discovery enabled exa=${freeDiscovery.exa} treg=${freeDiscovery.treg}`);
 check(typeof bulkDnc?.connected === "boolean", "bulk DNC configuration is available");
-console.log(`Bulk DNC configured=${bulkDnc.connected} creditHold=${bulkDnc.creditHold} screening=${bulkDnc.screening}`);
+console.log(`Bulk DNC configured=${bulkDnc.connected} creditHold=${bulkDnc.creditHold} screening=${bulkDnc.screening} priced=${bulkDnc.priced}`);
 
 // Signed out: data functions must refuse.
 let refused = false;

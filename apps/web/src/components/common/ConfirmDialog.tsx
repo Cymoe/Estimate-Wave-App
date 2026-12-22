@@ -25,9 +25,11 @@ export interface ConfirmOptions {
   altLabel?: string;
 }
 
-export const ConfirmDialog: React.FC<ConfirmOptions & { onAnswer: (yes: boolean) => void; onAlt?: () => void }> = ({
+export const ConfirmDialog: React.FC<ConfirmOptions & { children?: React.ReactNode; confirmDisabled?: boolean; onAnswer: (yes: boolean) => void; onAlt?: () => void }> = ({
   title,
   message,
+  children,
+  confirmDisabled,
   confirmLabel = 'OK',
   cancelLabel = 'Cancel',
   tone = 'danger',
@@ -39,6 +41,8 @@ export const ConfirmDialog: React.FC<ConfirmOptions & { onAnswer: (yes: boolean)
   const cancelRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     cancelRef.current?.focus();
+  }, []);
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -54,17 +58,19 @@ export const ConfirmDialog: React.FC<ConfirmOptions & { onAnswer: (yes: boolean)
       <div className="fixed inset-0 bg-black/70 backdrop-blur-sm motion-safe:animate-fade-in-plain" onClick={() => onAnswer(false)} data-testid="confirm-backdrop" />
       {/* A plain fade and lift: the table rows' entrance (row-in) ends on its wash's transparent frame and kept it, which left the
           box without a background, the dimmed page showing through. */}
-      <div className="relative w-full max-w-sm rounded-lg border border-[#333333] bg-[#1E1E1E] p-6 shadow-2xl motion-safe:animate-appear" data-testid="confirm-panel">
+      <div className="relative w-full max-w-sm max-h-full overflow-y-auto rounded-lg border border-[#333333] bg-[#1E1E1E] p-6 shadow-2xl motion-safe:animate-appear" data-testid="confirm-panel">
         <h3 id={titleId} className="text-base font-semibold text-white">
           {title}
         </h3>
         {message && <p className="mt-2 text-sm text-gray-400">{message}</p>}
+        {children}
         {altLabel ? (
           <div className="mt-6 flex flex-col gap-2">
             <button
               type="button"
+              disabled={confirmDisabled}
               onClick={() => onAnswer(true)}
-              className={`w-full px-4 py-2.5 text-sm font-medium text-white rounded-lg ${tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-[#336699] hover:bg-[#2A5580]'}`}
+              className={`disabled:opacity-50 w-full px-4 py-2.5 text-sm font-medium text-white rounded-lg ${tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-[#336699] hover:bg-[#2A5580]'}`}
             >
               {confirmLabel}
             </button>
@@ -82,8 +88,9 @@ export const ConfirmDialog: React.FC<ConfirmOptions & { onAnswer: (yes: boolean)
             </button>
             <button
               type="button"
+              disabled={confirmDisabled}
               onClick={() => onAnswer(true)}
-              className={`px-4 py-2 text-sm font-medium text-white rounded-lg ${tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-[#336699] hover:bg-[#2A5580]'}`}
+              className={`disabled:opacity-50 px-4 py-2 text-sm font-medium text-white rounded-lg ${tone === 'danger' ? 'bg-red-600 hover:bg-red-700' : 'bg-[#336699] hover:bg-[#2A5580]'}`}
             >
               {confirmLabel}
             </button>

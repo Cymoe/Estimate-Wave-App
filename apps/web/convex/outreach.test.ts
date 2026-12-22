@@ -11,7 +11,7 @@ import { syncContactSignals } from "./lib/contactSignals";
 import { personFromResearch, readResearch } from "./lib/research";
 import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type Definition, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
-import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
+import { enqueueApproved, CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -788,6 +788,31 @@ async function proCompany(t: ReturnType<typeof setup>, email = "owner@roof.examp
   return co;
 }
 
+// These historical fixtures exercise the original single-number scrub,
+// unpriced adapters and AI fallback on jobs already in flight at rollout.
+// Build the pre-deployment shape in one transaction before dispatch. New
+// public approvals are covered by bulk DNC, outreachCosts and skipTraceCosts.
+async function legacyQueue(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeof proCompany>>,
+  args: Parameters<typeof enqueueApproved>[1]) {
+  return t.run(async ctx => {
+    const result = await enqueueApproved(actAs(ctx, co.userId, "fixture"), args);
+    for (const id of new Set(args.contactIds)) {
+      const contact = await ctx.db.get(id);
+      if (!contact?.enrichment) continue;
+      for (const job of await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", id)).collect()) {
+        if (!job.budgetId || job.at !== result.at) continue;
+        for (const field of job.fields) {
+          const cell = contact.enrichment[field];
+          if (cell) delete cell.budgetId;
+        }
+        await ctx.db.patch(job._id, { budgetId: undefined });
+      }
+      await ctx.db.patch(id, { enrichment: contact.enrichment });
+    }
+    return result;
+  });
+}
+
 /** A company's lists with their numbers counted now, as the page has them once it has asked for a count (outreach.tally). */
 async function listsNow(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeof proCompany>>) {
   const ids = await t.run(async (ctx) => (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", co.organizationId)).collect()).map((l) => l._id));
@@ -839,6 +864,7 @@ describe("bulk DNC screening in Outreach", () => {
 
     vi.useFakeTimers();
     for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TRACERFY_DNC_API_BASE"]) vi.stubEnv(key, "");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ "tracerfy-dnc": 1000 }));
     vi.stubEnv("TRACERFY_API_KEY", "tf-test");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
     const dnc = "https://mock.tracerfy.com/v2/api/dnc";
@@ -2308,7 +2334,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id, cityHall.id, oak.id] })).resolves.toMatchObject({ queued: 2, costCents: 400 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [oak.id, cityHall.id, oak.id] })).resolves.toMatchObject({ queued: 2, costCents: 400 });
     const running = (await read()).rows;
     expect(running.find((r) => r.id === oak.id)!.enrichment).toMatchObject({ person: { status: "running" }, phone: { status: "running" }, email: { status: "running" } });
     expect(running.find((r) => r.id === cityHall.id)!.enrichment).toMatchObject({ person: { status: "running" }, phone: { status: "running" } });
@@ -2417,7 +2443,7 @@ describe("a company's lists", () => {
     await expect(co.as.query(api.outreach.sources, { organizationId: org })).rejects.toThrow(/staff/);
     // A found field isn't traced again; a failed one can be. A deleted list keeps its paid contact.
     await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id] })).resolves.toMatchObject({ queued: 0, costCents: 0 });
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [cityHall.id], fields: ["phone"] })).resolves.toMatchObject({ queued: 1, costCents: 200 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [cityHall.id], fields: ["phone"] })).resolves.toMatchObject({ queued: 1, costCents: 200 });
     await t.finishAllScheduledFunctions(() => {});
     const lists = await listsNow(t, co);
     expect(lists[0].deletable).toBe(false);
@@ -2466,7 +2492,7 @@ describe("a company's lists", () => {
     );
 
     // Sold: the lookup stops at the district, says who owns it now, and nothing is asked of a paid source or charged.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     let now = (await read()).rows.find((r) => r.id === vance.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "failed", tries: [{ source: "district", outcome: "miss", note: expect.stringContaining("Owner today: ") }] });
@@ -2476,7 +2502,7 @@ describe("a company's lists", () => {
 
     // Still the owner: the lookup goes on, with where the district sends the bill today.
     asked.length = 0;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === reyes.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "batchdata", chargedCents: 100 });
@@ -2485,7 +2511,7 @@ describe("a company's lists", () => {
 
     // The district's site says no: asked once, and the lookup carries on with what the app has.
     asked.length = 0;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "batchdata" });
@@ -2547,7 +2573,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     let now = (await read()).rows.find((r) => r.id === vance.id)!;
     expect(now.enrichment).toMatchObject({ phone: { status: "found", source: "tracerfy", chargedCents: 100 }, email: { status: "found", source: "tracerfy" } });
@@ -2599,7 +2625,7 @@ describe("a company's lists", () => {
     // BatchData errors out: Tracerfy still answers, and the cell carries no error.
     batchDataStatus = 429;
     const reyes = (await read()).rows.find((r) => r.name === "Reyes Samuel")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === reyes.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy" });
@@ -2627,7 +2653,7 @@ describe("a company's lists", () => {
       }),
     );
     const ortiz = (await read()).rows.find((r) => r.name === "Ortiz Maria")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
@@ -2655,7 +2681,7 @@ describe("a company's lists", () => {
     );
     // Topped up: once the 10 minutes are up, the next lookup asks Tracerfy again, and its proper answer lifts the hold.
     vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect((await read()).rows.find((r) => r.id === ortiz.id)!.enrichment.phone.status).toBe("none");
     const cleared = (await ops.as.query(api.outreach.sources, { organizationId: org })).find((s) => s.name === "tracerfy")!;
@@ -2743,7 +2769,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [first.id, second.id, brazos.id] })).resolves.toMatchObject({ queued: 3, costCents: 600 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [first.id, second.id, brazos.id] })).resolves.toMatchObject({ queued: 3, costCents: 600 });
     // The first of the family and the unrelated company run now; the sister waits its turn.
     await t.finishAllScheduledFunctions(() => {});
     expect((await byName("Nuka Hiva Alpha 1-54")).enrichment.phone).toMatchObject({ status: "found", source: "batchdata", chargedCents: 200 });
@@ -3833,7 +3859,7 @@ describe("a company's lists", () => {
       }),
     );
     const queue = async () => await t.run(async (ctx) => ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", vance.id as Id<"outreachContacts">)).collect());
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     // Not failed: back in line for two minutes from now, with BatchData (which said "no match") left out.
     let row = (await read()).rows.find((r) => r.id === vance.id)!;
@@ -3900,7 +3926,7 @@ describe("a company's lists", () => {
     await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone"] });
     await t.finishAllScheduledFunctions(() => {});
     const row = (await read()).rows.find((r) => r.id === oak.id)!;
     expect(claude).toEqual(["research", "name"]);
@@ -4020,14 +4046,14 @@ describe("a company's lists", () => {
     const holds = async () => await t.run(async (ctx) => (await ctx.db.query("sourceCredit").collect()).map((r) => r.source));
 
     // Tracerfy runs dry: the phone waits on it (said plainly), and Tracerfy is held.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [a.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [a.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
     expect(await holds()).toEqual(["tracerfy"]);
     expect(traces).toBe(1);
 
     // The next owner asked for meanwhile isn't sent to Tracerfy at all: it waits too.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [b.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [b.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect(traces).toBe(1);
     expect((await cell(b.id)).tries).toContainEqual({ source: "tracerfy", outcome: "skipped", note: CREDIT_WAIT });
@@ -4662,7 +4688,7 @@ describe("a company's lists", () => {
       }),
     );
     await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [bentTree.id], fields: ["person"] });
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     const after = await read();
     const bt = after.rows.find((r) => r.id === bentTree.id)!;
@@ -4762,7 +4788,7 @@ describe("a company's lists", () => {
       if (url.includes("/dnc/lookup/")) return new Response(JSON.stringify({ results: [{ phone: "4325550700", national_dnc: false, state_dnc: false, litigator: false }] }), { status: 200 });
       throw new Error(`unexpected call: ${url}`);
     }));
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [elena.id], fields: ["phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [elena.id], fields: ["phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     const after = (await read()).rows.find((r) => r.id === elena.id)!;
     expect(after.enrichment.phone.tries).toEqual([
@@ -4823,7 +4849,7 @@ describe("a company's lists", () => {
     );
     // The person is already known: the email and phone steps alone.
     await t.run(async (ctx) => ctx.db.patch(oak.id, { person: { name: "Dana Reyes", title: "Manager", source: "tx-comptroller" }, enrichment: { ...oak.enrichment, person: { status: "found", at: new Date(NOW).toISOString(), source: "tx-comptroller" } } }));
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     const now = (await read()).rows.find((r) => r.id === oak.id)!;
     // The email came first so the finder had it to work from; the carrier was asked about the one number.

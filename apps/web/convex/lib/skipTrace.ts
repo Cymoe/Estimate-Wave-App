@@ -97,6 +97,45 @@ export type Vendor = {
 type Fetch = typeof fetch;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+type PaidTransport = (source: string, phone?: boolean) => Fetch;
+class BudgetDenied extends Error {}
+
+/** Install *inside* guarded so every attempt (including a retry or poll)
+ * must reserve its own allowance. A denial never reaches the network. */
+export function budgetedFetch(source: string, spend: (source: string) => Promise<void>, send: Fetch = fetch): Fetch {
+  let denied: BudgetDenied | undefined;
+  return async (url, init) => {
+    if (denied) throw denied;
+    try {
+      await spend(source);
+    } catch (error) {
+      denied = new BudgetDenied(error instanceof Error ? error.message : "Provider budget unavailable");
+      throw denied;
+    }
+    // Following a redirect would issue a second, unmetered request.
+    return send(url, { ...init, redirect: "error" });
+  };
+}
+
+/** Keep the billing ID and the adapter's ledger name identical, including
+ * when a deployment overrides the endpoint or two adapters share a host. */
+function paidProvider<T extends { name: string }>(build: (send: Fetch) => T, fallback: Fetch, paid?: PaidTransport, phone = false): T {
+  const provider = build(fallback);
+  return paid ? build(paid(provider.name, phone)) : provider;
+}
+
+// A bundled trace can be purchased for an unresolved email even when
+// screening isn't available. Only a phone-driven purchase requires DNC
+// headroom. Use the field that first caused the request, not the cache hit.
+function paidVendor(build: (send: Fetch) => Vendor, fallback: Fetch, paid?: PaidTransport): Vendor {
+  const provider = build(fallback);
+  if (!paid) return provider;
+  return {
+    ...provider,
+    trace: (input, field) => build(paid(provider.name, field === "phone")).trace(input, field),
+  };
+}
+
 /** How long one call to a source may take before it counts as an error and the next source gets its turn. */
 export const CALL_TIMEOUT_MS = 20_000;
 /** A source that reads a registry live (OpenSOSData) takes minutes; it says to allow five. */
@@ -170,7 +209,7 @@ export function guarded(fetchFn: Fetch = fetch, timeoutMs = CALL_TIMEOUT_MS, wai
       } else return response;
     } catch (e) {
       // A timeout isn't retried: a vendor that hung once would hold the lookup twice as long.
-      if (e instanceof TimeoutError || !read) throw e;
+      if (e instanceof TimeoutError || e instanceof BudgetDenied || !read) throw e;
       await wait(1000);
     }
     return once(url, init);
@@ -1111,17 +1150,17 @@ export function withDiscovery<T extends { name: string }>(stack: T[], extra: T[]
 }
 
 /** slowFetch: for a source that can take minutes to answer (OpenSOSData reads a state's site live). */
-export function vendors(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), slowFetch: Fetch = guarded(fetch, SLOW_CALL_TIMEOUT_MS)): Vendor[] {
+export function vendors(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), slowFetch: Fetch = guarded(fetch, SLOW_CALL_TIMEOUT_MS), paid?: PaidTransport): Vendor[] {
   return [
     comptrollerTexas(env.TX_COMPTROLLER_API_KEY, fetchFn),
-    openSosData(sosDataKey(env), slowFetch),
-    cobaltSos(env.COBALT_API_KEY, fetchFn, env.COBALT_API_BASE || undefined),
-    batchData(env.BATCHDATA_API_KEY, fetchFn),
-    tracerfy(tracerfyKey(env), fetchFn, env.TRACERFY_API_BASE || undefined),
-    enformion(env.ENFORMION_AP_NAME, env.ENFORMION_AP_PASSWORD, fetchFn, env.ENFORMION_API_BASE || undefined),
-    leadMagicMobile(env.LEADMAGIC_API_KEY, fetchFn),
-    hunter(env.HUNTER_API_KEY, fetchFn),
-    leadMagic(env.LEADMAGIC_API_KEY, fetchFn),
+    paidVendor(send => openSosData(sosDataKey(env), send), slowFetch, paid),
+    paidVendor(send => cobaltSos(env.COBALT_API_KEY, send, env.COBALT_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => batchData(env.BATCHDATA_API_KEY, send), fetchFn, paid),
+    paidVendor(send => tracerfy(tracerfyKey(env), send, env.TRACERFY_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => enformion(env.ENFORMION_AP_NAME, env.ENFORMION_AP_PASSWORD, send, env.ENFORMION_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => leadMagicMobile(env.LEADMAGIC_API_KEY, send), fetchFn, paid),
+    paidVendor(send => hunter(env.HUNTER_API_KEY, send), fetchFn, paid),
+    paidVendor(send => leadMagic(env.LEADMAGIC_API_KEY, send), fetchFn, paid),
   ];
 }
 
@@ -1175,8 +1214,8 @@ export function zeroBounce(key: string | undefined, fetchFn: Fetch = fetch, base
   };
 }
 
-export function verifier(env: Record<string, string | undefined>, fetchFn: Fetch = guarded()): Verifier {
-  return zeroBounce(env.ZEROBOUNCE_API_KEY, fetchFn);
+export function verifier(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), paid?: PaidTransport): Verifier {
+  return paidProvider(send => zeroBounce(env.ZEROBOUNCE_API_KEY, send), fetchFn, paid);
 }
 
 /** How many of a contact's emails get checked; the rest stay as found. */
@@ -1209,7 +1248,9 @@ export async function checkEmails(emails: Email[], checker: Verifier): Promise<{
       else kept.push(e);
     }
   } catch (e) {
-    return { emails, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
+    // A cap reached partway through must not restore rejected mailboxes or erase prior verdicts.
+    const remaining = e instanceof BudgetDenied ? [...kept, ...emails.slice(checked - 1)] : emails;
+    return { emails: remaining, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
   }
   const note = [`${valid} of ${checked} deliverable`, dropped ? `${dropped} dropped` : ""].filter(Boolean).join(" · ");
   return { emails: kept, try: { source: checker.name, outcome: valid > 0 ? "hit" : "miss", note } };
@@ -1343,8 +1384,11 @@ export function twilioLookup(sid: string | undefined, token: string | undefined,
 }
 
 /** The line checkers in order: Trestle first, the carrier lookup as the fallback. */
-export function phoneCheckers(env: Record<string, string | undefined>, fetchFn: Fetch = guarded()): PhoneChecker[] {
-  return [trestleRealContact(env.TRESTLE_API_KEY, fetchFn), twilioLookup(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, fetchFn)];
+export function phoneCheckers(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), paid?: PaidTransport): PhoneChecker[] {
+  return [
+    paidProvider(send => trestleRealContact(env.TRESTLE_API_KEY, send), fetchFn, paid, true),
+    paidProvider(send => twilioLookup(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, send), fetchFn, paid, true),
+  ];
 }
 
 // ---- Do Not Call scrub ----
@@ -1511,6 +1555,15 @@ export async function checkPhones(phones: Phone[], checker: PhoneChecker, expect
       kept.push({ ...p, type: line.type ?? p.type, line: owner ?? p.line, verified: true, name: line.name ?? p.name, score, grade: line.grade ?? p.grade, litigator: line.litigator ? true : p.litigator });
     }
   } catch (e) {
+    if (e instanceof BudgetDenied && checked - 1 > unknown) {
+      // Keep completed checks and leave the remaining candidates unchecked.
+      // A second checker must not buy the same answers all over again.
+      return {
+        phones: rankPhones([...kept, ...phones.slice(checked - 1)]),
+        try: { source: checker.name, outcome: live ? "hit" : "miss", note: `${live} of ${checked - 1 - unknown} live · ${e.message}` },
+        email: emailCheck,
+      };
+    }
     return { phones, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
   }
   // Nothing said about any number: an error, so the next checker gets its turn.
@@ -1642,7 +1695,7 @@ export async function waterfall(
     if (vendor.discovery) return vendor.trace(input, field);
     let p = answers.get(vendor.name);
     if (!p) {
-      p = vendor.trace(input);
+      p = vendor.trace(input, field);
       answers.set(vendor.name, p);
     }
     return p;

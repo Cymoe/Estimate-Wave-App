@@ -31,6 +31,49 @@ viewing **Data sources** or deploying code never starts a new contact search.
   paused while queued restores its failed fields before contacting a source.
   The hourly check still targets newly connected standard vendors only.
 
+### Provider spending cap
+
+**Find phones & emails** defaults to **$20** per confirmation. Choose **$0**
+for free provider calls only or enter a custom cap up to $10,000. All pages,
+field groups, immediate and delayed retries, verification and screening share
+the same approval. A staff retry requires a new confirmation. Opening a preview
+does not create a budget. Standalone **Research with AI** remains a separate
+purchase. Older jobs already queued before this release retain their original
+terms. A newly connected vendor cannot automatically reopen a capped miss.
+
+Expand **Current lookup** or **Latest lookup** under the selected list to see
+the provider estimate, blocked requests, provider units and posted wallet
+charges. Each average divides the total provider estimate by the distinct new
+verified emails or callable phone numbers. Reused contacts and unscreened,
+Do Not Call or litigator-flagged numbers do not increase those counts.
+
+Convex reserves the maximum cost of each paid attempt before making a request.
+A timeout or miss can still cost money, so reservations remain in the estimate.
+The provider invoice may be lower. The cap covers provider usage at configured
+rates. The separate Outreach wallet still follows its phone unlock terms.
+No provider balances are topped up by this feature.
+
+#### Deployment rates
+
+Set `OUTREACH_PROVIDER_MAX_MICROS` in the Convex deployment to a JSON object
+mapping provider IDs to positive integer maximum costs in millionths of a
+US dollar. One cent is 10,000. Verify the maximum against the active contract,
+including minimum charges and rounding, before enabling a rate. Review it
+again when the plan changes.
+
+- Each HTTP attempt reserves one unit. The two built-in rates are 100,000
+  for `opensosdata` and 100,000 for `tracerfy` (five $0.02 credits).
+- Other optional IDs are `cobalt`, `batchdata`, `enformion`, `leadmagic-mobile`,
+  `hunter`, `leadmagic`, `zerobounce`, `trestle` and `twilio`.
+- `tracerfy-dnc` needs the maximum cost **per submitted number**, even for
+  a batch of one. Already screened and locally blocked numbers skip the
+  paid check. If only part of a batch fits, the queue prioritizes one number
+  per owner. Unscreened numbers stay private. A phone-only paid search also
+  requires enough budget for at least one new screening at the time of search.
+- Missing or invalid rates block that provider. Invalid JSON blocks all paid
+  requests. Variable-price Claude research is skipped in contact lookups.
+  No rates are supplied by the browser.
+
 ### Provider settings
 
 Exa uses keyless public search by default. Treg requests require the configured
@@ -57,7 +100,7 @@ can leave a field for later providers in the same approved lookup.
 
 ### Regression checks
 
-Run `npm run test:convex -- convex/contactWaterfall.test.ts convex/waterfallDiscovery.test.ts convex/waterfallOcean.test.ts convex/pausedCredit.test.ts`
+Run `npm run test:convex -- convex/outreachCosts.test.ts convex/skipTraceCosts.test.ts convex/budgetDnc.test.ts convex/contactWaterfall.test.ts convex/waterfallDiscovery.test.ts convex/waterfallOcean.test.ts convex/pausedCredit.test.ts`
 from `apps/web`. These tests use synthetic records, mocked requests and an in-memory database.
 
 ### Owner age

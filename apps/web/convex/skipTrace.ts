@@ -11,8 +11,9 @@ import { oceanReviewArgs } from "./lib/oceanEvidence";
 import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
-import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
+import { budgetForJob } from "./outreachCosts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
 import { discoveryVendors } from "./lib/freeDiscovery";
@@ -51,15 +52,17 @@ const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
       : o.errors.join("; ");
 
 /** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
-function webPerson(): Vendor {
+function webPerson(spend?: (source: string) => Promise<void>): Vendor {
   return {
     name: "claude",
     fields: ["person"],
     connected: true,
     applies: (input) => (input.company ? undefined : "Not a company"),
     trace: async (input) => {
+      await spend?.("claude");
       const r = await researchOwner(input, WHO_RUNS_IT);
       if (!r.found) return {};
+      await spend?.("claude");
       const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources);
       return person ? { person: { ...person, source: "claude" } } : {};
     },
@@ -131,6 +134,14 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   if ((listId || unified) && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   const input = await ctx.runQuery(internal.outreach.contactForTrace, { contactId });
   if (!input) return;
+  // Resolve the reservation on the server, including for a delayed retry
+  // that no longer carries the original discovery flags.
+  const spend = queueId ? await budgetForJob(ctx, queueId) : undefined;
+  const paid = spend ? (source: string, phone = false) => sourceFetch(
+    reserveSlot(ctx), process.env, budgetedFetch(source, id => spend(id, 1, phone)),
+    source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
+  ) : undefined;
+  const scope = spend ? { queueId } : {};
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   // First, and free: does this owner still own the property? The district's roll is posted twice a year, so a sale
   // since may not be on it yet. A sold one stops here, saying who owns it now, before anything is paid for. Where the
@@ -142,7 +153,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       const when = now.boughtOn ? ` ${new Date(`${now.boughtOn}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}` : "";
       const error = `Sold${when}: the appraisal district now lists ${displayName(now.owner)} as the owner. Nothing was looked up and nothing charged.`;
       for (const field of wanted) {
-        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, error, tries: [{ source: "district", outcome: "miss", note: `Owner today: ${displayName(now.owner)}` }] });
+        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, ...scope, error, tries: [{ source: "district", outcome: "miss", note: `Owner today: ${displayName(now.owner)}` }] });
       }
       return;
     }
@@ -155,12 +166,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const simulate = process.env.OUTREACH_SIMULATE !== "off" && !vendors(process.env).some((s) => standsAlone(s, "phone"));
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
-  if (simulate && !unified) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own);
+  if (simulate && !unified) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own, paid);
   // A source out of credit is passed over (the field waits on it) until it's topped up; one lookup every few minutes
   // asks it anyway, to find out whether it has been.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
-  for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx))) {
+  for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
     if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f)) && !(await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name }))) {
       external.push({ ...s, skipNote: CREDIT_WAIT });
@@ -174,7 +185,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : fetch)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
+  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson(spend)] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
   // A sister entity may already have either field for the same decision maker.
@@ -189,10 +200,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     await ctx.runMutation(internal.outreach.noteProgress, { contactId, field, asking, tries });
   };
   const say = (field: Field, tries: Try[], asking: string) => progress(field, tries, asking).catch(() => {});
-  const bulkDnc = Boolean(bulk && queueId && wanted.includes("phone"));
+  // A capped single-owner lookup uses the same reserved, fail-closed DNC
+  // queue as a list. Never fall through to the unmetered single scrub.
+  const bulkDnc = Boolean((bulk || spend) && queueId && wanted.includes("phone"));
   const requested = wanted.filter((f) => f !== "research");
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
-  const checker = verifier(process.env);
+  const checker = verifier(process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
   const outcomes = direct ? await contactWaterfall({
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
@@ -218,12 +231,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     }
   } else if (emailsKept.length > 0 && !isShared("email")) {
     await say("email", emailOutcome?.tries ?? [], "zerobounce");
-    const checked = await checkEmails(emailsKept, verifier(process.env));
+    const checked = await checkEmails(emailsKept, checker);
     emailsKept = checked.emails;
     deliverability = checked.try;
   }
   // The phone step runs before the email step: the contact check's word on the first live email rides on the first phone call.
-  const checkers = phoneCheckers(process.env);
+  const checkers = phoneCheckers(process.env, undefined, paid);
   const firstEmail = emailsKept[0]?.email;
   let emailCheck: (EmailCheck & { source: string }) | undefined;
   let phonesChecked = false;
@@ -236,7 +249,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     // once it's topped up, rather than counting as a miss or a failure that needs a hand.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {
-      await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, error: creditWaitError(waitsOn), tries: o.tries, bulkDnc: field === "phone" && bulk });
+      await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, ...scope, error: creditWaitError(waitsOn), tries: o.tries, bulkDnc: field === "phone" && (spend ? bulkDnc : bulk) });
       continue;
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
@@ -249,6 +262,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       await ctx.runMutation(internal.outreach.recordEnrichment, {
         contactId,
         field,
+        ...scope,
         error: `No source for this is connected yet (${KEY_FOR[field]} isn't set on the Convex deployment).`.replace("isn't set", field === "person" ? "isn't set" : "aren't set"),
         tries: o.tries,
       });
@@ -278,7 +292,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       await ctx.runMutation(internal.outreachDnc.stage, { queueId, screen: { phones, source: o.source, tries } });
       continue;
     }
-    if (field === "phone" && phones && o.source !== "shared" && o.found.phones?.length) {
+    if (!spend && field === "phone" && phones && o.source !== "shared" && o.found.phones?.length) {
       await say("phone", tries, "tracerfy-dnc");
       const scrubbed = await scrubPhones(phones, phoneScrub(process.env));
       phones = scrubbed.phones;
@@ -307,7 +321,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       contactId,
       field,
       source: o.source,
-      ...(direct ? { queueId } : {}),
+      ...(direct ? { queueId } : scope),
       phones,
       emails,
       person: field === "person" ? o.found.person : undefined,
@@ -323,16 +337,19 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       await ctx.runMutation(internal.outreach.recordEnrichment, {
         contactId,
         field: "research",
+        ...scope,
         error: "The assistant isn't connected yet (ANTHROPIC_API_KEY isn't set on the Convex deployment).",
         tries: [{ source: "claude", outcome: "skipped", note: "Not connected" }],
       });
     } else {
       try {
         await say("research", [], "claude");
+        await spend?.("claude");
         const r = await researchOwner({ ...input, person }, input.question);
         await ctx.runMutation(internal.outreach.recordEnrichment, {
           contactId,
           field: "research",
+          ...scope,
           source: "claude",
           research: r.found ? { question: input.question, answer: r.answer, sources: r.sources, at: new Date().toISOString() } : undefined,
           error: r.answer ? undefined : "The assistant gave no answer.",
@@ -346,7 +363,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
         });
       } catch (e) {
         const text = e instanceof Error ? e.message : String(e);
-        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field: "research", error: `Claude: ${text}`, tries: [{ source: "claude", outcome: "error", note: text }] });
+        await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field: "research", ...scope, error: `Claude: ${text}`, tries: [{ source: "claude", outcome: "error", note: text }] });
       }
     }
   }
@@ -389,12 +406,13 @@ async function ownRecords(ctx: ActionCtx, input: TraceInput, wanted: Field[], ad
  * outside sources (a paid one is passed over and says so); then the phones, emails and research are simulated around
  * that person, or around the company itself when nobody was found, never around someone made up.
  */
-async function runPractice(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, input: Parameters<typeof runSample>[2], wanted: Field[], own: Vendor[]) {
+async function runPractice(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, input: Parameters<typeof runSample>[2], wanted: Field[], own: Vendor[], paid?: Parameters<typeof vendors>[3]) {
   const { contactId } = job;
   let person = input.person;
   let nobody = false;
   if (wanted.includes("person")) {
-    const free = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx))
+    // OpenSOSData is the one paid practice exception. It still needs a reservation.
+    const free = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)
       .filter((v) => v.fields.includes("person"))
       .map((v): Vendor => (v.connected && !v.free && !v.practiceOk ? { ...v, applies: () => PRACTICE_SKIP } : v));
     const progress: Progress = async (field, tries, asking) => {
@@ -410,6 +428,7 @@ async function runPractice(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, input
     await ctx.runMutation(internal.outreach.recordEnrichment, {
       contactId,
       field: "person",
+      ...(paid ? { queueId: job.queueId } : {}),
       source: o.source,
       person: o.found.person,
       error: errorOf(o, "person"),
