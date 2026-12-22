@@ -3149,17 +3149,24 @@ async function requireLookupList(ctx: QueryCtx, org: Id<"organizations">, id: Id
 // A later round replaces ids with the deferred subset. Owners already
 // tallied in the same pass must stay protected too.
 function passOwners(pass: Doc<"outreachFreePasses">) {
-  return new Set([...pass.ids, ...pass.deferred, ...pass.missing, ...pass.screen, ...pass.emailOnly, ...(pass.individualScreens ?? [])]);
+  const ids = new Set([...pass.ids, ...pass.deferred, ...pass.missing, ...pass.screen, ...pass.emailOnly, ...(pass.individualScreens ?? [])]);
+  for (const group of [...(pass.officers?.groups ?? []), ...(pass.oceanRemaining ?? [])]) for (const id of group) ids.add(id);
+  for (const check of pass.savedChecks?.queue ?? []) for (const id of check.contacts) ids.add(id);
+  return ids;
 }
 
 // Background backfills and staff retries must not silently include a paused pass.
 async function pausedOwners(ctx: QueryCtx, org: Id<"organizations">) {
   const paused = new Set<Id<"outreachContacts">>();
-  for (const automatic of [true, false]) {
-    const pass = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", org))
-      .filter(q => q.eq(q.field("companyListId"), undefined))
-      .filter(q => automatic ? q.eq(q.field("automatic"), true) : q.neq(q.field("automatic"), true)).order("desc").first();
-    if (pass && pass.state !== "done") for (const id of passOwners(pass)) paused.add(id);
+  // Each company list has its own timer, separate from both shared passes.
+  // Only the latest pass in each scope controls background recovery.
+  const seen = new Set<string>();
+  const passes = ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", org)).order("desc");
+  for await (const pass of passes) {
+    const scope = pass.companyListId ?? (pass.automatic ? "individual" : "general");
+    if (seen.has(scope)) continue;
+    seen.add(scope);
+    if (pass.state !== "done") for (const id of passOwners(pass)) paused.add(id);
   }
   return paused;
 }

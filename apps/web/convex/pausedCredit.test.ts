@@ -200,6 +200,34 @@ test("retiring a paused retry does not overwrite a newer result", async () => {
   await checkNoCharges();
 });
 
+test("a company hold protects waiting contacts even when only present in an officer or verification queue", async () => {
+  const { t, waiting, pause, queue, addHold, checkNoCharges } = await fixture();
+  const owner = await waiting("company");
+  const officer = await waiting("officer");
+  const review = await waiting("review");
+  const saved = await waiting("verify", "email");
+  await pause(owner);
+  await t.run(async ctx => {
+    const p = (await ctx.db.query("outreachFreePasses").unique())!;
+    const companyListId = await ctx.db.insert("outreachLists", {
+      organizationId: p.organizationId, createdBy: p.requestedBy, title: "Synthetic companies",
+      definition: { county: "Midland", who: "investor", companyOwned: true, minParcels: 5 },
+      rowCount: 4, done: 0, truncated: false, createdAt: new Date().toISOString(),
+    });
+    await ctx.db.patch(p._id, {
+      companyListId, total: 4, officers: { groups: [[officer]], index: 0, started: Date.now() },
+      oceanRemaining: [[review]],
+      savedChecks: { queue: [{ email: "test@example.org", contacts: [saved] }],
+        total: 1, attempts: 0, valid: 0, invalid: 0, unsure: 0, skipped: 0 },
+    });
+  });
+  await addHold();
+  expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+  expect(await t.mutation(internal.outreach.resumeCreditWaits, { source })).toEqual({ resumed: 0 });
+  expect(await queue()).toEqual([]);
+  await checkNoCharges();
+});
+
 test("a paused pass still protects earlier owners after a new round narrows its work list", async () => {
   const { t, waiting, pause, queue, checkNoCharges } = await fixture();
   const missing = await waiting("missing");

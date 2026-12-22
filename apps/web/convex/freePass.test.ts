@@ -408,6 +408,58 @@ async function investors() {
     report:async()=>(await as.query(api.freePass.status,scope))!};
 }
 
+test("a scoped hold invalidates old timers, preserves saved checks and leaves land untouched", async () => {
+  const { t, as, organizationId, companyListId, launch, request, start, status } = await investors();
+  vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
+  const land = await start();
+  await as.mutation(api.freePass.control, { organizationId, passId: land, generation: 0, action: "stop" });
+  const before = await status();
+  const passId = await launch();
+  const read = () => t.run(ctx => ctx.db.get(passId));
+  const wake = Date.now() + 10000;
+  await t.run(ctx => ctx.db.patch(passId, { state: "waiting", wake, waitReason: "limit" }));
+  const prev = (await read())!;
+  vi.advanceTimersByTime(10);
+  const args = { expectedTotal: 2, expectedCounty: "Midland", observedAt: Date.now() };
+  const hold = () => t.mutation(internal.freePass.pauseWaitingCompany, args);
+  expect(await hold()).toEqual({ state: "stopped", changed: true });
+  expect(await hold()).toEqual({ state: "stopped", changed: false });
+  vi.advanceTimersByTime(15000);
+  await t.mutation(internal.freePass.step, { passId, generation: prev.generation });
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  const after = (await read())!;
+  expect(after).toMatchObject({ state: "stopped", generation: prev.generation + 1, savedChecks: prev.savedChecks, ids: prev.ids });
+  expect(after.wake).toBeUndefined();
+  expect(after.waitReason).toBeUndefined();
+  expect(await status()).toEqual(before);
+  expect(request).not.toHaveBeenCalled();
+  for (const table of ["outreachQueue", "outreachDncBatches", "walletTransactions"] as const)
+    expect(await t.run(ctx => ctx.db.query(table).first())).toBeNull();
+});
+
+test("operator hold rejects an unconfigured, newer, running, or mismatched company pass", async () => {
+  const { t, companyListId, launch, request } = await investors();
+  vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const passId = await launch();
+  vi.advanceTimersByTime(10);
+  const args = { expectedTotal: 2, expectedCounty: "Midland", observedAt: Date.now() };
+  const hold = (patch: Partial<typeof args> = {}) => t.mutation(internal.freePass.pauseWaitingCompany, { ...args, ...patch });
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", "");
+  await expect(hold()).rejects.toThrow(/list changed/);
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
+  await expect(hold()).rejects.toThrow(/pass changed/);
+  await t.run(ctx => ctx.db.patch(passId, { state: "waiting", wake: Date.now() + 1000 }));
+  await expect(hold({ expectedCounty: "Ector" })).rejects.toThrow(/list changed/);
+  await expect(hold({ expectedTotal: 3 })).rejects.toThrow(/pass changed/);
+  await expect(hold({ observedAt: Date.now() - 1000 })).rejects.toThrow(/pass changed/);
+  await t.run(ctx => ctx.db.patch(passId, { updated: Date.now() + 1 }));
+  await expect(hold()).rejects.toThrow(/pass changed/);
+  expect(await t.run(ctx => ctx.db.get(passId))).toMatchObject({ state: "waiting", generation: 0 });
+  expect(request).not.toHaveBeenCalled();
+  vi.clearAllTimers();
+});
+
 test("company checks share one free verdict, preserve the paused land pass and disable paid follow-up",async()=>{
   const {t,as,organizationId,firm,owner,start,status,launch,report,finish,request,read}=await investors();
   await start([firm]);

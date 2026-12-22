@@ -134,6 +134,33 @@ export const start = mutation({
   },
 });
 
+async function stopPass(ctx: MutationCtx, p: Pass) {
+  await ctx.db.patch(p._id, {
+    state: "stopped", wake: undefined, waitReason: undefined, generation: p.generation + 1, updated: Date.now(),
+  });
+}
+
+// Operator-only hold for a previously observed company timer. Never select a
+// pass by owner count alone or interrupt work created after the observation.
+export const pauseWaitingCompany = internalMutation({
+  args: { expectedTotal: v.number(), expectedCounty: v.string(), observedAt: v.number() },
+  handler: async (ctx, { expectedTotal, expectedCounty, observedAt }) => {
+    const key = process.env.OUTREACH_LEADOCEAN_LIST_ID?.trim();
+    const id = key && ctx.db.normalizeId("outreachLists", key);
+    const list = id ? await ctx.db.get(id) : null;
+    if (!list?.definition.companyOwned || list.definition.county !== expectedCounty)
+      fail("INVALID", "Configured company list changed");
+    const p = await latest(ctx, list.organizationId, false, list._id);
+    if (!p || p.total !== expectedTotal || p._creationTime > observedAt || !Number.isSafeInteger(observedAt) || observedAt > Date.now())
+      fail("INVALID", "Company pass changed");
+    if (p.state === "stopped" || p.state === "done") return { state: p.state, changed: false };
+    if (p.state !== "waiting" || p.updated > observedAt)
+      fail("INVALID", "Waiting company pass changed");
+    await stopPass(ctx, p);
+    return { state: "stopped", changed: true };
+  },
+});
+
 export const control = mutation({
   args: { ...org, ...work, action: v.union(v.literal("stop"), v.literal("resume"), v.literal("finish")) },
   handler: async (ctx, args) => {
@@ -141,7 +168,7 @@ export const control = mutation({
     const p = await ctx.db.get(args.passId);
     if (!p || p.organizationId !== args.organizationId || p.state === "done") fail("INVALID", "No active pass");
     if (args.action === "stop") {
-      await ctx.db.patch(p._id, { state: "stopped", generation: p.generation + 1, updated: Date.now() });
+      await stopPass(ctx, p);
       return;
     }
     if (p.generation !== args.generation || p.state === "running" && Date.now() - p.updated < 12 * 60_000)
