@@ -30,7 +30,7 @@ async function analytics() {
       const rates={};
       for (const k of ["dnc.batch","instant_trace"])rates[k]=n(data.usage?.find?.(s=>s.service_key===k)?.rate);
       const usage=Object.fromEntries(Object.keys(rates).map(k=>{const entry=data.usage.find(s=>s.service_key===k);return [k,[n(entry?.requests),n(entry?.hits),n(entry?.credits)]]}));
-      return {outcomes,usage,credits:n(b.credits),negative:n(b.negative_credits),auto:bool(auto?.enabled),threshold:n(auto?.threshold),hasPayment:bool(auto?.has_payment_method),rates};
+      return {outcomes,usage,dncClean:n(data.usage.find(s=>s.service_key==="dnc.batch")?.clean),credits:n(b.credits),negative:n(b.negative_credits),auto:bool(auto?.enabled),threshold:n(auto?.threshold),hasPayment:bool(auto?.has_payment_method),rates};
     } catch {outcomes.push(0)}
   }
   return {outcomes};
@@ -90,6 +90,9 @@ async function docs(){
   report.docsStatus=r.status;
   if(!r.ok)return;
   const md=await r.text();
+  report.docInfo=[md.length,md.slice(0,55)];
+  report.dncLines=md.split("\n").filter(s=>/\/dnc\/|national_dnc|state_dnc|dnc_queue|DNC scrub|DNC Queues|is_clean/.test(s)).map(s=>s.slice(0,138)).slice(0,32);
+  report.queues=md.split("\n").filter(s=>/GET.*\/queue/i.test(s)).map(s=>s.slice(0,120)).slice(0,14);
   report.paths=Array.from(new Set(md.match(/GET \/v2\/api\/dnc\/[a-z_\-{}\/0-9]*/ig)||[])).slice(0,15);
   report.jobFields=Array.from(new Set((md.split(/\n(?=## )/).filter(a=>a.includes("GET /v2/api/dnc/")).join("\n").match(/"[a-z_]{2,30}":/g)||[]).map(x=>x.slice(1,-2)))).slice(0,45);
 }
