@@ -61,6 +61,23 @@ describe("Tracerfy bulk DNC", () => {
     expect(request.mock.calls[1]).toEqual([download, { method: "GET", redirect: "error", signal: expect.anything() }]);
   });
 
+  it("accepts Yes and No for is_clean while preserving each blocking flag", async () => {
+    const csv = [
+      header,
+      "5125550100,,N,N,,N,Yes",
+      "5125550101,,Y,N,,N,No",
+      "5125550102,,N,Y,TX,N,No",
+      "5125550103,,N,N,,Y,No",
+    ].join("\r\n");
+    const request = fake().mockResolvedValueOnce(json({ ...completed, phones_checked: 4, phones_clean: 1 })).mockResolvedValueOnce(new Response(csv));
+    await expect(pollBulkDnc("key", 5, request)).resolves.toEqual([
+      { number: "5125550100", dnc: false, litigator: false },
+      { number: "5125550101", dnc: true, litigator: false },
+      { number: "5125550102", dnc: true, litigator: false },
+      { number: "5125550103", dnc: false, litigator: true },
+    ]);
+  });
+
   it.each([
     { id: 7 }, { pending: "false" }, { download_url: null }, { download_url: "secret" },
     { download_url: "https://tracerfy.com.example.org/full.csv" }, { download_url: "http://tracerfy.com/csv" },
@@ -81,6 +98,15 @@ describe("Tracerfy bulk DNC", () => {
     header + "\n5125550100,,N,N,,N,N",
     header + "\n5125550100,,N,N,TX,N,Y",
     header + "\n5125550100,,Y,N,,N,Y",
+    header + "\n5125550100,,N,N,,N,No",
+    header + "\n5125550100,,Y,N,,N,Yes",
+    header + "\n5125550100,,N,N,TX,N,Yes",
+    header + "\n5125550100,,N,N,,Y,Yes",
+    header + "\n5125550100,,No,N,,N,Yes",
+    header + "\n5125550100,,N,Yes,TX,N,No",
+    header + "\n5125550100,,N,N,,No,Yes",
+    header + "\n5125550100,,N,N,,N,YES",
+    header + "\n5125550100,,Y,N,,N,unknown",
     header + '\n5125550100,,N,N,,N,"Y',
     header + "\nwrong,,N,N,,N,Y",
   ])("fails closed on incomplete, malformed or contradictory results %#", async (csv) => {
