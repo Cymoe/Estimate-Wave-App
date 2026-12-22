@@ -1753,6 +1753,7 @@ export default defineSchema({
     accessExpiresAt: v.optional(v.number()),
     /** How many it sends a working day. */
     dailyCap: v.number(),
+    testAttempts: v.optional(v.array(v.number())),
     connectedAt: v.string(),
     /** Disconnected, or Google took the permission back (lastError says which). */
     revokedAt: v.optional(v.string()),

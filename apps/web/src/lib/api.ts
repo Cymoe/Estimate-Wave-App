@@ -1675,6 +1675,7 @@ export type OwnerConnections = {
 export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsTotal: number; sold: OwnerProperties['rows']; city: string; deals: boolean };
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
+  supportsTestEmail?: boolean;
   connected: { email: string; name?: string; dailyCap: number; connectedAt: string } | null;
   lost: { email: string; why: string } | null;
   /** What the server still needs before anyone can connect, in words. */
@@ -1710,6 +1711,7 @@ export type EmailTemplate = { land?: CampaignTemplate; subject: string; body: st
 
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
+  sendTest: (organizationId: string, to: string, expectedFrom: string): Promise<null> => run('action', api.emailOutreach.sendTest, { organizationId, to, expectedFrom }),
   mailbox: (organizationId: string): Promise<MailboxInfo> => run('query', api.emailOutreach.mailbox, { organizationId }),
   watchMailbox: (organizationId: string, onUpdate: (m: MailboxInfo) => void, onError?: (e: APIError) => void) => watchOn(api.emailOutreach.mailbox, { organizationId }, onUpdate, onError),
   connect: (organizationId: string, returnTo: string): Promise<string> => run('mutation', api.emailOutreach.connectGmail, { organizationId, returnTo }),

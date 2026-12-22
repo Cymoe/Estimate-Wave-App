@@ -12,6 +12,7 @@ const errorText = (err: unknown) => (err instanceof Error && err.message ? err.m
  */
 export const EmailSetting: React.FC<{ organizationId: string; companyName?: string; result?: string | null }> = ({ organizationId, companyName, result }) => {
   const [m, setM] = useState<MailboxInfo | null>(null);
+  const [recipient, setRecipient] = useState('');
   const [cap, setCap] = useState('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; good: boolean } | null>(result ? (GMAIL_RESULT[result] ?? null) : null);
@@ -88,6 +89,31 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
             <button type="button" disabled={busy} onClick={() => void act(() => emailAPI.disconnect(organizationId), 'Gmail disconnected. Emails waiting to go are held until you connect again.')} className="px-3 min-h-[40px] text-sm text-gray-300 hover:text-white border border-[#333333] hover:bg-[#2A2A2A] disabled:opacity-50">
               Disconnect
             </button>
+          </div>
+          <div className="border-y border-[#333333] py-4 space-y-2">
+            <label htmlFor="test-recipient" className="block text-sm text-gray-300">Send a test to your inbox</label>
+            <div className="flex flex-wrap gap-3">
+              <input
+                id="test-recipient" type="email" autoCapitalize="none" autoCorrect="off"
+                placeholder="you@example.com" value={recipient} disabled={busy}
+                onChange={(e) => { setRecipient(e.target.value); setNote(null); }}
+                className="flex-1 min-w-0 basis-56 h-11 bg-black border border-[#444444] px-3 text-white text-base"
+              />
+              <button
+                type="button"
+                disabled={busy || !ready || !m.supportsTestEmail || !m.postal || !/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(recipient.trim())}
+                onClick={() => {
+                  const to = recipient.trim();
+                  if (m.connected) void act(() => emailAPI.sendTest(organizationId, to, m.connected!.email), `Gmail accepted the test for ${to}. Check the inbox and spam folder.`);
+                }}
+                className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40"
+              >
+                Send Test Email
+              </button>
+            </div>
+            <p className="text-xs text-gray-400">
+              {m.supportsTestEmail ? 'Sends immediately without creating a lead or follow-ups. One per minute, up to five in 24 hours.' : 'Test sending is unavailable until the server update is live.'}
+            </p>
           </div>
           <label className="flex flex-wrap items-center gap-3 text-sm text-gray-300">
             Send at most
