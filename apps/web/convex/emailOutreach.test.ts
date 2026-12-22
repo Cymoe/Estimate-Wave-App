@@ -793,3 +793,43 @@ describe("the company's own template", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });
+
+describe("CSV campaign review", () => {
+  test("previews without writing, skips repeats and opt-outs, resumes drafts and never books a send", async () => {
+    const t = setup();
+    const co = await company(t);
+    const { organizationId } = co;
+    await t.run((ctx) => ctx.db.insert("emailOptOuts", { organizationId, email: "stop@office.biz", at: new Date().toISOString(), how: "reply" }));
+    const csv =
+      '\uFEFFProspect,Email,Subject,Body,Status,Footer\r\n"Oak, LLC",Jo@Office.biz,Hello,"Hi, Jo\n""Quote""",scheduled,ignore\r\nRepeat,jo@office.biz,x,y,,\r\nStop,stop@office.biz,x,y,,';
+    const input = { organizationId, csv };
+    const other = await signUp(t, "other@different.example");
+    await expect(other.as.query(api.emailOutreach.previewImport, input)).rejects.toThrow();
+    await expect(other.as.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow();
+    const preview = await co.as.query(api.emailOutreach.previewImport, input);
+    expect(preview.ready).toHaveLength(1);
+    expect(preview.skipped).toHaveLength(2);
+    expect(await t.run((ctx) => ctx.db.query("outreachContacts").collect())).toHaveLength(0);
+    await expect(t.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow();
+    const { campaignId } = await co.as.mutation(api.emailOutreach.saveImport, input);
+    expect(await co.as.query(api.emailOutreach.savedImports, { organizationId })).toMatchObject([{ id: campaignId }]);
+    await expect(co.as.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow(/No new recipients/);
+    const emails = await t.run((ctx) => ctx.db.query("outreachEmails").collect());
+    expect(emails).toHaveLength(1);
+    expect(emails[0]).toMatchObject({ to: "jo@office.biz", status: "draft", step: 0, body: 'Hi, Jo\n"Quote"' });
+    expect(emails[0].sendAt).toBeUndefined();
+    await co.as.mutation(api.emailOutreach.discard, { organizationId, campaignId });
+    expect(await co.as.query(api.emailOutreach.savedImports, { organizationId })).toEqual([]);
+    expect((await co.as.query(api.emailOutreach.previewImport, input)).ready).toHaveLength(1);
+  });
+  test("rejects malformed CSV and header injection atomically", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    for (const tail of ["a,b,c,d", 'a,user@office.biz,"Hi\nBcc: evil",test', 'a,user@office.biz,x,"unfinished']) {
+      await expect(
+        as.mutation(api.emailOutreach.saveImport, { organizationId, csv: "Prospect,Email,Subject,Body\nGood,g@office.biz,x,y\n" + tail }),
+      ).rejects.toThrow();
+    }
+    expect(await t.run((ctx) => ctx.db.query("emailCampaigns").collect())).toEqual([]);
+  });
+});

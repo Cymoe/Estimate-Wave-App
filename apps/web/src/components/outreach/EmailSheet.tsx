@@ -19,6 +19,7 @@ type Checked = { count: number; sample: number; skipped: string[]; left?: EmailL
  * within its daily limit. Closing before approving throws the drafts away.
  */
 export const EmailSheet: React.FC<{
+  importedId?: string;
   senderName?: string;
   listId?: string;
   isLand?: boolean;
@@ -31,7 +32,7 @@ export const EmailSheet: React.FC<{
   returnTo: string;
   onClose: () => void;
   onScheduled: (line: string) => void;
-}> = ({ open, senderName, listId, isLand = false, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
+}> = ({ open, importedId, senderName, listId, isLand = false, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
@@ -39,7 +40,7 @@ export const EmailSheet: React.FC<{
   const [mode, setMode] = useState<'template' | 'land' | 'ai'>('template');
   const [saved, setSaved] = useState<EmailTemplate | null>(null);
   const [companyTpl, setCompanyTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
-  const [campaignId, setCampaignId] = useState<string | null>(null);
+  const [campaignId, setCampaignId] = useState<string | null>(importedId ?? null);
   const [campaign, setCampaign] = useState<EmailCampaign | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +54,10 @@ export const EmailSheet: React.FC<{
 
   useEffect(() => {
     if (!open) return;
+    if (importedId) {
+      setTool(null);
+      return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
+    }
     setMode(isLand ? 'land' : 'template');
     setCompanyTpl(null);
     setLandTpl(null);
@@ -65,12 +70,12 @@ export const EmailSheet: React.FC<{
     return () => {
       live = false;
     };
-  }, [open, organizationId, listId, isLand]);
+  }, [open, organizationId, listId, isLand, importedId]);
 
   const viaTool = tool === undefined ? undefined : Boolean(tool?.connected);
   useEffect(() => {
     // The Gmail route's own checks wait until it's known the sending tool isn't the route.
-    if (!open || viaTool !== false) return;
+    if (importedId || !open || viaTool !== false) return;
     setChecked(null);
     setCampaignId(null);
     setCampaign(null);
@@ -133,6 +138,7 @@ export const EmailSheet: React.FC<{
       onClose();
     });
   const close = async () => {
+    if (importedId) return onClose();
     const drafts = campaign && (campaign.status === 'review' || campaign.status === 'drafting') ? campaign.owners.length : 0;
     if (drafts > 0) {
       const ok = await confirm({ title: 'Throw away these drafts?', message: `The ${drafts} ${drafts === 1 ? 'draft' : 'drafts'} won't be sent. You can write new ones any time.`, confirmLabel: 'Throw away', tone: 'danger' });
@@ -170,7 +176,7 @@ export const EmailSheet: React.FC<{
   }
 
   return (
-    <SlideOutDrawer isOpen={open} onClose={() => void close()} title="Email owners" width="lg">
+    <SlideOutDrawer isOpen={open} onClose={() => void close()} title={importedId ? "Saved Gmail drafts" : "Email owners"} width="lg">
       <div className="p-6 space-y-5 min-h-full flex flex-col" data-testid="email-sheet">
         {error && (
           <p className="text-sm text-red-300" role="alert">
@@ -200,7 +206,7 @@ export const EmailSheet: React.FC<{
         )}
         {!reviewing ? (
           checked === null ? (
-            <p className="text-sm text-gray-500">Counting who can be emailed…</p>
+            <p className="text-sm text-gray-500">{importedId ? 'Loading saved drafts…' : 'Counting who can be emailed…'}</p>
           ) : (
             <div className="space-y-4" data-testid="email-intro">
               <p className="text-lg font-semibold text-white">
@@ -276,6 +282,7 @@ export const EmailSheet: React.FC<{
             <p className="text-sm text-gray-400">
               {campaign!.writing > 0 ? `Writing ${campaign!.writing} of ${campaign!.owners.length}…` : `${campaign!.owners.length} ${campaign!.owners.length === 1 ? 'email' : 'emails'} to read over. Edit anything, or take an owner out.`}
             </p>
+            {importedId && <p className="text-sm text-amber-200">Close to keep these drafts. Confirm the mailing address and recipient list before approving. No automatic follow-ups.</p>}
             <ul className="space-y-3">
               {campaign!.owners.map((o) => (
                 <OwnerDraft key={o.contactId} owner={o} footer={campaign!.footer} onEdit={(id, change) => emailAPI.edit(organizationId, id, change)} onRemove={() => void act(() => emailAPI.removeOwner(organizationId, campaignId!, o.contactId))} />

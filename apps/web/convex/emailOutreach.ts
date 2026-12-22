@@ -7,6 +7,7 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
+import { parseCsv } from "./lib/ads";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -294,6 +295,178 @@ async function fromTemplate(t: TemplateText, to: string, d: DraftInput): Promise
   });
   return { subject: fill(t.subject, values).slice(0, 150), body: fill(t.body, values), followUps: t.followUps.slice(0, d.followUps).map((f) => fill(f, values)), by: "template" };
 }
+
+function validRecipient(recipient: string) {
+  const [local, domain, ...extra] = recipient.split("@");
+  return !(
+    recipient.length > 254 ||
+    extra.length ||
+    !domain?.includes(".") ||
+    local.length > 64 ||
+    !/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*$/.test(local) ||
+    !domain.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  );
+}
+/** Only the four content columns can influence a draft. Never accept status, footer or timing from CSV. */
+function campaignRows(csv: string) {
+  if (csv.length > 500000) fail("INVALID", "Choose a CSV under 500,000 characters.");
+  // The shared ad importer tolerates unfinished quotes. Reject them here to avoid joining recipients.
+  if (!/^(?:"(?:[^"]|"")*"|[^",\r\n]*)(?:[,\r\n](?:"(?:[^"]|"")*"|[^",\r\n]*))*$/.test(csv.replace(/^\uFEFF/, "")))
+    fail("INVALID", "Check the quotation marks in the CSV.");
+  const [header, ...rows] = parseCsv(csv).filter((row) => row.some((cell) => cell.trim()));
+  const fields = header?.map((cell) => cell.trim().toLowerCase()) ?? [];
+  if (!["prospect", "email", "subject", "body"].every((key) => fields.filter((field) => field === key).length === 1))
+    fail("INVALID", "Include Prospect, Email, Subject and Body exactly once.");
+  if (!rows.length || rows.length > BATCH_MAX) fail("INVALID", "Choose a CSV with 1 to 100 prospects.");
+  return rows.map((row, i) => {
+    const get = (key: string) => row[fields.indexOf(key)]?.trim() ?? "";
+    const name = get("prospect"),
+      to = get("email").toLowerCase(),
+      subject = get("subject"),
+      body = get("body");
+    if (
+      row.length !== fields.length ||
+      !name ||
+      name.length > 180 ||
+      !validRecipient(to) ||
+      isSampleAddress(to) ||
+      !subject ||
+      subject.length > 120 ||
+      /[\r\n]/.test(name + subject) ||
+      !body ||
+      body.length > 4000 ||
+      Array.from(name + subject + body).some((c) => c.charCodeAt(0) < 32 && !"\r\n\t".includes(c))
+    )
+      fail(
+        "INVALID",
+        `Check prospect ${i + 1}. Use one real email address, a name, a single-line subject up to 120 characters and a body up to 4,000 characters.`,
+      );
+    return { name, to, subject, body, why: [get("fit"), get("source")].filter(Boolean).join(" · ").slice(0, 1000) || "Imported campaign" };
+  });
+}
+
+async function checkImport(ctx: QueryCtx, organizationId: Id<"organizations">, csv: string) {
+  const seen = new Set<string>();
+  const ready = [];
+  const skipped: string[] = [];
+  for (const row of campaignRows(csv)) {
+    const { to } = row;
+    if (seen.has(to)) {
+      skipped.push(to + " — repeated in file");
+      continue;
+    }
+    seen.add(to);
+    if (await optedOut(ctx, organizationId, to)) {
+      skipped.push(to + " — opted out");
+      continue;
+    }
+    const previous = await ctx.db
+      .query("outreachEmails")
+      .withIndex("by_org_to", (q) => q.eq("organizationId", organizationId).eq("to", to))
+      .filter((q) => q.neq(q.field("status"), "cancelled"))
+      .first();
+    if (previous) {
+      skipped.push(to + " — already in Outreach email history");
+      continue;
+    }
+    const key = "csv:" + to;
+    const contact = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_key", (q) => q.eq("organizationId", organizationId).eq("key", key))
+      .first();
+    if (contact && (contact.email || contact.status !== "new" || contact.name !== row.name || addressFor(contact.emails) !== to)) {
+      skipped.push(to + " — check existing contact");
+      continue;
+    }
+    ready.push({ ...row, key, contactId: contact?._id });
+  }
+  return { ready, skipped };
+}
+
+const importArgs = { organizationId: v.id("organizations"), csv: v.string() };
+export const previewImport = query({
+  args: importArgs,
+  handler: async (ctx, { organizationId, csv }) => {
+    await requirePro(ctx, organizationId);
+    await requireMember(ctx, organizationId, "admin");
+    return checkImport(ctx, organizationId, csv);
+  },
+});
+
+export const saveImport = mutation({
+  args: importArgs,
+  handler: async (ctx, { organizationId, csv }) => {
+    const { user } = await requirePro(ctx, organizationId);
+    await requireMember(ctx, organizationId, "admin");
+    const { ready, skipped } = await checkImport(ctx, organizationId, csv);
+    if (!ready.length) fail("INVALID", "No new recipients left. Check saved drafts and email history.");
+    const now = nowIso();
+    const campaignId = await ctx.db.insert("emailCampaigns", {
+      organizationId,
+      createdBy: user._id,
+      createdAt: now,
+      followUps: [],
+      status: "review",
+      imported: true,
+    });
+    for (const row of ready) {
+      const contactId =
+        row.contactId ??
+        (await ctx.db.insert("outreachContacts", {
+          organizationId,
+          key: row.key,
+          name: row.name,
+          mailing: {},
+          properties: 0,
+          totalValueCents: 0,
+          why: row.why,
+          kinds: [],
+          listIds: [],
+          onLists: 0,
+          status: "new",
+          emails: [{ email: row.to, source: "csv" }],
+          createdAt: now,
+        }));
+      await ctx.db.insert("outreachEmails", {
+        organizationId,
+        campaignId,
+        contactId,
+        step: 0,
+        to: row.to,
+        subject: row.subject,
+        body: row.body,
+        status: "draft",
+        replyToken: randomToken(18),
+      });
+      await ctx.db.patch(contactId, { email: { state: "drafted", at: now }, updatedAt: now });
+    }
+    return { campaignId, skipped };
+  },
+});
+
+export const savedImports = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    await requireMember(ctx, organizationId, "admin");
+    const batches = await ctx.db
+      .query("emailCampaigns")
+      .withIndex("by_org_import_status", (q) => q.eq("organizationId", organizationId).eq("imported", true).eq("status", "review"))
+      .order("desc")
+      .take(50);
+    return (
+      await Promise.all(
+        batches.map(async (b) => {
+          const first = await ctx.db
+            .query("outreachEmails")
+            .withIndex("by_campaign", (q) => q.eq("campaignId", b._id))
+            .filter((q) => q.eq(q.field("status"), "draft"))
+            .first();
+          return first ? [{ id: b._id, first: first.to, createdAt: b.createdAt }] : [];
+        }),
+      )
+    ).flat();
+  },
+});
 
 // ---- Drafting ----
 
@@ -652,6 +825,13 @@ export const approve = mutation({
     const firsts = emails.filter((e) => e.step === 0);
     if (firsts.length === 0) fail("INVALID", "No emails left in this batch");
     for (const e of firsts) {
+      if (campaign.imported) {
+        const contact = await ctx.db.get(e.contactId);
+        if (!contact || contact.organizationId !== organizationId || contact.email?.state !== "drafted" ||
+            contact.status !== "new" || addressFor(contact.emails) !== e.to || await optedOut(ctx, organizationId, e.to)) {
+          fail("INVALID", "A recipient changed or opted out. Remove that recipient before approval.");
+        }
+      }
       if (!(await stillLand(ctx, e))) fail("INVALID", `The parcel ${e.listContext?.property?.address ?? "on this draft"} no longer matches. Remove its owner from this batch before approving.`);
     }
     const { booked, last } = await bookedDays(ctx, organizationId);
@@ -833,10 +1013,7 @@ export const reserveTest = internalMutation({
     if (!box || box.email !== expectedFrom) fail("INVALID", "Check the connected Gmail address and try again.");
     if (!postalOf(organization)) fail("INVALID", "Add your company's street address under General first.");
     const recipient = to.trim().toLowerCase();
-    const [local, domain, ...extra] = recipient.split("@");
-    if (recipient.length > 254 || extra.length || !domain?.includes(".") ||
-        local.length > 64 || !/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*$/.test(local) ||
-        !domain.split(".").every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))) {
+    if (!validRecipient(recipient)) {
       fail("INVALID", "Enter one valid email address.");
     }
     if (await optedOut(ctx, organizationId, recipient)) fail("INVALID", "That address has opted out.");

@@ -1822,6 +1822,7 @@ export default defineSchema({
 
   // One batch of emails written together: the owners picked, the follow-up days, and how far it's got.
   emailCampaigns: defineTable({
+    imported: v.optional(v.boolean()),
     organizationId: v.id("organizations"),
     createdBy: v.id("users"),
     createdAt: v.string(),
@@ -1831,7 +1832,7 @@ export default defineSchema({
     approvedAt: v.optional(v.string()),
     /** The company's template as it stood when the batch was started: each draft is it, filled in for the owner. Absent when the AI writes each one. */
     template: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })),
-  }).index("by_organization", ["organizationId"]),
+  }).index("by_org_import_status", ["organizationId", "imported", "status"]).index("by_organization", ["organizationId"]),
 
   // A company's own outreach email, written once with fill-ins ({{first_name}}, {{property_address}}…): the first email
   // and its two follow-ups. One a company.
@@ -1872,6 +1873,7 @@ export default defineSchema({
     /** In the reply address and the unsubscribe link; shared by an owner's emails in one campaign. */
     replyToken: v.string(),
   })
+    .index("by_org_to", ["organizationId", "to"])
     .index("by_campaign", ["campaignId"])
     .index("by_contact", ["contactId"])
     .index("by_org_sent", ["organizationId", "sentAt"])
