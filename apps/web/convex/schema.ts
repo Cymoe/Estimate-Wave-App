@@ -1949,7 +1949,11 @@ export default defineSchema({
   }).index("by_contact_list",["contactId","listId"]),
   outreachFreePasses: defineTable({
     peopleFirst: v.optional(v.boolean()),
+    useOcean: v.optional(v.boolean()),
+    oceanIssue: v.optional(v.string()),
+    oceanRemaining: v.optional(v.array(v.array(v.id("outreachContacts")))),
     officers: v.optional(v.object({
+      ocean: v.optional(v.union(v.literal("only"), v.literal("first"))),
       groups: v.array(v.array(v.id("outreachContacts"))), index: v.number(),
       resumeAt: v.optional(v.number()), reason: v.optional(v.string()), started: v.number(),
       verifyPaused: v.optional(v.boolean()), searchPaused: v.optional(v.boolean()),

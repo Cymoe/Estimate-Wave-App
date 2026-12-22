@@ -14,6 +14,7 @@ import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { addressKey } from "./lib/parcels";
 import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
+import { oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
 import { officerPlan, officerEvidence } from "./lib/officerSearch";
 import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
@@ -825,6 +826,10 @@ export const searchOfficers = internalAction({
   handler: async (ctx, job): Promise<void> => {
     const group = await ctx.runQuery(internal.freePass.officerGroup, job);
     if (!group) return;
+    const onlyOcean = group.ocean === "only";
+    const key = group.ocean && oceanKey(group.companyListId);
+    const ocean = key ? oceanGroup(key, oceanSlot(ctx)) : undefined;
+    let oceanIssue: string | undefined;
     const searches = new Map<string, import("./lib/investorDiscovery").Page[]>();
     const checks = new Map<string, Check>();
     let searchPaused = !!group.searchPaused,
@@ -838,7 +843,7 @@ export const searchOfficers = internalAction({
       const row = await ctx.runQuery(internal.freePass.officerInput, args).catch(() => null);
       if (!row) continue;
       const { input, identity, portfolio, records, needPhone, needEmail } = row;
-      const stats: Report = { ...records.stats };
+      const stats: Report = onlyOcean ? {} : { ...records.stats };
       const plan = officerPlan(input, portfolio);
       let phone: Phone | undefined, email: Email | undefined, pending: Email | undefined, verifier: string | undefined;
       const keep = async (options: { phones: Phone[]; emails: Email[] }) => {
@@ -886,8 +891,20 @@ export const searchOfficers = internalAction({
         if (!needPhone && !needEmail) note(stats, "officerAlreadyHeld");
         else if (!plan) note(stats, "officerUnclear");
         else {
-          await keep(records);
-          if ((needPhone && !phone) || (needEmail && !email && !pending)) {
+          if (!onlyOcean) await keep(records);
+          const missing = () => (needPhone && !phone) || (needEmail && !email && !pending);
+          if (group.ocean && !oceanIssue && missing()) {
+            const result = ocean
+              ? await ocean(
+                  input, portfolio, stats,
+                  (records) => ctx.runMutation(internal.freePass.reserveOcean, { ...args, identity, records }),
+                  { phone: needPhone && !phone, email: needEmail && !email && !pending },
+                ).catch(() => ({ issue: oceanUnavailable }))
+              : { issue: "Check the LeadOcean key and list settings." };
+            if ("issue" in result) oceanIssue = result.issue;
+            else await keep(result);
+          }
+          if (!onlyOcean && missing()) {
             note(stats,"officerPlanned");
             const pages: import("./lib/investorDiscovery").Page[] = [];
             for (const query of new Set(plan.queries)) {
@@ -942,7 +959,8 @@ export const searchOfficers = internalAction({
       }
       for (const value of [phone, email, pending]) if (value) note(stats, "candidate-" + value.source);
       results.push({ officer, identity, stats, phone, email, pending, verifier });
+      if (onlyOcean && oceanIssue) break;
     }
-    await ctx.runMutation(internal.freePass.saveOfficers, { ...job, results, verifyPaused, searchPaused });
+    await ctx.runMutation(internal.freePass.saveOfficers, { ...job, results, verifyPaused, searchPaused, oceanIssue });
   },
 });

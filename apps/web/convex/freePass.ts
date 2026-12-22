@@ -17,6 +17,7 @@ import { plainName } from "./lib/skipTrace";
 import { ageBand, outreachEmail, outreachPerson, outreachPhone } from "./schema";
 import {begin as beginAgeCheck} from "./ageChecks";
 import { combineBands, validBirthYear } from "./lib/ownerAge";
+import { oceanAccount, oceanCeiling, oceanKey, oceanLimit, oceanScope, oceanSlot, oceanUnavailable, type OceanStatus } from "./lib/leadOcean";
 import { officerRecords } from "./lib/officerRecords";
 import { individual, norm, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
@@ -118,6 +119,7 @@ export const start = mutation({
     if(automatic && includeAge && ageSources)await beginAgeCheck(ctx,organizationId,user._id,ids,!!useTrial);
     const savedChecks = companyListId ? await planChecks(ctx, organizationId, companyListId, ids) : undefined;
     const passId = await ctx.db.insert("outreachFreePasses", {
+      useOcean: companyListId && peopleFirst && oceanKey(companyListId) ? true : undefined,
       companyListId, savedChecks, peopleFirst: companyListId && peopleFirst ? true : undefined,
       ...(companyListId && savedChecks ? {cycle:Date.now(), stats:{}, rechecks:reviewCounts(savedChecks.queue)} : {}),
       ...(automatic ? { automatic: true, includeAge: !!includeAge, starter: !!starterKey(process.env), searches: 0 } : {}),
@@ -166,6 +168,10 @@ export const control = mutation({
         if(p.rechecks)p.rechecks.skipped+=reviews;
         p.savedChecks.queue=[];
       }
+    }
+    if (args.action === "resume" && p.officers?.ocean === "only") {
+      await queueOfficer(ctx, p);
+      return;
     }
     if (args.action === "resume" && p.savedChecks?.queue.length) {
       // Resume the saved inbox queue even when all company discovery is complete.
@@ -277,7 +283,8 @@ export const step = internalMutation({
     // The automatic queue is always opt-in. A legacy pass never visits this branch.
     if (p.companyListId && p.peopleFirst && !p.blocked.includes("finish")) {
       p.peopleFirst=undefined;
-      await groupOfficers(ctx,p,p.ids);
+      await groupOfficers(ctx,p,p.ids,undefined,p.useOcean ? "first" : undefined);
+      p.useOcean=undefined;
       if(p.officers){await queueOfficer(ctx,p);return;}
     }
     if(p.officers){await queueOfficer(ctx,p);return;}
@@ -427,7 +434,7 @@ export const save = internalMutation({
         const previous=await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list",q=>q.eq("contactId",c._id).eq("listId",listId)).first();
         const cycle=p.cycle??p._creationTime;
         const event={organizationId:p.organizationId,passId:p._id,contactId:c._id,listId,cycle,stats,result,at:Date.now()};
-        if(previous?.passId===p._id && previous.cycle===cycle && previous.stats.officerRows) {
+        if(previous?.passId===p._id && previous.cycle===cycle && (previous.stats.officerRows || previous.stats.oceanRows)) {
           event.stats={...previous.stats};
           for(const [key,count] of Object.entries(stats))note(event.stats,key,count);
         }
@@ -472,6 +479,10 @@ export const status = query({
     const individuals = p.individualScreens?.length ?? 0;
     const screenPrices = freeOnly ? [] : [...Array(individuals).fill(UNLOCK_CENTS), ...Array(p.screen.length - individuals).fill(COMPANY_UNLOCK_CENTS)];
     return {
+      leadOcean: oceanScope(companyListId) ? {
+        configured: !!oceanKey(companyListId), available: oceanAvailable(p),
+        running: !!p.officers?.ocean && p.state === "running", reason: p.oceanIssue,
+      } : undefined,
       verifiers: enabledVerifiers(process.env), managerSearches:p.managerSearches, stats:p.stats, cycle:p.cycle,
       rechecks:p.rechecks&&{...p.rechecks,remaining:p.savedChecks?.queue.filter(x=>x.recheck).length??0},
       savedChecks: p.savedChecks && { byVerifier:p.savedChecks.byVerifier, total:p.savedChecks.total, remaining:p.savedChecks.queue.filter(x=>!x.recheck).length,
@@ -908,7 +919,8 @@ export const recoverCompany=internalMutation({
     const p=await ctx.db.get(passId);
     if(!p?.companyListId||p.state!=="running"||generation!==p.generation)return;
     if(p.officers){
-      note(p.stats,"officerTimeout");
+      if (p.officers.ocean) interruptOcean(p,oceanUnavailable);
+      else note(p.stats,"officerTimeout");
       await advanceOfficer(ctx,p);
       return;
     }
@@ -988,7 +1000,7 @@ export const permitPage=internalQuery({
 // An officer can represent several companies. Share identical searches in a
 // single action, never a result or an identity decision. The company cursor,
 // previous inbox decisions and retry time survive this phase unchanged.
-async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resumeAt?: number) {
+async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resumeAt?: number, ocean?: "only" | "first") {
   const known = await knownOf(ctx, p.organizationId);
   const groups = new Map<string, Pass["ids"]>();
   for (const id of ids) {
@@ -1005,6 +1017,7 @@ async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resume
   for (const rows of groups.values()) for (let i = 0; i < rows.length; i += 3) batches.push(rows.slice(i, i + 3));
   if (batches.length) {
     p.officers = {
+      ocean,
       groups: batches,
       index: 0,
       started: Date.now(),
@@ -1013,8 +1026,15 @@ async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resume
       verifyPaused: p.blocked.includes(VERIFY),
     };
     const stats = (p.stats ??= {});
-    stats.officerNames = groups.size;
-    stats.officerTotal = batches.reduce((n, b) => n + b.length, 0);
+    const total = batches.reduce((n, b) => n + b.length, 0);
+    if (ocean !== "only") {
+      stats.officerNames = groups.size;
+      stats.officerTotal = total;
+    }
+    if (ocean) {
+      stats.oceanNames = groups.size;
+      stats.oceanTotal = total;
+    }
   }
   return { names: groups.size, rows: p.stats?.officerTotal ?? 0, started:p.officers?.started };
 }
@@ -1041,12 +1061,153 @@ async function advanceOfficer(ctx: MutationCtx, p: Pass) {
     p.wake = stage.resumeAt;
     p.waitReason = stage.reason;
     p.state = "waiting";
+  } else if (stage.ocean === "only") {
+    p.state = "done";
+    await ctx.db.replace(p._id, p);
+    return;
   } else if (stage.verifyPaused && !p.blocked.includes(VERIFY)) p.blocked.push(VERIFY);
   await ctx.db.replace(p._id, p);
   await ctx.scheduler.runAfter(Math.max(0, (p.wake ?? 0) - Date.now()), internal.freePass.step, {
     passId: p._id,
     generation: p.generation,
   });
+}
+
+// An add-on checks only the gaps in this company list. A saved key must
+// never turn a scheduled retry or another organization's pass into a search.
+const oceanList = { ...org, companyListId: v.id("outreachLists") };
+function oceanAvailable(p: Pass) {
+  return (
+    (p.state === "done" || (p.state === "waiting" && !!p.wake && p.wake > Date.now())) &&
+    !!p.savedChecks &&
+    !p.savedChecks.queue.some((x) => !x.recheck) &&
+    !p.officers &&
+    !p.screened &&
+    !p.submitted &&
+    !p.automatic &&
+    !p.blocked.includes("finish") &&
+    (!p.stats?.oceanTotal || !!p.oceanRemaining?.length) &&
+    (p.stats?.oceanReserved ?? 0) < oceanCeiling
+  );
+}
+
+export const canCheckLeadOcean = internalQuery({
+  args: oceanList,
+  handler: async (ctx, scope) => {
+    const { organization } = await requireMember(ctx, scope.organizationId, "admin");
+    return toolsUnlocked(organization) && oceanScope(scope.companyListId) && (await listActive(ctx, scope));
+  },
+});
+
+export const checkLeadOcean = action({
+  args: oceanList,
+  handler: async (ctx, scope): Promise<OceanStatus> => {
+    if (!(await ctx.runQuery(internal.freePass.canCheckLeadOcean, scope)))
+      fail("FORBIDDEN", "LeadOcean is not enabled for this list.");
+    const key = oceanKey(scope.companyListId);
+    if (!key) return { ok: false, message: "Set LEADOCEAN_FREE_API_KEY and enable free discovery in Convex." };
+    const { ok, message, remaining } = await oceanAccount(key, oceanSlot(ctx));
+    return { ok, message, remaining };
+  },
+});
+
+export const runLeadOcean = mutation({
+  args: { ...oceanList, ...work },
+  handler: async (ctx, args) => {
+    const { organizationId, companyListId } = args;
+    const { user, organization } = await requireMember(ctx, organizationId, "admin");
+    if (!toolsUnlocked(organization) || !oceanKey(companyListId) || !(await listActive(ctx, args)))
+      fail("FORBIDDEN", "LeadOcean is not enabled for this list.");
+    const p = await latest(ctx, organizationId, false, companyListId);
+    if (!p || p._id !== args.passId || p.generation !== args.generation || !oceanAvailable(p))
+      fail("INVALID", "Refresh the free pass before checking decision makers.");
+    await requireBatchClosed(ctx, p);
+    const members = await ctx.db
+      .query("outreachMembers")
+      .withIndex("by_list", (q) => q.eq("listId", companyListId))
+      .take(p.total + 1);
+    const ids = new Set(members.map((m) => m.contactId));
+    if (
+      ids.size !== p.total ||
+      ids.size !== members.length ||
+      members.some((m) => m.organizationId !== organizationId) ||
+      [
+        ...p.ids,
+        ...p.deferred,
+        ...(p.savedChecks?.queue.flatMap((x) => x.contacts) ?? []),
+        ...(p.oceanRemaining?.flat() ?? []),
+      ].some((id) => !ids.has(id))
+    )
+      fail("INVALID", "LeadOcean requires the same full company list. Refresh the list first.");
+    p.requestedBy = user._id;
+    if (p.oceanRemaining?.length) {
+      p.officers = {
+        groups: p.oceanRemaining,
+        index: 0,
+        started: Date.now(),
+        resumeAt: p.wake,
+        reason: p.waitReason,
+        ocean: "only",
+      };
+      p.oceanRemaining = undefined;
+      p.oceanIssue = undefined;
+    } else {
+      await groupOfficers(ctx, p, [...ids], p.wake, "only");
+    }
+    if (!p.officers) fail("INVALID", "No eligible decision makers have open fields.");
+    await queueOfficer(ctx, p);
+  },
+});
+
+// Reserve the worst case *before* sending any name or ID. The provider's
+// live lifetime balance is checked separately before every metered request.
+export const reserveOcean = internalMutation({
+  args: { ...work, officer: v.id("outreachContacts"), records: v.number(), identity: v.string() },
+  handler: async (ctx, { passId, generation, officer, records, identity }) => {
+    const p = await ctx.db.get(passId);
+    if (
+      !p?.officers?.ocean ||
+      p.state !== "running" ||
+      p.generation !== generation ||
+      p.automatic ||
+      !p.officers.groups[p.officers.index]?.includes(officer) ||
+      !oceanKey(p.companyListId) ||
+      !Number.isSafeInteger(records) ||
+      records < 1 ||
+      records > oceanLimit ||
+      !(await allowedToRun(ctx, p)) ||
+      !(await listActive(ctx, p))
+    )
+      return false;
+    const c = await ctx.db.get(officer);
+    if (
+      !c?.person ||
+      !inCompanyList(c, p) ||
+      snapshot(c) !== identity ||
+      knownFor(c, await knownOf(ctx, p.organizationId))
+    )
+      return false;
+    const open = gaps(c, p),
+      cached = await savedFreeCandidate(ctx, c);
+    if ((!open.email || cached?.pending) && (!open.phone || cached?.phone)) return false;
+    const stats = (p.stats ??= {});
+    const reserved = (stats.oceanReserved ?? 0) + records;
+    if (reserved > oceanCeiling) return false;
+    stats.oceanReserved = reserved;
+    await ctx.db.patch(passId, { stats });
+    return true;
+  },
+});
+
+// Keep an interrupted batch for explicit continuation. Never schedule
+// LeadOcean on a timer or lose the previous company retry.
+function interruptOcean(p: Pass, reason: string) {
+  const stage = p.officers!;
+  p.oceanIssue = reason;
+  p.oceanRemaining = stage.groups.slice(stage.index);
+  note(p.stats, "oceanError");
+  if (stage.ocean === "only") stage.index = stage.groups.length;
+  else stage.ocean = undefined;
 }
 
 // Insert the new phase into an already waiting list once. Do not rerun
@@ -1125,6 +1286,8 @@ export const officerGroup = internalQuery({
       return null;
     return {
       ids: p.officers.groups[p.officers.index],
+      companyListId: p.companyListId,
+      ocean: p.officers.ocean,
       verifyPaused: p.officers.verifyPaused,
       searchPaused: p.officers.searchPaused,
     };
@@ -1163,6 +1326,7 @@ export const officerInput = internalQuery({
 export const saveOfficers = internalMutation({
   args: {
     ...work,
+    oceanIssue: v.optional(v.string()),
     verifyPaused: v.boolean(),
     searchPaused: v.boolean(),
     results: v.array(
@@ -1177,7 +1341,7 @@ export const saveOfficers = internalMutation({
       }),
     ),
   },
-  handler: async (ctx, { passId, generation, results, verifyPaused, searchPaused }) => {
+  handler: async (ctx, { passId, generation, results, verifyPaused, searchPaused, oceanIssue }) => {
     const p = await ctx.db.get(passId);
     if (!p?.officers || !p.companyListId || p.state !== "running" || p.generation !== generation) return;
     if (!(await allowedToRun(ctx, p)) || !(await listActive(ctx, p))) {
@@ -1190,15 +1354,17 @@ export const saveOfficers = internalMutation({
     p.officers.verifyPaused = verifyPaused;
     p.officers.searchPaused = searchPaused;
     const totals = (p.stats ??= {});
+    const onlyOcean = p.officers.ocean === "only";
     for (const r of results) {
       if (!group.delete(r.officer)) continue;
       const c = await ctx.db.get(r.officer);
       if (!c?.person || snapshot(c) !== r.identity || !inCompanyList(c, p) || knownFor(c, known)) {
-        note(totals, "officerSkipped");
+        note(totals, onlyOcean ? "oceanSkipped" : "officerSkipped");
         continue;
       }
       const stats = r.stats;
-      note(stats, "officerRows");
+      if (!onlyOcean) note(stats, "officerRows");
+      if (p.officers.ocean && !oceanIssue) note(stats, "oceanRows");
       const prior = await savedFreeCandidate(ctx, c);
       const open = gaps(c, p);
       const candidate = r.email ?? r.pending;
@@ -1236,11 +1402,13 @@ export const saveOfficers = internalMutation({
             unlock: undefined,
           });
           p.emails++;
-          note(stats, "officerVerified");
+          if (!onlyOcean) note(stats, "officerVerified");
+          if (r.email.source === "LeadOcean") note(stats, "oceanVerified");
           open.email = false;
         } else if (r.pending && !r.pending.verified) {
           pending = { ...r.pending, email: address };
-          note(stats, "officerPending");
+          if (!onlyOcean) note(stats, "officerPending");
+          if (r.pending.source === "LeadOcean") note(stats, "oceanPending");
         }
       }
       const n = r.phone && validPhone(r.phone.number);
@@ -1256,9 +1424,10 @@ export const saveOfficers = internalMutation({
         !(await onDoNotCall(ctx, n, await listsState(ctx)))
       ) {
         phone = { ...r.phone, number: n };
-        note(stats, "officerHeld");
+        if (!onlyOcean) note(stats, "officerHeld");
+        if (r.phone.source === "LeadOcean") note(stats, "oceanHeld");
       }
-      if (stats.officerHeld || stats.officerPending) {
+      if (stats.officerHeld || stats.officerPending || stats.oceanHeld || stats.oceanPending) {
         if (prior) await ctx.db.patch(prior._id, { phone, pending });
         else {
           const stale = await ctx.db
@@ -1276,12 +1445,12 @@ export const saveOfficers = internalMutation({
           await ctx.scheduler.runAfter(20 * 86400000, internal.freePass.expire, { id });
         }
       }
-      // A previously exhausted company may now need a free verification retry.
-      if (
-        p.officers.resumeAt &&
-        !p.ids.includes(c._id) &&
-        (stats.officerVerified || stats.officerHeld || stats.officerPending || stats.officerLimited)
-      ) {
+      // Update completed rows in place for an add-on. Pending results may
+      // join an existing free retry but must never create a new run.
+      const changed = onlyOcean
+        ? stats.oceanHeld || stats.oceanVerified || stats.oceanPending
+        : p.officers.resumeAt && (stats.officerVerified || stats.officerHeld || stats.officerPending || stats.officerLimited);
+      if (changed && !p.ids.includes(c._id, p.cursor)) {
         p.screen = p.screen.filter((id) => id !== c._id);
         p.emailOnly = p.emailOnly.filter((id) => id !== c._id);
         if (p.missing.includes(c._id)) {
@@ -1290,7 +1459,8 @@ export const saveOfficers = internalMutation({
           if (gaps(c, p).email) p.neither = Math.max(0, p.neither - 1);
         }
         if (gaps(c, p).email) p.noEmail = Math.max(0, p.noEmail - 1);
-        p.ids.push(c._id);
+        if (!onlyOcean || (stats.oceanPending && p.officers.resumeAt)) p.ids.push(c._id);
+        else tally(p, { ...c, emails: stats.oceanVerified && r.email ? [r.email] : c.emails }, !!phone);
       }
       const previous = await ctx.db
         .query("outreachFreeReviews")
@@ -1308,7 +1478,7 @@ export const saveOfficers = internalMutation({
           ? "Fields covered"
           : stats.officerError
             ? "Decision maker search interrupted"
-            : p.ids.includes(c._id)
+            : p.ids.includes(c._id, p.cursor)
               ? "Company fallback pending"
               : "No additional confirmed match";
       const event = {
@@ -1324,7 +1494,8 @@ export const saveOfficers = internalMutation({
       if (previous) await ctx.db.replace(previous._id, event);
       else await ctx.db.insert("outreachFreeReviews", event);
     }
-    note(totals, "officerSkipped", group.size);
+    if (p.officers.ocean && oceanIssue) interruptOcean(p, oceanIssue);
+    else note(totals, onlyOcean ? "oceanSkipped" : "officerSkipped", group.size);
     await advanceOfficer(ctx, p);
   },
 });

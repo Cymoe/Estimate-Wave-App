@@ -66,7 +66,8 @@ function affiliations(input: TraceInput, portfolio: Portfolio) {
 export function officerPlan(input: TraceInput, portfolio: Portfolio) {
   const who = identity(input);
   if (!who) return;
-  const local = towns(input, portfolio, who.place)[0];
+  const places = towns(input, portfolio, who.place);
+  const local = places[0];
   if (!local) return;
   const town = local.city + ", " + local.state;
   const company = affiliations(input, portfolio)[0];
@@ -83,7 +84,7 @@ export function officerPlan(input: TraceInput, portfolio: Portfolio) {
       ? '"' + who.short + '" "' + company + '" owner manager office phone email'
       : '"' + who.short + '" ' + town + " real estate broker investor contact",
   ];
-  return { name: who.name, queries };
+  return { name: who.name, queries, short: who.short, places };
 }
 
 const ignored =

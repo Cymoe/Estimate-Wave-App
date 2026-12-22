@@ -124,3 +124,14 @@ resubmitted, even on timeout. Completed rows require a matching reference, retur
 and current address. No phones, emails, or provider responses are saved by the age job.
 
 Run `npm run test:convex -- convex/ageChecks.test.ts` for the isolated synthetic tests.
+
+## LeadOcean for company decision makers
+
+1. Use a dedicated [LeadOcean Free key](https://app.leadocean.io/keys) with both `search` and `enrich`. Keep the account on Free without a test pack or add-ons. [The free allowance](https://leadocean.io/docs/limits) is 1,000 records once.
+2. In the production Convex deployment, save `LEADOCEAN_FREE_API_KEY` and set `OUTREACH_LEADOCEAN_LIST_ID` to the ID at the end of the intended company list URL. Never put the key in a Vite variable or in source control. Removing either setting disables lookups.
+3. On the full investor list, open **Free first pass** and select **Check LeadOcean**. This checks only the account, scopes and balance. For an existing waiting or completed pass, **Run LeadOcean** and its confirmation start the extra step. Clear list filters first. A stopped pass stays stopped. Saving settings alone never starts a job.
+4. A newly started free company pass on the configured list checks saved and linked records before LeadOcean, then uses public searches for remaining gaps. The dedicated extra step preserves the previous report and company retry time. Neither path starts other lists, creates a screening order or sends messages.
+
+For [B2B use](https://leadocean.io/legal/terms), searches send first and last name and US city filters. Each returns up to five records. A single corroborated match can use one additional record to reveal details. Each full profile must match the person's name, current affiliation and location. Missing or conflicting identities are skipped. The report counts distinct names separately from investor rows. Reservations show the maximum records requested, while the account check shows the provider's remaining balance. Only verified work emails are added. Phone candidates stay private pending separate screening.
+
+The worker checks the free account again before each search and reveal. A plan mismatch, insufficient free balance, unexpected response or rate limit interrupts the LeadOcean step. After resolving the issue, check the balance again and choose **Continue LeadOcean** to retry the interrupted group and any remaining groups. No automatic credit purchase or paid retry is implemented.

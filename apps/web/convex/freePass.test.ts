@@ -933,3 +933,232 @@ test("a fresh company pass checks the person before company fallback, retaining 
   expect((await read()).emails).toEqual([]);
   expect(request.mock.calls.filter(([u]) => String(u).includes("treg.to"))).toHaveLength(1);
 });
+
+const oceanBase = "https://api.leadocean.io/v1/";
+const freeAccount = {
+  account: { email: "secret@example.com", plan: "Free", suspended: false, fairUse: false },
+  records: { ceiling: 1000, used: 0, remaining: 1000, whenOver: "refused", addOn: 0, overLimit: false },
+  testPack: null,
+  key: { scopes: ["search", "enrich"] },
+};
+const oceanPerson = {
+  profile_data: { profile_full_name: name, profile_address: { city: "Midland", state: "TX", country_code: "US" } },
+  meta: { source_ids: { person_id: "12000000000000000001" } },
+  contact_data: {
+    contact_current_experiences: [{ company_name: company, job_title: "Owner" }],
+    has_email: true,
+    has_phone: true,
+  },
+};
+const namedEmail = "dana.reyes@" + host;
+
+async function oceanFixture(waiting = true) {
+  const f = await investors();
+  const { t, as, organizationId, companyListId, firm, owner, launch, finish, report, request } = f;
+  await launch();
+  await finish();
+  const p = await report();
+  const scope = { organizationId, companyListId };
+  const wake = Date.now() + 86400000;
+  await t.run(async (ctx) => {
+    for (const contactId of [firm, owner]) {
+      await ctx.db.insert("outreachMembers", { organizationId, listId: companyListId, contactId });
+      await ctx.db.patch(contactId, {
+        phones: [],
+        emails: [],
+        person: { name, source: "roll", address: "14 Pine Rd, Midland, TX 79706" },
+      });
+    }
+    await ctx.db.patch(p.passId, {
+      stats: { officerNames: 1, officerTotal: 2, officerRows: 2 },
+      emails: 0,
+      state: waiting ? "waiting" : "done",
+      wake: waiting ? wake : undefined,
+      ids: waiting ? [owner] : [owner, firm],
+      cursor: waiting ? 0 : 2,
+      round: 1,
+      missing: waiting ? [firm] : [firm, owner],
+      noEmail: waiting ? 1 : 2,
+      neither: waiting ? 1 : 2,
+      missingCompanies: waiting ? 1 : 2,
+      waitReason: waiting ? "Waiting for free discovery capacity" : undefined,
+    });
+  });
+  vi.stubEnv("LEADOCEAN_FREE_API_KEY", "test-key");
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
+  request.mockClear();
+  const respond = async (url: RequestInfo | URL) => {
+    vi.setSystemTime(Date.now() + 500);
+    switch (String(url)) {
+      case oceanBase + "account":
+        return Response.json({ success: true, data: freeAccount });
+      case oceanBase + "people/search":
+        return Response.json({ success: true, data: [oceanPerson] });
+      case oceanBase + "people/enrich":
+        return Response.json({
+          success: true,
+          data: {
+            ...oceanPerson,
+            contact_data: {
+              ...oceanPerson.contact_data,
+              contact_emails: [{ type: "work", email: namedEmail, status: "verified" }],
+              contact_phones: [{ type: "mobile", phone: office }],
+            },
+          },
+        });
+      case "https://treg.to/call/treg.people.email.verify:free":
+        return verify();
+      default:
+        throw new Error("Unexpected provider");
+    }
+  };
+  request.mockImplementation(respond);
+  return {
+    ...f,
+    scope,
+    wake,
+    respond,
+    check: () => as.action(api.freePass.checkLeadOcean, scope),
+    run: (pass = p) =>
+      as.mutation(api.freePass.runLeadOcean, { ...scope, passId: pass.passId, generation: pass.generation }),
+  };
+}
+
+test("LeadOcean preflight checks only this list's admin and Free allowance without revealing key, contact or account details", async () => {
+  const { t, check, report, run, scope, request, companyListId } = await oceanFixture();
+  await expect(t.action(api.freePass.checkLeadOcean, scope)).rejects.toThrow();
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", "a different list");
+  expect((await report()).leadOcean).toBeUndefined();
+  await expect(check()).rejects.toThrow();
+  await expect(run()).rejects.toThrow();
+  vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
+  expect(request).not.toHaveBeenCalled();
+  expect(await check()).toEqual({ ok: true, message: "Free plan confirmed.", remaining: 1000 });
+  expect(request).toHaveBeenCalledTimes(1);
+  const [url, options] = request.mock.calls[0];
+  expect(url).toBe(oceanBase + "account");
+  expect(options?.body).toBeUndefined();
+  expect(options?.redirect).toBe("error");
+  expect(new Headers(options?.headers).get("x-api-key")).toBe("test-key");
+  expect(JSON.stringify(await report())).not.toMatch(/test-key|secret@|Pine Rd|Dana/);
+});
+
+test("add LeadOcean once to a waiting full investor pass, reusing searches and protecting previous totals and paused land", async () => {
+  const { t, as, start, status, report, read, run, finish, request, firm, organizationId, wake } = await oceanFixture();
+  await start([firm]);
+  const land = await status();
+  await as.mutation(api.freePass.control, {
+    organizationId,
+    passId: land.passId,
+    generation: land.generation,
+    action: "stop",
+  });
+  const before = await report();
+  expect(before.leadOcean).toMatchObject({ configured: true, available: true, running: false });
+  await run();
+  await expect(run()).rejects.toThrow();
+  await finish();
+  const after = await report();
+  expect(after).toMatchObject({
+    wake,
+    state: "waiting",
+    cycle: before.cycle,
+    savedChecks: before.savedChecks,
+    emails: 2,
+    totalCents: 0,
+    screened: 0,
+    submitted: 0,
+    leadOcean: { available: false, running: false },
+    stats: {
+      officerRows: 2,
+      oceanTotal: 2,
+      oceanNames: 1,
+      oceanRows: 2,
+      oceanSearches: 1,
+      oceanEnriched: 1,
+      oceanReserved: 6,
+      oceanReuse: 1,
+      oceanHeld: 2,
+      oceanVerified: 2,
+    },
+  });
+  await expect(run(after)).rejects.toThrow();
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    oceanBase + "account",
+    oceanBase + "people/search",
+    oceanBase + "account",
+    oceanBase + "people/enrich",
+    "https://treg.to/call/treg.people.email.verify:free",
+  ]);
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+    q: name,
+    country: ["US"],
+    city: ["midland"],
+    limit: 5,
+  });
+  expect(JSON.parse(String(request.mock.calls[3][1]?.body))).toEqual({
+    person_id: "12000000000000000001",
+    reveal_email: true,
+  });
+  expect(JSON.stringify(after)).not.toMatch(/test-key|secret@|Pine Rd|Dana|4325550183|mesaridgeland/);
+  expect(await read()).toMatchObject({
+    phones: [],
+    emails: [{ email: namedEmail, verified: true, source: "LeadOcean" }],
+  });
+  expect((await t.run((ctx) => ctx.db.query("outreachFreeCandidates").collect())).map((r) => r.phone?.number)).toEqual([
+    office,
+    office,
+  ]);
+  expect(await status()).toMatchObject({ state: "stopped", passId: land.passId });
+  for (const table of ["walletTransactions", "outreachDncBatches", "outreachQueue"] as const)
+    expect(await t.run((ctx) => ctx.db.query(table).first())).toBeNull();
+});
+
+test("a refused LeadOcean plan stops before any person search, preserves done results and supports explicit continuation", async () => {
+  const { request, run, report, finish, read } = await oceanFixture(false);
+  request.mockResolvedValueOnce(Response.json({ ...freeAccount, account: { ...freeAccount.account, plan: "Solo" } }));
+  await run();
+  await finish();
+  const blocked = await report();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(blocked).toMatchObject({
+    state: "done",
+    emails: 0,
+    stats: { oceanError: 1 },
+    leadOcean: { available: true, reason: expect.stringMatching(/Free account/) },
+  });
+  expect((await read()).emails).toEqual([]);
+  await run(blocked);
+  await finish();
+  expect(await report()).toMatchObject({
+    state: "done",
+    missing: 0,
+    noEmail: 0,
+    neither: 0,
+    screen: 2,
+    emails: 2,
+    stats: { oceanVerified: 2, oceanRows: 2 },
+  });
+});
+
+test("fresh company passes use LeadOcean only for open fields before public fallback and never trust its email verdict", async () => {
+  const { t, as, firm, owner, scope, request, respond, finish, read, report } = await oceanFixture(false);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(firm, { phones: [{ number: office, type: "mobile", source: "prior" }] });
+    await ctx.db.patch(owner, { status: "skip" });
+  });
+  request.mockImplementation(async (url) =>
+    String(url).includes("treg.to") ? new Response("", { status: 429 }) : respond(url),
+  );
+  await as.mutation(api.freePass.start, { ...scope, contactIds: [firm, owner], peopleFirst: true, title: "Investors" });
+  await finish();
+  expect((await read()).emails).toEqual([]);
+  expect(await report()).toMatchObject({
+    stats: { oceanPending: 1, oceanSearches: 1, officerPending: 1 },
+    totalCents: 0,
+  });
+  const held = await t.run((ctx) => ctx.db.query("outreachFreeCandidates").unique());
+  expect(held?.pending?.email).toBe(namedEmail);
+  expect(held?.phone).toBeUndefined();
+  expect(request.mock.calls.filter(([url]) => /exa\.ai|zerobounce/.test(String(url)))).toHaveLength(0);
+});

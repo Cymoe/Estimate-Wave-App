@@ -42,6 +42,14 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const [confirm, dialog] = useConfirm();
   const companyListId = list?.definition?.companyOwned ? list.id : undefined;
   const pass = personalOnly ? automatic : standard;
+  const ocean = !personalOnly && companyListId ? pass?.leadOcean : undefined;
+  const [checked, setChecked] = useState<{
+    passId: string;
+    generation: number;
+    account: Awaited<ReturnType<typeof outreachAPI.checkLeadOcean>>;
+  }>();
+  const oceanAccount = pass && checked && checked.passId === pass.passId && checked.generation === pass.generation && ocean?.configured
+    ? checked.account : undefined;
   const autoBusy = automatic?.state === 'running' || automatic?.state === 'waiting';
   const active = pass?.state === 'running' || pass?.state === 'waiting';
   const [stalled, setStalled] = useState(false);
@@ -89,7 +97,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     }
     if (!await confirm({
       title: (personalOnly ? 'Run the free waterfall for ' : 'Start a free pass for ') + number(ids.size) + ' unique owners?',
-      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. For missing contact details, we’ll search by decision maker and check related records first. We’ll use company listings and permits for remaining gaps, then recheck inconclusive addresses. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
+      message: title + (personalOnly ? '. We’ll reuse saved contacts, search Exa by name, city and state, and check matching emails with free verification providers. Missing or ambiguous identities are skipped. Phone candidates stay private. The queue resumes when free capacity returns.' + (includeAge ? ' We’ll also check for missing birth years, including owners with complete contact details.' + ageNote : '') : companyListId ? '. We’ll check each distinct saved address using free verification providers. For missing contact details, we’ll check related records first, then search by decision maker' + (ocean?.configured ? ' using LeadOcean’s free allowance and public sources' : '') + '. We’ll use company listings and permits for remaining gaps, then recheck inconclusive addresses. Free limits may delay results.' : '. We’ll check companies using free sources. Individuals stay local until you choose a provider. Daily limits can delay results.') + ' No wallet charges, DNC orders or messages.' +
         (pass ? ' This replaces the previous report. Saved contacts and pending phones are kept.' : ''),
       tone: 'default', confirmLabel: personalOnly ? 'Confirm waterfall · $0' : 'Start free pass · $0',
     })) return;
@@ -97,6 +105,22 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
     else if (companyListId) await outreachAPI.startFreePass(organizationId, [...ids], title, false, false, false, companyListId);
     else await outreachAPI.startFreePass(organizationId, [...ids], title);
     setExtra([]);
+  });
+  const checkOcean = () => action(async () => {
+    if (!companyListId || !pass || !ocean?.configured || ocean.running) return;
+    setChecked(undefined);
+    const account = await outreachAPI.checkLeadOcean(organizationId, companyListId);
+    setChecked({ passId: pass.passId, generation: pass.generation, account });
+  });
+  const runOcean = () => action(async () => {
+    if (!companyListId || !pass || !ocean?.available || !oceanAccount?.ok) return;
+    if (!await confirm({
+      title: (ocean.reason ? 'Continue' : 'Run') + ' LeadOcean for decision makers?',
+      message: pass.title + '. We’ll send names and cities to LeadOcean to find missing work emails and direct phones using free records only. We’ll verify emails and keep phone candidates private. No other lists, screening orders or messages.',
+      tone: 'default', confirmLabel: 'Confirm LeadOcean · $0',
+    })) return;
+    setChecked(undefined);
+    await outreachAPI.runLeadOcean(organizationId, companyListId, pass.passId, pass.generation);
   });
   const control = (kind: 'resume' | 'stop' | 'finish') => action(async () => {
     if (!pass) return;
@@ -176,6 +200,26 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             {!!pass.rechecks?.total && <p>Rechecking inconclusive addresses · {number(pass.rechecks.valid)} recovered · {number(pass.rechecks.invalid)} invalid · {number(pass.rechecks.unsure)} still inconclusive · {number(pass.rechecks.remaining)} pending · {number(pass.rechecks.skipped)} skipped</p>}
             {pass.savedChecks.reason && <p>{pass.savedChecks.reason}</p>}
           </div>}
+          {ocean && <div className="border-l-2 border-[#75aee5] pl-3 space-y-2">
+            <p className="font-medium text-white">LeadOcean · {ocean.running ? 'Checking decision makers' : 'Free records only'}</p>
+            {!!pass.stats?.oceanTotal && <div role="status">
+              <p>{number(pass.stats.oceanNames ?? 0)} distinct names · {number(pass.stats.oceanRows ?? 0)} of {number(pass.stats.oceanTotal)} investor records reviewed</p>
+              <p>{number(pass.stats.oceanVerified ?? 0)} verified emails added · {number(pass.stats.oceanPending ?? 0)} queued for verification · {number(pass.stats.oceanHeld ?? 0)} new phone holds</p>
+            </div>}
+            {ocean.reason && <p role="status">{ocean.reason}</p>}
+            {!ocean.configured && <p className="break-words">Set LEADOCEAN_FREE_API_KEY in Convex to connect this list.</p>}
+            {ocean.configured && !ocean.running && <>
+              {ocean.available && <p>Check the free allowance before searching for missing work emails and direct phones. The check sends no names.</p>}
+              {oceanAccount && <p role="status" className={oceanAccount.ok ? 'text-[#99caff]' : 'text-amber-300'}>
+                {oceanAccount.message}{oceanAccount.remaining != null && ' · ' + number(oceanAccount.remaining) + ' free records left'}
+              </p>}
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className={button} disabled={busy} onClick={checkOcean}>Check LeadOcean</button>
+                {ocean.available && oceanAccount?.ok && <button type="button" className={primary} disabled={busy || disabled || filtered} onClick={runOcean}>{ocean.reason ? 'Continue' : 'Run'} LeadOcean · $0</button>}
+              </div>
+              {filtered && ocean.available && <p>Clear the filters to run LeadOcean for the whole list.</p>}
+            </>}
+          </div>}
           {companyListId && pass.stats && <CompanyReport key={String(pass.cycle)} stats={pass.stats} rows={rows} organizationId={organizationId} listId={companyListId}/>}
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
           {personalOnly && pass.includeAge && <p>{number(pass.agesAdded ?? 0)} birth years added · Check the Confirmed Boomers tab for owners born in 1946–1964.</p>}
@@ -245,6 +289,11 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
 }
 
 const reportLabels: Record<string,string>={
+  oceanNames:'LeadOcean · Distinct names',oceanTotal:'LeadOcean · Investor records to check',oceanRows:'LeadOcean · Investor records reviewed',
+  oceanSearches:'LeadOcean · Searches',oceanEnriched:'LeadOcean · Profiles enriched',oceanNoMatch:'LeadOcean · No confirmed match',
+  oceanVerified:'LeadOcean · Verified emails added',oceanHeld:'LeadOcean · New private phone holds',oceanPending:'LeadOcean · Emails awaiting verification',
+  oceanError:'LeadOcean · Unavailable lookups',oceanReserved:'LeadOcean · Maximum free records reserved',
+  oceanSkipped:'LeadOcean · Skipped records',oceanReuse:'LeadOcean · Duplicate searches avoided',
   officerPlanned:'Records needing public searches',officerWithPages:'Records with public results',
   officerTotal:'Investor records to check',officerNames:'Distinct decision-maker names',officerRows:'Investor records reviewed',
   officerHeld:'New private phone holds',officerVerified:'New verified emails',officerPending:'New emails queued for verification',

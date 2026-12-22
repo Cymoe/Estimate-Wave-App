@@ -12,6 +12,8 @@ let report: Partial<FreePassStatus> | null;
 const mockContacts = jest.fn(async () => ({ rows: [row('2'), row('3'), { ...row('4'), known: true }] }));
 const mockAges=jest.fn();
 const mockBalances = jest.fn();
+const mockOceanCheck = jest.fn();
+const mockOceanRun = jest.fn();
 const mockStart = jest.fn();
 const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
 const mockPrepare=jest.fn();
@@ -25,6 +27,8 @@ jest.mock('../../../lib/api', () => ({ individualAPI: {
   watchAgeChecks: (_:string, cb:(v:unknown)=>void)=>{cb({lead:false,usa:'off',report:null});return ()=>{}},
   checkAges:(...args:unknown[])=>mockAges(...args),
   checkFreeBalances:(id:string)=>mockBalances(id),
+  checkLeadOcean:(...args: unknown[])=>mockOceanCheck(...args),
+  runLeadOcean:(...args: unknown[])=>mockOceanRun(...args),
   watchFreePass: (_: string, onChange: (v: unknown) => void, _error:unknown, automatic=false) => { onChange(automatic ? null : report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
@@ -167,5 +171,69 @@ test('a company report distinguishes free limits, private candidates and delayed
   expect(el.textContent).toContain("1 recovered");
   expect(el.textContent).toContain("Phone candidates");
   expect(el.textContent).toContain("Limited or on cooldown");
+  expect(button('Check LeadOcean')).toBeUndefined();
   expect(mockStart).not.toHaveBeenCalled();
+});
+
+async function openInvestors(leadOcean: NonNullable<FreePassStatus['leadOcean']>, filtered=false) {
+  report = {
+    ...completed, title:'Investors', state:leadOcean.reason ? 'done' : 'waiting', wake:Date.now()+60_000, leadOcean,
+    stats: { oceanTotal:89, oceanNames:84, oceanRows:19, oceanHeld:3, oceanVerified:2, oceanPending:4, oceanReserved:36 },
+    savedChecks: { byVerifier:undefined, reason:undefined, total:1, valid:1, unsure:0, invalid:0, remaining:0, skipped:0, attempts:1 },
+  };
+  const list = { ...lists[0], definition: { companyOwned:true } } as OutreachListSummary;
+  await act(async()=>root.render(<FreePass organizationId="org" rows={[row('1')]} list={list} lists={[list]}
+    filtered={filtered} disabled={false} onRunning={jest.fn()} onRefresh={jest.fn()}/>));
+  await click('Free first pass');
+}
+
+test('LeadOcean checks the account without sending people and requires a separate confirmation for the current pass',async()=>{
+  mockOceanCheck.mockResolvedValueOnce({ok:true,message:'Free plan confirmed',remaining:1000});
+  await openInvestors({configured:true,available:true,running:false,reason:undefined});
+  expect(mockOceanCheck).not.toHaveBeenCalled();
+  expect(button('Run LeadOcean')).toBeUndefined();
+  await click('Check LeadOcean');
+  expect(mockOceanCheck).toHaveBeenCalledWith('org','list0');
+  expect(el.textContent).toContain('1,000 free records left');
+  await click('Run LeadOcean');
+  await click('Cancel');
+  expect(mockOceanRun).not.toHaveBeenCalled();
+  await click('Run LeadOcean');
+  await click('Confirm LeadOcean');
+  expect(mockOceanRun).toHaveBeenCalledWith('org','list0','pass',10);
+  expect(button('Run LeadOcean')).toBeUndefined();
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(mockApprove).not.toHaveBeenCalled();
+});
+
+test('an unconfirmed free plan blocks the LeadOcean run',async()=>{
+  mockOceanCheck.mockResolvedValueOnce({ok:false,message:'Free plan unavailable'});
+  await openInvestors({configured:true,available:true,running:false,reason:undefined});
+  await click('Check LeadOcean');
+  expect(el.textContent).toContain('Free plan unavailable');
+  expect(button('Run LeadOcean')).toBeUndefined();
+  expect(mockOceanRun).not.toHaveBeenCalled();
+});
+
+test('an interrupted LeadOcean run can continue on a completed company pass without starting another pass',async()=>{
+  mockOceanCheck.mockResolvedValueOnce({ok:true,message:'Free plan confirmed',remaining:50});
+  await openInvestors({configured:true,available:true,running:false,reason:'Free limit reached'});
+  expect(el.textContent).toContain('19 of 89 investor records reviewed');
+  expect(el.textContent).toContain('2 verified emails added · 4 queued for verification · 3 new phone holds');
+  expect(el.textContent).toContain('Maximum free records reserved');
+  expect(el.textContent).toContain('Free limit reached');
+  await click('Check LeadOcean');
+  await click('Continue LeadOcean');
+  await click('Confirm LeadOcean');
+  expect(mockOceanRun).toHaveBeenCalledWith('org','list0','pass',10);
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(mockApprove).not.toHaveBeenCalled();
+});
+
+test('filtering the investor list prevents a full-list LeadOcean launch',async()=>{
+  mockOceanCheck.mockResolvedValueOnce({ok:true,message:'Free plan confirmed',remaining:1000});
+  await openInvestors({configured:true,available:true,running:false,reason:undefined},true);
+  await click('Check LeadOcean');
+  expect(button('Run LeadOcean').disabled).toBe(true);
+  expect(mockOceanRun).not.toHaveBeenCalled();
 });
