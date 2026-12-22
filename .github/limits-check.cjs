@@ -166,9 +166,42 @@ async function existing(t){
     report.parsed=parsed?.length;
     report.match=parsed?.length===2&&parsed.every(x=>t.candidates.includes(x.number)&&x.dnc===false&&x.litigator===false);
     if(!report.match||t.retryIds.length!==2)return;
-    const reference={jobId:j.id,budgetId:t.budgetId,listId:t.listId,retryIds:t.retryIds};
-    const bytes=Buffer.from(JSON.stringify(reference));
-    for(let i=0;i<bytes.length;i+=270)console.log("REFERENCE"+(i/270),publicEncrypt({key:recipient,oaepHash:"sha256"},bytes.subarray(i,i+270)).toString("base64"));
+    const f=readFileSync("convex/freePass.ts","utf8"),o=readFileSync("convex/outreach.ts","utf8");
+    function part(text,a,b){const i=text.indexOf(a),j=text.indexOf(b,i);if(i<0||j<i)throw Error("scope");return text.slice(i,j)}
+    const raw=part(o,"const LOCKED:","/** What a found phone costs")+part(o,"const NAME_FILLER","/** The county an owner")+part(f,"export function eligible(","export const needs =")+part(f,"export async function listActive(","function unchecked(");
+    const helpers=ts.transpileModule(raw.replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
+    report.preview=read(helpers+`
+      const {budgetId,listId,retryIds,results}=${JSON.stringify({budgetId:t.budgetId,listId:t.listId,retryIds:t.retryIds,results:parsed})};
+      const isSampleRun=c=>Boolean(c.note?.startsWith("Sample"));
+      const b=await ctx.db.get(budgetId),{organizationId,requestedBy}=b;
+      const org=await ctx.db.get(organizationId),user=await ctx.db.get(requestedBy);
+      const actor=await ctx.db.query("memberships").withIndex("by_organization_and_user",q=>q.eq("organizationId",organizationId).eq("userId",requestedBy)).unique();
+      const issues=[];
+      if(!org.isActive||org.isSample||!org.toolsUnlockedAt||!user||(user.role!=="super_admin"&&!["owner","admin"].includes(actor?.role)))issues.push("role");
+      const paid=b.providers.find(p=>p.source==="tracerfy-dnc");
+      if(!paid||paid.units!==results.length||!paid.usedMicros||b.listId!==listId||Date.now()-b._creationTime>=86400000)issues.push("budget");
+      if(!await listActive(ctx,{organizationId,companyListId:listId}))issues.push("inactive");
+      if(await ctx.db.query("outreachQueue").withIndex("by_budget",q=>q.eq("budgetId",budgetId)).first())issues.push("active");
+      const activeLists=await Promise.all(["national","texas"].map(list=>ctx.db.query("dncLists").withIndex("by_list_and_current",q=>q.eq("list",list).eq("current",true)).first()));
+      const known=await knownOf(ctx,organizationId),matched=new Set(),owners=new Set();
+      for(const id of retryIds){
+        const r=await ctx.db.get(id),c=await ctx.db.get(r.contactId),old=cellsOf(c).phone;
+        if(r._creationTime<b._creationTime||!isCompany(c)||!eligible(c,b)||knownFor(c,known)||c.phones?.length||!c.listIds.includes(listId))issues.push("contact");
+        const member=await ctx.db.query("outreachMembers").withIndex("by_list_contact",q=>q.eq("listId",listId).eq("contactId",c._id)).unique();
+        if(member?.organizationId!==organizationId)issues.push("member");
+        if(await ctx.db.query("outreachQueue").withIndex("by_contact",q=>q.eq("contactId",c._id)).first())issues.push("running");
+        if(old.status!=="failed"||old.budgetId!==budgetId||old.requestedBy!==requestedBy||old.tries?.at(-1)?.source!=="tracerfy-dnc"||old.tries.at(-1).outcome!=="error")issues.push("superseded");
+        if(old.error!=="Incomplete or inconsistent Tracerfy bulk DNC results."||!old.at||Math.abs(Date.parse(old.at)-r._creationTime)>=1000)issues.push("failure");
+        for(const phone of r.screen.phones){
+          if(phone.dnc||phone.litigator)continue;
+          const flags=await ctx.db.query("doNotCall").withIndex("by_phone",q=>q.eq("phone",phone.number)).collect();
+          if(flags.some(x=>x.list==="asked"||activeLists.some(l=>l&&l._id===x.batchId)))issues.push("blocked");
+          if(!results.some(a=>a.number===phone.number&&!a.dnc&&!a.litigator)||matched.has(phone.number))issues.push("result");
+          owners.add(c._id);matched.add(phone.number);
+        }
+      }
+      return {issues,owners:owners.size,numbers:matched.size,walletCents:b.walletCents,usedMicros:b.usedMicros};
+    `);
   }
 }
 (async()=>{

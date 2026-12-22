@@ -92,8 +92,10 @@ function downloadUrl(raw: unknown): string {
 
 type Result = { number: string; dnc: boolean; litigator: boolean };
 
+export const INVALID_DNC_REPORT = "Incomplete or inconsistent Tracerfy bulk DNC results.";
+
 function invalidCsv(): never {
-  throw new BulkDncError("Incomplete or inconsistent Tracerfy bulk DNC results.");
+  throw new BulkDncError(INVALID_DNC_REPORT);
 }
 
 // Read exactly one field at the current offset. Labels and state lists may
