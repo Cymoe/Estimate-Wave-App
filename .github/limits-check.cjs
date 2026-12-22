@@ -44,7 +44,7 @@ function target(){
   const ts=require("typescript");
   const code=readFileSync("convex/outreach.ts","utf8");
   function part(a,b){const i=code.indexOf(a),j=code.indexOf(b,i);if(i<0||j<i)throw Error("scope");return code.slice(i,j)}
-  const helpers=ts.transpileModule((part("const LOCKED:","/**\n * Whether the contact")+part("const NAME_FILLER","/** The county an owner")).replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
+  const helpers=ts.transpileModule((part("const LOCKED:","/**\n * Whether the contact")+part("const NAME_FILLER","/** The county an owner")+part("function passOwners(","const lookupScope =")).replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
   return read(helpers+`
     const isSampleRun=c=>Boolean(c.note?.startsWith("Sample"));
     const listId=${JSON.stringify(id)},l=await ctx.db.get(listId),d=l?.definition;
@@ -54,7 +54,7 @@ function target(){
     if(!org?.isActive||org.isSample||!user||(member?.role!=="owner"&&user.role!=="super_admin"))return {badOrg:true};
     const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
     if(members.length!==180||new Set(members.map(m=>m.contactId)).size!==180)return {badCount:true};
-    const known=await knownOf(ctx,organizationId),stats={},groups={};
+    const known=await knownOf(ctx,organizationId),stats={},groups={},paused=await pausedOwners(ctx,organizationId), prior={};
     const inc=(k,v=1)=>stats[k]=(stats[k]||0)+v;
     const open=c=>c.status==="locked"||c.status==="failed"||c.status==="none"&&(!c.at||Date.now()>=Date.parse(c.at)+30*86400000);
     for(const m of members) {
@@ -65,6 +65,11 @@ function target(){
       const phone=c.phones?.some(p=>p.dnc===false&&!p.litigator&&/^1?\\d{10}$/.test(p.number.replace(/\\D/g,""))),email=c.emails?.some(x=>x.verified===true&&x.email.trim());
       if(phone)inc("phone");if(email)inc("verified");if(phone&&email)inc("both");if(phone||email)inc("reachable");
       if(c.person?.name)inc("people");if(c.phones?.length)inc("anyPhone");if(c.emails?.length)inc("anyEmail");
+      if(c.phones?.some(p=>!p.dnc&&!p.litigator))inc("uiCallable");
+      if(c.phones?.some(p=>p.dnc===false))inc("explicitClear");
+      if(c.phones?.some(p=>p.dnc===true))inc("anyDnc");
+      if(paused.has(c._id))inc("staffProtected");
+      if(!paused.has(c._id)&&[e.phone.status,e.email.status].includes("failed"))inc("staffFailed");
       if(c.leadId||knownFor(c,known)){inc("known");continue}
       const f=["person","phone","email"].filter(k=>(k!=="person"||company)&&open(e[k]));
       const group=f.join("+")||"unchanged";groups[group]=(groups[group]||0)+1;
@@ -76,6 +81,32 @@ function target(){
       if(e.email.status==="none"&&!open(e.email))inc("freshMissEmail");
       if(f.length)inc("open");
       if(!c.person?.name)inc("unnamed");
+      if(f.length && paused.has(c._id))inc("staffProtectedOpen");
+      if(!c.phones?.length||!c.emails?.length) {
+        const fields=[...(!c.phones?.length?["phone"]:[]),...(!c.emails?.length?["email"]:[])];
+        const attempts=fields.flatMap(k=>e[k].tries??[]);
+        const trace=attempts.filter(t=>t.source==="tracerfy");
+        const k=(f.length?"open":"recent")+"-"+fields.join("+")+"-"+["hit","miss","error","skipped"].filter(v=>trace.some(t=>t.outcome===v)).join("+");
+        prior[k]=(prior[k]||0)+1;
+        if(!paused.has(c._id))inc("staffEligibleGap");
+        if(!f.length&&c.phones?.length)inc("recentEmailOnly");
+        if(!f.length&&!c.person?.name)inc("recentUnnamed");
+        if(!f.length&&attempts.some(t=>["exa","treg","linked","leadocean"].includes(t.source)))inc("recentSawFree");
+        if(!f.length&&attempts.some(t=>t.source==="tracerfy"&&t.outcome==="miss"))inc("recentTraceMiss");
+        if(!f.length&&attempts.some(t=>t.source==="enformion"&&t.outcome==="miss"))inc("recentOtherMiss");
+        if(!f.length&&!trace.length)inc("recentNoTrace");
+        if(!f.length&&trace.some(t=>t.outcome==="skipped"))inc("recentSkipped");
+        if(!f.length&&fields.some(k=>e[k].at)) {
+          const day=new Date(Math.min(...fields.map(k=>Date.parse(e[k].at||"")||Date.now()))+30*86400000).toISOString().slice(0,10);
+          const label="due-"+day;prior[label]=(prior[label]||0)+1;
+        }
+        if(f.includes("phone")&&e.phone.tries?.at(-1)?.source==="tracerfy-dnc")inc("lastDnc");
+        if(f.length&&e.phone.status==="failed")inc("failedPhone");
+        if(f.length&&e.email.status==="failed")inc("failedEmail");
+        if(f.length&&e.person.status==="failed")inc("failedPerson");
+        if(!c.phones?.length&&c.person?.name)inc("phoneGapWithName");
+        if(!c.emails?.length&&c.person?.name)inc("emailGapWithName");
+      }
       if(!phone)inc("noCallable");
       if(!c.phones?.length)inc("noPhone");
       if(!c.emails?.length)inc("noEmail");
@@ -88,7 +119,7 @@ function target(){
       if(!phone&&!email)inc("neither");
       if(!c.person?.name&&e.person.status==="none")inc("nonePerson");
     }
-    return {count:members.length,stats,groups,free:Math.max(0,5-(org.outreachFreeUsed??0)),funded:(org.walletBalanceCents??0)>=36000};
+    return {count:members.length,stats,groups,prior,free:Math.max(0,5-(org.outreachFreeUsed??0)),funded:(org.walletBalanceCents??0)>=36000};
   `);
 }
 (async()=>{
