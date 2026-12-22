@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   research:
-    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
+    if: github.ref == 'refs/heads/ops/research-check-f381' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

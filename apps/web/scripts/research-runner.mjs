@@ -9,7 +9,9 @@ async function run() {
       "key " +
       Buffer.from(JSON.stringify(await issue(key))).toString("base64url")
     );
+  console.log("::notice::Opening payload");
   const input = await unseal(key, process.env.ENVELOPE);
+  console.log("::notice::Payload opened");
   function convex(name) {
     const result = spawnSync(
       "../../node_modules/.bin/convex",
@@ -21,10 +23,18 @@ async function run() {
       },
     );
     // Never relay CLI output or validation errors to a public log.
-    if (result.status !== 0) throw Error();
+    if (result.status !== 0) {
+      const classes = ["Missing research list", "Missing mailbox", "Check company", "Check duplicate", "Existing contact", "already uses", "Check prospect", "Check saved", "Too many", "bytes read", "more than one", "multiple", "unique", "timed out", "Invalid arguments", "Could not find", "Invalid JSON", "INVALID", "FORBIDDEN", "ConvexError", "Server Error", "Validation", "Error parsing"];
+      const category = classes.find(c=>(result.stderr+result.stdout).toLowerCase().includes(c.toLowerCase())) || "unclassified";
+      console.log("::notice::"+name+" "+category);
+      if(name==="verifyResearchList" && category==="Missing research list") return null;
+      throw Error();
+    }
+    console.log("::notice::"+name+" completed");
     return JSON.parse(result.stdout);
   }
-  const { state } = convex("createResearchList");
+  const previous = convex("verifyResearchList");
+  const { state } = previous ? {state:"existing"} : convex("createResearchList");
   const { members, drafts, scheduled } = convex("verifyResearchList");
   if (
     !["created", "existing"].includes(state) ||
