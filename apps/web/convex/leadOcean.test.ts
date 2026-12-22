@@ -54,7 +54,9 @@ test("cap returned records to leave one free reveal and check the plan again bef
     .mockResolvedValueOnce(Response.json(few))
     .mockResolvedValueOnce(sized(2))
     .mockResolvedValueOnce(Response.json(few))
-    .mockResolvedValueOnce(Response.json({ data: [row] }))
+    .mockResolvedValueOnce(
+      Response.json({ meta: {}, data: [row, { ...row, profile_data: { profile_full_name: "Wrong Name" } }] }),
+    )
     .mockResolvedValueOnce(Response.json({ ...free, account: { ...account, plan: "solo" } }));
   vi.stubGlobal("fetch", send);
   const reserve = vi.fn(async () => true);
@@ -103,6 +105,7 @@ test("never reveal an ambiguous profile, even if one of the two has no contacts"
     .mockResolvedValueOnce(Response.json(free))
     .mockResolvedValueOnce(
       Response.json({
+        meta: {},
         data: [
           row,
           {
@@ -130,7 +133,7 @@ test("empty or overbroad counts consume no profile reservations and never trigge
     expect(await oceanGroup("fake", slot)(input, portfolio, stats, gate)).toEqual({ phones: [], emails: [] });
     expect(stats).toEqual(
       total
-        ? { oceanCounts: 2, oceanRefined: 1, oceanCapped: 1, oceanNoMatch: 1 }
+        ? { oceanCounts: 2, oceanRefined: 1, oceanOverLimit: 1, oceanCapped: 1, oceanNoMatch: 1 }
         : { oceanCounts: 1, oceanEmpty: 1, oceanNoMatch: 1 },
     );
     expect(gate.mock.calls.flat().every((n) => n === 0)).toBe(true);
@@ -170,6 +173,7 @@ test("use a bounded full-name refinement and record individual reasons without r
     .mockResolvedValueOnce(Response.json(free))
     .mockResolvedValueOnce(
       Response.json({
+        meta: {},
         data: [
           { ...row, contact_data: { has_phone: true } },
           {
@@ -236,7 +240,12 @@ test("recheck free plan after sizing, and never enrich a page truncated by chang
     const result = await oceanGroup("fake", slot)(input, portfolio, stats, async () => true);
     if (cutoff === "cursor") {
       expect(result).toEqual({ phones: [], emails: [] });
-      expect(stats).toMatchObject({ oceanCapped: 1, oceanProbable: 1, oceanProfile1_probable_ambiguous: 1 });
+      expect(stats).toMatchObject({
+        oceanCapped: 1,
+        oceanProbable: 1,
+        oceanCursor: 1,
+        oceanProfile1_probable_incomplete: 1,
+      });
     } else expect(result).toHaveProperty("issue");
     expect(send).toHaveBeenCalledTimes(cutoff === "cursor" ? 4 : 3);
   }
@@ -254,7 +263,7 @@ test("a masked search gets its final reason from the full identity check, never 
     .mockResolvedValueOnce(Response.json(free))
     .mockResolvedValueOnce(sized(1))
     .mockResolvedValueOnce(Response.json(free))
-    .mockResolvedValueOnce(Response.json({ data: [masked] }))
+    .mockResolvedValueOnce(Response.json({ meta: {}, data: [masked] }))
     .mockResolvedValueOnce(Response.json(free))
     .mockResolvedValueOnce(
       Response.json({ data: { ...row, profile_data: { ...row.profile_data, profile_full_name: "Other Person" } } }),
@@ -271,3 +280,20 @@ test("a masked search gets its final reason from the full identity check, never 
   expect(stats).not.toHaveProperty("oceanConfirmed");
   expect(stats).not.toHaveProperty("oceanMasked");
 });
+
+test.each([undefined, null, "invalid", [], { depthCapped: 1 }, { total: 0 }])(
+  "an absent or malformed page header is held before reveal (%j)",
+  async (meta) => {
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(free))
+      .mockResolvedValueOnce(sized(1))
+      .mockResolvedValueOnce(Response.json(free))
+      .mockResolvedValueOnce(Response.json({ data: [row], meta }));
+    vi.stubGlobal("fetch", send);
+    const stats = {};
+    await oceanGroup("fake", slot)(input, portfolio, stats, async () => true);
+    expect(stats).toMatchObject({ oceanInvalidPage: 1, oceanCapped: 1, oceanProfile1_probable_incomplete: 1 });
+    expect(send).toHaveBeenCalledTimes(4);
+  },
+);

@@ -18,6 +18,7 @@ import { ageBand, outreachEmail, outreachPerson, outreachPhone } from "./schema"
 import {begin as beginAgeCheck} from "./ageChecks";
 import { combineBands, validBirthYear } from "./lib/ownerAge";
 import { oceanAccount, oceanCeiling, oceanKey, oceanLimit, oceanScope, oceanSlot, oceanUnavailable, type OceanStatus } from "./lib/leadOcean";
+import { evidenceLifetime, oceanReviewArgs } from "./lib/oceanEvidence";
 import { officerRecords } from "./lib/officerRecords";
 import { individual, norm, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
@@ -1330,6 +1331,102 @@ export const officerGroup = internalQuery({
   },
 });
 
+async function evidenceFor(ctx: QueryCtx, c: Contact, listId: Id<"outreachLists">) {
+  const row = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact",
+    (q) => q.eq("listId", listId).eq("contactId", c._id)).unique();
+  return row && row.organizationId === c.organizationId && row._creationTime + evidenceLifetime > Date.now() ? row : null;
+}
+
+export const expireOceanEvidence = internalMutation({
+  args: { id: v.id("outreachOceanEvidence") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (!row) return;
+    const remaining = row._creationTime + evidenceLifetime - Date.now();
+    if (remaining > 0) await ctx.scheduler.runAfter(Math.ceil(remaining), internal.freePass.expireOceanEvidence, { id });
+    else await ctx.db.delete(id);
+  },
+});
+
+// Persist before attempting a reveal. Recheck permission, membership, filing
+// and generation in this transaction, including after a slow provider response.
+export const saveOceanEvidence = internalMutation({
+  args: { ...work, officer: v.id("outreachContacts"), identity: v.string(), box: v.string() },
+  handler: async (ctx, { passId, generation, officer, identity, box }) => {
+    const p = await ctx.db.get(passId);
+    if (!p?.companyListId || !p.officers?.ocean || p.automatic || p.state !== "running" ||
+        p.generation !== generation || !p.officers.groups[p.officers.index]?.includes(officer) ||
+        !oceanKey(p.companyListId) || !box.startsWith("v1.") || box.length > 131072 ||
+        !(await allowedToRun(ctx, p)) || !(await listActive(ctx, p))) return false;
+    const c = await ctx.db.get(officer);
+    if (!c?.person || !inCompanyList(c, p) || snapshot(c) !== identity ||
+        knownFor(c, await knownOf(ctx, p.organizationId))) return false;
+    const listId = p.companyListId;
+    const prior = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact",
+      (q) => q.eq("listId", listId).eq("contactId", officer)).unique();
+    if (prior && prior._creationTime + evidenceLifetime > Date.now()) {
+      // Replacing a saved decision must never slide the retention window.
+      await ctx.db.patch(prior._id, { box });
+      return true;
+    }
+    if (prior) await ctx.db.delete(prior._id);
+    const id = await ctx.db.insert("outreachOceanEvidence", {
+      organizationId: p.organizationId, listId, contactId: officer, box,
+    });
+    await ctx.scheduler.runAfter(evidenceLifetime, internal.freePass.expireOceanEvidence, { id });
+    return true;
+  },
+});
+
+async function officerContext(ctx: QueryCtx, c: Contact, county: string, needed: boolean, withAliases: boolean) {
+  const input = { company: c.company, name: c.name, person: c.person, mailing: c.mailing };
+  const records = needed
+    ? await officerRecords(ctx, c, county, withAliases)
+    : { phones: [], emails: [], stats: {}, peers: [], aliases: [], officerPlaces: [] };
+  const portfolio = {
+    city: cityOf(county), county, alias: c.brand, aliases: records.aliases, officerPlaces: records.officerPlaces,
+    peers: records.peers, streets: [], domains: [],
+  };
+  return { input, portfolio, records, identity: snapshot(c) };
+}
+
+// List-wide rechecks are paged and read-only. Return IDs only to the action,
+// which then reads and revalidates one investor per transaction.
+export const reviewPage = internalQuery({
+  args: oceanReviewArgs,
+  handler: async (ctx, args) => {
+    const { organization } = await requireMember(ctx, args.organizationId, "admin");
+    if (!toolsUnlocked(organization) || !oceanScope(args.companyListId) || !(await listActive(ctx, args)))
+      fail("FORBIDDEN", "This list is unavailable for review.");
+    if (args.contactId) return { ids: [args.contactId], next: null };
+    const rows = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact", (q) => {
+      const list = q.eq("listId", args.companyListId);
+      return args.after ? list.gt("contactId", args.after) : list;
+    }).take(9);
+    return {
+      ids: rows.slice(0, 8).filter((row) => row.organizationId === args.organizationId &&
+        row._creationTime + evidenceLifetime > Date.now()).map((row) => row.contactId),
+      next: rows.length > 8 ? rows[7].contactId : null,
+    };
+  },
+});
+
+export const reviewInput = internalQuery({
+  args: { ...oceanList, contactId: v.id("outreachContacts") },
+  handler: async (ctx, args) => {
+    const { organization } = await requireMember(ctx, args.organizationId, "admin");
+    const { companyListId, contactId, organizationId } = args;
+    const c = await ctx.db.get(contactId);
+    if (!toolsUnlocked(organization) || !oceanScope(companyListId) || !(await listActive(ctx, args)) ||
+        !c?.person || !inCompanyList(c, args) || knownFor(c, await knownOf(ctx, organizationId))) return null;
+    const row = await evidenceFor(ctx, c, companyListId);
+    const list = await ctx.db.get(companyListId);
+    if (!row || !list) return null;
+    const { input, portfolio, identity } = await officerContext(ctx, c, list.definition.county, true, true);
+    return { input, portfolio: { ...portfolio, alias: undefined }, identity, box: row.box, at: row._creationTime };
+  },
+});
+
 export const officerInput = internalQuery({
   args: { ...work, officer: v.id("outreachContacts") },
   handler: async (ctx, { passId, generation, officer }) => {
@@ -1350,22 +1447,9 @@ export const officerInput = internalQuery({
       cached = await savedFreeCandidate(ctx, c);
     const needPhone = open.phone && !cached?.phone;
     const needEmail = open.email && !cached?.pending;
-    const county = list.definition.county;
-    const input = { company: c.company, name: c.name, person: c.person, mailing: c.mailing };
-    const records =
-      needPhone || needEmail
-        ? await officerRecords(ctx, c, county, !!p.officers.ocean)
-        : { phones: [], emails: [], stats: {}, peers: [], aliases: [] };
-    const portfolio = {
-      city: cityOf(county),
-      county,
-      alias: c.brand,
-      aliases: records.aliases,
-      peers: records.peers,
-      streets: [],
-      domains: [],
-    };
-    return { input, portfolio, records, identity: snapshot(c), needPhone, needEmail };
+    const context = await officerContext(ctx, c, list.definition.county, needPhone || needEmail, !!p.officers.ocean);
+    const evidence = p.officers.ocean ? await evidenceFor(ctx, c, p.companyListId) : null;
+    return { ...context, needPhone, needEmail, evidence: evidence?.box };
   },
 });
 
@@ -1519,7 +1603,7 @@ export const saveOfficers = internalMutation({
         combined.oceanV2 = 1;
         // Ordinals are local to a single review. A continued attempt can
         // have a different ordering and must not inherit stale reasons.
-        if (stats.oceanCounts || stats.oceanReuse)
+        if (stats.oceanCounts || stats.oceanReuse || stats.oceanCached)
           for (const key of Object.keys(combined)) if (key.startsWith("oceanProfile")) delete combined[key];
       }
       for (const [key, count] of Object.entries(stats)) {

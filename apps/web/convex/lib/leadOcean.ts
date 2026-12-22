@@ -4,12 +4,23 @@ import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { note, type Portfolio, type Report } from "./investorDiscovery";
 import { assessLeadOcean, assessLeadOceanReveal, leadOceanContacts } from "./leadOceanMatch";
+import { oceanCompleteness } from "./oceanCompleteness";
+import {
+  readEvidence,
+  saveEvidence,
+  type SearchPage as Search,
+  type EvidenceStore,
+  type EvidenceScope,
+  type Saved,
+} from "./oceanEvidence";
+import { seal, open } from "./secretBox";
 import { officerPlan } from "./officerSearch";
 import type { TraceInput } from "./skipTrace";
 
 const root = "https://api.leadocean.io/v1/";
 export const oceanLimit = 5;
 export const oceanCeiling = 1000;
+const storageIssue = "Private evidence storage is unavailable. Check the encryption key before trying again.";
 const reservationRefused = "The record changed or the free pass limit was reached. Check the list before continuing.";
 export const oceanUnavailable = "LeadOcean is unavailable. Check the free account before continuing.";
 export const oceanExhausted = "Insufficient free LeadOcean records. No paid fallback.";
@@ -28,7 +39,7 @@ export const oceanSlot =
     const delay: number = await ctx.runMutation(internal.outreach.paceSlot, { source: "leadocean", gapMs: 260 });
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   };
-type Reply = { data: unknown; meta: Row } | { error: string };
+type Reply = { data: unknown; meta: Row; malformedMeta?: boolean } | { error: string };
 
 async function request(
   key: string,
@@ -54,7 +65,11 @@ async function request(
     if (response.status === 200) {
       const json = row(await response.json());
       if (!json.error && json.success !== false)
-        return { data: "data" in json ? json.data : json, meta: row(json.meta) };
+        return {
+          data: "data" in json ? json.data : json,
+          meta: row(json.meta),
+          malformedMeta: row(json.meta) !== json.meta,
+        };
     }
   } catch {
     // Never log raw provider errors, profile data, or request headers.
@@ -100,7 +115,7 @@ export async function oceanAccount(key: string, slot: Slot, minimum = 3): Promis
 }
 
 type Gate = (records: number) => Promise<boolean>;
-type Search = { rows: unknown[]; thin: boolean; capped?: boolean };
+
 type Result = { issue: string } | ReturnType<typeof leadOceanContacts>;
 type Plan = NonNullable<ReturnType<typeof officerPlan>>;
 type Query = { q: string; country: string[]; city: string[]; state?: string[] };
@@ -185,6 +200,7 @@ async function searchPeople(
   }
   if (!total || total > max) {
     note(stats, total ? "oceanCapped" : "oceanEmpty");
+    if (total) note(stats, "oceanOverLimit");
     return { rows: [], thin: false, capped: total > max };
   }
   // Sizing is advisory. Re-check both the hard stop and local budget
@@ -194,22 +210,26 @@ async function searchPeople(
   await slot();
   if (!(await reserve(total))) return { issue: reservationRefused };
   note(stats, "oceanSearches");
+  note(stats, "oceanExpected", total);
   const reply = await request(key, "people/search", { ...query, limit: total });
   if ("error" in reply) return { issue: reply.error };
-  if (!Array.isArray(reply.data) || reply.data.length > total || unsupported(reply.meta) || reply.meta.countOnly)
+  if (!Array.isArray(reply.data) || reply.data.length > total || unsupported(reply.meta) || reply.meta.countOnly) {
+    note(stats, "oceanInvalidPage");
     return { issue: oceanUnavailable };
+  }
   note(stats, "oceanReturned", reply.data.length);
-  const capped = !!reply.meta.nextCursor || !!reply.meta.depthCapped || count(reply.meta.total) > reply.data.length;
+  const { capped, flags } = oceanCompleteness(reply.malformedMeta ? null : reply.meta, total, reply.data.length);
+  for (const flag of flags) note(stats, flag);
   if (capped) note(stats, "oceanCapped");
   else if (!reply.data.length) note(stats, "oceanEmpty");
-  return { rows: reply.data, thin: !!ready.thin || reply.meta.view === "thin", capped };
+  return { rows: reply.data, thin: !!ready.thin || reply.meta.view === "thin", capped, flags, expected: total };
 }
 
-// Only bounded, locally defined reason codes and positions leave this action.
+// Only bounded, locally defined reasons, scores and positions enter reports.
 // The same profile can have different supporting evidence for different LLCs.
-function recordDecisions(stats: Report, assessment: Assessment, rows: unknown[]) {
+function recordDecisions(stats: Report, assessment: Assessment, rows: unknown[], positions?: number[]) {
   const capital = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
-  assessment.decisions.forEach(({ confidence, reason }, index) => {
+  assessment.decisions.forEach(({ confidence, reason, score, signals }, index) => {
     // Track missing inputs separately from the final verdict. This lets
     // operators distinguish missing provider data from actual conflicts.
     const entry = row(rows[index]);
@@ -229,12 +249,55 @@ function recordDecisions(stats: Report, assessment: Assessment, rows: unknown[])
     const bucket = reason === "masked" ? "masked" : confidence;
     note(stats, "ocean" + capital(bucket));
     if (bucket !== "masked") note(stats, "oceanReason" + capital(reason));
-    note(stats, "oceanProfile" + (index + 1) + "_" + bucket + "_" + reason);
+    const prefix = "oceanProfile" + (positions?.[index] ?? index + 1) + "_";
+    note(stats, prefix + bucket + "_" + reason);
+    if (score != null) stats[prefix + "score"] = score;
+    for (const key of signals ?? []) note(stats, prefix + "signal_" + key);
   });
 }
 
-// One short-lived cache per name group. Reassess every company independently,
-// including when two related LLCs share a profile or a search.
+function scopeKey(plan: Plan) {
+  return JSON.stringify([
+    plan.name,
+    locationQuery(plan),
+    [...new Set(plan.places.map((p) => p.state))].sort(),
+  ]).toLowerCase();
+}
+
+function savedPage(saved: Saved, cacheKey: string, stats: Report): Search {
+  note(stats, "oceanCached");
+  for (const flag of saved.flags ?? []) note(stats, flag);
+  if (saved.searchKey !== cacheKey) note(stats, "oceanScopeChanged");
+  if (saved.omitted) note(stats, "oceanOmitted");
+  return { ...saved, capped: saved.capped || saved.omitted || saved.searchKey !== cacheKey };
+}
+
+function assessPage(input: TraceInput, portfolio: Portfolio, page: Search, need: { phone: boolean; email: boolean }) {
+  const result = assessLeadOcean(input, portfolio, page.rows, page.thin, need);
+  if (page.capped) {
+    for (const i of result.selectedIndexes ?? []) {
+      result.decisions[i] = { ...result.decisions[i], confidence: "probable", reason: "incomplete" };
+    }
+    result.id = undefined;
+  }
+  return result;
+}
+
+// Deliberately separate from oceanGroup. No request, account, reservation,
+// enrichment, scheduler or write capability is passed to a report recheck.
+export async function recheckEvidence(input: TraceInput, portfolio: Portfolio, scope: EvidenceScope, box: string) {
+  const plan = officerPlan(input, portfolio);
+  const saved = await readEvidence(scope, box);
+  if (!plan || !saved?.rows.length) return null;
+  const stats: Report = {};
+  const page = savedPage(saved, scopeKey(plan), stats);
+  const assessment = assessPage(input, portfolio, page, { phone: true, email: true });
+  recordDecisions(stats, assessment, page.rows, saved.positions);
+  return stats;
+}
+
+// Share fresh results only within a name group. A private snapshot is
+// scoped to one filing, never pooled with another LLC's results.
 export function oceanGroup(key: string, slot: Slot) {
   const searches = new Map<string, Search>();
   const people = new Map<string, unknown>();
@@ -244,31 +307,50 @@ export function oceanGroup(key: string, slot: Slot) {
     stats: Report,
     reserve: Gate,
     need = { email: true, phone: true },
+    store?: EvidenceStore,
   ): Promise<Result> => {
     const plan = officerPlan(input, portfolio);
     if (!plan || (!need.email && !need.phone)) return { phones: [], emails: [] };
-    const cacheKey = JSON.stringify([
-      plan.name,
-      locationQuery(plan),
-      [...new Set(plan.places.map((p) => p.state))].sort(),
-    ]).toLowerCase();
-    let search = searches.get(cacheKey);
+    const cacheKey = scopeKey(plan);
+    let saved: Saved | undefined;
+    try {
+      if (store?.previous) saved = await readEvidence(store.scope, store.previous);
+    } catch {
+      return { issue: storageIssue };
+    }
+    let search = saved ? savedPage(saved, cacheKey, stats) : searches.get(cacheKey);
     if (!search) {
+      // Verify the private store can be encrypted and read before any
+      // metered call. Absence or rotation of the key must fail closed.
+      if (store) {
+        try {
+          await open(await seal("outreach evidence"));
+        } catch {
+          return { issue: storageIssue };
+        }
+      }
       const result = await searchPeople(key, plan, slot, reserve, stats);
       if ("issue" in result) return result;
       search = result;
       searches.set(cacheKey, search);
-    } else {
+    } else if (!saved) {
       note(stats, "oceanReuse");
       if (!search.rows.length) note(stats, search.capped ? "oceanReusedCapped" : "oceanReusedEmpty");
     }
 
-    const assessment = assessLeadOcean(input, portfolio, search.rows, search.thin, need);
+    const assessment = assessPage(input, portfolio, search, need);
     const { id, selectedIndexes = [] } = assessment;
     try {
-      if (search.capped) {
-        for (const i of selectedIndexes) assessment.decisions[i] = { confidence: "probable", reason: "ambiguous" };
-      }
+      const keepProbables = async (page: Search, replace = false) => {
+        if (!store) return;
+        const probable = assessment.decisions.filter((d) => d.confidence === "probable").length;
+        if (probable || replace) {
+          const kept = await saveEvidence(store, cacheKey, page, assessment, saved?.positions);
+          if (kept) stats.oceanSaved = kept;
+          if (kept !== probable) note(stats, "oceanUnstored");
+        }
+      };
+      if (!saved) await keepProbables(search);
       if (!id || search.capped) {
         note(stats, "oceanNoMatch");
         return { phones: [], emails: [] };
@@ -291,11 +373,23 @@ export function oceanGroup(key: string, slot: Slot) {
         const decision = assessLeadOceanReveal(input, portfolio, id, full);
         for (const i of selectedIndexes) assessment.decisions[i] = decision;
         if (decision.confidence !== "confirmed") {
+          // A newer full profile supersedes the preview. Never leave a
+          // suppressed or contradicted ID eligible for another reveal.
+          const rows = [...search.rows];
+          for (const [i, value] of rows.entries()) {
+            const key = row(row(row(value).meta).source_ids).person_id ?? row(value).person_id;
+            if (key === id) {
+              rows[i] = full;
+              assessment.decisions[i] = decision;
+            }
+          }
+          await keepProbables({ ...search, rows, thin: false }, true);
           note(stats, "oceanRevealRejected");
           note(stats, "oceanNoMatch");
           return { phones: [], emails: [] };
         }
       }
+      if (saved) await keepProbables(search, true);
       const result = leadOceanContacts(input, portfolio, id, full);
       if (!need.phone) result.phones = [];
       if (!need.email) result.emails = [];
@@ -305,7 +399,7 @@ export function oceanGroup(key: string, slot: Slot) {
       }
       return result;
     } finally {
-      recordDecisions(stats, assessment, search.rows);
+      recordDecisions(stats, assessment, search.rows, saved?.positions);
     }
   };
 }

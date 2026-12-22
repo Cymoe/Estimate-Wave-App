@@ -984,6 +984,7 @@ async function oceanFixture(waiting = true) {
       waitReason: waiting ? "Waiting for free discovery capacity" : undefined,
     });
   });
+  vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
   vi.stubEnv("LEADOCEAN_FREE_API_KEY", "test-key");
   vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
   request.mockClear();
@@ -994,7 +995,7 @@ async function oceanFixture(waiting = true) {
         return Response.json({ success: true, data: freeAccount });
       case oceanBase + "people/search":
         if (JSON.parse(String(options?.body)).count === true) return Response.json({data: [], meta: { countOnly: true, total: 1 }});
-        return Response.json({ success: true, data: [oceanPerson] });
+        return Response.json({ success: true, meta: {}, data: [oceanPerson] });
       case oceanBase + "people/enrich":
         return Response.json({
           success: true,
@@ -1244,4 +1245,159 @@ test("a zero-sized lookup leaves no contact, paid work, or reserved records on e
   expect(await read()).toMatchObject({ phones: [], emails: [] });
   for (const table of ["walletTransactions", "outreachDncBatches", "outreachQueue", "outreachFreeCandidates"] as const)
     expect(await t.run((ctx) => ctx.db.query(table).first())).toBeNull();
+});
+
+async function savedOceanFixture(capped = false) {
+  const f = await oceanFixture(false);
+  const { request, respond, run, finish, report } = f;
+  request.mockImplementation(async (url, options) => {
+    if (!String(url).endsWith("/people/search")) return respond(url, options);
+    vi.setSystemTime(Date.now() + 500);
+    if (JSON.parse(String(options?.body)).count) return Response.json({ data: [], meta: { countOnly: true, total: 2 } });
+    return Response.json({
+      data: [
+        { ...oceanPerson, meta: { source_ids: { person_id: "99887766" } }, profile_data: { profile_full_name: "Wrong Name" } },
+        {
+          ...oceanPerson,
+          contact_data: {
+            ...oceanPerson.contact_data,
+            contact_current_experiences: [{ company_name: "Pecos Supply", job_title: "Owner" }],
+            contact_emails: [{ email: namedEmail }],
+            contact_phones: [{ phone: office }],
+          },
+        },
+      ],
+      meta: capped ? { nextCursor: "do-not-log", depthCapped: true, total: 3 } : { total: 2 },
+    });
+  });
+  await run();
+  await finish();
+  const result = await report();
+  expect(result.stats).toMatchObject({
+    oceanSaved: 2, oceanSearches: 1, oceanReuse: 1, oceanExpected: 2, oceanReturned: 2, oceanProbable: 2,
+    oceanRejected: 2, oceanReserved: 2,
+  });
+  expect(result.stats).not.toHaveProperty("oceanEnriched");
+  expect(JSON.stringify(result)).not.toMatch(/do-not-log|Pecos Supply|12000000000000000001|oceanProfile/);
+  expect(request).toHaveBeenCalledTimes(4);
+  request.mockClear();
+  return f;
+}
+
+test("private investor snapshots re-evaluate new linked evidence locally and preserve history, land queues and wallet", async () => {
+  const { as, scope, t, firm, owner, report, read, request, start, status, organizationId } = await savedOceanFixture();
+  const { open } = await import("./lib/secretBox");
+  const stored = await t.run(ctx => ctx.db.query("outreachOceanEvidence").collect());
+  expect(stored).toHaveLength(2);
+  expect(stored[0].box).not.toBe(stored[1].box);
+  expect(JSON.stringify(stored)).not.toMatch(/Dana|Pecos|14 Pine|12000000000000000001/);
+  const plain = await open(stored[0].box);
+  expect(plain).toContain("12000000000000000001");
+  expect(plain).toContain("Pecos Supply");
+  expect(plain).not.toMatch(/99887766|Wrong Name|4325550183|contact_emails|contact_phones|mesaridgeland.com/);
+  await start([firm]);
+  const land = await status();
+  await as.mutation(api.freePass.control, { organizationId, passId: land.passId, generation: land.generation, action: "stop" });
+  const paused = await status();
+  const before = await report();
+  const contact = await read();
+  const original = await as.query(api.freePass.fieldReview, { ...scope, contactId: firm });
+  expect(original?.stats).toMatchObject({ oceanProfile2_probable_weakAffiliation: 1, oceanProfile2_score: 60 });
+  const review = () => as.action(api.skipTrace.reviewSavedOcean, scope);
+  const first = await review();
+  expect(first.rows).toHaveLength(2);
+  expect(first.rows[0].stats).toMatchObject({ oceanCached: 1, oceanProfile2_probable_weakAffiliation: 1 });
+  // A newly linked business is additional independent evidence. No change
+  // to either target investor, filing or original provider response.
+  await t.run(async ctx => {
+    const { organizationId, mailing, person, status, createdAt } = (await ctx.db.get(owner))!;
+    await ctx.db.insert("outreachContacts", {
+      organizationId, mailing, person, status, createdAt, kinds: ["investor"], why: "Affiliated", properties: 5,
+      totalValueCents: 0, key: "pecos", company: "Pecos Supply LLC", name: "Pecos Supply LLC", listIds: [],
+      home: "14 PINE RD, MIDLAND, TX 79706",
+    });
+  });
+  const second = await review();
+  expect(second).toMatchObject({ next: null, unavailable: 0 });
+  for (const r of second.rows) {
+    expect(r.stats).toMatchObject({ oceanProfile2_confirmed_employer: 1, oceanProfile2_signal_linkedEmployer: 1, oceanCached: 1 });
+    expect(r.stats).not.toHaveProperty("oceanProfile1_score");
+  }
+  expect(JSON.stringify(second)).not.toMatch(/Dana|Pecos|test-key|12000000000000000001|14 Pine|99887766|4325550183/);
+  expect(await as.query(api.freePass.fieldReview, { ...scope, contactId: firm })).toEqual(original);
+  expect(await report()).toEqual(before);
+  expect(await read()).toEqual(contact);
+  expect(await status()).toEqual(paused);
+  expect(request).not.toHaveBeenCalled();
+  for (const table of ["walletTransactions","outreachDncBatches","outreachQueue","outreachFreeCandidates"] as const)
+    expect(await t.run(ctx => ctx.db.query(table).first())).toBeNull();
+});
+
+test("replay honors pagination holds, list access, current identity, opt-outs, tampering and 14-day expiry", async () => {
+  const { t, as, scope, firm, owner, request, read } = await savedOceanFixture(true);
+  const { evidenceLifetime } = await import("./lib/oceanEvidence");
+  const rows = await t.run(ctx => ctx.db.query("outreachOceanEvidence").collect());
+  const review = () => as.action(api.skipTrace.reviewSavedOcean, { ...scope, contactId: firm });
+  const saved = await review();
+  expect(saved.rows[0].stats).toMatchObject({ oceanCursor: 1, oceanDepth: 1, oceanMoreTotal: 1 });
+  expect(JSON.stringify(saved)).not.toContain("do-not-log");
+  await expect(t.action(api.skipTrace.reviewSavedOcean, scope)).rejects.toThrow();
+  const outsider = await signUp(t, "other@another.example");
+  await expect(outsider.as.action(api.skipTrace.reviewSavedOcean, scope)).rejects.toThrow();
+  await expect(outsider.as.action(api.skipTrace.reviewSavedOcean, { ...scope, organizationId: outsider.organizationId })).rejects.toThrow();
+  const old = await read();
+  await t.run(ctx => ctx.db.patch(firm, { person: { name: "Another Officer", source: "roll" } }));
+  expect((await review()).rows).toEqual([]);
+  await t.run(ctx => ctx.db.patch(firm, { person: old.person, status: "skip" }));
+  expect((await review()).rows).toEqual([]);
+  await t.run(ctx => ctx.db.patch(firm, { status: old.status, listIds: [] }));
+  expect((await review()).rows).toEqual([]);
+  await t.run(async ctx => {
+    await ctx.db.patch(firm, { listIds: old.listIds });
+    await ctx.db.patch(rows.find(r => r.contactId === firm)!._id, { box: rows.find(r => r.contactId === owner)!.box });
+  });
+  expect((await review()).rows).toEqual([]);
+  vi.setSystemTime(Date.now() + evidenceLifetime + 1);
+  expect((await as.action(api.skipTrace.reviewSavedOcean, scope)).rows).toEqual([]);
+  for (const row of rows) await t.mutation(internal.freePass.expireOceanEvidence, { id: row._id });
+  expect(await t.run(ctx => ctx.db.query("outreachOceanEvidence").collect())).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("failure to secure private evidence interrupts the free provider before any call or reservation", async () => {
+  const { run, finish, request, report } = await oceanFixture(false);
+  vi.stubEnv("MAILBOX_KEY", "broken");
+  await run();
+  await finish();
+  expect(request).not.toHaveBeenCalled();
+  expect((await report()).leadOcean?.reason).toMatch(/storage/);
+  expect((await report()).stats?.oceanReserved).toBeUndefined();
+});
+
+test("paged local review includes each eligible investor once and rejects stale worker writes", async () => {
+  const { t, as, scope, request, report, firm, organizationId, companyListId } = await savedOceanFixture();
+  const { open, seal } = await import("./lib/secretBox");
+  const example = await t.run(ctx => ctx.db.query("outreachOceanEvidence")
+    .withIndex("by_list_contact", q => q.eq("listId", companyListId).eq("contactId", firm)).unique());
+  const saved = JSON.parse(await open(example!.box));
+  const pass = await report();
+  expect(await t.mutation(internal.freePass.saveOceanEvidence, {
+    passId: pass.passId, generation: pass.generation - 1, officer: firm, identity: saved.scope.identity, box: example!.box,
+  })).toBe(false);
+  const { mailing, person, createdAt } = await t.run(async ctx => (await ctx.db.get(firm))!);
+  for (let i = 0; i < 15; i++) {
+    const contactId = await t.run(ctx => ctx.db.insert("outreachContacts", {
+      organizationId, mailing, person, createdAt, status: "new", kinds: ["investor"], properties: 5, why: "Test",
+      totalValueCents: 0, key: "firm", name: company, company, listIds: [companyListId],
+    }));
+    const box = await seal(JSON.stringify({ ...saved, scope: { ...saved.scope, contactId } }));
+    await t.run(ctx => ctx.db.insert("outreachOceanEvidence", { organizationId, contactId, listId: companyListId, box }));
+  }
+  const first = await as.action(api.skipTrace.reviewSavedOcean, scope);
+  const second = await as.action(api.skipTrace.reviewSavedOcean, { ...scope, after: first.next as Id<"outreachContacts"> });
+  const third = await as.action(api.skipTrace.reviewSavedOcean, { ...scope, after: second.next as Id<"outreachContacts"> });
+  expect([first.rows.length, second.rows.length, third.rows.length]).toEqual([8, 8, 1]);
+  expect(new Set([...first.rows,...second.rows,...third.rows].map(r => r.contactId)).size).toBe(17);
+  expect(third.next).toBeNull();
+  expect(request).not.toHaveBeenCalled();
 });

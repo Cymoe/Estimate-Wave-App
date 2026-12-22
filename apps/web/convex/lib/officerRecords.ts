@@ -7,29 +7,60 @@ import { eligible } from "../freePass";
 import { knownFor, knownOf } from "../outreach";
 import { isSampleAddress } from "./emailOutreach";
 import { validEmail, validPhone } from "./individualProviders";
-import { mailbox, note, personLocation } from "./investorDiscovery";
+import { businessDomain, mailbox, note, personLocation, type OfficerPlace } from "./investorDiscovery";
 import { companyKey, mailKey } from "./outreach";
 import { norm, street } from "./ownerSearch";
-import { isCompanyName, plainName, splitName, type Email, type Phone } from "./skipTrace";
+import { addressKey } from "./parcels";
+import { isCompanyName, plainName, splitName, STATE_NAMES, type Email, type Phone } from "./skipTrace";
 
 type Contact = Doc<"outreachContacts">;
-type Result = { phones: Phone[]; emails: Email[]; stats: Record<string, number>; peers: string[]; aliases: string[] };
+type Result = {
+  phones: Phone[];
+  emails: Email[];
+  stats: Record<string, number>;
+  peers: string[];
+  aliases: string[];
+  officerPlaces: OfficerPlace[];
+};
 const display = (s?: string) =>
   (s ?? "")
     .trim()
     .replace(/^([^,]+),\s*(.+)$/, "$2 $1")
     .replace(/\s+/g, " ");
 const intermediary = (title?: string) =>
-  /^\s*agent\s*$|\b(?:registered agent|agent for service|attorney|counsel)\b/i.test(title ?? "");
-const residential = (s?: string) => !!s && /^\d+\s+\S/.test(s.trim()) && !/\bP\.?\s*O\.?\s*BOX\b/i.test(s);
+  /^\s*agent\s*$|\b(?:registered agent|agent for service|attorney|counsel|former|retired|nominee|deceased)\b/i.test(
+    title ?? "",
+  );
+const residential = (s?: string) =>
+  !!s && /^\d+\s+\S/.test(s.trim()) && !/\b(?:p\.?\s*o\.?\s*box|box|pmb|c[ /]o|care of|mailbox)\b/i.test(s);
 
 // Keep the entity suffix for taxpayer comparisons. "Oak LLC" and "Oak Inc"
 // at one site do not establish that the operator is also the landlord.
 const dba = /\b(?:d[./ ]*b[./ ]*a|doing business as)\b\.?/i;
 const legalName = (s: string) => plainName(s.split(dba, 1)[0].replace(/&/g, " AND "));
 
+const filing = (c: Contact) => /^(?:tx-comptroller|comptroller|cobalt|opensosdata)$/i.test(c.person?.source ?? "");
+
+function namedWorkEmails(c: Contact, name: string) {
+  return new Set(
+    (c.emails ?? []).flatMap((e) => {
+      const address = validEmail(e.email);
+      return address &&
+        e.verified &&
+        e.nameMatch &&
+        e.grade !== "F" &&
+        !e.checked &&
+        !isSampleAddress(address) &&
+        mailbox(address, name) === "named" &&
+        businessDomain(address.split("@")[1])
+        ? [address]
+        : [];
+    }),
+  );
+}
+
 export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, withAliases = false): Promise<Result> {
-  const result: Result = { phones: [], emails: [], stats: {}, peers: [], aliases: [] };
+  const result: Result = { phones: [], emails: [], stats: {}, peers: [], aliases: [], officerPlaces: [] };
   const { stats } = result;
   const name = display(c.person?.name);
   const { first, last } = splitName(name, "person");
@@ -50,6 +81,51 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
   const known = await knownOf(ctx, organizationId);
   if (knownFor(c, known)) return result;
   const location = personLocation({ name: c.name, mailing: c.mailing, person: c.person }, name);
+  const place = (source: OfficerPlace["source"], city?: string, state?: string) => {
+    const town = city?.trim(),
+      code = state?.trim().toUpperCase();
+    if (!town || !code || !STATE_NAMES[code] || !/^[\p{L} .'-]{2,55}$/u.test(town)) return;
+    if (
+      result.officerPlaces.length >= 8 ||
+      result.officerPlaces.some((p) => p.state === code && norm(p.city) === norm(town) && p.source === source)
+    )
+      return;
+    result.officerPlaces.push({ city: town, state: code, source });
+  };
+  const rollName = (s: string) => {
+    const [surname, ...rest] = norm(s).split(" ");
+    return [...rest, surname].join(" ") === norm(name);
+  };
+  // Two independent records: a filing and a current personal homestead.
+  // addressKey discards units, so compare both full street lines as well.
+  // A roll-derived officer must never independently corroborate itself.
+  if (withAliases && filing(c) && location && residential(location.street)) {
+    const key = addressKey(location.street);
+    const homes = await ctx.db
+      .query("parcels")
+      .withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key))
+      .take(17);
+    const matches = homes.filter(
+      (p) =>
+        !p.retiredAt &&
+        !p.returnedMail &&
+        !p.companyOwned &&
+        p.ownerOccupied &&
+        p.homestead &&
+        !p.owner2 &&
+        rollName(p.owner) &&
+        street(p.siteAddress) === location.street &&
+        street(p.mailing.address ?? "") === location.street &&
+        norm(p.mailing.city ?? "") === location.city &&
+        norm(p.mailing.state ?? "") === location.state &&
+        /^\d{5}(-\d{4})?$/.test(p.mailing.zip ?? "") &&
+        (!location.zip || p.mailing.zip?.slice(0, 5) === location.zip),
+    );
+    if (homes.length <= 16 && matches.length === 1) {
+      place("residence", matches[0].mailing.city, matches[0].mailing.state);
+      note(stats, "linkedHomestead");
+    }
+  }
   const home = c.person?.address?.trim().toUpperCase();
   const companyMail = residential(c.mailing.address) && c.mailing.zip && mailKey(c.mailing);
   const related = new Map<string, Contact>();
@@ -129,12 +205,14 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
       peers.push(r);
       companies.add(companyKey(r.company));
       result.peers.push(r.company);
-      if (withAliases && sameHome) addAlias(r.person?.via);
+      if (withAliases && sameHome) {
+        addAlias(r.person?.via);
+        if (filing(r) && residential(r.mailing.address)) place("business", r.mailing.city, r.mailing.state);
+      }
       note(stats, "linkedCompanies");
     } else {
       // Appraisal roll names are surname first. Require the officer's own
       // full address, never the registered office in its place.
-      const [surname, ...rest] = norm(r.name).split(" ");
       if (
         !location ||
         !homeMail ||
@@ -142,7 +220,7 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
         street(r.mailing.address ?? "") !== location.street ||
         norm(r.mailing.city ?? "") !== location.city ||
         norm(r.mailing.state ?? "") !== location.state ||
-        [...rest, surname].join(" ") !== norm(name)
+        !rollName(r.name)
       )
         continue;
       note(stats, "linkedOwners");
@@ -150,12 +228,76 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
     add("officer-records", r.phones, r.emails);
   }
 
+  // Family gets us a bounded list of possibilities, never proof. Recover
+  // alternate filings with a differently formatted street and another
+  // business address. Do not inherit contact details through this path.
+  if (withAliases && filing(c) && c.family && location?.zip && residential(location.street)) {
+    const family = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_family", (q) => q.eq("organizationId", organizationId).eq("family", c.family))
+      .take(24);
+    for (const r of family) {
+      if (
+        r._id === c._id ||
+        !r.company ||
+        r.kinds.includes("realtor") ||
+        !eligible(r, c) ||
+        knownFor(r, known) ||
+        !filing(r) ||
+        intermediary(r.person?.title) ||
+        !exact(r.person?.name) ||
+        peers.some((p) => p._id === r._id)
+      )
+        continue;
+      const other = personLocation({ name: r.name, mailing: r.mailing, person: r.person }, name);
+      if (
+        !other ||
+        other.street !== location.street ||
+        other.zip !== location.zip ||
+        other.city !== location.city ||
+        other.state !== location.state
+      )
+        continue;
+      addAlias(r.company);
+      addAlias(r.person?.via);
+      if (residential(r.mailing.address)) place("business", r.mailing.city, r.mailing.state);
+      note(stats, "linkedFamily");
+    }
+  }
+
   // Only the LeadOcean path needs operator names. The sign at a property
   // can belong to a tenant. Use the Comptroller's outlet name only when its
   // taxpayer matches the legal owner on an active parcel of this company.
   // Share one query budget across the target and all corroborated peers.
-  const checkedSites = new Set<string>();
-  async function operatingNames(company: string, parcels: Doc<"parcels">[]) {
+  const checkedSites = new Set<string>(),
+    taxpayers = new Set<string>();
+  const acceptOutlet = (o: Doc<"outlets">, owner: string) => {
+    if (o.county !== county || !o.taxpayer || legalName(o.taxpayer) !== owner) return false;
+    if (dba.test(o.taxpayer)) addAlias(o.taxpayer);
+    if (plainName(o.name) !== owner) addAlias(o.name);
+    if (residential(o.mailing?.address)) place("business", o.mailing?.city, o.mailing?.state);
+    return true;
+  };
+  function permitNames(permit: Doc<"permits">, owner: string, deedDate?: string) {
+    if (
+      (deedDate && permit.appliedAt.slice(0, 10) < deedDate.slice(0, 10)) ||
+      /\b(?:void|voided|withdrawn|expired|cancell?ed|denied|rejected)\b/i.test(permit.status ?? "")
+    )
+      return;
+    for (const entry of permit.contacts ?? []) {
+      if (
+        !/^owner(?: applicant)?$/i.test(entry.role.trim()) ||
+        !exact(entry.person) ||
+        legalName(entry.company) !== owner
+      )
+        continue;
+      if (dba.test(entry.company)) addAlias(entry.company);
+      // Public permit records are from Texas cities. A job site never
+      // counts as a residence, even for an officer who applied in person.
+      place("business", permit.city, "TX");
+    }
+  }
+  async function operatingNames(company: string, parcels: Doc<"parcels">[], target = false) {
     const owner = legalName(company);
     if (!companyKey(owner) || !isCompanyName(owner)) return;
     for (const parcel of parcels) {
@@ -163,25 +305,43 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
       if (dba.test(parcel.owner)) addAlias(parcel.owner);
       const key = parcel.addressKey;
       const site = owner + "|" + key;
-      if (!key || checkedSites.size >= 8 || checkedSites.has(site)) continue;
+      if (!key || checkedSites.size >= (target ? 12 : 20) || checkedSites.has(site)) continue;
       checkedSites.add(site);
       const outlets = await ctx.db
         .query("outlets")
         .withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key))
         .take(8);
       for (const o of outlets) {
-        if (!o.taxpayer || legalName(o.taxpayer) !== owner) continue;
-        if (dba.test(o.taxpayer)) addAlias(o.taxpayer);
-        if (plainName(o.name) !== owner) addAlias(o.name);
+        if (
+          !acceptOutlet(o, owner) ||
+          taxpayers.size >= 4 ||
+          taxpayers.has(o.taxpayerNumber) ||
+          !/^\d{11}$/.test(o.taxpayerNumber)
+        )
+          continue;
+        // A brand may trade at a leased branch. Require both the Texas
+        // taxpayer ID and legal name of the operator on the owned site.
+        taxpayers.add(o.taxpayerNumber);
+        const branches = await ctx.db
+          .query("outlets")
+          .withIndex("by_outlet", (q) => q.eq("taxpayerNumber", o.taxpayerNumber))
+          .take(12);
+        for (const branch of branches) acceptOutlet(branch, owner);
       }
+      if (!target) continue; // Sister companies' permits are read below.
+      const permits = await ctx.db
+        .query("permits")
+        .withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key))
+        .take(12);
+      for (const permit of permits) permitNames(permit, owner, parcel.deedDate);
     }
   }
   if (withAliases) {
     const parcels = await ctx.db
       .query("parcels")
       .withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", c.key))
-      .take(12);
-    await operatingNames(c.company, parcels);
+      .take(24);
+    await operatingNames(c.company, parcels, true);
   }
 
   // The target company's own portfolio has a separate paginated pass.
@@ -204,7 +364,12 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
         .query("permits")
         .withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key))
         .take(12);
-      for (const permit of permits)
+      const owner = legalName(peer.company!);
+      const parcel =
+        withAliases &&
+        parcels.find((p) => p.addressKey === key && !p.retiredAt && p.companyOwned && legalName(p.owner) === owner);
+      for (const permit of permits) {
+        if (parcel) permitNames(permit, owner, parcel.deedDate);
         for (const entry of permit.contacts ?? []) {
           if (
             !/^owner(?: applicant)?$/i.test(entry.role.trim()) ||
@@ -220,16 +385,17 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
             phones.set(number, { number, type: "unknown", line: "work", source: "officer-permit" });
           if (entry.email) add("officer-permit", [], [{ email: entry.email, source: "officer-permit" }]);
         }
+      }
     }
   }
-
-  result.aliases = [...aliases.values()];
 
   // TREC does not supply phone numbers or email addresses. Use a unique
   // active license under a corroborated sponsoring firm to locate a saved
   // realtor contact in this organization. Never join by name alone.
   const today = new Date().toISOString().slice(0, 10);
   const licenses = new Set<string>();
+  const work = withAliases ? namedWorkEmails(c, name) : new Set<string>();
+  const sponsors: Array<{ license: string; sponsor: string }> = [];
   for (const surname of new Set([
     last,
     last.toUpperCase(),
@@ -242,6 +408,7 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
       .take(41);
     if (rows.length > 40) {
       licenses.clear();
+      sponsors.length = 0;
       break;
     }
     for (const r of rows) {
@@ -249,19 +416,56 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, 
         r.type === "brokerage" ||
         !r.first ||
         !r.last ||
+        norm(r.first) !== norm(first) ||
+        norm(r.last) !== norm(last) ||
         !r.brokerage ||
         r.brokerage.type !== "brokerage" ||
         !r.expiresAt ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(r.expiresAt) ||
         r.expiresAt < today ||
         (r.licensedAt && r.licensedAt > today) ||
         (r.brokerageSince && r.brokerageSince > today) ||
-        !exact(r.first + " " + r.last)
+        !exact(r.name)
       )
         continue;
       const firm = companyKey(r.brokerage.name);
       if (firm && companies.has(firm)) licenses.add(r.licenseNumber);
+      if (firm && work.size && r.licenseNumber && r.brokerage.licenseNumber)
+        sponsors.push({ license: r.licenseNumber, sponsor: r.brokerage.name });
     }
   }
+
+  // A different sponsoring firm can be the officer's day job. Require
+  // a unique current license AND a shared, verified, name-matched work
+  // mailbox on that exact saved license. Never reuse the firm's contacts.
+  if (sponsors.length === 1 && !licenses.size) {
+    const [{ license, sponsor }] = sponsors;
+    const matches = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_key", (q) =>
+        q.eq("organizationId", organizationId).eq("key", "realtor:" + license),
+      )
+      .take(2);
+    const r = matches[0];
+    const shared = r && [...namedWorkEmails(r, name)].find((e) => work.has(e));
+    if (
+      matches.length === 1 &&
+      r.kinds.includes("realtor") &&
+      exact(r.name) &&
+      eligible(r, c) &&
+      !knownFor(r, known) &&
+      (!r.company || legalName(r.company) === legalName(sponsor)) &&
+      shared &&
+      !(await ctx.db
+        .query("emailOptOuts")
+        .withIndex("by_organization_and_email", (q) => q.eq("organizationId", organizationId).eq("email", shared))
+        .first())
+    ) {
+      addAlias(sponsor);
+      note(stats, "linkedSponsor");
+    }
+  }
+  result.aliases = [...aliases.values()];
   if (licenses.size === 1) {
     note(stats, "linkedLicense");
     const key = "realtor:" + [...licenses][0];

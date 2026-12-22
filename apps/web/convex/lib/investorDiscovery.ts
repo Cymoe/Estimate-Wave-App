@@ -10,11 +10,15 @@ export type Report = Record<string, number>;
 export function note(stats: Report | undefined, key: string, n = 1) {
   if (stats && n > 0) stats[key] = (stats[key] ?? 0) + n;
 }
+// Corroboration for the local identity check only. Never send these
+// locations, or any record used to derive them, to search providers.
+export type OfficerPlace = { city: string; state: string; source: "residence" | "business" };
 export type Portfolio = {
   city: string;
   county: string;
   alias?: string;
   aliases?: string[];
+  officerPlaces?: OfficerPlace[];
   peers: string[];
   streets: string[];
   domains: string[];

@@ -1942,6 +1942,12 @@ export default defineSchema({
     lastInstant: v.optional(v.number()),
   }).index("by_provider", ["provider"]),
 
+  // Encrypted identity facts for short-lived, local LeadOcean reassessments.
+  // Never exposed through contacts, reports, exports or messaging.
+  outreachOceanEvidence: defineTable({
+    organizationId: v.id("organizations"), listId: v.id("outreachLists"),
+    contactId: v.id("outreachContacts"), box: v.string(),
+  }).index("by_list_contact", ["listId", "contactId"]),
   outreachFreeReviews: defineTable({
     organizationId:v.id("organizations"), listId:v.id("outreachLists"), contactId:v.id("outreachContacts"),
     passId:v.id("outreachFreePasses"), cycle:v.number(), stats:v.record(v.string(),v.number()),

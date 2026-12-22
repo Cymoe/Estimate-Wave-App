@@ -5,16 +5,18 @@
 // the deployment has; none for a field is a failed cell that says so and
 // costs nothing. Whatever goes wrong, every field asked for ends up
 // written: a cell never stays "running" because the lookup blew up.
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
+import type { RegisteredAction } from "convex/server";
+import { oceanReviewArgs } from "./lib/oceanEvidence";
 import { internal } from "./_generated/api";
-import { internalAction, type ActionCtx } from "./_generated/server";
+import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { addressKey } from "./lib/parcels";
 import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
-import { oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
+import { recheckEvidence, oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
 import { officerPlan, officerEvidence } from "./lib/officerSearch";
 import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
@@ -819,8 +821,32 @@ export const verifySaved = internalAction({
     await ctx.runMutation(internal.freePass.saveCheck,{...args,...result});
   }
 });
-// Only public search and free verifiers here. The in-memory cache lives
-// for a single name group and is never written to the database or logs.
+// Recheck an investor or a small page of saved candidates against current
+// local records. The public result has no provider IDs, names or contact data.
+type SavedReview = {
+  rows: { contactId: string; at: number; stats: Report }[]; next: string | null; unavailable: number;
+};
+export const reviewSavedOcean: RegisteredAction<"public", Infer<typeof oceanReviewArgs>, Promise<SavedReview>> = action({
+  args: oceanReviewArgs,
+  handler: async (ctx, args): Promise<SavedReview> => {
+    const { ids, next } = await ctx.runQuery(internal.freePass.reviewPage, args);
+    const { organizationId, companyListId } = args;
+    const rows = [];
+    let unavailable = 0;
+    for (const contactId of ids) {
+      const row = await ctx.runQuery(internal.freePass.reviewInput, { organizationId, companyListId, contactId });
+      const stats = row && await recheckEvidence(row.input, row.portfolio, {
+        listId: companyListId, contactId, identity: row.identity,
+      }, row.box).catch(() => null);
+      if (row && stats) rows.push({ contactId, stats, at: row.at });
+      else unavailable++;
+    }
+    return { rows, next, unavailable };
+  },
+});
+
+// Only public search and free verifiers here. Raw results and contacts stay
+// in memory. Probable matches have a separate encrypted evidence store.
 export const searchOfficers = internalAction({
   args: { passId: v.id("outreachFreePasses"), generation: v.number() },
   handler: async (ctx, job): Promise<void> => {
@@ -900,6 +926,11 @@ export const searchOfficers = internalAction({
                   input, { ...portfolio, alias: undefined }, stats,
                   (records) => ctx.runMutation(internal.freePass.reserveOcean, { ...args, identity, records }),
                   { phone: needPhone && !phone, email: needEmail && !email && !pending },
+                  {
+                    scope: { listId: group.companyListId!, contactId: officer, identity },
+                    previous: row.evidence,
+                    save: (box) => ctx.runMutation(internal.freePass.saveOceanEvidence, { ...args, identity, box }),
+                  },
                 ).catch(() => ({ issue: oceanUnavailable }))
               : { issue: "Check the LeadOcean key and list settings." };
             if ("issue" in result) oceanIssue = result.issue;

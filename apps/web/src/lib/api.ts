@@ -1798,6 +1798,9 @@ export const outreachAPI = {
     run('action', api.freePass.checkLeadOcean, { organizationId, companyListId }),
   runLeadOcean: (organizationId: string, companyListId: string, passId: string, generation: number, improvedRetry?: true): Promise<void> =>
     run('mutation', api.freePass.runLeadOcean, { organizationId, companyListId, passId, generation, ...(improvedRetry ? { improvedRetry } : {}) }),
+  reviewSavedOcean: (organizationId: string, companyListId: string, after?: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.skipTrace.reviewSavedOcean>> =>
+    run('action', api.skipTrace.reviewSavedOcean, {organizationId, companyListId, ...(after ? {after} : {})}),
   fieldReview: (organizationId:string, companyListId:string, contactId:string): Promise<{stats:Record<string,number>;result:string;at:number}|null> =>
     run('query',api.freePass.fieldReview,{organizationId,companyListId,contactId}),
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>

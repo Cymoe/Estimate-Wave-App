@@ -227,7 +227,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
             </>}
           </div>}
           {companyListId && !ocean && pass.stats && <LeadOceanDiagnostics stats={pass.stats}/>}
-          {companyListId && pass.stats && <CompanyReport key={String(pass.cycle)} stats={pass.stats} rows={rows} organizationId={organizationId} listId={companyListId}/>}
+          {companyListId && pass.stats && <CompanyReport key={[organizationId,companyListId,pass.cycle].join("/")} stats={pass.stats} rows={rows} organizationId={organizationId} listId={companyListId}/>}
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
           {personalOnly && pass.includeAge && <p>{number(pass.agesAdded ?? 0)} birth years added · Check the Confirmed Boomers tab for owners born in 1946–1964.</p>}
           {(personalOnly || companyListId) && pass.waitReason && <p role="status">{pass.waitReason}</p>}
@@ -307,6 +307,7 @@ const reportLabels: Record<string,string>={
   officerAlreadyHeld:'Awaiting an existing verification',officerError:'Interrupted person lookups',officerSearchError:'Unavailable person searches',
   officerTimeout:'Person search timeouts',officerRejectedEmail:'Invalid or inconclusive emails',officerAmbiguousEmail:'Conflicting email matches',
   officerAmbiguousPhone:'Conflicting phone matches',linkedOwners:'Related owner records',linkedCompanies:'Related companies',
+  linkedHomestead:'Matching homesteads',linkedFamily:'Companies linked by filing',linkedSponsor:'Matching license sponsors',
   linkedPermits:'Related owner permits',linkedLicense:'Matching licenses',linkedParcels:'Related property addresses',
   linkedPhones:'Phone matches in saved records',linkedEmails:'Email matches in saved records',
   parcels:'Parcel records read', addresses:'Property addresses checked', permits:'Permits read', ownerMatches:'Owner contacts on permits',
@@ -334,6 +335,38 @@ function CompanyReport({stats,rows,organizationId,listId}:{stats:Record<string,n
   const [result,set]=useState<Awaited<ReturnType<typeof outreachAPI.fieldReview>>>();
   const [failed,fail]=useState(false);
   const [refresh,update]=useState(0);
+  type Review = Awaited<ReturnType<typeof outreachAPI.reviewSavedOcean>>['rows'][number];
+  const [saved, setSaved] = useState<Map<string, Review>>();
+  const [progress, setProgress] = useState('');
+  const [message, setMessage] = useState('');
+  const selected = saved?.get(id);
+  const recheck = async () => {
+    setSaved(undefined);
+    setMessage('');
+    setProgress('Rechecking saved profiles…');
+    const results = new Map<string, Review>();
+    let after: string | undefined;
+    let unavailable = 0;
+    try {
+      do {
+        const page = await outreachAPI.reviewSavedOcean(organizationId, listId, after);
+        for (const item of page.rows) results.set(item.contactId, item);
+        unavailable += page.unavailable;
+        setProgress(number(results.size) + ' investor records rechecked…');
+        after = page.next ?? undefined;
+      } while (after);
+      setSaved(results);
+      const confirmed = [...results.values()].filter(r => r.stats.oceanConfirmed > 0).length;
+      setMessage((results.size
+        ? number(results.size) + ' investor records rechecked · ' + number(confirmed) + ' with a confirmed identity. Select an investor below to see the evidence.'
+        : 'No eligible saved profiles remain.') +
+        (unavailable ? ' ' + number(unavailable) + ' unavailable or changed.' : ''));
+    } catch {
+      setMessage('Saved review unavailable. Check your admin access and try again.');
+    } finally {
+      setProgress('');
+    }
+  };
   useEffect(()=>{
     let current=true;
     set(undefined);fail(false);
@@ -344,6 +377,11 @@ function CompanyReport({stats,rows,organizationId,listId}:{stats:Record<string,n
     <summary className="cursor-pointer text-[#99caff] py-1">Waterfall report</summary>
     <p className="my-2 text-xs text-gray-400">Counts include retries. A single investor may have several candidates.</p>
     <Counts stats={stats}/>
+    {(stats.oceanSaved || stats.oceanCached) ? <div className="my-3 space-y-2 text-xs">
+      <button className={button} disabled={!!progress} type="button" onClick={recheck}>Recheck saved matches</button>
+      <p>Compare this list’s saved profiles with current records. Evidence expires after 14 days. No credits, contact reveals or changes to your list.</p>
+      <p role="status">{progress || message}</p>
+    </div> : !!stats.oceanProbable && <p className="my-2 text-xs text-gray-400">This run has no saved profiles to recheck.</p>}
     <label className="block mt-4 text-white">Review one investor
       <select value={id} onChange={e=>select(e.target.value)} className="block mt-1 w-full text-sm bg-black border border-[#334556] p-2">
         <option value="">Choose an investor</option>
@@ -352,6 +390,11 @@ function CompanyReport({stats,rows,organizationId,listId}:{stats:Record<string,n
     </label>
     {id&&<div className="mt-2 space-y-2">
       <p>{failed?'Report unavailable':result===undefined?'Loading…':result===null?'No discovery recorded this pass. This row may be complete, excluded or still queued.':result.result+' · '+new Date(result.at).toLocaleString()}</p>
+      {selected && <div className="border-l-2 border-[#75aee5] pl-3">
+        <p className="text-white">Local recheck · profile data from {new Date(selected.at).toLocaleDateString()}</p>
+        <LeadOceanDiagnostics stats={selected.stats} investor defaultOpen/>
+        <p className="text-xs text-gray-400">The original report below is unchanged.</p>
+      </div>}
       {result&&<><LeadOceanDiagnostics stats={result.stats} investor/><Counts stats={result.stats}/></>}
       <button type="button" className={button} onClick={()=>update(n=>n+1)}>Refresh report</button>
     </div>}

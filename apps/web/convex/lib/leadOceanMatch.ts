@@ -30,10 +30,35 @@ function flagged(row: Row) {
   );
 }
 
+export function isLeadOceanSuppressed(result: unknown) {
+  const row = obj(result);
+  return flagged(row) || flagged(obj(row.contact_data)) || flagged(obj(row.profile_data));
+}
+
+// Evidence strength, not a probability. Score each kind of evidence once per
+// profile. Identity conflicts and competing people always override the score.
+const weights = {
+  fullName: 35,
+  partialName: 25,
+  weakName: 5,
+  maskedName: 0,
+  city: 10,
+  state: 10,
+  country: 5,
+  officerPlace: 5,
+  employer: 35,
+  linkedEmployer: 35,
+  filingAddress: 35,
+};
+type Signal = keyof typeof weights;
 type Plan = NonNullable<ReturnType<typeof officerPlan>>;
-type Decision = { confidence: "confirmed" | "probable" | "rejected"; reason: string };
+type Decision = {
+  confidence: "confirmed" | "probable" | "rejected";
+  reason: string;
+  score?: number;
+  signals?: Signal[];
+};
 const reject = (reason: string): Decision => ({ confidence: "rejected", reason });
-const probable = (reason: string): Decision => ({ confidence: "probable", reason });
 
 function parts(name: string) {
   const trailing = /(?:^|[ ,]+)(junior|senior|jr|sr|ii|iii|iv)\.?$/i;
@@ -89,16 +114,11 @@ function businessNames(value?: string) {
 }
 function affiliation(input: TraceInput, portfolio: Portfolio, plan: Plan, profile: Row, contact: Row) {
   const personal = new Set([input.person?.name, plan.name, plan.short].map(plainName));
-  const companies = [
-    input.company,
-    input.name,
-    input.person?.via,
-    portfolio.alias,
-    ...(portfolio.aliases ?? []),
-    ...portfolio.peers,
-  ]
+  const direct = [input.company, input.name].flatMap(businessNames).filter((n) => !personal.has(n));
+  const linked = [input.person?.via, portfolio.alias, ...(portfolio.aliases ?? []), ...portfolio.peers]
     .flatMap(businessNames)
     .filter((n) => !personal.has(n));
+  const companies = [...direct, ...linked];
   const jobs = list(contact.contact_current_experiences).filter((job) =>
     businessNames(str(job.company_name)).some((n) => companies.includes(n)),
   );
@@ -122,7 +142,10 @@ function affiliation(input: TraceInput, portfolio: Portfolio, plan: Plan, profil
     jobs.some((j) => j.end_date || (j.current != null && j.current !== true) || former.test(str(j.job_title)))
   )
     return "former";
-  return jobs.length ? "current" : "missing";
+  if (!jobs.length) return "missing";
+  return jobs.some((job) => businessNames(str(job.company_name)).some((n) => direct.includes(n)))
+    ? "employer"
+    : "linkedEmployer";
 }
 
 // Match only the person's filing to the person's own structured location.
@@ -164,7 +187,7 @@ function decide(
   const profile = obj(row.profile_data),
     contact = obj(row.contact_data),
     location = obj(profile.profile_address);
-  if (flagged(row) || flagged(contact) || flagged(profile)) return reject("suppressed");
+  if (isLeadOceanSuppressed(row)) return reject("suppressed");
   const masked = thin && !profile.profile_full_name;
   const evidence = nameEvidence(plan.name, str(profile.profile_full_name));
   const country = !!(location.country_code || location.country);
@@ -180,23 +203,60 @@ function decide(
   } else if (evidence === "conflict") return reject("nameMismatch");
   const city = norm(str(location.city)),
     state = norm(str(location.state));
-  if (
-    !us(location) ||
-    !plan.places.some(
-      (p) =>
-        (!city || norm(p.city) === city) &&
-        (!state || state === p.state.toLowerCase() || state === STATE_NAMES[p.state]),
-    )
-  )
-    return reject("locationMismatch");
+  // Match one complete place, never the city from one record and state
+  // from another. Extra places are local evidence, not wider search terms.
+  const places = (portfolio.officerPlaces ?? []).filter(
+    (p) =>
+      (p.source === "residence" || p.source === "business") &&
+      /^[A-Z]{2}$/.test(p.state) &&
+      STATE_NAMES[p.state] &&
+      /^[\p{L} .'-]{2,55}$/u.test(p.city),
+  );
+  const agrees = (place: Plan["places"][number]) =>
+    (!city || norm(place.city) === city) &&
+    (!state || state === place.state.toLowerCase() || state === STATE_NAMES[place.state]);
+  const matching = [...plan.places, ...places].filter(agrees);
+  if (!us(location) || !matching.length) return reject("locationMismatch");
   const role = affiliation(input, portfolio, plan, profile, contact);
   if (role === "unsafe" || role === "former") return reject(role);
-  if (!masked && evidence === "weak") return probable("weakName");
   const address = !masked && evidence === "full" && filedAddress(input, plan, location);
-  if (!city || (masked && !country) || (!state && !address && !(role === "current" && country && evidence === "full")))
+  const signals: Signal[] = [
+    masked ? "maskedName" : evidence === "full" ? "fullName" : evidence === "partial" ? "partialName" : "weakName",
+  ];
+  if (city) signals.push("city");
+  if (state) signals.push("state");
+  if (country) signals.push("country");
+  if (role !== "missing") signals.push(role);
+  if (address) signals.push("filingAddress");
+
+  // Without a reported state, only an independently verified residence can
+  // supply the extra five points needed for a missing middle name. A firm's
+  // own address cannot also act as independent residence evidence.
+  const uniqueState = new Set(matching.map((p) => p.state)).size === 1;
+  if (city && uniqueState && places.some((p) => agrees(p) && (state || p.source === "residence")))
+    signals.push("officerPlace");
+  const score = Math.min(
+    100,
+    signals.reduce((sum, key) => sum + weights[key], 0),
+  );
+  const probable = (reason: string): Decision => ({ confidence: "probable", reason, score, signals });
+  if (!masked && evidence === "weak") return probable("weakName");
+  if (
+    !city ||
+    (masked && !country) ||
+    (!state && !address && (masked || role === "missing" || !country || !uniqueState))
+  )
     return probable("weakLocation");
-  if (role !== "current" && !address) return probable("weakAffiliation");
-  return { confidence: "confirmed", reason: masked ? "masked" : role === "current" ? "employer" : "address" };
+  if (role === "missing" && !address) return probable("weakAffiliation");
+  if (!masked && score < 80) return probable("weakLocation");
+  // A thin result can only qualify to request a full identity check. The
+  // reveal must pass the same full-name and scoring rules independently.
+  return {
+    confidence: "confirmed",
+    reason: masked ? "masked" : role !== "missing" ? "employer" : "address",
+    score,
+    signals,
+  };
 }
 
 export function assessLeadOcean(
@@ -225,9 +285,10 @@ export function assessLeadOcean(
   let selected: string | undefined;
   const selectedIndexes: number[] = [];
   const decisions = candidates.map(({ id, decision, usable }, index) => {
+    // A suppression on any copy vetoes retaining even a probable candidate.
+    if (id && blocked.has(id)) return reject("suppressed");
     if (!id || decision.confidence !== "confirmed") return decision;
-    if (blocked.has(id)) return reject("suppressed");
-    if (ids.size > 1) return probable("ambiguous");
+    if (ids.size > 1) return { ...decision, confidence: "probable" as const, reason: "ambiguous" };
     if (!usable) return reject("noFields");
     selected = id;
     selectedIndexes.push(index);
