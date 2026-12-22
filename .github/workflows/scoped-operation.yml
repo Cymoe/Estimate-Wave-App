@@ -1,0 +1,30 @@
+name: Process approved lookup gaps once
+on:
+  push:
+    branches: [ops/confirmed-lookup-5ea1]
+permissions:
+  contents: read
+concurrency: scoped-provider-ops
+jobs:
+  lookup:
+    if: >-
+      github.repository == 'Cymoe/Estimate-Wave-App' &&
+      github.actor == 'Cymoe' && github.event.created &&
+      github.ref == 'refs/heads/ops/confirmed-lookup-5ea1' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check scope and limits
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node ../../.github/scoped-operation.cjs
