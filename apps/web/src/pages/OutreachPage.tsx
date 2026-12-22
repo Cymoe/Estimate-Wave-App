@@ -2038,6 +2038,8 @@ const OutreachLists: React.FC = () => {
         : ownerSheet}
       {organizationId && (
         <EmailSheet
+          key={organizationId}
+          companyName={selectedOrg?.name}
           listId={savedListId}
           isLand={list?.definition.who === 'land'}
           senderName={user?.name}

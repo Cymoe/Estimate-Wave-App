@@ -116,7 +116,7 @@ export const connectGmail = mutation({
       returnTo: returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/settings/organization?tab=email",
       expiresAt: Date.now() + STATE_TTL_MS,
     });
-    return authUrl(state, user.email);
+    return authUrl(state);
   },
 });
 

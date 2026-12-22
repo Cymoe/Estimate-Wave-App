@@ -173,6 +173,8 @@ async function connect(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeo
   const url = new URL(await co.as.mutation(api.emailOutreach.connectGmail, { organizationId: co.organizationId, returnTo: "/outreach" }));
   expect(url.searchParams.get("scope")).toBe("openid email https://www.googleapis.com/auth/gmail.send");
   expect(url.searchParams.get("access_type")).toBe("offline");
+  expect(url.searchParams.get("prompt")?.split(" ").sort()).toEqual(["consent", "select_account"]);
+  expect(url.searchParams.has("login_hint")).toBe(false);
   const res = await t.fetch(`/google/gmail/callback?state=${url.searchParams.get("state")}&code=4/abc`, { redirect: "manual" });
   expect(res.status).toBe(302);
   expect(res.headers.get("location")).toMatch(/\/outreach\?gmail=connected$/);
@@ -197,7 +199,7 @@ describe("emailing owners from the company's Gmail", () => {
     await connect(t, co);
     await t.run(async (ctx) => {
       const [m] = await ctx.db.query("mailboxes").collect();
-      expect(m).toMatchObject({ email: "jo@gmail.com", dailyCap: 30 });
+      expect(m).toMatchObject({ organizationId: org, email: "jo@gmail.com", dailyCap: 30 });
       expect(m.refreshTokenEnc).not.toContain("refresh");
       expect(await open(m.refreshTokenEnc, KEY)).toBe("1//refresh");
     });

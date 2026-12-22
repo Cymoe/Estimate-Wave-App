@@ -24,13 +24,14 @@ export const EmailSheet: React.FC<{
   isLand?: boolean;
   open: boolean;
   organizationId: string;
+  companyName?: string;
   /** The owners on the page now; the ones that can't be emailed are counted and left out. */
   contactIds: string[];
   /** Where Connect Gmail comes back to. */
   returnTo: string;
   onClose: () => void;
   onScheduled: (line: string) => void;
-}> = ({ open, senderName, listId, isLand = false, organizationId, contactIds, returnTo, onClose, onScheduled }) => {
+}> = ({ open, senderName, listId, isLand = false, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
@@ -176,10 +177,15 @@ export const EmailSheet: React.FC<{
             {error}
           </p>
         )}
+        {connected && (
+          <p className="text-sm text-gray-300 break-words">
+            {companyName || 'This company'} sends from <strong>{connected.email}</strong>
+          </p>
+        )}
         {!connected && mailbox && (
           <div className="border border-[#333333] bg-[#1A1A1A] p-4 space-y-2" data-testid="email-connect">
-            <p className="text-white">Emails go out from your own Gmail, in your name.</p>
-            <p className="text-sm text-gray-400">Connect it once. Webb Leads asks Google only for permission to send; it never reads your inbox.</p>
+            <p className="text-white">Choose the Gmail sender for {companyName || 'this company'}.</p>
+            <p className="text-sm text-gray-400">It can differ from your Webb Leads login. Webb Leads can send email and it never reads your inbox.</p>
             {mailbox.lost && <p className="text-sm text-amber-300">{mailbox.lost.email} isn&apos;t connected any more: {mailbox.lost.why}</p>}
             <button
               type="button"

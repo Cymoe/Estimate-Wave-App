@@ -129,7 +129,7 @@ export default function OrganizationSettings() {
 
             {activeTab === 'general' && <ClientPerksSetting organizationId={selectedOrg.id} />}
 
-            {activeTab === 'email' && <EmailSetting organizationId={selectedOrg.id} result={params.get('gmail')} />}
+            {activeTab === 'email' && <EmailSetting key={selectedOrg.id} companyName={selectedOrg.name} organizationId={selectedOrg.id} result={params.get('gmail')} />}
 
             {activeTab === 'trades' && (
               <div className="bg-[#1A1A1A] rounded-lg p-6">

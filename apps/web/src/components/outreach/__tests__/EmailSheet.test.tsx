@@ -125,8 +125,9 @@ describe('emailing owners', () => {
     mailbox = connected;
     const scheduled = jest.fn();
     const close = jest.fn();
-    await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
+    await show(<EmailSheet open organizationId="o1" companyName="Webb Roofing" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
     const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
+    expect(sheet.textContent).toContain('Webb Roofing sends from jo@gmail.com');
     expect(sheet.textContent).toContain('2 owners can be emailed');
     expect(sheet.textContent).toContain('1 has no email yet: find phones & emails first');
     expect(api.check).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3']);
@@ -192,7 +193,8 @@ describe('emailing owners', () => {
     mailbox = { ...connected, connected: null };
     const assign = jest.fn();
     Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign } });
-    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach?email=1" onClose={() => {}} onScheduled={() => {}} />);
+    await show(<EmailSheet open organizationId="o1" companyName="Webb Roofing" contactIds={['r1']} returnTo="/outreach?email=1" onClose={() => {}} onScheduled={() => {}} />);
+    expect(document.body.textContent).toContain('Choose the Gmail sender for Webb Roofing');
     expect(document.body.querySelector('[data-testid="email-connect"]')!.textContent).toContain('it never reads your inbox');
     await act(async () => button('Connect Gmail').click());
     expect(api.connect).toHaveBeenCalledWith('o1', '/outreach?email=1');
@@ -245,7 +247,6 @@ describe('writing from your own template', () => {
     mailbox = connected;
     api.template.mockResolvedValueOnce({ subject: 'Hello', body: 'Hi {{first_name}}', followUps: ['One', 'Two'], saved: true, fillIns: ['first_name'] });
     await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
-    const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
     await act(async () => button('Write 2 drafts').click());
     expect(api.saveTemplate).not.toHaveBeenCalled();
     expect(api.start).toHaveBeenCalledWith('o1', ['r1'], true, true);
@@ -266,9 +267,10 @@ describe('writing from your own template', () => {
 describe('the Email settings', () => {
   it('connected: the address, the daily limit saved, Disconnect; the footer address shown', async () => {
     mailbox = connected;
-    await show(<EmailSetting organizationId="o1" result="connected" />);
+    await show(<EmailSetting organizationId="o1" companyName="Webb Roofing" result="connected" />);
     const box = document.body.querySelector('[data-testid="email-setting"]')!;
     expect(box.textContent).toContain('Gmail connected. Emails from Outreach go out from it.');
+    expect(box.textContent).toContain('Email for Webb Roofing');
     expect(box.textContent).toContain('Connected as jo@gmail.com');
     expect(box.textContent).toContain('replies come back to Outreach and go to Leads');
     expect(box.textContent).toContain('1 Main St, Midland, TX');
