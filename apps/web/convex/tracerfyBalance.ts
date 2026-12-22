@@ -11,36 +11,52 @@ type Balance =
 
 const now = () => new Date().toISOString();
 
-/**
- * GET Usage Analytics v2 is free. Supplying a date bypasses the all-time
- * report's 90-second cache. The period applies to usage, not the balance.
- * Never return the billing profile, key, provider errors or raw response.
- */
-async function readBalance(forTrace = false): Promise<Balance> {
+// Both endpoints are free. Use a date for live v2 data (all-time reports
+// can lag 90 seconds). v1 returns the same account balance as a scalar.
+async function readBalance(forTrace = false, diagnostics?: string[]): Promise<Balance> {
   const key = tracerfyKey(process.env)?.trim();
   if (!key) return { status: "missing", checkedAt: now() };
   const sandbox = process.env.TRACERFY_API_BASE?.startsWith("https://mock.tracerfy.com/");
-  // Sandbox traces can check their mock account, but never show it as real money.
-  if (sandbox && !forTrace) return { status: "unavailable", checkedAt: now() };
-  const host = sandbox ? "mock.tracerfy.com" : "tracerfy.com";
+  if (sandbox && !forTrace) {
+    diagnostics?.push("sandbox");
+    return { status: "unavailable", checkedAt: now() };
+  }
   const since = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-  try {
-    const response = await fetch(`https://${host}/v2/api/analytics/usage/?start_date=${since}`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (response.status === 401 || response.status === 403) return { status: "unauthorized", checkedAt: now() };
-    if (response.ok) {
-      const body = await response.json() as { balance?: { credits?: unknown } };
-      const credits = body?.balance?.credits;
-      if (typeof credits === "number" && Number.isSafeInteger(credits) && credits >= 0) {
+  const options = {
+    method: "GET", redirect: "manual" as const, signal: AbortSignal.timeout(10_000),
+    headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+  };
+  let host = sandbox ? "mock.tracerfy.com" : "tracerfy.com";
+  for (const version of ["v2", "v1"]) {
+    const path = version === "v2" ? `/v2/api/analytics/usage/?start_date=${since}` : "/v1/api/analytics/";
+    try {
+      let response = await fetch(`https://${host}${path}`, options);
+      // Only accept Tracerfy's own canonical hostname for the exact same GET.
+      // Never follow arbitrary links with the account token.
+      if (host === "tracerfy.com" && [301, 302, 307, 308].includes(response.status)
+          && response.headers.get("location") === `https://www.tracerfy.com${path}`) {
+        host = "www.tracerfy.com";
+        response = await fetch(`https://${host}${path}`, options);
+      }
+      if (!response.ok) {
+        diagnostics?.push(`${version}-http-${response.status}`);
+        if (response.status === 401 || response.status === 403) return { status: "unauthorized", checkedAt: now() };
+        if ([400, 404, 405, 410].includes(response.status) || response.status >= 500) continue;
+        break;
+      }
+      const body = await response.json() as { balance?: unknown };
+      const raw = version === "v1" ? body?.balance : (body?.balance as { credits?: unknown } | undefined)?.credits;
+      const credits = typeof raw === "string" && /^-?\d+(?:\.0+)?$/.test(raw) ? Number(raw) : raw;
+      if (typeof credits === "number" && Number.isSafeInteger(credits)) {
         return { status: "ok", credits, checkedAt: now() };
       }
+      diagnostics?.push(`${version}-invalid-${typeof raw}`);
+    } catch (error) {
+      // Only fixed diagnostic labels leave this function, never account
+      // metadata, signed headers, URLs, error messages or vendor bodies.
+      diagnostics?.push(`${version}-${error instanceof SyntaxError ? "json" : "request"}`);
+      if (options.signal.aborted) break;
     }
-  } catch {
-    // A timeout or a response we cannot parse is never a zero balance.
   }
   return { status: "unavailable", checkedAt: now() };
 }
@@ -61,7 +77,12 @@ export const check: RegisteredAction<"public", Record<string, never>, Promise<Ba
 });
 
 /** Operator diagnostics use exactly the same read, with the key kept inside Convex. */
-export const inspect: RegisteredAction<"internal", Record<string, never>, Promise<Balance>> = internalAction({
+type Report = Balance & { issues?: string[] };
+export const inspect: RegisteredAction<"internal", Record<string, never>, Promise<Report>> = internalAction({
   args: {},
-  handler: async (): Promise<Balance> => readBalance(),
+  handler: async (): Promise<Report> => {
+    const issues: string[] = [];
+    const result = await readBalance(false, issues);
+    return result.status === "unavailable" ? { ...result, issues } : result;
+  },
 });

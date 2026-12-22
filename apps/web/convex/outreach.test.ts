@@ -4036,6 +4036,7 @@ describe("a company's lists", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith("/v1/api/analytics/") && init?.method === "GET") return Response.json({}, { status: 503 });
         if (new URL(url).pathname.endsWith("/analytics/usage/") && (init?.method ?? "GET") === "GET") {
           checks++;
           return credits === null ? Response.json({}, { status: 503 }) : Response.json({ balance: { credits } });

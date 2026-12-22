@@ -69,9 +69,12 @@ jobs:
             if (recipient.asymmetricKeyType !== "rsa" || !(recipient.asymmetricKeyDetails?.modulusLength >= 2048)) {
               throw new Error("Expected an RSA public key of at least 2048 bits");
             }
-            const { status, credits, checkedAt } = read("tracerfyBalance:inspect");
-            if (["missing", "unauthorized", "unavailable"].includes(status)) throw new Error("Tracerfy balance " + status);
-            if (status !== "ok" || !Number.isSafeInteger(credits) || credits < 0 || !Number.isFinite(Date.parse(checkedAt))) {
+            const { status, credits, checkedAt, issues } = read("tracerfyBalance:inspect");
+            if (["missing", "unauthorized", "unavailable"].includes(status)) {
+              const codes = (issues ?? []).filter(s => /^(sandbox|v[12]-(http-\d{3}|request|json|invalid-(number|object|undefined|string|boolean)))$/.test(s));
+              throw new Error(["Tracerfy balance", status, ...codes].join(" "));
+            }
+            if (status !== "ok" || !Number.isSafeInteger(credits) || !Number.isFinite(Date.parse(checkedAt))) {
               throw new Error("Invalid balance response");
             }
             const report = JSON.stringify({ credits, checkedAt: new Date(checkedAt).toISOString() });

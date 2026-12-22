@@ -53,7 +53,7 @@ test.each([0, 940])("staff sees only the current credit count (%i) and time, wit
   const [url, options] = get.mock.calls[0];
   expect(String(url)).toMatch(/^https:\/\/tracerfy\.com\/v2\/api\/analytics\/usage\/\?start_date=\d{4}-\d{2}-\d{2}$/);
   expect(options).toMatchObject({
-    method: "GET", redirect: "error", headers: { Authorization: "Bearer primary-token", Accept: "application/json" },
+    method: "GET", redirect: "manual", headers: { Authorization: "Bearer primary-token", Accept: "application/json" },
   });
   expect(options?.body).toBeUndefined();
   expect(await snapshot()).toEqual(before);
@@ -80,30 +80,35 @@ test("missing credentials and a mock endpoint never query the real account", asy
   expect(get.mock.calls[0][0]).toMatch(/^https:\/\/mock\.tracerfy\.com\//);
 });
 
-test.each([401, 403, 402, 429, 500, 302])("HTTP %i cannot leak errors or be mistaken for zero credits", async status => {
+test.each([401, 403, 402, 429, 302])("HTTP %i cannot leak errors or be mistaken for zero credits", async status => {
   get.mockResolvedValueOnce(Response.json({ detail: "private", balance: { credits: 10 } }, { status }));
-  expect(await setup().action(internal.tracerfyBalance.inspect, {})).toEqual({
+  const { as } = await signUp(setup(), "staff@example.com", { role: "staff" });
+  expect(await as.action(api.tracerfyBalance.check, {})).toEqual({
     status: [401, 403].includes(status) ? "unauthorized" : "unavailable", checkedAt: expect.any(String),
   });
   expect(get).toHaveBeenCalledTimes(1);
 });
 
-test.each([null, {}, { balance: 123 }, { balance: { credits: "3" } }, { balance: { credits: -1 } },
+test.each([null, {}, { balance: 123 }, { balance: { credits: "3.5" } }, { balance: { credits: "" } },
   { balance: { credits: false } }, { balance: { credits: 0.4 } }, { balance: { credits: 1e20 } }])(
   "malformed balance %# is never coerced into usable credits", async payload => {
-    get.mockResolvedValueOnce(Response.json(payload));
-    expect(await setup().action(internal.tracerfyBalance.inspect, {})).toEqual({ status: "unavailable", checkedAt: expect.any(String) });
+    get.mockResolvedValueOnce(Response.json(payload)).mockResolvedValueOnce(Response.json({ balance: null }));
+    const { as } = await signUp(setup(), "staff@example.com", { role: "staff" });
+    expect(await as.action(api.tracerfyBalance.check, {})).toEqual({ status: "unavailable", checkedAt: expect.any(String) });
   },
 );
 
 test("a timeout or unreadable reply stays private and leaves tracing blocked", async () => {
   get.mockRejectedValueOnce(new Error("secret-token")).mockResolvedValueOnce(new Response("private text"));
-  expect(await setup().action(internal.tracerfyBalance.inspect, {})).toEqual({ status: "unavailable", checkedAt: expect.any(String) });
-  expect(await canTraceAfterHold()).toBe(false);
+  expect(await setup().action(internal.tracerfyBalance.inspect, {})).toEqual({
+    status: "unavailable", checkedAt: expect.any(String), issues: ["v2-request", "v1-json"],
+  });
   expect(get).toHaveBeenCalledTimes(2);
+  get.mockRejectedValue(new Error("network"));
+  expect(await canTraceAfterHold()).toBe(false);
 });
 
-test.each([0, 1, 4, 5, 20])("a held instant trace needs five credits, available %i", async credits => {
+test.each([-1, 0, 1, 4, 5, 20])("a held instant trace needs five credits, available %i", async credits => {
   get.mockResolvedValueOnce(Response.json({ balance: { credits } }));
   expect(await canTraceAfterHold()).toBe(credits >= 5);
   expect(get).toHaveBeenCalledTimes(1);
@@ -118,4 +123,24 @@ test("free hits do not even request Tracerfy analytics", async () => {
   expect(answers[0].source).toBe("permits");
   expect(get).not.toHaveBeenCalled();
   expect(trace).not.toHaveBeenCalled();
+});
+
+test.each([400, 404, 500])("the free v1 balance is available when v2 returns HTTP %i", async status => {
+  get.mockResolvedValueOnce(Response.json({}, { status })).mockResolvedValueOnce(Response.json({ balance: 31, meta: { id: 999 } }));
+  const result = await setup().action(internal.tracerfyBalance.inspect, {});
+  expect(result).toEqual({ status: "ok", checkedAt: expect.any(String), credits: 31 });
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(get).toHaveBeenLastCalledWith("https://tracerfy.com/v1/api/analytics/",
+    expect.objectContaining({ method: "GET", redirect: "manual" }));
+});
+
+test("canonical host only and no provider-controlled URL can receive the token", async () => {
+  get.mockImplementationOnce(async url => new Response(null, {
+    status: 301, headers: { location: String(url).replace("://tracerfy", "://www.tracerfy") },
+  })).mockResolvedValueOnce(Response.json({ balance: { credits: "10.00" } }));
+  expect(await canTraceAfterHold()).toBe(true);
+  expect(get.mock.calls[1][0]).toMatch(/^https:\/\/www\.tracerfy\.com\/v2\/api\/analytics\/usage\//);
+  get.mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "https://malicious.example/" } }));
+  expect(await canTraceAfterHold()).toBe(false);
+  expect(get).toHaveBeenCalledTimes(3);
 });
