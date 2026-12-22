@@ -1931,6 +1931,7 @@ export default defineSchema({
     attempts:v.optional(v.number()),
   }).index("by_org",["organizationId"]),
   outreachAgeTrials: defineTable({checkId:v.id("outreachAgeChecks")}),
+  outreachOceanUsage: defineTable({ reserved: v.number() }),
   outreachLiteUsage: defineTable({
     month: v.string(), reserved: v.number(),
   }).index("by_month", ["month"]),
@@ -2029,7 +2030,10 @@ export default defineSchema({
     notBefore: v.number(),
     state: v.union(v.literal("queued"), v.literal("active"), v.literal("screening")),
     bulk: v.optional(v.boolean()),
-    // Set by an explicit company lookup only, never on a cron or automatic retry.
+    // Only an explicit lookup can authorize new discovery. Old jobs cannot inherit it.
+    listId: v.optional(v.id("outreachLists")),
+    unified: v.optional(v.boolean()),
+    oceanClaimed: v.optional(v.boolean()),
     discovery: v.optional(v.boolean()),
     screen: v.optional(dncCandidates),
     startedAt: v.optional(v.number()),

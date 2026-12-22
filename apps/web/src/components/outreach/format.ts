@@ -1,3 +1,4 @@
+import type { OutreachContact, OutreachField } from '../../lib/api';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { acresText } from '../../../convex/lib/outreach';
 
@@ -44,7 +45,13 @@ export const sourceName = (s: string) =>
     treg: 'Treg',
     quickenrich: 'QuickEnrich',
     'treg-company': 'Treg company lookup',
-    'treg-verify': 'Treg email check',
+    'treg-verify': 'Treg email verification',
+    linked: 'Owner and portfolio search',
+    leadocean: 'LeadOcean',
+    emailvalidation: 'EmailValidation',
+    bouncelayer: 'BounceLayer',
+    reoon: 'Reoon',
+    'zerobounce-free': 'ZeroBounce (free allowance)',
     batchdata: 'BatchData',
     tracerfy: 'Tracerfy',
     enformion: 'EnformionGO',
@@ -73,6 +80,14 @@ export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status ==
 export const dueAgain = (c: { status: string; at?: string }, now = Date.now()) => c.status === 'none' && (!c.at || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
 /** A cell a lookup would run: never asked, failed, or a "none found" due another try. */
 export const openToLook = (c: { status: string; at?: string }) => c.status === 'locked' || c.status === 'failed' || dueAgain(c);
+/** Only request unanswered fields, preserving each field's own refresh window. */
+export function lookupFields(row: OutreachContact): OutreachField[] {
+  const fields: OutreachField[] = [];
+  if (row.company && openToLook(row.enrichment.person)) fields.push('person');
+  if (openToLook(row.enrichment.phone)) fields.push('phone');
+  if (openToLook(row.enrichment.email)) fields.push('email');
+  return fields;
+}
 /** Nobody to call: no phone found, or every number found is Do Not Call or a litigator. The mailing address is always there. */
 export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean }>; enrichment: { phone: { status: string } } }) =>
   r.enrichment.phone.status === 'none' || (r.enrichment.phone.status === 'found' && r.phones.length > 0 && !r.phones.some(callOk));
@@ -122,6 +137,8 @@ export const askingText = (s?: string, since?: string) =>
         roll: 'Reading the appraisal roll',
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
+        linked: 'Checking related owner records',
+        leadocean: 'Searching with LeadOcean',
         exa: 'Searching with Exa',
         treg: 'Searching with Treg',
         'tx-comptroller': 'Asking the Texas Comptroller',
@@ -137,7 +154,7 @@ export const askingText = (s?: string, since?: string) =>
         'tracerfy-dnc': 'Do Not Call scrub',
         zerobounce: 'Checking the email',
         claude: 'Reading the web',
-      }[s] ?? `Asking ${s}`)
+      }[s] ?? `Asking ${sourceName(s)}`)
     : since && Date.now() - Date.parse(since) > QUEUED_AFTER_MS
       ? 'Waiting its turn'
       : 'Starting';

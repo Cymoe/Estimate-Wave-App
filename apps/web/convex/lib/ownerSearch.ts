@@ -1,3 +1,4 @@
+import type { MutationCtx } from "../_generated/server";
 // Only public search snippets. Never follow result URLs or query a contact-data API.
 // Names on the appraisal roll are surname first. Keep the street, ZIP and parcel
 // local: we use them to reject namesakes, not as search terms.
@@ -178,3 +179,14 @@ export const monthAfter = (time: number) => {
   const d = new Date(time);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 5);
 };
+
+// 2,500 x $0.004 in Starter credit across all organizations. No refund
+// on network failures, and a provider-side exhaustion response always wins.
+export async function reserveLite(ctx: MutationCtx) {
+  const month = new Date().toISOString().slice(0, 7);
+  const row = await ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", month)).unique();
+  if (row && row.reserved >= 2500) return false;
+  if (row) await ctx.db.patch(row._id, { reserved: row.reserved + 1 });
+  else await ctx.db.insert("outreachLiteUsage", { month, reserved: 1 });
+  return true;
+}

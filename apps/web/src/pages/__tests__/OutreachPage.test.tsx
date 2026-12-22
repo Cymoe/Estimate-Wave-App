@@ -73,6 +73,7 @@ const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, t
 const enrich = jest.fn(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
 const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
+const mockCompanyReport = jest.fn<() => void, unknown[]>(() => () => {});
 const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
 const getContacts = jest.fn(async () => contacts);
 // The live feed: a test can push what the server would send. The page reads its view once, then hears only of owners
@@ -163,7 +164,7 @@ jest.mock('../../lib/api', () => ({
   get landAPI() { return mockLandAPI; },
   outreachAPI: {
     watchAgeChecks: () => () => {},
-    watchFreePass: () => () => {},
+    watchCompanyReport: (...args: unknown[]) => mockCompanyReport(...args),
     setBirthYear: async (_org:string,_id:string,_key:string,year:number|null)=>year?{year,recordedAt:'2026-12-21'}:null,
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
     person: (...args: unknown[]) => getPerson(...(args as [string, string, string])),
@@ -450,6 +451,73 @@ describe('the Outreach page', () => {
     expect(preview).toHaveBeenCalledWith('o1', definition);
   });
 
+  it('never mounts landowner controls or a shared report on another list, and keeps ages inside More', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list, { ...list, id: 'land', title: 'Paused landowners', who: 'land' }];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    await click('Data sources');
+    expect(mockCompanyReport).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/Free first pass|Resume free pass|Review free pass|Check ages/);
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+    await click('Check ages');
+    expect(document.querySelector('[role="dialog"][aria-label="Check ages"]')).toBeTruthy();
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('only reads saved company evidence under staff Data sources for the selected company list', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [{ ...list, definition: { ...list.definition, companyOwned: true } }];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    expect(mockCompanyReport).not.toHaveBeenCalled();
+    await click('Data sources');
+    expect(mockCompanyReport).toHaveBeenCalledWith('o1', 'l1', expect.any(Function), expect.any(Function));
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it('includes an email-only gap even with no wallet funds and never retries a recent phone miss', async () => {
+    lists = [list];
+    const person = { status: 'found' };
+    const none = { status: 'none', at: new Date().toISOString() };
+    const email = { status: 'locked' };
+    contacts = { ...twoContacts(), rows: [
+      contact('r1', { enrichment: { person, phone: none, email } }),
+      contact('r2', { enrichment: { person, phone: { status: 'found' }, email }, phones: [{ number: '4325550100', type: 'mobile' }] }),
+    ] };
+    await render('/outreach/l1');
+    await click('Find phones & emails (2)');
+    expect(document.body.textContent).toContain('No Outreach wallet charge.');
+    expect(document.body.textContent).toContain('Connected providers may use credits');
+    await click('Cancel');
+    expect(enrich).not.toHaveBeenCalled();
+    await click('Find phones & emails (2)');
+    await click('Find them');
+    expect(enrich).toHaveBeenCalledWith('o1', ['r1', 'r2'], ['email'], undefined, undefined, 'l1');
+    await act(async () => (document.querySelectorAll('[data-testid="contact-row"]')[1] as HTMLElement).click());
+    await click('Find email');
+    expect(enrich).toHaveBeenCalledTimes(1);
+    await click('Find them');
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['email'], undefined, undefined, 'l1');
+  });
+
+  it('splits mixed gaps by approved fields while keeping bulk screening for a single phone lookup', async () => {
+    lists = [list];
+    const person = { status: 'found' }, locked = { status: 'locked' };
+    contacts = { ...twoContacts(), bulkDnc: true, balanceCents: 100, rows: [
+      contact('r1', { enrichment: { person, phone: { status: 'found' }, email: locked } }),
+      contact('r2', { enrichment: { person, phone: locked, email: { status: 'found' } } }),
+    ] };
+    await render('/outreach/l1');
+    await click('Find phones & emails (2)');
+    expect(document.body.textContent).toContain('1 phone to find · up to $1.');
+    await click('Find them');
+    expect(enrich.mock.calls).toEqual([
+      ['o1', ['r1'], ['email'], undefined, true, 'l1'],
+      ['o1', ['r2'], ['phone'], undefined, true, 'l1'],
+    ]);
+  });
+
   it('staff can ask a newly connected source about owners that came back empty, counted first, without asking the sources that missed again', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];
@@ -458,11 +526,11 @@ describe('the Outreach page', () => {
     await click('Data sources');
     retryNewSources.mockClear();
     await click('Try new sources on owners that came back empty');
-    expect(retryNewSources).toHaveBeenLastCalledWith('o1', true);
+    expect(retryNewSources).toHaveBeenLastCalledWith('o1', true, 'l1');
     const panel = document.body.querySelector('[data-testid="try-new-sources"]')!;
-    expect(panel.textContent).toContain("3 owners came back empty before EnformionGO was connected. Asking now uses up to 3 EnformionGO lookups; the sources that missed them aren't asked again.");
+    expect(panel.textContent).toContain("3 owners on this list came back empty before connecting EnformionGO. Retrying may use provider credits. No Outreach wallet charge.");
     await click('Yes, ask them');
-    expect(retryNewSources).toHaveBeenLastCalledWith('o1', false);
+    expect(retryNewSources).toHaveBeenLastCalledWith('o1', false, 'l1');
     expect(panel.textContent).toContain('3 owners are being asked.');
   });
 
@@ -985,7 +1053,8 @@ describe('the Outreach page', () => {
     expect(failedCell.textContent?.trim()).toBe('Lookup failedThe state registry timed outRetry');
     await act(async () => (failedCell.querySelector('button') as HTMLButtonElement).click());
     await flush();
-    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['person'], undefined);
+    await click('Find them');
+    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['person'], undefined, undefined, 'l1');
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     // A DNC-only phone isn't ready to call.
     await click('Ready to call');
@@ -1396,8 +1465,9 @@ describe('the Outreach page', () => {
     // The thing to do with the owner is in reach at the bottom of the sheet, however far it scrolls.
     expect(sheet.querySelector('[data-testid="sheet-actions"]')!.className).toContain('sticky bottom-0');
     expect(sheet.querySelector('[data-testid="sheet-actions"] [data-testid="to-leads"]')).not.toBeNull();
-    await click('Find the person behind the company · free');
-    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['person'], undefined);
+    await click('Find the person behind the company');
+    await click('Find them');
+    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['person'], undefined, undefined, 'l1');
     await act(async () => type(sheet.querySelector('textarea#outreach-note') as HTMLTextAreaElement, 'Mailed Nov 5'));
     await click('Skip');
     expect(setStatus).toHaveBeenCalledWith('o1', 'r1', 'skip', 'Mailed Nov 5');
@@ -1527,10 +1597,10 @@ describe('the Outreach page', () => {
     };
     // After a word on the cost, everyone still locked on the list.
     await click('Find phones & emails (2)');
-    expect(document.body.textContent).toContain('2 phones to find: up to $2.');
+    expect(document.body.textContent).toContain('2 phones to find · up to $2.');
     expect(document.body.textContent).not.toContain('against Do Not Call lists');
     await click('Find them');
-    expect(enrich).toHaveBeenCalledWith('o1', ['r1', 'r2'], undefined, undefined);
+    expect(enrich).toHaveBeenCalledWith('o1', ['r1', 'r2'], ['person', 'phone', 'email'], undefined, undefined, null);
     // The bar along the bottom: the lookup started here, owners done, what's been found, what it has cost.
     expect(document.body.querySelector('[data-testid="lookup-progress"]')!.textContent).toBe('Looking up 2 owners · 1 done1 phone · 1 email · 1 person · $1 so farStop');
     expect(localStorage.getItem('outreach.batch')).toBe('{"at":"2026-11-05T15:00:00Z"}');
@@ -1630,7 +1700,7 @@ describe('the Outreach page', () => {
       else delete (HTMLTextAreaElement.prototype as unknown as Record<string, unknown>).scrollHeight;
     }
     await click('Research · $0.25');
-    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['research'], 'Any renovation planned?');
+    expect(enrich).toHaveBeenCalledWith('o1', ['r1'], ['research'], 'Any renovation planned?', undefined, null);
     await act(async () => (document.body.querySelector('[role="dialog"] button[aria-label="Close"]') as HTMLButtonElement | null)?.click());
     await act(async () => (rows[1] as HTMLTableRowElement).click());
     const city = document.body.querySelector('[role="dialog"][aria-label="City Of Midland"]')!;
@@ -1684,7 +1754,8 @@ describe('the Outreach page', () => {
     expect(button('Find phones & emails').textContent).toContain('Find phones & emails (1)');
     await act(async () => (phoneCell(0).querySelector('button') as HTMLButtonElement).click());
     await flush();
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1'], ['phone'], undefined);
+    await click('Find them');
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1'], ['phone'], undefined, undefined, 'l1');
     // The sheet offers it any time, and says when the sources will have refreshed.
     await act(async () => (rows[1] as HTMLElement).click());
     await flush();
@@ -1693,7 +1764,8 @@ describe('the Outreach page', () => {
     expect(document.body.textContent).toContain('a new try is most likely to turn something up after');
     await act(async () => again.click());
     await flush();
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['phone', 'email'], undefined);
+    await click('Find them');
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['phone', 'email'], undefined, undefined, 'l1');
   });
 
   it("a decision maker nobody was found for says so in words, and can be asked again at once (the state's filings are free)", async () => {
@@ -1709,7 +1781,8 @@ describe('the Outreach page', () => {
     const again = Array.from(personCell.querySelectorAll('button')).find((b) => b.textContent === 'Try again') as HTMLButtonElement;
     await act(async () => again.click());
     await flush();
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['person'], undefined);
+    await click('Find them');
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['person'], undefined, undefined, 'l1');
   });
 
   it('a capped list says how many it reaches and loads the next page on request', async () => {
@@ -1871,15 +1944,15 @@ describe('the Outreach page', () => {
     await render('/outreach/l1');
     // Nobody looked up yet: the note in place of a wall of padlocks with no word.
     expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toBe(
-      `Every owner comes with their name, mailing address and property. Phone numbers are looked up when you ask: $1 a phone for a person, $2 for a company's decision maker, only when one is found, and your first 5 are free. Emails and the person behind a company are free.`,
+      `Your Outreach wallet covers $1 a phone for a person, $2 for a company's decision maker, only when one is found, and your first 5 are free. Connected providers may use credits for searches and verification.`,
     );
     // No balance, but not "Add funds": the free ones cover both owners.
     const find = document.body.querySelector('[data-testid="find-all"]') as HTMLButtonElement;
     expect(find.textContent).toBe('Find phones & emails (2)');
     await act(async () => find.click());
-    expect(document.body.textContent).toContain('2 phones to find: free (2 of your 5 free lookups).');
+    expect(document.body.textContent).toContain('2 phones to find · free (2 of your 5 free lookups).');
     await click('Find them');
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], ['person', 'phone', 'email'], undefined, undefined, 'l1');
 
     // One free lookup left, two owners, no balance: the button offers the one, and looks up the first owner only.
     clearPage();
@@ -1892,7 +1965,7 @@ describe('the Outreach page', () => {
     expect(document.body.textContent).toContain('Find a phone free?');
     expect(document.body.textContent).not.toContain('against Do Not Call lists');
     await click('Find them');
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1'], ['person', 'phone', 'email'], undefined, undefined, 'l1');
     // The owner's own sheet says its lookup is free too.
     await act(async () => (document.body.querySelectorAll('[data-testid="contact-row"]')[1] as HTMLElement).click());
     await flush();
@@ -1903,7 +1976,7 @@ describe('the Outreach page', () => {
     contacts = { ...twoContacts(), balanceCents: 0, freeLookups: 0 };
     await render('/outreach/l1');
     expect(document.body.querySelector('[data-testid="find-all"]')!.textContent).toBe('Add funds to find phones & emails (2)');
-    expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toContain("$2 for a company's decision maker, only when one is found. Emails");
+    expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toContain("$2 for a company's decision maker, only when one is found. Connected");
   });
 
   it("a company's phone is $2 and a person's $1: the estimate adds each owner's price, the free ones go to the cheapest, and the sheet shows the owner's own", async () => {
@@ -1933,7 +2006,7 @@ describe('the Outreach page', () => {
     await render('/outreach/l1');
     await act(async () => (document.body.querySelectorAll('[data-testid="contact-row"]')[1] as HTMLElement).click());
     await flush();
-    expect(document.body.textContent).toContain('Unlock phone & email · $1');
+    expect(document.body.textContent).toContain('Find phones & emails · $1');
   });
 
   it('finding phones & emails on a list with owners not loaded yet asks to load them first, or covers just the loaded ones', async () => {
@@ -1954,7 +2027,7 @@ describe('the Outreach page', () => {
     expect((getContacts.mock.lastCall as unknown[] | undefined)?.slice(0, 2)).toEqual(['o1', 'l1']);
     expect(document.body.textContent).toContain('Find phones & emails for the 3 owners on “Shopping center owners”?');
     await click('Find them');
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2', 'r3'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2', 'r3'], ['person', 'phone', 'email'], undefined, undefined, 'l1');
 
     // Just these: no loading, straight to the cost for the ones on screen.
     clearPage();
@@ -1967,7 +2040,7 @@ describe('the Outreach page', () => {
     await click('Just these 2');
     expect(extend).not.toHaveBeenCalled();
     await click('Find them');
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], ['person', 'phone', 'email'], undefined, undefined, 'l1');
 
     // A list holding everyone it reaches: no extra question.
     clearPage();
@@ -1984,12 +2057,12 @@ describe('the Outreach page', () => {
     contacts = { ...money, rows, coverage: coverage(0, 0, 0, rows.length), balanceCents: rows.length * 200, bulkDnc: true };
     await render('/outreach/l1');
     await click('Find phones & emails');
-    expect(document.body.textContent).toContain('up to 3 numbers per owner against Do Not Call lists before showing them, at no extra charge.');
+    expect(document.body.textContent).toContain('up to 3 numbers per owner against Do Not Call lists before showing them.');
     expect(enrich).not.toHaveBeenCalled();
     await click('Find them');
     expect(enrich).toHaveBeenCalledTimes(2);
-    expect(enrich).toHaveBeenNthCalledWith(1, 'o1', rows.slice(0, MAX_ROWS).map((r) => r.id), undefined, undefined);
-    expect(enrich).toHaveBeenNthCalledWith(2, 'o1', [rows[MAX_ROWS].id], undefined, undefined, true);
+    expect(enrich).toHaveBeenNthCalledWith(1, 'o1', rows.slice(0, MAX_ROWS).map((r) => r.id), ['person', 'phone', 'email'], undefined, undefined, 'l1');
+    expect(enrich).toHaveBeenNthCalledWith(2, 'o1', [rows[MAX_ROWS].id], ['person', 'phone', 'email'], undefined, true, 'l1');
   });
 
   it('the bulk buttons cover what the page is showing: with a tab or a search on, Find phones and Research act on just those owners and say so', async () => {
@@ -2018,7 +2091,7 @@ describe('the Outreach page', () => {
     await click('Find them');
     expect(extend).not.toHaveBeenCalled();
     expect(enrich).toHaveBeenCalledTimes(1);
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['person', 'phone', 'email'], undefined, undefined, 'l1');
 
     // Research, the same way.
     clearPage();
@@ -2032,7 +2105,7 @@ describe('the Outreach page', () => {
     expect(document.body.textContent).toContain('$0.25 at most');
     await click('Research them');
     expect(enrich).toHaveBeenCalledTimes(1);
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['research'], undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r2'], ['research'], undefined, undefined, 'l1');
 
     // A search narrows them too; clearing it puts the buttons back on the whole list, with its question about the rest.
     clearPage();
@@ -2044,7 +2117,7 @@ describe('the Outreach page', () => {
     expect(button('Find phones & emails').textContent).toBe('Find phones & emails (1 showing)');
     await click('Find phones & emails (1 showing)');
     await click('Find them');
-    expect(enrich).toHaveBeenLastCalledWith('o1', ['r3'], undefined, undefined);
+    expect(enrich).toHaveBeenLastCalledWith('o1', ['r3'], ['phone', 'email'], undefined, undefined, 'l1');
     clearPage();
     jest.clearAllMocks();
     contacts = three();

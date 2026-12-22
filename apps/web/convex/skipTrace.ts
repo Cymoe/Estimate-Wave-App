@@ -12,6 +12,9 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
+import { discoverContacts } from "./waterfallDiscovery";
+import { waterfallOcean } from "./waterfallOcean";
 import { discoveryVendors } from "./lib/freeDiscovery";
 import { balance, checkAddress, checkTreg, freeKey, providers, type Check } from "./lib/freeEmail";
 import { addressKey } from "./lib/parcels";
@@ -27,7 +30,7 @@ import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
+type TraceArgs = { listId?: import("./_generated/dataModel").Id<"outreachLists">; unified?: boolean; discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -98,7 +101,7 @@ async function retryWhenBusy(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, o: 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
   /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), listId: v.optional(v.id("outreachLists")), unified: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
   handler: async (ctx, args: TraceArgs): Promise<null> => {
     const { queueId } = args;
     try {
@@ -116,7 +119,10 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk, discovery }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk, discovery, unified, listId }: TraceArgs) {
+  const job = queueId && { contactId, queueId, listId };
+  const current = async (): Promise<boolean> => !!job && ctx.runQuery(internal.outreach.lookupCurrent, job);
+  if ((listId || unified) && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   const input = await ctx.runQuery(internal.outreach.contactForTrace, { contactId });
   if (!input) return;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
@@ -143,7 +149,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const simulate = process.env.OUTREACH_SIMULATE !== "off" && !vendors(process.env).some((s) => standsAlone(s, "phone"));
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
-  if (simulate) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own);
+  if (simulate && !unified) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own);
   // A source out of credit is passed over (the field waits on it) until it's topped up; one lookup every few minutes
   // asks it anyway, to find out whether it has been.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
@@ -156,8 +162,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
+  const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
+  const search = lookupSearch(ctx, direct);
+  const send = memoTreg(current);
   const free = discovery && queueId && input.company && !attempt
-    ? discoveryVendors(process.env, (query) => publicSearch(ctx, query))
+    ? discoveryVendors(process.env, search, direct ? send : fetch)
     : [];
   const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson()] : [])];
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -175,7 +184,18 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   };
   const say = (field: Field, tries: Try[], asking: string) => progress(field, tries, asking).catch(() => {});
   const bulkDnc = Boolean(bulk && queueId && wanted.includes("phone"));
-  const outcomes = await waterfall(input, stack, wanted.filter((f) => f !== "research"), reuse, progress, bulkDnc);
+  const requested = wanted.filter((f) => f !== "research");
+  const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
+  const checker = verifier(process.env);
+  const checks = mailboxChecks(freeCheck, checker, current);
+  const outcomes = direct ? await contactWaterfall({
+    input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
+    linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send),
+    ocean: listId && oceanKey(listId)
+      ? (who, needs) => waterfallOcean(ctx, { contactId, queueId: direct.queueId, listId }, who, { phone: needs.phone, email: needs.email })
+      : undefined,
+  }, checks) : await waterfall(input, stack, requested, reuse, progress, bulkDnc);
+  if (direct && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
@@ -183,7 +203,14 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   let emailsKept = wanted.includes("email") ? dedupeEmails(emailOutcome?.found.emails ?? []) : [];
   let deliverability: Try | undefined;
   // Copied addresses were checked on the owner they came from.
-  if (emailsKept.length > 0 && !isShared("email")) {
+  if (direct && emailOutcome) {
+    emailOutcome.tries.push(...checks.tries);
+    for (const t of checks.tries) {
+      if (t.outcome === "hit" || t.outcome === "miss") await ctx.runMutation(internal.outreach.recordCheck, {
+        contactId, source: t.source, field: "email", hit: t.outcome === "hit",
+      });
+    }
+  } else if (emailsKept.length > 0 && !isShared("email")) {
     await say("email", emailOutcome?.tries ?? [], "zerobounce");
     const checked = await checkEmails(emailsKept, verifier(process.env));
     emailsKept = checked.emails;
@@ -240,7 +267,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       }
     }
     // Every new discovery phone goes through the fail-closed scrub, even on a single-owner request.
-    if (field === "phone" && phones?.length && (bulkDnc || o.source === "exa" || o.source === "treg") && queueId) {
+    if (field === "phone" && phones?.length && (direct || bulkDnc || o.source === "exa" || o.source === "treg") && o.source !== "shared" && queueId) {
       // The DNC queue owns only this field. Finish the email now and release the worker.
       await ctx.runMutation(internal.outreachDnc.stage, { queueId, screen: { phones, source: o.source, tries } });
       continue;
@@ -253,10 +280,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       tries.push(t);
       if (t.outcome === "hit" || t.outcome === "miss") await ctx.runMutation(internal.outreach.recordCheck, { contactId, source: t.source, field: "phone", hit: t.outcome === "hit" });
     }
-    if (field === "email" && deliverability) {
+    if (field === "email" && (deliverability || (direct && emailsKept.length && !isShared("email")))) {
       // Deliverability (already run, above): dead addresses were dropped before anyone mails them; the checker's turn joins the ledger.
-      tries.push(deliverability);
-      if (deliverability.outcome === "hit" || deliverability.outcome === "miss") {
+      if (deliverability) tries.push(deliverability);
+      if (deliverability && (deliverability.outcome === "hit" || deliverability.outcome === "miss")) {
         await ctx.runMutation(internal.outreach.recordCheck, { contactId, source: deliverability.source, field: "email", hit: deliverability.outcome === "hit" });
       }
       // Whose it is, from the contact check that rode on the phone call; or why it couldn't say.
@@ -274,6 +301,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       contactId,
       field,
       source: o.source,
+      ...(direct ? { queueId } : {}),
       phones,
       emails,
       person: field === "person" ? o.found.person : undefined,
@@ -579,6 +607,38 @@ async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void,
     limited?.();
   }
   return result.pages;
+}
+
+// Cache only for the lifetime of one contact. Distinct queries still use the
+// same deployment-wide pacing, Starter cap and verifier leases as older runs.
+function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">) {
+  const requests = new Map<string, ReturnType<typeof publicSearch>>();
+  async function search(query: string) {
+    let limited = false;
+    const results = await publicSearch(ctx, query, () => { limited = true; });
+    const key = job && limited && starterKey(process.env);
+    if (!key || !job || !await ctx.runMutation(internal.outreach.reserveLookupLite, job)) return results;
+    const lite = await liteSearch(query, key).catch(() => undefined);
+    return Array.isArray(lite) ? lite : results;
+  }
+  return (query: string) => {
+    const key = query.trim().toLowerCase();
+    if (!requests.has(key)) requests.set(key, search(query));
+    return requests.get(key)!;
+  };
+}
+
+function memoTreg(current: () => Promise<boolean>): typeof fetch {
+  const cache = new Map<string, Promise<Response>>();
+  return async (url, init) => {
+    if (!/^https:\/\/treg\.to\/call\/[a-z0-9.-]+:free(?:\?|$)/.test(String(url)) ||
+        new Headers(init?.headers).get("X-Treg-Route-Max-Cost") !== "0" || !await current()) {
+      throw new Error("Unavailable free route");
+    }
+    const key = JSON.stringify([String(url), init?.method, init?.body]);
+    if (!cache.has(key)) cache.set(key, fetch(url, init));
+    return (await cache.get(key)!).clone();
+  };
 }
 
 // An isolated allowlist. Never use the paid stack, paid checkers, DNC upload,

@@ -20,7 +20,7 @@ import { combineBands, validBirthYear } from "./lib/ownerAge";
 import { oceanAccount, oceanCeiling, oceanKey, oceanLimit, oceanScope, oceanSlot, oceanUnavailable, type OceanStatus } from "./lib/leadOcean";
 import { evidenceLifetime, oceanReviewArgs } from "./lib/oceanEvidence";
 import { officerRecords } from "./lib/officerRecords";
-import { individual, norm, monthAfter, searchIdentity, starterKey } from "./lib/ownerSearch";
+import { individual, norm, monthAfter, searchIdentity, starterKey, reserveLite } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
 type Pass = Doc<"outreachFreePasses">;
@@ -574,7 +574,7 @@ export const active = internalQuery({
 
 // No credentials or contact details in scheduled function arguments. The worker
 // reads the current owner only while its generation is authorized.
-async function allowedToRun(ctx: QueryCtx, p: Pass) {
+export async function allowedToRun(ctx: QueryCtx, p: Pick<Pass, "organizationId" | "requestedBy">) {
   if (!freeDiscoveryStatus(process.env).exa) return false;
   const org = await ctx.db.get(p.organizationId);
   const user = await ctx.db.get(p.requestedBy);
@@ -582,17 +582,6 @@ async function allowedToRun(ctx: QueryCtx, p: Pass) {
   const membership = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
     q.eq("organizationId", p.organizationId).eq("userId", p.requestedBy)).unique();
   return isSuperAdmin(user) || ["owner", "admin"].includes(membership?.role ?? "");
-}
-
-// 2,500 x $0.004 in Starter credit across all organizations. No refund
-// on network failures, and a provider-side exhaustion response always wins.
-async function reserveLite(ctx: MutationCtx) {
-  const month = new Date().toISOString().slice(0, 7);
-  const row = await ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", month)).unique();
-  if (row && row.reserved >= 2500) return false;
-  if (row) await ctx.db.patch(row._id, { reserved: row.reserved + 1 });
-  else await ctx.db.insert("outreachLiteUsage", { month, reserved: 1 });
-  return true;
 }
 
 // Only the dedicated Starter-only account may cover a keyless cooldown.
@@ -675,7 +664,7 @@ export const ownerInput = internalQuery({
 // receive only an opaque pass ID and generation, never an email or API key.
 const VERIFY = "treg.people.email.verify";
 
-function gaps(c: Contact, p: Pass) {
+export function gaps(c: Contact, p: Pick<Pass, "companyListId">) {
   const open = needs(c);
   if (p.companyListId) {
     open.email = !c.emails?.some(e=>e.verified===true && e.nameMatch!==false && e.grade!=="F" &&
@@ -688,7 +677,7 @@ function gaps(c: Contact, p: Pass) {
 function inCompanyList(c: Contact, p: Pick<Pass,"companyListId"|"organizationId">) {
   return !!p.companyListId && c.listIds.includes(p.companyListId) && isCompany(c) && eligible(c, p);
 }
-async function listActive(ctx: QueryCtx, p: Pick<Pass,"companyListId"|"organizationId">) {
+export async function listActive(ctx: QueryCtx, p: Pick<Pass,"companyListId"|"organizationId">) {
   const l = p.companyListId && await ctx.db.get(p.companyListId);
   return !!l && l.organizationId === p.organizationId && !l.filling && !l.removing && !l.archivedAt && l.definition.companyOwned === true;
 }
@@ -696,7 +685,7 @@ function unchecked(e: NonNullable<Contact["emails"]>[number]) {
   return e.verified === undefined && !e.checked && e.grade !== "F" && e.nameMatch !== false
     && !isSampleAddress(e.email.trim()) ? validEmail(e.email) : undefined;
 }
-const suppressed = async (ctx: QueryCtx, organizationId: Pass["organizationId"], email: string) =>
+export const suppressed = async (ctx: QueryCtx, organizationId: Pass["organizationId"], email: string) =>
   !!await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
     q => q.eq("organizationId", organizationId).eq("email", email)).first();
 
@@ -1193,6 +1182,23 @@ export const runLeadOcean = mutation({
   },
 });
 
+// Both entry points share one lifetime Free allowance. Seed it once from
+// reservations predating the direct waterfall, including failed requests.
+export async function reserveOceanCredits(ctx: MutationCtx, organizationId: Pass["organizationId"], listId: Id<"outreachLists">, records: number) {
+  if (!Number.isSafeInteger(records) || records < 0 || records > oceanLimit) return false;
+  const usage = await ctx.db.query("outreachOceanUsage").unique();
+  const reserved = usage?.reserved ?? (await ctx.db.query("outreachFreePasses")
+    .withIndex("by_org", q => q.eq("organizationId", organizationId))
+    .filter(q => q.eq(q.field("companyListId"), listId)).collect())
+    .reduce((total, pass) => total + (pass.stats?.oceanReserved ?? 0), 0);
+  if (!Number.isSafeInteger(reserved) || reserved < 0 || reserved >= oceanCeiling || reserved + records > oceanCeiling) return false;
+  if (records) {
+    if (usage) await ctx.db.patch(usage._id, { reserved: reserved + records });
+    else await ctx.db.insert("outreachOceanUsage", { reserved: reserved + records });
+  }
+  return true;
+}
+
 // Reserve the worst case *before* sending any name or ID. The provider's
 // live lifetime balance is checked separately before every metered request.
 export const reserveOcean = internalMutation({
@@ -1227,9 +1233,9 @@ export const reserveOcean = internalMutation({
     const stats = (p.stats ??= {});
     // Sizing sends a name but costs zero. Apply the same membership,
     // generation and open-field checks without incrementing any budget.
-    if (records === 0) return (stats.oceanReserved ?? 0) < oceanCeiling;
     const reserved = (stats.oceanReserved ?? 0) + records;
-    if (reserved > oceanCeiling) return false;
+    if (!p.companyListId || reserved > oceanCeiling || !(await reserveOceanCredits(ctx, p.organizationId, p.companyListId, records))) return false;
+    if (records === 0) return true;
     stats.oceanReserved = reserved;
     await ctx.db.patch(passId, { stats });
     return true;
@@ -1307,7 +1313,7 @@ export const prioritizeOfficers = internalMutation({
   },
 });
 
-const snapshot = (c: Contact) =>
+export const snapshot = (c: Contact) =>
   JSON.stringify([freeIdentity(c), c.person?.name, c.person?.address, c.person?.title, c.person?.via]);
 export const officerGroup = internalQuery({
   args: work,
@@ -1331,7 +1337,7 @@ export const officerGroup = internalQuery({
   },
 });
 
-async function evidenceFor(ctx: QueryCtx, c: Contact, listId: Id<"outreachLists">) {
+export async function evidenceFor(ctx: QueryCtx, c: Contact, listId: Id<"outreachLists">) {
   const row = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact",
     (q) => q.eq("listId", listId).eq("contactId", c._id)).unique();
   return row && row.organizationId === c.organizationId && row._creationTime + evidenceLifetime > Date.now() ? row : null;
@@ -1361,24 +1367,29 @@ export const saveOceanEvidence = internalMutation({
     const c = await ctx.db.get(officer);
     if (!c?.person || !inCompanyList(c, p) || snapshot(c) !== identity ||
         knownFor(c, await knownOf(ctx, p.organizationId))) return false;
-    const listId = p.companyListId;
-    const prior = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact",
-      (q) => q.eq("listId", listId).eq("contactId", officer)).unique();
-    if (prior && prior._creationTime + evidenceLifetime > Date.now()) {
-      // Replacing a saved decision must never slide the retention window.
-      await ctx.db.patch(prior._id, { box });
-      return true;
-    }
-    if (prior) await ctx.db.delete(prior._id);
-    const id = await ctx.db.insert("outreachOceanEvidence", {
-      organizationId: p.organizationId, listId, contactId: officer, box,
-    });
-    await ctx.scheduler.runAfter(evidenceLifetime, internal.freePass.expireOceanEvidence, { id });
-    return true;
+    return persistOceanEvidence(ctx, c, p.companyListId, box);
   },
 });
 
-async function officerContext(ctx: QueryCtx, c: Contact, county: string, needed: boolean, withAliases: boolean) {
+export async function persistOceanEvidence(ctx: MutationCtx, c: Contact, listId: Id<"outreachLists">, box: string) {
+  if (!box.startsWith("v1.") || box.length > 131072) return false;
+  const prior = await ctx.db.query("outreachOceanEvidence").withIndex("by_list_contact",
+    (q) => q.eq("listId", listId).eq("contactId", c._id)).unique();
+  if (prior && prior.organizationId !== c.organizationId) return false;
+  if (prior && prior._creationTime + evidenceLifetime > Date.now()) {
+    // Replacing a saved decision must never slide the retention window.
+    await ctx.db.patch(prior._id, { box });
+    return true;
+  }
+  if (prior) await ctx.db.delete(prior._id);
+  const id = await ctx.db.insert("outreachOceanEvidence", {
+    organizationId: c.organizationId, listId, contactId: c._id, box,
+  });
+  await ctx.scheduler.runAfter(evidenceLifetime, internal.freePass.expireOceanEvidence, { id });
+  return true;
+}
+
+export async function officerContext(ctx: QueryCtx, c: Contact, county: string, needed: boolean, withAliases: boolean) {
   const input = { company: c.company, name: c.name, person: c.person, mailing: c.mailing };
   const records = needed
     ? await officerRecords(ctx, c, county, withAliases)
@@ -1389,6 +1400,22 @@ async function officerContext(ctx: QueryCtx, c: Contact, county: string, needed:
   };
   return { input, portfolio, records, identity: snapshot(c) };
 }
+
+// The active lookup queue can save evidence even on a list that never had a
+// standalone pass. Only return historical counts and the availability of a recheck.
+export const savedReport = query({
+  args: oceanList,
+  handler: async (ctx, args): Promise<{stats: Record<string,number>; evidence: boolean} | null> => {
+    await requireMember(ctx, args.organizationId, "admin");
+    if (!await listActive(ctx, args)) return null;
+    const prior = await latest(ctx, args.organizationId, false, args.companyListId);
+    const evidence = oceanScope(args.companyListId) && !!await ctx.db.query("outreachOceanEvidence")
+      .withIndex("by_list_contact", q => q.eq("listId", args.companyListId))
+      .filter(q => q.and(q.eq(q.field("organizationId"), args.organizationId),
+        q.gt(q.field("_creationTime"), Date.now() - evidenceLifetime))).first();
+    return prior?.stats || evidence ? { stats: prior?.stats ?? {}, evidence } : null;
+  },
+});
 
 // List-wide rechecks are paged and read-only. Return IDs only to the action,
 // which then reads and revalidates one investor per transaction.

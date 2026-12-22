@@ -1784,7 +1784,6 @@ export const individualAPI = {
 
 export type AgeCheckStatus = import('convex/server').FunctionReturnType<typeof api.ageChecks.status>;
 export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
-export type FreeMode = 'screen' | 'missing' | 'emailOnly';
 export const outreachAPI = {
   watchAgeChecks: (organizationId:string, update:(s:AgeCheckStatus)=>void, error:(e:Error)=>void) =>
     watchOn(api.ageChecks.status,{organizationId},update,error),
@@ -1792,26 +1791,14 @@ export const outreachAPI = {
     run('mutation',api.ageChecks.start,{organizationId,contactIds,useTrial}),
   stopAgeCheck:(organizationId:string,id:string):Promise<void> =>
     run('mutation',api.ageChecks.stop,{organizationId,id}),
-  checkFreeBalances: (organizationId: string): Promise<{name: string; status: string}[]> =>
-    run('action', api.freePass.checkBalances, {organizationId}),
-  checkLeadOcean: (organizationId: string, companyListId: string): Promise<{ok: boolean; message: string; remaining?: number}> =>
-    run('action', api.freePass.checkLeadOcean, { organizationId, companyListId }),
-  runLeadOcean: (organizationId: string, companyListId: string, passId: string, generation: number, improvedRetry?: true): Promise<void> =>
-    run('mutation', api.freePass.runLeadOcean, { organizationId, companyListId, passId, generation, ...(improvedRetry ? { improvedRetry } : {}) }),
   reviewSavedOcean: (organizationId: string, companyListId: string, after?: string):
     Promise<import('convex/server').FunctionReturnType<typeof api.skipTrace.reviewSavedOcean>> =>
     run('action', api.skipTrace.reviewSavedOcean, {organizationId, companyListId, ...(after ? {after} : {})}),
   fieldReview: (organizationId:string, companyListId:string, contactId:string): Promise<{stats:Record<string,number>;result:string;at:number}|null> =>
     run('query',api.freePass.fieldReview,{organizationId,companyListId,contactId}),
-  watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>
-    watchOn(api.freePass.status, { organizationId, automatic, ...(companyListId ? {companyListId} : {}) }, update, error),
-  startFreePass: (organizationId: string, contactIds: string[], title: string, automatic = false, includeAge = false, useTrial=false, companyListId?: string): Promise<string> =>
-    run('mutation', api.freePass.start, { organizationId, contactIds, title, automatic, includeAge, ...(companyListId ? {companyListId,peopleFirst:true} : {}), ...(automatic && includeAge?{ageSources:true,useTrial}:{}) }),
-  controlFreePass: (organizationId: string, pass: FreePassStatus, action: 'stop' | 'resume' | 'finish') =>
-    run('mutation', api.freePass.control, { organizationId, passId: pass.passId, generation: pass.generation, action }),
-  approveFreePage: (organizationId: string, passId: string, generation: number, mode: FreeMode, maxCents: number):
-    Promise<{ generation: number; more: boolean; chargedAtMost: number; queued: number }> =>
-    run('mutation', api.freePass.approve, { organizationId, passId, generation, mode, maxCents }),
+  // Only read a saved company report when staff open Data sources for its specific list.
+  watchCompanyReport: (organizationId: string, companyListId: string, update: (report: { stats: Record<string, number>; evidence: boolean } | null) => void, error: (e: Error) => void) =>
+    watchOn(api.freePass.savedReport, { organizationId, companyListId }, update, error),
   lists: (organizationId: string): Promise<OutreachListSummary[]> => run('query', api.outreach.lists, { organizationId }),
   /**
    * Every contact, or those on one list, with the balance for unlocks. Read a page at a time, so a view of any size
@@ -1882,16 +1869,16 @@ export const outreachAPI = {
   extend: (organizationId: string, listId: string): Promise<{ loaded: number; added: number; rowCount: number; total: number; truncated: boolean }> =>
     run('mutation', api.outreach.extend, { organizationId, listId }),
   /** Queues the stack for each contact and field (all three unless given); $1 a phone from the balance, charged only when found. */
-  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string, bulk?: boolean): Promise<{ queued: number; costCents: number; at?: string }> =>
-    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question, bulk })),
+  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string, bulk?: boolean, listId?: string | null): Promise<{ queued: number; costCents: number; at?: string }> =>
+    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question, bulk, listId: listId ?? null })),
   /** Takes the company's lookups still waiting their turn out of line (nothing charged); the ones running finish. */
   stopLookups: (organizationId: string): Promise<{ stopped: number; more: boolean }> => run('mutation', api.outreach.stopMyLookups, { organizationId }),
   /** Staff: the stack in order, with this company's hit rates and spend. */
-  retryFailed: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
-    run('mutation', api.outreach.retryFailed, { organizationId, dryRun }),
+  retryFailed: (organizationId: string, dryRun = false, listId?: string): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
+    run('mutation', api.outreach.retryFailed, defined({ organizationId, dryRun, listId })),
   /** Staff: owners who came back empty before a source now connected was, asked again by the new sources only. */
-  retryNewSources: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
-    run('mutation', api.outreach.retryNewSources, { organizationId, dryRun }),
+  retryNewSources: (organizationId: string, dryRun = false, listId?: string): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
+    run('mutation', api.outreach.retryNewSources, defined({ organizationId, dryRun, listId })),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),

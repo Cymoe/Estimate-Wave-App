@@ -1633,7 +1633,10 @@ export function newlyConnected(tries: Array<{ source: string; outcome: string; n
   return tries.filter((t) => t.outcome === "skipped" && t.note === NOT_CONNECTED && connected.has(t.source)).map((t) => t.source);
 }
 
-export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false): Promise<Outcome[]> {
+export async function waterfall(
+  input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false,
+  acceptEmails?: (emails: Email[], vendor: Vendor) => Promise<Email[]>,
+): Promise<Outcome[]> {
   const answers = new Map<string, Promise<Found>>();
   const ask = (vendor: Vendor, field: Field) => {
     if (vendor.discovery) return vendor.trace(input, field);
@@ -1692,7 +1695,12 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
       }
       if (progress) await progress(field, [...tries], vendor.name).catch(() => {});
       try {
-        const found = await ask(vendor, field);
+        // Verification can reject an address. Keep looking in this field and
+        // keep the cached vendor response intact for a later phone lookup.
+        const raw = await ask(vendor, field);
+        const found = field === "email" && raw.emails?.length && acceptEmails
+          ? { ...raw, emails: await acceptEmails(raw.emails, vendor) }
+          : raw;
         if (corroborating) {
           const first = result!.found.person!;
           if (!found.person) tries.push({ source: vendor.name, outcome: "miss", note: "No match" });

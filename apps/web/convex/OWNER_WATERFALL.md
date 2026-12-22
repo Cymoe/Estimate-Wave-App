@@ -1,35 +1,40 @@
-# Free waterfall for individuals across Outreach
+# Find phones & emails in Outreach
 
-Open any list or All contacts in Outreach, expand **Free first pass** and select
-**Individuals only**. Clear filters to use the whole list. Under
-**Include other lists**, choose any additional lists, even of different types. **Run free waterfall**
-shows the unique eligible count. Only **Confirm waterfall · $0** starts work.
-No list ID or expected count is hardcoded. If the count looks wrong, cancel.
-The standard pass keeps its own progress and report.
+Select a list, optionally filter it, and choose **Find phones & emails**. Review
+the count, the maximum Outreach wallet charge and the provider disclosure before
+confirming. Single owners and bulk actions use the same queue. Opening a list,
+viewing **Data sources** or deploying code never starts a new contact search.
 
-### Shared results
+- The UI groups owners by missing fields. An email-only lookup leaves the phone
+  alone. Existing fields, recent misses, active lookups and saved results are
+  respected. A shared decision maker can supply a previously checked result.
+- For approved lookups, public records and eligible free searches run before
+  paid contact tracing. A named officer can be searched directly. Related
+  filings, portfolio permits, public pages and Treg help with missing fields.
+  For individuals, matching uses the name and address, with the street kept local.
+  The separately configured LeadOcean allowance applies only to its company list.
+- Paid sources can fill remaining gaps within the original confirmation.
+  Provider usage, including limited free records and verification or screening
+  credits, is separate from the Outreach wallet. The wallet still charges a
+  qualifying phone unlock even when its source was free. A provider may consume
+  a credit on an unsuccessful lookup.
+- Email checks use available free accounts before the regular verifier.
+  An invalid address is discarded. Inconclusive or unverified personal candidates
+  stay private. Fresh phone results require Do Not Call screening. No messages
+  are sent by a lookup.
+- Staff can inspect the source history under **Data sources**. Manual retries
+  are scoped to a selected list. The legacy hourly check only revisits eligible
+  prior misses for newly connected standard vendors. It never initiates the new
+  people searches. Previous stopped passes stay stopped.
 
-A contact belongs to one organization and can appear in multiple lists. Combined
-selections count a contact once. Age edits, exclusions and matches follow that
-contact. A successful public search (even without a match) is reused across lists
-for the same identity. A contact-only search can be upgraded to include age.
-Failed requests and pending email verifications remain retryable. Earlier searches
-without a completion marker may need one new search. Local CAD data is rechecked
-on each confirmed age run so a stale exemption can be cleared.
+### Provider settings
 
-Companies are excluded even if they have a named decision maker. Licensed people
-remain individuals when their brokerage is listed. A missing mailing address
-prevents an automatic address match. The separate manual CSV workflow stays
-limited to individual landowners.
-
-### Deployment
-
-The default is keyless Exa, shared with the company's existing public searches.
-There is no guaranteed quota. No API credential is needed for this mode.
-The Treg token already configured in Convex is used only for free email checks.
-An email remains private if verification is unavailable. Phones are held
-privately for separate screening. This worker never submits a paid order,
-queues DNC screening, sends a message or invokes the manual CSV providers.
+Exa uses keyless public search by default. Treg requests require the configured
+token and a zero-cost route. Free verification accounts require both dedicated
+keys and an explicit allowlist in `OUTREACH_FREE_EMAIL_ACCOUNTS`. The separate
+`ZEROBOUNCE_API_KEY` is the regular fallback. Exa Starter, email verification
+and LeadOcean share reservations with the previous workers. Legacy pass data
+and private holds remain available to the lookup queue.
 
 For optional higher throughput, use an eligible [Exa Starter](https://exa.ai/docs/admin/billing)
 team with **only free credits, no payment method and no automatic recharge**.
@@ -38,49 +43,26 @@ Convex deployment environment, set `OUTREACH_EXA_STARTER_KEY` as a secret
 and set `OUTREACH_EXA_STARTER_ONLY=true` only after verifying those conditions.
 Never put a general-purpose key or a key with purchased credits here.
 Exa does not distinguish paid and free balances on a search request.
-Remove the flag before changing the team plan. A running Starter job pauses
-if its key becomes unavailable. Pause and resume to switch modes.
+Remove the flag before changing the team plan. Starter is skipped if the dedicated key or its
+free-only setting is missing.
 
 The application reserves at most 2,500 [Lite searches](https://exa.ai/docs/admin/pricing)
 per UTC calendar month across this deployment. Each request uses four
-results and highlights, with no paid contact enrichment. Exhaustion waits for
-the next month. Rate limits back off with the current position saved.
-Transient errors pause after four attempts. Resume after checking the
-configuration. Pending Treg verification retries daily without a new search.
-**Finish with saved results** ends the remaining searches using local data only.
+results and highlights, with no paid contact enrichment. A limited source
+can leave a field for later providers in the same approved lookup.
 
-### Regression check
+### Regression checks
 
-From apps/web run
-`TEST_WATERFALL_SCALE=1 npm run test:convex -- convex/freePass.test.ts -t "combines overlapping individual"`.
-This uses synthetic owners, mocked requests and an in-memory database.
-Production smoke checks only read whether an automatic pass exists and whether
-Starter mode is configured.
+Run `npm run test:convex -- convex/contactWaterfall.test.ts convex/waterfallDiscovery.test.ts convex/waterfallOcean.test.ts`
+from `apps/web`. These tests use synthetic records, mocked requests and an in-memory database.
 
 ### Owner age
 
-**Include age checks and highlight Baby Boomers** is selected by default when
-reviewing a new individual waterfall. It uses the same Exa search as phone
-and email discovery. With this option enabled, owners who already have both
-contact fields can still use one free search for their missing birth year.
-Existing jobs retain their original scope.
-
-Only an explicit birth year tied to the matched name and mailing address is
-accepted as an exact year. Conflicting or missing years stay unknown. Open an owner to check
-the source domain or enter, correct or remove the year. A removal prevents
-automatic re-import for the same identity. Outreach retains the year only,
-without a full birth date. The age range changes each January. The **Confirmed
-Boomers** tab covers 1946–1964 inclusive. Like the other list filters, it
-affects which owners are in view and never starts a search or sends a message.
-
-### Free age checks
-
-Open any list, expand **Free first pass**, and choose **Individuals only**.
-Select additional lists before confirming. **Check ages only** runs the CAD and configured
-provider checks without restarting Exa or the email queue. **Run free waterfall** also
-looks for dated public age evidence during the existing Exa searches. Opening the list,
-deploying, or resuming an older run never starts an age check. The age job has its own
-stop button. Stopping cannot recall a submitted trial batch.
+Open **More → Check ages** to review individuals in the current selection and
+optionally include additional lists. An age check has its own confirmation and
+stop control. It does not run the contact waterfall. Stopping cannot recall a
+submitted trial batch. Open a contact to check birth-year evidence or correct
+a year. An explicitly removed year stays removed for that identity.
 
 - **Confirmed Boomers** requires an exact birth year in 1946–1964.
 - **Likely Boomers** requires the whole range of possible years to fall in 1946–1964.
@@ -129,8 +111,7 @@ Run `npm run test:convex -- convex/ageChecks.test.ts` for the isolated synthetic
 
 1. Use a dedicated [LeadOcean Free key](https://app.leadocean.io/keys) with both `search` and `enrich`. Keep the account on Free without a test pack or add-ons. [The free allowance](https://leadocean.io/docs/limits) is 1,000 records once.
 2. In the production Convex deployment, save `LEADOCEAN_FREE_API_KEY` and set `OUTREACH_LEADOCEAN_LIST_ID` to the ID at the end of the intended company list URL. Never put the key in a Vite variable or in source control. Removing either setting disables lookups.
-3. On the full investor list, open **Free first pass** and select **Check LeadOcean**. This checks only the account, scopes and balance. For an existing waiting or completed pass, **Run LeadOcean** and its confirmation start the extra step. Clear list filters first. A stopped pass stays stopped. Saving settings alone never starts a job.
-4. A newly started free company pass on the configured list checks saved and linked records before LeadOcean, then uses public searches for remaining gaps. The dedicated extra step preserves the previous report and company retry time. Neither path starts other lists, creates a screening order or sends messages.
+3. Select the configured list and use **Find phones & emails**. The queue checks for missing fields and reuses eligible evidence before requesting further searches. Opening the list or saving settings uses no credits.
 
 For [B2B use](https://leadocean.io/legal/terms), searches send a filing name and US cities. Each new provider search starts with [free sizing](https://leadocean.io/docs/limits) using `count=true` and `limit=1`. The worker can try the full filing name for an empty or broad search and narrow broad results by state. It skips searches that still exceed five profiles or the available balance minus one. A changed or truncated page cannot select a person. Only one strongly corroborated ID can advance to a full profile check.
 
@@ -140,15 +121,16 @@ For [B2B use](https://leadocean.io/legal/terms), searches send a filing name and
 
 ### Recheck saved matches without spending credits
 
-On the configured investor list, an admin can open **Free first pass → Waterfall report → Recheck saved matches**. This compares saved profiles with current local records for that list in pages of eight investors. Select **Review one investor** to compare the current result with the original report. A recheck never contacts a provider, reveals contact details, schedules work, or edits the pass. Historical reports that retained only anonymous reasons cannot be replayed.
+On the configured investor list, an admin can open **Data sources → Saved decision-maker matches → Recheck saved matches**. This compares saved profiles with current local records for that list in pages of eight investors. Select **Review one investor** to compare the current result with the original report. A recheck never contacts a provider, reveals contact details, schedules work, or edits the pass. Historical reports that retained only anonymous reasons cannot be replayed.
 
-The worker saves eligible probable profiles for **14 days**. It encrypts the provider ID, filing identity, limited name, location and employment evidence, profile position and page warnings with the deployment’s existing `MAILBOX_KEY`. No raw provider payload, cursor, email address or phone number is needed for rechecks. Access is restricted to the same organization, list, current contact and filing. A changed identity, exclusion or removal invalidates the old evidence. Expired records are excluded even before scheduled deletion. The worker tests encryption before a fresh search and stops on an unreadable snapshot. In a future explicitly started pass, reusable evidence avoids a duplicate search. A newly qualified person may still require a metered reveal under that pass’s free allowance.
+The worker saves eligible probable profiles for **14 days**. It encrypts the provider ID, filing identity, limited name, location and employment evidence, profile position and page warnings with the deployment’s existing `MAILBOX_KEY`. No raw provider payload, cursor, email address or phone number is needed for rechecks. Access is restricted to the same organization, list, current contact and filing. A changed identity, exclusion or removal invalidates the old evidence. Expired records are excluded even before scheduled deletion. The worker tests encryption before a fresh search and stops on an unreadable snapshot. In a future approved lookup, reusable evidence avoids a duplicate search. A newly qualified person may still require a metered reveal under the remaining free allowance.
 
 - **Company links** can come from corroborated sister-company filings, explicit owner DBAs on permits, branches sharing the exact legal taxpayer and taxpayer ID, or a current sponsoring broker tied to an independently verified named work email. A name or storefront alone is insufficient.
 - **Location** uses city and state from the same record. A current personal homestead matching a separate filing can strengthen residential evidence. A business address or parcel alone cannot establish residence. No additional addresses are sent to LeadOcean.
 - **Evidence scores** summarize the match on a 100-point scale. A complete name earns 35 points, a compatible partial name 25, and a weak name 5. City and state earn 10 each. Country and corroborating local records earn 5 each. A linked current employer and exact personal filing address each earn 35. Scores are capped at 100. Full confirmation requires at least 80 points and the independent identity checks above. Conflicts, competing qualifying IDs, suppression and incomplete pages override the score.
 - **Completeness warnings** distinguish an oversized search before a fetch from a continuation token, depth cap, larger reported total, changed result count or invalid metadata. Multiple warnings can apply to one page. A token alone cannot establish that another profile exists. Incomplete results stay on hold, including on local recheck.
 
-An earlier completed search without any full profiles has no historical rejection reasons. **Check LeadOcean** followed by **Run improved search** and explicit confirmation opts into a one-time retry on that company pass. It uses additional free records. Opening a report, checking the account and deploying a change cannot trigger this retry.
-
-The worker checks the free account again before each search and reveal. A plan mismatch, insufficient free balance, unexpected response or rate limit interrupts the LeadOcean step. After resolving the issue, check the balance again and choose **Continue LeadOcean** to retry the interrupted group and any remaining groups. No automatic credit purchase or paid retry is implemented.
+The worker checks the free account before each search and reveal. A paid
+plan, insufficient balance, unexpected response or rate limit skips this source.
+It never purchases credits. Remaining providers can still run for unresolved
+fields within the approved lookup.

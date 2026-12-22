@@ -1,7 +1,7 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -16,7 +16,8 @@ import { ListPicker } from '../components/outreach/ListPicker';
 import { inMoney, landTotals, rememberList, UNLISTED } from '../components/outreach/listsStore';
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
-import { FreePass } from '../components/outreach/FreePass';
+import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
+import { SavedMatches } from '../components/outreach/SavedMatches';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
@@ -28,7 +29,7 @@ import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
 import { isSellerResearch, isStaff } from '../lib/roles';
 import { DEFAULT_ROWS, FREE_LOOKUPS, MAX_ROWS, cityOf, listOrder } from '../../convex/lib/outreach';
-import { callOk, isSimulated, mailOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
+import { callOk, isSimulated, mailOnly, lookupFields, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
 import { operatorsOf } from '../components/outreach/operators';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -140,7 +141,7 @@ function pruneGone(c: OutreachContacts, gone: Gone): OutreachContacts {
 }
 
 /** Staff only: the stack in order, whether each source is connected, and how it has done for this company. */
-const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) => {
+const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummary; rows: OutreachContact[] }> = ({ organizationId, list, rows }) => {
   const [sources, setSources] = useState<OutreachSource[] | null>(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -193,8 +194,13 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
         </ol>
       )}
       {open && sources === null && <span className="basis-full">The sources couldn't be read.</span>}
-      {open && <RetryFailed organizationId={organizationId} />}
-      {open && <TryNewSources organizationId={organizationId} />}
+      {open && list && (
+        <>
+          {list.definition.companyOwned && <SavedMatches organizationId={organizationId} listId={list.id} rows={rows} />}
+          <RetryFailed organizationId={organizationId} listId={list.id} />
+          <TryNewSources organizationId={organizationId} listId={list.id} />
+        </>
+      )}
     </div>
   );
 };
@@ -204,7 +210,7 @@ const SourcesPanel: React.FC<{ organizationId: string }> = ({ organizationId }) 
  * the lists were looked up) are asked again by the new sources alone. The sources that missed them aren't paid again.
  * It counts first and says which sources; nothing is spent until Yes.
  */
-const TryNewSources: React.FC<{ organizationId: string }> = ({ organizationId }) => {
+const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
   const [count, setCount] = useState<{ asked: number; more: boolean; sources: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -213,14 +219,14 @@ const TryNewSources: React.FC<{ organizationId: string }> = ({ organizationId })
     setBusy(true);
     setNote(null);
     try {
-      const out = await outreachAPI.retryNewSources(organizationId, dryRun);
+      const out = await outreachAPI.retryNewSources(organizationId, dryRun, listId);
       if (dryRun) setCount(out.asked ? out : null);
       else setCount(null);
       setNote(
         dryRun
           ? out.asked
             ? null
-            : 'Every owner that came back empty has been tried by every connected source.'
+            : 'No previous misses on this list qualify for a newly connected source.'
           : `${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner is' : 'owners are'} being asked. Numbers fill in over the next few minutes.${out.more ? ' There are more: press it again when these finish.' : ''}`,
       );
     } catch (e) {
@@ -235,8 +241,7 @@ const TryNewSources: React.FC<{ organizationId: string }> = ({ organizationId })
         <>
           <span className="text-amber-200">
             {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} came back empty before {names(count.sources)} was connected. Asking now uses up to{' '}
-            {count.asked.toLocaleString('en-US')} {names(count.sources)} {count.asked === 1 ? 'lookup' : 'lookups'}; the sources that missed them aren't asked again.
+            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list came back empty before connecting {names(count.sources)}. Retrying may use provider credits. No Outreach wallet charge.
           </span>
           <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
             {busy ? 'Starting…' : 'Yes, ask them'}
@@ -259,7 +264,7 @@ const TryNewSources: React.FC<{ organizationId: string }> = ({ organizationId })
  * Staff only: asks again for the lookups that failed (a source ran out of credit, or answered with an error). Running a
  * list again skips those, so they'd stay empty. It counts first and says what it will cost; nothing is spent until Yes.
  */
-const RetryFailed: React.FC<{ organizationId: string }> = ({ organizationId }) => {
+const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
   const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -267,7 +272,7 @@ const RetryFailed: React.FC<{ organizationId: string }> = ({ organizationId }) =
     setBusy(true);
     setNote(null);
     try {
-      const out = await outreachAPI.retryFailed(organizationId, dryRun);
+      const out = await outreachAPI.retryFailed(organizationId, dryRun, listId);
       if (dryRun) setCount(out.asked ? out : null);
       else setCount(null);
       setNote(
@@ -289,7 +294,7 @@ const RetryFailed: React.FC<{ organizationId: string }> = ({ organizationId }) =
         <>
           <span className="text-amber-200">
             {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'lookup' : 'lookups'} failed. Trying them again uses about {(count.asked * 5).toLocaleString('en-US')} Tracerfy credits (5 each).
+            {count.more ? '+' : ''} {count.asked === 1 ? 'lookup' : 'lookups'} failed on this list. Retrying may use provider credits. No Outreach wallet charge.
           </span>
           <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
             {busy ? 'Starting…' : 'Yes, retry them'}
@@ -646,7 +651,7 @@ const OutreachLists: React.FC = () => {
   const [start, setStart] = useState<{ preset: Preset } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, confirmDialog, choose] = useConfirm();
-  const [freeRunning, setFreeRunning] = useState(false);
+  const [showAges, setShowAges] = useState(false);
   /** Manage lists: every list as a card, to pin or rename. */
   const managing = searchParams.get('lists') === '1';
   const openManage = () => setSearchParams({ lists: '1' });
@@ -661,6 +666,7 @@ const OutreachLists: React.FC = () => {
   useEffect(() => {
     if (shownList.current === listId) return;
     shownList.current = listId;
+    setShowAges(false);
     for (let el = document.querySelector('[data-testid="outreach-page"]'); el; el = el.parentElement) if (el.scrollTop) el.scrollTop = 0;
   }, [listId]);
   const live = useRef(true);
@@ -980,7 +986,7 @@ const OutreachLists: React.FC = () => {
   const counts = useMemo(() => Object.fromEntries(SHOWS.map((s) => [s.value, (data?.rows ?? []).filter(s.has).length])) as Record<Show, number>, [data]);
   // What a lookup would run: never asked, failed, or a "none found" a month old (the sources refresh monthly).
   const needsPhone = (r: OutreachContact) => openToLook(r.enrichment.phone);
-  const hasLock = (r: OutreachContact) => needsPhone(r) || Boolean(r.company && openToLook(r.enrichment.person));
+  const hasLock = (r: OutreachContact) => lookupFields(r).length > 0;
   const unlockCents = data?.unlockCents ?? 100;
   const companyUnlockCents = data?.companyUnlockCents ?? 200;
   /** What a phone costs, in words: "$1 a phone for a person, $2 for a company's decision maker". */
@@ -1021,7 +1027,7 @@ const OutreachLists: React.FC = () => {
   const freeTry = short && freeLeft > 0 ? Math.min(freeLeft, listPhones) : 0;
   /** What finding these phones costs, in words: free while the free ones cover them. */
   const costOf = (owners: OutreachContact[]) =>
-    paidCents(owners) === 0
+    owners.length === 0 ? 'No Outreach wallet charge' : paidCents(owners) === 0
       ? `free (${owners.length === 1 ? 'one' : owners.length} of your ${freeLeft} free ${freeLeft === 1 ? 'lookup' : 'lookups'})`
       : `${estimate(paidCents(owners))}${freeLeft > 0 ? `, after your ${freeLeft} free ${freeLeft === 1 ? 'one' : 'ones'}` : ''}`;
 
@@ -1082,19 +1088,30 @@ const OutreachLists: React.FC = () => {
     void load();
   };
 
-  const enrich = async (ids: string[], fields?: OutreachField[], question?: string, bulk = false) => {
-    if (!organizationId || ids.length === 0) return;
+  // Capture each owner's approved fields before asking for confirmation. An email-only
+  // request must never retry a phone still inside its monthly refresh window.
+  const planLookup = (owners: OutreachContact[]) => new Map(owners.map(row => [row.id, lookupFields(row)]));
+  const enrich = async (plan: Map<string, OutreachField[]>, question?: string) => {
+    if (!organizationId || !plan.size || currentKey.current !== viewKey || !live.current) return;
+    const groups = new Map<string, { fields: OutreachField[]; ids: string[] }>();
+    for (const [id, fields] of plan) {
+      if (!fields.length) continue;
+      const key = fields.join(',');
+      const group = groups.get(key) ?? { fields, ids: [] };
+      group.ids.push(id);
+      groups.set(key, group);
+    }
     setBusy(true);
     setError(null);
-    // At once: the cells the server will start show as running, so the table answers the tap before the server does.
-    const asked = fields ?? (['person', 'phone', 'email'] as OutreachField[]);
-    const startedAt = new Date().toISOString();
-    const before = data;
+    // One progress indicator across all groups and pages.
+    let startedAt = new Date().toISOString();
+    let queued = 0;
     setData((d) =>
       d && {
         ...d,
         rows: d.rows.map((r) => {
-          if (!ids.includes(r.id)) return r;
+          const asked = plan.get(r.id);
+          if (!asked) return r;
           const cells = { ...r.enrichment };
           for (const f of asked) {
             const c = cells[f];
@@ -1107,19 +1124,30 @@ const OutreachLists: React.FC = () => {
     );
     keepBatch({ at: startedAt });
     try {
-      const r = bulk
-        ? await outreachAPI.enrich(organizationId, ids, fields, question, true)
-        : await outreachAPI.enrich(organizationId, ids, fields, question);
-      if (r.queued && r.at) keepBatch({ at: r.at < startedAt ? r.at : startedAt });
-      void load();
+      for (const { ids, fields } of groups.values()) {
+        for (let i = 0; i < ids.length; i += MAX_ROWS) {
+          if (!live.current || currentKey.current !== viewKey) return;
+          const page = ids.slice(i, i + MAX_ROWS);
+          // Even a one-owner group in a larger request needs bulk screening.
+          const bulk = plan.size > 1 && page.length === 1;
+          const r = await outreachAPI.enrich(organizationId, page, fields, question, bulk || undefined, savedListId ?? null);
+          queued += r.queued;
+          if (r.queued && r.at && r.at < startedAt) {
+            startedAt = r.at;
+            keepBatch({ at: startedAt });
+          }
+        }
+      }
     } catch (err) {
-      // Refused (the balance, the plan): the cells go back to how they were.
-      if (before) setData(before);
-      keepBatch(null);
-      setError(err instanceof Error ? err.message : "Couldn't start the lookup");
+      if (currentKey.current === viewKey) {
+        if (!queued && data) setData(data);
+        setError(err instanceof Error ? err.message : "Couldn't start the lookup");
+      }
       throw err;
     } finally {
+      if (!queued) keepBatch(null);
       setBusy(false);
+      if (live.current && currentKey.current === viewKey) void load();
     }
   };
 
@@ -1154,7 +1182,28 @@ const OutreachLists: React.FC = () => {
   };
 
   const screeningNote = (owners: number) =>
-    data?.bulkDnc && owners > 1 ? ' We automatically check up to 3 numbers per owner against Do Not Call lists before showing them, at no extra charge.' : '';
+    data?.bulkDnc && owners > 1 ? ' We automatically check up to 3 numbers per owner against Do Not Call lists before showing them.' : '';
+
+  const providerNote = 'We check saved records and available free sources first. Connected providers may use credits for missing details and verification.';
+
+  // Review the same provider terms for a single owner, including a retry from a table cell.
+  const lookupOne = async (row: OutreachContact, fields: OutreachField[], question?: string) => {
+    if (!fields.includes('research')) {
+      const phone = fields.includes('phone');
+      if (phone && paidCents([row]) > balanceCents) {
+        void addFunds();
+        return;
+      }
+      const approved = await confirm({
+        title: `Look up ${row.name}?`,
+        message: `${phone ? 'Outreach wallet for a phone found · ' + costOf([row]) : 'No Outreach wallet charge'}. ${providerNote}`,
+        confirmLabel: 'Find them',
+        tone: 'default',
+      });
+      if (!approved || currentKey.current !== viewKey) return;
+    }
+    await enrich(new Map([[row.id, fields]]), question);
+  };
 
   /**
    * Everyone on the open list (or every contact) who still has a lock, after a word on the cost. A list with owners not
@@ -1186,16 +1235,20 @@ const OutreachLists: React.FC = () => {
     const open = rows.filter((r) => hasLock(r) && !r.known);
     if (open.length === 0) return;
     const known = rows.filter((r) => hasLock(r) && r.known).length;
-    const needing = open.filter(needsPhone);
+    const plan = planLookup(open);
+    const needing = open.filter(row => plan.get(row.id)?.includes('phone'));
     const phones = needing.length;
     const count = `${open.length.toLocaleString('en-US')} ${open.length === 1 ? 'owner' : 'owners'}`;
     const who = filterOn ? `the ${count} showing` : list ? `the ${count} on “${list.title}”` : `all ${open.length.toLocaleString('en-US')} ${open.length === 1 ? 'contact' : 'contacts'}`;
     // With a filter on: who is left out, so nobody thinks the whole list was covered.
     const total = data?.rows.length ?? 0;
     const narrowed = filterOn ? `Only the owners the page is showing now (${rows.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}${list ? ' on this list' : ''}). ` : '';
+    const wallet = phones
+      ? `${phones} ${phones === 1 ? 'phone' : 'phones'} to find · ${costOf(needing)}. Your Outreach wallet is charged only for phones found.`
+      : 'No Outreach wallet charge.';
     const ok = await confirm({
       title: `Find phones & emails for ${who}?`,
-      message: `${narrowed}${phones} ${phones === 1 ? 'phone' : 'phones'} to find: ${costOf(needing)}. Charged only for phones found; the person behind each company and emails are free.${
+      message: `${narrowed}${wallet} ${providerNote}${
         known ? ` ${known} you already have as ${known === 1 ? 'a client or lead is' : 'clients or leads are'} left out.` : ''
       }${phones ? screeningNote(open.length) : ''}`,
       confirmLabel: 'Find them',
@@ -1203,33 +1256,22 @@ const OutreachLists: React.FC = () => {
       tone: 'default',
     });
     if (!ok) return;
-    // A page at a time, so no one request reads thousands of owners.
-    const ids = open.map((r) => r.id);
-    for (let i = 0; i < ids.length; i += MAX_ROWS) {
-      try {
-        const page = ids.slice(i, i + MAX_ROWS);
-        // Multiple IDs imply bulk. A final page of one still belongs to the same batch.
-        await enrich(page, undefined, undefined, i > 0 && page.length === 1);
-      } catch {
-        // Refused (the balance): enrich says why; what's started stays started.
-        void load();
-        return;
-      }
-    }
+    await enrich(plan).catch(() => {});
   };
 
   /** No balance yet, but free lookups left: the first owners on the list who need a phone, as many as the free ones cover. */
   const tryFree = async () => {
     const first = listOpen.filter(needsPhone).slice(0, freeTry);
     if (first.length === 0) return;
+    const plan = planLookup(first);
     const ok = await confirm({
       title: `Find ${first.length === 1 ? 'a phone' : `${first.length} phones`} free?`,
-      message: `Your first ${FREE_LOOKUPS} phone numbers are on us. The first ${first.length === 1 ? 'owner' : `${first.length} owners`} ${filterOn ? 'showing' : 'on this list'} ${first.length === 1 ? 'is' : 'are'} looked up now; a free one is used only when a phone is found. After those it's ${priceWords}, only when found.${screeningNote(first.length)}`,
+      message: `Your first ${FREE_LOOKUPS} phone numbers are on us. The first ${first.length === 1 ? 'owner' : `${first.length} owners`} ${filterOn ? 'showing' : 'on this list'} ${first.length === 1 ? 'is' : 'are'} looked up now; a free one is used only when a phone is found. After those it's ${priceWords}, only when found. ${providerNote}${screeningNote(first.length)}`,
       confirmLabel: 'Find them',
       tone: 'default',
     });
     if (!ok) return;
-    await enrich(first.map((r) => r.id)).catch(() => {});
+    await enrich(plan).catch(() => {});
   };
 
   /** A research answer for everyone on the list without one, after a word on the cost. */
@@ -1243,7 +1285,7 @@ const OutreachLists: React.FC = () => {
       tone: 'default',
     });
     if (!ok) return;
-    await enrich(listResearch.map((r) => r.id), ['research']).catch(() => {});
+    await enrich(new Map(listResearch.map((r) => [r.id, ['research']]))).catch(() => {});
   };
 
   /** The owners showing (this list, filter and search) not yet in Leads or skipped; 500 at a time. */
@@ -1483,7 +1525,7 @@ const OutreachLists: React.FC = () => {
       balanceCents={balanceCents}
       onClose={() => setOpen(null)}
       onStatus={setContactStatus}
-      onEnrich={(row, fields, question) => enrich([row.id], fields, question)}
+      onEnrich={lookupOne}
       freeLookups={freeLeft}
       onAddFunds={addFunds}
       onLead={(row) => void toLeads(row)}
@@ -1533,7 +1575,7 @@ const OutreachLists: React.FC = () => {
                 <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Seller filters
                 </Link>
-                <SourcesPanel organizationId={organizationId} />
+                <SourcesPanel key={viewKey} organizationId={organizationId} list={list} rows={scope} />
               </div>
             </div>
           )}
@@ -1547,7 +1589,7 @@ const OutreachLists: React.FC = () => {
               <button
                 type="button"
                 onClick={() => (freeTry ? void tryFree() : short ? addFunds() : void enrichAll())}
-                disabled={busy || freeRunning || extending || Boolean(data.partial)}
+                disabled={busy || extending || Boolean(data.partial)}
                 className={`${action} ${wrapOnPhone} bg-[#336699] hover:bg-[#2a5580]`}
                 title={freeTry ? 'Your first phones found are free' : short ? `Your balance is ${dollars(balanceCents)}; finding these costs ${costOf(listNeeding)}` : costOf(listNeeding)}
                 data-testid="find-all"
@@ -1608,6 +1650,12 @@ const OutreachLists: React.FC = () => {
                       <Mail className="w-4 h-4" /> {emailable > 0 ? `Email ${emailable === rows.length ? 'these' : emailable} ${emailable === 1 ? 'owner' : 'owners'}` : 'Email these owners'}
                     </button>
                   )}
+                  {rows.length > 0 && (
+                    <button type="button" role="menuitem" className={menuItem} disabled={busy || extending || data.partial || list?.filling}
+                      onClick={() => (close(), setShowAges(true))}>
+                      <CalendarDays className="w-4 h-4" /> Check ages
+                    </button>
+                  )}
                   <button type="button" role="menuitem" className={menuItem} onClick={() => (close(), pickView(view === 'cards' ? 'table' : 'cards'))}>
                     {view === 'cards' ? <Table2 className="w-4 h-4" /> : <LayoutList className="w-4 h-4" />} {view === 'cards' ? 'Show as a table' : 'Show as cards'}
                   </button>
@@ -1645,10 +1693,9 @@ const OutreachLists: React.FC = () => {
           </div>
         )}
       </header>
-      {data && (data.rows.length > 0 || list) && (
-        <FreePass key={organizationId + (listId ?? '')} organizationId={organizationId} list={list} lists={lists ?? []}
-          rows={scope} filtered={filterOn} disabled={busy || extending || !!data.partial || !!list?.filling}
-          onRunning={setFreeRunning} onRefresh={load} />
+      {showAges && data && (
+        <AgeCheckSheet key={viewKey} organizationId={organizationId} rows={scope} list={list} lists={lists ?? []}
+          filtered={filterOn} onClose={() => setShowAges(false)} onRefresh={load} />
       )}
       {error && (
         <p className="text-sm text-red-400" role="alert">
@@ -1761,8 +1808,8 @@ const OutreachLists: React.FC = () => {
       {/* A list nobody has looked anyone up on yet: what's already here, and what a phone costs, so the padlocks don't read as an empty list. */}
       {list && data && data.rows.length > 0 && untouched && (
         <p className="border border-[#333333] bg-[#161616] px-3 py-2 text-sm text-gray-300" data-testid="fresh-note">
-          Every owner comes with their name, mailing address and property. Phone numbers are looked up when you ask: {priceWords}, only when one is found
-          {freeLeft === FREE_LOOKUPS ? `, and your first ${FREE_LOOKUPS} are free` : freeLeft > 0 ? `, and you have ${freeLeft} free ${freeLeft === 1 ? 'one' : 'ones'} left` : ''}. Emails and the person behind a company are free.
+          Your Outreach wallet covers {priceWords}, only when one is found
+          {freeLeft === FREE_LOOKUPS ? `, and your first ${FREE_LOOKUPS} are free` : freeLeft > 0 ? `, and you have ${freeLeft} free ${freeLeft === 1 ? 'one' : 'ones'} left` : ''}. Connected providers may use credits for searches and verification.
         </p>
       )}
       {data && data.rows.length > 0 && (
@@ -1913,7 +1960,7 @@ const OutreachLists: React.FC = () => {
           placeOf={placeOf}
           onOpen={setOpen}
           onStatus={(row, next) => setContactStatus(row, next, row.note ?? '')}
-          onRetry={(row, field) => void enrich([row.id], [field]).catch(() => {})}
+          onRetry={(row, field) => void lookupOne(row, [field]).catch(() => {})}
           onLead={(row) => void toLeads(row)}
         />
       ) : (
@@ -1927,7 +1974,7 @@ const OutreachLists: React.FC = () => {
           below={barHeight}
           onSort={nextSort}
           onOpen={setOpen}
-          onRetry={(row, field) => void enrich([row.id], [field]).catch(() => {})}
+          onRetry={(row, field) => void lookupOne(row, [field]).catch(() => {})}
         />
       )}
       {landView

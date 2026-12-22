@@ -12,7 +12,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -1233,7 +1233,11 @@ export const ContactSheet: React.FC<{
   const quiet = 'inline-flex items-center gap-2 px-3 min-h-[40px] text-sm text-gray-300 border border-[#333333] hover:bg-[#2A2A2A] disabled:opacity-50';
   const { phone, email, person } = row.enrichment;
   const research = row.enrichment.research ?? { status: 'locked' as const };
-  const contactOpen = phone.status !== 'found' && phone.status !== 'running' && email.status !== 'running';
+  const fields = lookupFields(row);
+  const waiting = phone.status === 'running' || email.status === 'running';
+  const findPhone = fields.includes('phone');
+  const findEmail = fields.includes('email');
+  const contactLabel = findPhone ? (findEmail ? 'Find phones & emails' : 'Find phone') : 'Find email';
   const free = freeLookups > 0;
   // This owner's price: $2 for a company's decision maker, $1 for a person.
   const price = row.phoneCents ?? unlockCents;
@@ -1332,13 +1336,13 @@ export const ContactSheet: React.FC<{
               ) : person.status === 'none' ? (
                 <div className="space-y-2">
                   <p className="text-sm text-gray-500">The state lists no officer for this company.</p>
-                  <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="Free" className={quiet} />
+                  <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="No wallet charge" className={quiet} />
                 </div>
               ) : (
                 <div className="space-y-2 pt-1">
                   {person.status === 'failed' && <p className="text-sm text-amber-300">{person.error ?? "The lookup didn't go through."}</p>}
                   <button type="button" onClick={() => enrich(['person'])} disabled={busy} className={quiet}>
-                    <User className="w-4 h-4" /> Find the person behind the company · free
+                    <User className="w-4 h-4" /> Find the person behind the company
                   </button>
                 </div>
               )}
@@ -1377,7 +1381,7 @@ export const ContactSheet: React.FC<{
                     {e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
                   </li>
                 ))}
-                {row.phones.length === 0 && <li className="text-sm text-gray-500">No phone found; the email was free.</li>}
+                {row.phones.length === 0 && <li className="text-sm text-gray-500">No phone on file.</li>}
                 <li className="text-xs text-gray-500">
                   From {sourceName(phone.source ?? email.source ?? '')}
                   {when(phone.status === 'found' ? phone : email)}
@@ -1409,34 +1413,38 @@ export const ContactSheet: React.FC<{
                   </li>
                 )}
               </ul>
-            ) : phone.status === 'running' || email.status === 'running' ? (
-              <p className="text-sm text-gray-400">Looking up the phone and email… this takes a few seconds.</p>
-            ) : phone.status === 'none' ? (
-              <div className="space-y-2">
-                <p className="text-sm text-gray-500">No phone or email found for this owner. Nothing was charged. The mailing address below still reaches them.</p>
-                <TryAgain cell={phone} onClick={() => enrich(['phone', 'email'])} disabled={busy || !canPay} note={free ? 'free' : `${dollars(price)} only if a phone is found`} className={quiet} />
-              </div>
-            ) : (
+            ) : null}
+            {waiting ? (
+              <p className="text-sm text-gray-400">Looking up contact details…</p>
+            ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
-                {phone.status === 'failed' && <p className="text-sm text-amber-300">{phone.error ?? "The lookup didn't go through."} Nothing was charged.</p>}
-                {/* Short of money, the same button adds it, as the page's own does. */}
+                {phone.status === 'failed' && <p className="text-sm text-amber-300">{phone.error ?? "The lookup didn't go through."}</p>}
                 <button
                   type="button"
-                  onClick={() => (canPay ? enrich(row.company ? ['person', 'phone', 'email'] : ['phone', 'email']) : onAddFunds())}
-                  disabled={busy || !contactOpen}
+                  onClick={() => (findPhone && !canPay ? onAddFunds() : enrich(fields))}
+                  disabled={busy}
                   className={primary}
                 >
-                  <Lock className="w-4 h-4" /> {canPay ? 'Unlock phone & email' : 'Add funds to unlock'} · {free ? 'free' : dollars(price)}
+                  {findPhone && !canPay ? 'Add funds to unlock' : contactLabel}
+                  {findPhone && !free ? ' · ' + dollars(price) : ''}
                 </button>
-                <p className="text-xs text-gray-500" data-testid="unlock-terms">
+                {findPhone && <p className="text-xs text-gray-500" data-testid="unlock-terms">
                   {free
                     ? freeLookups === 1
                       ? `Your last free lookup, used only if a phone is found. After it, ${perPhone}.`
                       : `One of your ${freeLookups} free lookups, used only if a phone is found. After those, ${perPhone}.`
                     : `Charged only when a phone is found. Balance ${dollars(balanceCents)}.`}
-                </p>
+                </p>}
               </div>
-            )}
+            ) : phone.status === 'none' || email.status === 'none' ? (
+              <div className="space-y-2">
+                {!row.phones.length && !row.emails.length && <p className="text-sm text-gray-500">No phone or email found for this owner. The mailing address is below.</p>}
+                <TryAgain cell={phone.status === 'none' ? phone : email}
+                  onClick={() => enrich((['phone', 'email'] as const).filter(f => row.enrichment[f].status === 'none'))}
+                  disabled={busy || (phone.status === 'none' && !canPay)}
+                  note={phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
+              </div>
+            ) : null}
           </div>
           {organizationId && row.email && <OwnerEmailsSection organizationId={organizationId} contactId={row.id} label={label} />}
           <div className="py-3" data-testid="research">

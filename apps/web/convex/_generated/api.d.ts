@@ -75,6 +75,8 @@ import type * as lib_landDeals from "../lib/landDeals.js";
 import type * as lib_landMap from "../lib/landMap.js";
 import type * as individualPass from "../individualPass.js";
 import type * as ageChecks from "../ageChecks.js";
+import type * as waterfallDiscovery from "../waterfallDiscovery.js";
+import type * as waterfallOcean from "../waterfallOcean.js";
 import type * as freePass from "../freePass.js";
 import type * as outreachDnc from "../outreachDnc.js";
 import type * as skipTrace from "../skipTrace.js";
@@ -183,6 +185,8 @@ declare const fullApi: ApiFromModules<{
   outreach: typeof outreach;
   individualPass: typeof individualPass;
   ageChecks: typeof ageChecks;
+  waterfallDiscovery: typeof waterfallDiscovery;
+  waterfallOcean: typeof waterfallOcean;
   freePass: typeof freePass;
   outreachDnc: typeof outreachDnc;
   skipTrace: typeof skipTrace;
