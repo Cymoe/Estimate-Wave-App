@@ -92,8 +92,10 @@ function downloadUrl(raw: unknown): string {
 
 type Result = { number: string; dnc: boolean; litigator: boolean };
 
+export const INVALID_DNC_REPORT = "Incomplete or inconsistent Tracerfy bulk DNC results.";
+
 function invalidCsv(): never {
-  throw new BulkDncError("Incomplete or inconsistent Tracerfy bulk DNC results.");
+  throw new BulkDncError(INVALID_DNC_REPORT);
 }
 
 // Read exactly one field at the current offset. Labels and state lists may
@@ -122,6 +124,8 @@ function parseResults(text: string): Result[] {
     if (row.length !== headers.length) invalidCsv();
     const cells = Object.fromEntries(headers.map((name, i) => [name, row[i]]));
     const flag = (name: string) => {
+      // Tracerfy sometimes spells out only the combined clean flag.
+      if (name === "is_clean" && (cells[name] === "Yes" || cells[name] === "No")) return cells[name] === "Yes";
       if (cells[name] !== "Y" && cells[name] !== "N") invalidCsv();
       return cells[name] === "Y";
     };
