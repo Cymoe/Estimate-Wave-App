@@ -48,7 +48,7 @@ function target(){
     const totals={count:members.length,phones:0,emails:0,verified:0,owners:0,held:0,previouslyFlagged:0,all:0,unverified:0,duplicates:0},outcomes={};
     let last=b._creationTime;
     const inc=k=>outcomes[k]=(outcomes[k]||0)+1;
-    let withUnflagged=0;const observed=[],prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
+    let withUnflagged=0;const retryIds=[],observed=[],prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
     for(const m of members){
       const c=await ctx.db.get(m.contactId);
       if(c.organizationId!==organizationId)throw Error("org");
@@ -72,7 +72,7 @@ function target(){
       for(const a of tries)if(["tracerfy","treg","emailvalidation","bouncelayer","zerobounce","reoon","enformion","leadocean"].includes(a.source))inc(a.source+"-"+a.outcome);
       const r=await ctx.db.query("outreachDncRetries").withIndex("by_contact",q=>q.eq("contactId",c._id)).first();
       if(r&&r._creationTime>=b._creationTime){
-        last=Math.max(last,r._creationTime);observed.push(r._creationTime);
+        last=Math.max(last,r._creationTime);observed.push(r._creationTime);retryIds.push(r._id);
         if(r.screen.phones.some(p=>!p.dnc&&!p.litigator))withUnflagged++;
         for(const p of r.screen.phones){
           totals.held++;candidates.add(p.number);
@@ -82,7 +82,7 @@ function target(){
       }
     }
     totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
-    return {organizationId,observed,withUnflagged,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
+    return {organizationId,budgetId:b._id,listId,retryIds,observed,withUnflagged,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
 const report={};
@@ -160,37 +160,20 @@ async function existing(t){
     const csv=await file.text();
     if(csv.length>32000)return;
     const ts=require("typescript");
-    const code=readFileSync("convex/lib/bulkDnc.ts","utf8").replace(/import \{ CALL_TIMEOUT_MS, normalizePhone \} from ".\/skipTrace";/,"").replaceAll("export ","");
-    const source=code.split("\n").map((l,i)=>l.includes("function invalidCsv")?l:l.replaceAll("invalidCsv();","throw new Error('rule"+(i+1)+"');")).join("\n");
-    const poll=Function("normalizePhone","CALL_TIMEOUT_MS",ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText+";return pollBulkDnc;")(digits,5000);
-    try{
-      const parsed=await poll("local",j.id,async url=>url===j.download_url?new Response(csv):Response.json(j));
-      report.parsed=parsed?.length;
-    }catch(e){report.rule=/^rule[0-9]+$/.test(e.message)?e.message:"other"}
-    const check=spawnSync("python3",["-c",`
-import csv,json,sys,io
-data=list(csv.reader(io.StringIO(sys.stdin.read().lstrip("\\ufeff"))))
-print(json.dumps([x for x in data if x]))
-`],{input:csv,encoding:"utf8"});
-    const [header,...rows]=JSON.parse(check.stdout);
-    const fmt=s=>s.trim().toLowerCase();
-    const titles=header.map(fmt);
-    const allowed=["phone","label","national_dnc","state_dnc","state_dnc_list","litigator","is_clean","phone_type","dma","clean","state_dnc_states","state_dnc_codes","tcpa_litigator","is_litigator","phone_number","number"];
-    const label=v=>["Clean","CLEAN","clean","Yes","No","YES","NO","Clean Number","DNC","PASS","OK","Not Clean","Not Listed","Clear","CLEAR","Passed","SAFE","TRUE","FALSE","true","false","True","False","1","0","Y","N","y","n","yes","no","[]","none","None","null","-",""].includes(v)?v:"other";
-    report.header=titles.map(k=>allowed.includes(k)?k:"other");
-    for(const cells of rows.slice(0,3)){
-      const idx=cells.findIndex(x=>t.candidates.includes(digits(x)));
-      if(idx>=0)t.candidates=t.candidates.filter(x=>x!==digits(cells[idx]));
-      const flag=cells[titles.indexOf("is_clean")]?.trim()??"";
-      const statusText=/^[A-Za-z _-]{1,20}$/.test(flag)&&/^(?:clean|clear|pass|safe|allow|approved|yes|valid|not.?dnc)/i.test(flag)?flag:"unknown";
-      report.files.push({statusText,matchIndex:idx,columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type","phone_number","number"].includes(k)?label(cells[i]?.trim()):"-")});
-    }
-    report.unmatched=t.candidates.length;
+    const code=readFileSync("../../.github/candidate-reader.ts","utf8").replace(/import \{ CALL_TIMEOUT_MS, normalizePhone \} from ".\/skipTrace";/,"").replaceAll("export ","");
+    const poll=Function("normalizePhone","CALL_TIMEOUT_MS",ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText+";return pollBulkDnc;")(digits,5000);
+    const parsed=await poll("local",j.id,async url=>url===j.download_url?new Response(csv):Response.json(j));
+    report.parsed=parsed?.length;
+    report.match=parsed?.length===2&&parsed.every(x=>t.candidates.includes(x.number)&&x.dnc===false&&x.litigator===false);
+    if(!report.match||t.retryIds.length!==2)return;
+    const reference={jobId:j.id,budgetId:t.budgetId,listId:t.listId,retryIds:t.retryIds};
+    const bytes=Buffer.from(JSON.stringify(reference));
+    for(let i=0;i<bytes.length;i+=270)console.log("REFERENCE"+(i/270),publicEncrypt({key:recipient,oaepHash:"sha256"},bytes.subarray(i,i+270)).toString("base64"));
   }
 }
 (async()=>{
   let t;
-  try{t=target();const {organizationId,observed,candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
+  try{t=target();const {organizationId,budgetId,listId,retryIds,observed,candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
   try{await existing(t)}catch{report.resultReadFailed=true}
   try{report.billing=await analytics()}catch{report.accountFailed=true}
   try{const r=JSON.parse(cli(["run","outreach:readiness"]));report.passes=r.passStatus;report.queue=r.lookupQueue}catch{report.checkFailed=true}
