@@ -6,7 +6,7 @@ import { fail, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
-import { tracerfyKey } from "./lib/skipTrace";
+import { tracerfyKey, vendors } from "./lib/skipTrace";
 
 type BudgetId = Id<"outreachBudgets">;
 type Reservation = { ok: true; units: number } | { ok: false; error: string };
@@ -31,6 +31,7 @@ export async function openBudget(
   }
   return ctx.db.insert("outreachBudgets", {
     organizationId, requestedBy, listId, runKey, capCents, usedMicros: 0, blocked: 0,
+    lookupSources: vendors(process.env).filter(v => v.connected).map(v => v.name),
     verifiedEmails: 0, callablePhones: 0, walletCents: 0, providers: [],
   });
 }
@@ -100,10 +101,14 @@ export async function reserveUsage(
 
 export const jobBudget = internalQuery({
   args: { queueId: v.id("outreachQueue") },
-  handler: async (ctx, { queueId }): Promise<BudgetId | null> => {
+  handler: async (ctx, { queueId }): Promise<{ budgetId: BudgetId; lookupSources?: string[] } | null> => {
     const job = await ctx.db.get(queueId);
     if (!job || job.state !== "active") throw new Error("Lookup is no longer active.");
-    return job.budgetId ?? null;
+    if (!job.budgetId) return null;
+    const budget = await ctx.db.get(job.budgetId);
+    if (!budget || budget.organizationId !== job.organizationId || budget.listId !== job.listId)
+      throw new Error("Lookup approval is no longer valid.");
+    return { budgetId: job.budgetId, lookupSources: budget.lookupSources };
   },
 });
 
@@ -117,16 +122,17 @@ export const reserve = internalMutation({
   },
 });
 
-export async function budgetForJob(ctx: ActionCtx, queueId?: Id<"outreachQueue">):
-  Promise<((source: string, units?: number, phone?: boolean) => Promise<void>) | undefined> {
-  if (!queueId) return;
-  const budgetId: BudgetId | null = await ctx.runQuery(internal.outreachCosts.jobBudget, { queueId });
-  if (!budgetId) return; // Pre-deployment jobs and separate research requests.
-  return async (source, units = 1, phone = false) => {
+export async function budgetForJob(ctx: ActionCtx, queueId: Id<"outreachQueue">) {
+  const approval: { budgetId: BudgetId; lookupSources?: string[] } | null =
+    await ctx.runQuery(internal.outreachCosts.jobBudget, { queueId });
+  if (!approval) return; // Pre-deployment jobs and separate research requests.
+  const { budgetId, lookupSources } = approval;
+  const spend = async (source: string, units = 1, phone = false) => {
     const result: Reservation = await ctx.runMutation(internal.outreachCosts.reserve, { queueId, budgetId, source, units, phone });
     // Throw only after the mutation commits so the denial stays visible.
     if (!result.ok) throw new Error(result.error);
   };
+  return { spend, lookupSources };
 }
 
 type Contact = Doc<"outreachContacts">;

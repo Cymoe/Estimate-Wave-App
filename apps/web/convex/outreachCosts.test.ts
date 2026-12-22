@@ -148,7 +148,7 @@ test("count only distinct new verified and callable results, with wallet charges
   expect(JSON.stringify([fingerprints, result])).not.toMatch(/example\.com|432555/);
 });
 
-test("credit recovery retains each field's separate authorization, including a $0 limit", async () => {
+test("credit recovery cannot reopen a field; fresh approvals have separate caps including $0", async () => {
   const { t, as, organizationId, listId, contact, queue } = await fixture();
   const id = await contact("retry");
   const expected = new Map();
@@ -161,7 +161,18 @@ test("credit recovery retains each field's separate authorization, including a $
       tries: [{ source: "tracerfy", outcome: "skipped", note: CREDIT_WAIT }] });
     await t.mutation(internal.outreach.lookupDone, { queueId: job._id });
   }
-  expect(await t.mutation(internal.outreach.resumeCreditWaits, { source: "tracerfy" })).toEqual({ resumed: 1 });
+  expect(await t.mutation(internal.outreach.resumeCreditWaits, { source: "tracerfy" })).toEqual({ resumed: 0 });
+  expect(await queue()).toEqual([]);
+  const cells = await t.run(async ctx => (await ctx.db.get(id))!.enrichment!);
+  for (const field of ["email", "phone"] as const) {
+    expect(cells[field]).toMatchObject({ status: "failed", budgetId: expected.get(field) });
+    const prior = expected.get(field);
+    await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [id], fields: [field],
+      providerBudget: { runKey: "retry-" + field, capCents: field === "email" ? 0 : 10 } });
+    const job = (await queue()).find(j => j.fields.includes(field))!;
+    expect(job.budgetId).not.toBe(prior);
+    expected.set(field, job.budgetId);
+  }
   const jobs = await queue();
   expect(jobs).toHaveLength(2);
   for (const row of jobs) {

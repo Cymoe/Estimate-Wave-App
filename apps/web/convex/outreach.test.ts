@@ -4798,6 +4798,9 @@ describe("a company's lists", () => {
     vi.stubEnv("TRACERFY_API_KEY", "tf");
     vi.stubEnv("HUNTER_API_KEY", "hk");
     vi.stubEnv("LEADMAGIC_API_KEY", "lm");
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
+    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "off");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ hunter: 20_000, "leadmagic-mobile": 100_000 }));
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(url);
@@ -4806,11 +4809,17 @@ describe("a company's lists", () => {
         expect(JSON.parse(init!.body as string)).toEqual({ work_email: "elena@fathomrealty.com" });
         return new Response(JSON.stringify({ mobile_number: "+1 432-555-0700", credits_consumed: 5, message: "Mobile number found." }), { status: 200 });
       }
-      if (url.includes("/dnc/lookup/")) return new Response(JSON.stringify({ results: [{ phone: "4325550700", national_dnc: false, state_dnc: false, litigator: false }] }), { status: 200 });
       throw new Error(`unexpected call: ${url}`);
     }));
-    await legacyQueue(t, co, { organizationId: org, contactIds: [elena.id], fields: ["phone", "email"] });
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, listId, contactIds: [elena.id], fields: ["phone", "email"],
+      providerBudget: { runKey: "brokerage", capCents: 14 } });
     await t.finishAllScheduledFunctions(() => {});
+    const batchId = await t.run(async ctx => (await ctx.db.query("outreachDncBatches").unique())!._id);
+    expect(await t.mutation(internal.outreachDnc.claim, { batchId })).toEqual(["4325550700"]);
+    await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number: "4325550700", dnc: false, litigator: false }] });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org, listId }))
+      .toMatchObject({ usedMicros: 140_000, walletCents: 100, blocked: 0 });
     const after = (await read()).rows.find((r) => r.id === elena.id)!;
     expect(after.enrichment.phone.tries).toEqual([
       { source: "permits", outcome: "skipped", note: "No permits at the property" },
@@ -4820,10 +4829,10 @@ describe("a company's lists", () => {
       { source: "leadmagic-mobile", outcome: "hit", note: "1 number" },
       { source: "trestle", outcome: "skipped", note: "Not connected" },
       { source: "twilio", outcome: "skipped", note: "Not connected" },
-      { source: "tracerfy-dnc", outcome: "hit", note: "1 of 1 clear" },
+      { source: "tracerfy-dnc", outcome: "hit", note: "Bulk Do Not Call screening · 1 of 1 clear" },
     ]);
     // Her own cell, $1, clear to call; the line checkers weren't connected to say more.
-    expect(after.phones).toEqual([{ number: "4325550700", type: "mobile", line: "personal", source: "leadmagic-mobile" }]);
+    expect(after.phones).toEqual([{ number: "4325550700", dnc: false, litigator: false, type: "mobile", line: "personal", source: "leadmagic-mobile" }]);
     expect(after.enrichment.phone).toMatchObject({ status: "found", source: "leadmagic-mobile", chargedCents: 100 });
     expect((await read()).balanceCents).toBe(400);
     expect(after.emails).toEqual([{ email: "elena@fathomrealty.com", source: "hunter", verified: true }]);
@@ -4843,16 +4852,22 @@ describe("a company's lists", () => {
     await rebuild(t);
     const co = await proCompany(t);
     const org = co.organizationId;
-    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
     await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 500 }));
     // The skip trace is connected but has nothing; Hunter has her work email; LeadMagic's finder has her cell; the carrier knows whose it is.
-    for (const k of ["TX_COMPTROLLER_API_KEY", "COBALT_API_KEY", "TRACERFY_API_KEY", "ENFORMION_AP_NAME", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY"]) vi.stubEnv(k, "");
+    for (const k of ["TX_COMPTROLLER_API_KEY", "COBALT_API_KEY", "ENFORMION_AP_NAME", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY"]) vi.stubEnv(k, "");
     vi.stubEnv("OUTREACH_SIMULATE", "off");
     vi.stubEnv("BATCHDATA_API_KEY", "bd");
+    vi.stubEnv("TRACERFY_API_KEY", "tf");
     vi.stubEnv("HUNTER_API_KEY", "hk");
     vi.stubEnv("LEADMAGIC_API_KEY", "lm");
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
+    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "off");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({
+      batchdata: 50_000, hunter: 20_000, "leadmagic-mobile": 100_000, twilio: 10_000,
+    }));
     vi.stubEnv("TWILIO_ACCOUNT_SID", "AC123");
     vi.stubEnv("TWILIO_AUTH_TOKEN", "tok");
     const calls: string[] = [];
@@ -4861,6 +4876,7 @@ describe("a company's lists", () => {
       vi.fn(async (url: string, init?: RequestInit) => {
         const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
         if (url.includes("batchdata")) return (calls.push("batchdata"), json({ results: { persons: [] } }));
+        if (url.includes("/trace/lookup/")) return (calls.push("tracerfy"), json({ hit: false, credits_deducted: 0, persons: [] }));
         if (url.includes("hunter.io")) return (calls.push("hunter"), json({ data: { email: "dana@oakplaza.com", verification: { status: "valid" } } }));
         if (url.includes("mobile-finder")) return (calls.push(`mobile:${JSON.stringify(JSON.parse(init!.body as string))}`), json({ mobile_number: "+1 (432) 555-0142", credits_consumed: 5, message: "Mobile number found." }));
         if (url.includes("email-finder")) return (calls.push("leadmagic"), json({ email: null, status: null }));
@@ -4870,23 +4886,33 @@ describe("a company's lists", () => {
     );
     // The person is already known: the email and phone steps alone.
     await t.run(async (ctx) => ctx.db.patch(oak.id, { person: { name: "Dana Reyes", title: "Manager", source: "tx-comptroller" }, enrichment: { ...oak.enrichment, person: { status: "found", at: new Date(NOW).toISOString(), source: "tx-comptroller" } } }));
-    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["phone", "email"] });
+    // A recent clear screening avoids a second paid check before publishing the mobile.
+    await t.run(ctx => ctx.db.insert("outreachDncResults", { organizationId: org, results: [
+      { number: "4325550142", dnc: false, litigator: false },
+    ] }));
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, listId, contactIds: [oak.id], fields: ["phone", "email"],
+      providerBudget: { runKey: "company", capCents: 30 } });
     await t.finishAllScheduledFunctions(() => {});
+    const batchId = await t.run(async ctx => (await ctx.db.query("outreachDncBatches").unique())!._id);
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org, listId }))
+      .toMatchObject({ usedMicros: 280_000, walletCents: 200, blocked: 0 });
     const now = (await read()).rows.find((r) => r.id === oak.id)!;
     // The email came first so the finder had it to work from; the carrier was asked about the one number.
-    expect(calls).toEqual(["batchdata", "hunter", 'mobile:{"work_email":"dana@oakplaza.com"}', "twilio"]);
+    expect(calls).toEqual(["batchdata", "tracerfy", "hunter", 'mobile:{"work_email":"dana@oakplaza.com"}', "twilio"]);
     expect(now.emails).toEqual([{ email: "dana@oakplaza.com", source: "hunter", verified: true }]);
-    expect(now.phones).toEqual([{ number: "4325550142", type: "mobile", line: "personal", verified: true, score: 100, name: "REYES DANA", source: "leadmagic-mobile" }]);
+    expect(now.phones).toEqual([{ number: "4325550142", dnc: false, litigator: false, type: "mobile", line: "personal", verified: true, score: 100, name: "REYES DANA", source: "leadmagic-mobile" }]);
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "leadmagic-mobile", chargedCents: 200 });
     expect(now.enrichment.phone.tries).toEqual([
       { source: "permits", outcome: "skipped", note: "No permits at the property" },
       { source: "batchdata", outcome: "miss", note: "No match" },
-      { source: "tracerfy", outcome: "skipped", note: "Not connected" },
+      { source: "tracerfy", outcome: "miss", note: "No match" },
       { source: "enformion", outcome: "skipped", note: "Not connected" },
       { source: "leadmagic-mobile", outcome: "hit", note: "1 number" },
       { source: "trestle", outcome: "skipped", note: "Not connected" },
       { source: "twilio", outcome: "hit", note: "1 of 1 live · 1 in the owner's name · 1 personal" },
-      { source: "tracerfy-dnc", outcome: "skipped", note: "Not connected" },
+      { source: "tracerfy-dnc", outcome: "hit", note: "Bulk Do Not Call screening · 1 of 1 clear" },
     ]);
     expect(now.enrichment.email).toMatchObject({ status: "found", source: "hunter" });
     expect((await read()).balanceCents).toBe(300);

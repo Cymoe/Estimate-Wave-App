@@ -207,15 +207,15 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
       );
     }
     case 'failed': {
-      // A provider hold can outlast an account refill. Tracerfy needs an explicit retry.
+      // A provider hold can outlast an account refill. Every source requires a manual retry.
       const waitingOn = creditWaitOf(cell);
       if (waitingOn)
         return (
           <span className="min-w-0" data-testid="credit-wait">
             <span className="flex items-center gap-1 text-gray-300 whitespace-nowrap">
-              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{waitingOn === 'Tracerfy' ? 'Tracerfy lookup on hold' : `Waiting for ${waitingOn} credit`}</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{waitingOn} lookup on hold</span>
             </span>
-            <span className="block truncate text-[11px] text-gray-500">{waitingOn === 'Tracerfy' ? 'Manual retry required' : "Starts again by itself once it's topped up"}</span>
+            <span className="block truncate text-[11px] text-gray-500">Manual retry required</span>
           </span>
         );
       return (
@@ -1064,14 +1064,15 @@ const STEP_TITLE: Record<OutreachField, string> = { person: 'Person behind the c
 export const creditWaitOf = (c: OutreachCell) => (c.status === 'failed' ? /^(.+?) is out of credit\. This lookup waits/.exec(c.error ?? '')?.[1] : undefined);
 
 // Saved errors from before manual retries still promise an automatic restart.
-const lookupError = (c: OutreachCell) => creditWaitOf(c) === 'Tracerfy'
-  ? 'Tracerfy lookup on hold. Check the balance before retrying.'
-  : c.error ?? "The lookup didn't go through.";
+const lookupError = (c: OutreachCell) => {
+  const provider = creditWaitOf(c);
+  if (provider) return `${provider} lookup on hold. Check the balance before retrying.`;
+  return c.error ?? "The lookup didn't go through.";
+};
 
 /** What a step came to, for the badge at its right. */
 const stepBadge = (c: OutreachCell) => {
-  const waitingOn = creditWaitOf(c);
-  if (waitingOn) return waitingOn === 'Tracerfy' ? 'On hold · free' : 'Waiting for credit · free';
+  if (creditWaitOf(c)) return 'On hold · free';
   return c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
 };
 
@@ -1117,7 +1118,7 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
                     <span className="min-w-0">
                       <span className={t.outcome === 'skipped' ? 'text-gray-500' : 'text-gray-200'}>{ledgerName(t.source)}</span>
                       {t.note && <span className="block text-xs text-gray-500 break-words">
-                        {t.source === 'tracerfy' && t.note === 'Out of credit; asked again once topped up' ? 'Credit hold. Manual retry required.' : t.note}
+                        {t.note === 'Out of credit; asked again once topped up' ? 'Credit hold. Manual retry required.' : t.note}
                       </span>}
                     </span>
                   </li>

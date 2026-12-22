@@ -1690,18 +1690,19 @@ export type Progress = (field: Field, tries: Try[], asking?: string) => Promise<
 export const NOT_CONNECTED = "Not connected";
 /** A source's note when an owner is tried again for a newly connected source: the sources that missed before aren't paid again. */
 export const MISSED_BEFORE = "Missed before; not asked again";
-/** Persisted marker for a skipped source. Keep stable for previously saved lookup attempts. */
-export const CREDIT_WAIT = "Out of credit; asked again once topped up";
+// Historical attempts may still have the old, automatic-retry wording.
+const OLD_CREDIT_WAIT = "Out of credit; asked again once topped up";
+export const CREDIT_WAIT = "Credit hold. Manual retry required.";
 /** A source's answer that says its account is out of credit or funds (Tracerfy's 402 "Insufficient credits.", OpenSOSData's "out of credit"). */
 export const isOutOfCredit = (note?: string) => /HTTP 402\b|out of credit|insufficient (credit|fund|balance)|no (credits|funds) (left|remaining)|credits? (exhausted|used up)/i.test(note ?? "");
 const CREDIT_LABEL: Record<string, string> = { tracerfy: "Tracerfy", enformion: "EnformionGO", batchdata: "BatchData", opensosdata: "OpenSOSData", leadmagic: "LeadMagic", "leadmagic-mobile": "LeadMagic", hunter: "Hunter", cobalt: "Cobalt" };
 /** The cell's error while it waits for a source's credit. */
 export const creditWaitError = (source: string) => source === "tracerfy"
   ? "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying."
-  : `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits and starts again by itself once it's topped up.`;
+  : `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits for your approval.`;
 /** The source a field's tries say it's waiting on for credit, if any. */
 export const waitingOnCredit = (tries: Array<{ source: string; outcome: string; note?: string }>) =>
-  tries.find((t) => (t.outcome === "skipped" && t.note === CREDIT_WAIT) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
+  tries.find((t) => (t.outcome === "skipped" && (t.note === CREDIT_WAIT || t.note === OLD_CREDIT_WAIT)) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
 
 /**
  * The sources a lookup passed over as not connected that are connected now: an owner who came back empty then may

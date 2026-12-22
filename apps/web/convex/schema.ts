@@ -2041,6 +2041,8 @@ export default defineSchema({
   // One authorization for all pages and fields of a single confirmed lookup.
   // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
   outreachBudgets: defineTable({
+    // Search adapters connected when the run was approved. No keys or credentials.
+    lookupSources: v.optional(v.array(v.string())),
     // Actual responses are independent of the conservative pre-call reservations.
     receipts: v.optional(v.object({
       responses: v.number(), billedHits: v.number(), credits: v.number(), saved: v.number(), review: v.number(),
@@ -2147,8 +2149,8 @@ export default defineSchema({
 
   // When a rate-limited source may next be called, shared by every lookup running at once (the Texas Comptroller turns
   // away a crowd of searches at once): each call takes the next free moment.
-  // A paid source whose account ran out of credit: its lookups wait instead of failing, and one lookup every few minutes
-  // (probeAt) asks it again to see whether it has been topped up. Removed once it answers properly.
+  // A credit hold limits the next approved lookup until probeAt.
+  // A successful response clears this hold without restarting prior work.
   sourceCredit: defineTable({
     source: v.string(),
     since: v.string(),
