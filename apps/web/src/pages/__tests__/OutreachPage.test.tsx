@@ -626,21 +626,26 @@ describe('the Outreach page', () => {
     expect(enrich).not.toHaveBeenCalled();
   });
 
-  it('staff can ask a newly connected source about owners that came back empty, counted first, without asking the sources that missed again', async () => {
+  it('staff can preview and cancel a newly connected source without starting a retry, then approve a cap', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];
     contacts = twoContacts();
     await render('/outreach/l1');
     await click('Data sources');
-    retryNewSources.mockClear();
-    await click('Try new sources on owners that came back empty');
-    expect(retryNewSources).toHaveBeenLastCalledWith('o1', true, 'l1');
     const panel = document.body.querySelector('[data-testid="try-new-sources"]')!;
-    expect(panel.textContent).toContain("3 owners on this list came back empty before connecting EnformionGO. Retrying may use provider credits. No Outreach wallet charge.");
+    expect(panel.textContent).toContain('Connecting a source won’t restart past lookups.');
+    expect(retryNewSources).not.toHaveBeenCalled();
+    await click('Try new sources on owners that came back empty');
+    expect(panel.textContent).toContain('Try EnformionGO for 3 owners on this list? Retrying may use provider credits. No Outreach wallet charge.');
+    await click('Cancel');
+    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1']]);
+    expect(button('Start retry')).toBeFalsy();
+    await click('Try new sources on owners that came back empty');
     await click('$0');
-    await click('Yes, ask them');
-    expect(retryNewSources).toHaveBeenLastCalledWith('o1', false, 'l1', expectedBudget(0));
-    expect(panel.textContent).toContain('3 owners are being asked.');
+    await click('Start retry');
+    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1', expectedBudget(0)]]);
+    expect(panel.textContent).toContain('Retrying lookups for 3 owners.');
+    expect(enrich).not.toHaveBeenCalled();
   });
 
   it('shows staff which vendors use only free searches while Outreach pricing stays the same', async () => {
@@ -770,7 +775,7 @@ describe('the Outreach page', () => {
     expect(retryNewSources).not.toHaveBeenCalled();
   });
 
-  it('hides balance checks for a disconnected Tracerfy key and leaves other providers unchanged', async () => {
+  it('hides a disconnected Tracerfy balance check and requires a manual retry for other providers', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];
     contacts = twoContacts();
@@ -782,7 +787,10 @@ describe('the Outreach page', () => {
     await click('Data sources');
     expect(button('Check balance')).toBeFalsy();
     expect(tracerfyBalance).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-testid="source-credit"]')?.textContent).toMatch(/^Out of credit since Nov 5, .*\. Its lookups are waiting and start again by themselves once it's topped up\.$/);
+    expect(document.querySelector('[data-testid="source-credit"]')?.textContent).toMatch(/^Lookup hold since Nov 5, .*\. After adding credits, retry failed lookups manually\.$/);
+    expect(retryFailed).not.toHaveBeenCalled();
+    expect(retryNewSources).not.toHaveBeenCalled();
+    expect(enrich).not.toHaveBeenCalled();
   });
 
   it('answers at once: a change the server sends shows without a re-read, a lookup shows running before the server replies, and a refused status goes back', async () => {
@@ -1216,21 +1224,26 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="list-total"]')).toBeNull();
   });
 
-  it('shows a manual Tracerfy hold for legacy results in both the row and the owner sheet', async () => {
+  it.each([
+    ['Tracerfy', 'tracerfy', "and starts again by itself once it's topped up."],
+    ['EnformionGO', 'enformion', "and starts again by itself once it's topped up."],
+    ['LeadMagic', 'leadmagic-mobile', 'for your approval.'],
+  ])('shows a manual %s hold and normalizes legacy notes in both the row and owner sheet', async (provider, source, suffix) => {
     lists = [list];
-    const wait = { status: 'failed', at: '2026-11-05T15:01:00Z', error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." };
-    const email = { ...wait, tries: [{ source: 'tracerfy', outcome: 'skipped', note: 'Out of credit; asked again once topped up' }] };
+    const wait = { status: 'failed', at: '2026-11-05T15:01:00Z', error: `${provider} is out of credit. This lookup waits ${suffix}` };
+    const email = { ...wait, tries: [{ source, outcome: 'skipped', note: 'Out of credit; asked again once topped up' }] };
     contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: { phone: wait, email, person: { status: 'none' } } })] };
     await render('/outreach/l1');
     const cells = document.body.querySelectorAll('[data-testid="contact-row"]')[0].querySelectorAll('[data-testid="credit-wait"]');
     expect(Array.from(cells).map((c) => c.textContent?.trim())).toEqual([
-      'Tracerfy lookup on holdManual retry required',
-      'Tracerfy lookup on holdManual retry required',
+      `${provider} lookup on holdManual retry required`,
+      `${provider} lookup on holdManual retry required`,
     ]);
     expect(document.body.querySelector('[data-testid="contact-row"]')!.textContent).not.toContain('Lookup failed');
     expect(Array.from(document.body.querySelectorAll('[data-testid="contact-row"] button')).some((b) => b.textContent === 'Retry')).toBe(false);
     await act(async () => document.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
-    expect(document.body.textContent).toContain('Check the balance before retrying.');
+    expect(document.body.textContent).toContain(`${provider} lookup on hold. Check the balance before retrying.`);
+    expect(document.querySelector('[data-testid="how-found"]')?.textContent).toContain('Credit hold. Manual retry required.');
     expect(document.body.textContent).not.toContain('topped up');
     expect(enrich).not.toHaveBeenCalled();
   });

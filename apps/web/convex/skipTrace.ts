@@ -74,7 +74,7 @@ function webPerson(spend?: (source: string) => Promise<void>): Vendor {
 
 /**
  * What this lookup learned about the sources' credit: one that said it's out is held (its lookups wait); one that was
- * held and answered properly is available again. Tracerfy never restarts other owners.
+ * held and answered properly is available again. Clearing the hold never restarts other owners.
  */
 async function creditNews(ctx: ActionCtx, tries: Try[], held: Set<string>) {
   const ranOut = new Map<string, string>();
@@ -139,7 +139,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   if (!input) return;
   // Resolve the reservation on the server, including for a delayed retry
   // that no longer carries the original discovery flags.
-  const spend = queueId ? await budgetForJob(ctx, queueId) : undefined;
+  const approval = queueId ? await budgetForJob(ctx, queueId) : undefined;
+  const spend = approval?.spend;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
   const storageState = { failed: false, review: false };
@@ -187,7 +188,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
   for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
-    if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
+    // New keys must not enlarge an in-flight run, even after a timeout or
+    // on a later page. Older jobs predate approval of either LeadMagic tool.
+    const wasConnected = approval?.lookupSources?.includes(s.name) ??
+      (s.name !== "leadmagic" && s.name !== "leadmagic-mobile");
+    if (!wasConnected) external.push({ ...s, connected: false });
+    else if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
       if (s.name === "tracerfy") {
         // Only if the free sources leave a gap, once for phone and email together.

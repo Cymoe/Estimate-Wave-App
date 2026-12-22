@@ -154,11 +154,15 @@ test.each(["new sources", "credit probe"])("an existing company's %s job cannot 
   });
   if (!credit) expect(await t.mutation(internal.outreach.tryNewSources, { dryRun: true })).toMatchObject({ asked: 0, sources: [] });
   vi.stubEnv("LEADMAGIC_API_KEY", "test-leadmagic");
-  if (credit) expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
-  else expect(await t.mutation(internal.outreach.tryNewSources, {})).toMatchObject({ asked: 1, sources: ["leadmagic"] });
+  const before = await read();
+  if (credit) expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+  else {
+    expect(await t.mutation(internal.outreach.tryNewSources, { dryRun: true })).toMatchObject({ asked: 1, sources: ["leadmagic"] });
+    expect(await t.mutation(internal.outreach.tryNewSources, {})).toMatchObject({ asked: 0, dryRun: true });
+  }
   await finish();
-  expect(request.mock.calls.map(([url]) => url)).toEqual([leadMagic]);
-  expect((await read()).enrichment?.email.status).toBe("none");
+  expect(request).not.toHaveBeenCalled();
+  expect(await read()).toEqual(before);
 });
 
 test("a rejected keyless search pauses other workers for an hour without creating retries", async () => {

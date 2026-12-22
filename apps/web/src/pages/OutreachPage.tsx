@@ -224,7 +224,7 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
                 <span className="basis-full text-amber-300" data-testid="source-credit">
                   {s.name === 'tracerfy'
                     ? `Lookup hold since ${sourceTime(s.outOfCredit)}. Checking the balance won’t restart lookups.`
-                    : `Out of credit since ${sourceTime(s.outOfCredit)}. Its lookups are waiting and start again by themselves once it's topped up.`}
+                    : `Lookup hold since ${sourceTime(s.outOfCredit)}. After adding credits, retry failed lookups manually.`}
                 </span>
               )}
               {!s.outOfCredit && s.stats.some((st) => st.problem) && (
@@ -248,11 +248,7 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
   );
 };
 
-/**
- * Staff only: owners whose phone or email came back empty before a source now connected was (EnformionGO, added after
- * the lists were looked up) are asked again by the new sources alone. The sources that missed them aren't paid again.
- * It counts first and says which sources; nothing is spent until Yes.
- */
+/** Staff preview the selected list and confirm a spending cap before retrying missing fields. */
 const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
   const [count, setCount] = useState<{ asked: number; more: boolean; sources: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -276,7 +272,7 @@ const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ o
           ? out.asked
             ? null
             : 'No previous misses on this list qualify for a newly connected source.'
-          : `${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner is' : 'owners are'} being asked. Numbers fill in over the next few minutes.${out.more ? ' There are more: press it again when these finish.' : ''}`,
+          : `Retrying lookups for ${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner' : 'owners'}.${out.more ? ' Review the remaining owners when these finish.' : ''}`,
       );
     } catch (e) {
       setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
@@ -289,21 +285,24 @@ const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ o
       {count ? (
         <>
           <span className="text-amber-200">
-            {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list came back empty before connecting {names(count.sources)}. Retrying may use provider credits. No Outreach wallet charge.
+            Try {names(count.sources)} for {count.asked.toLocaleString('en-US')}
+            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
           </span>
           {budget.controls}
           <button type="button" disabled={busy || !budget.valid} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
-            {busy ? 'Starting…' : 'Yes, ask them'}
+            {busy ? 'Starting…' : 'Start retry'}
           </button>
           <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
             Cancel
           </button>
         </>
       ) : (
-        <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
-          {busy ? 'Counting…' : 'Try new sources on owners that came back empty'}
-        </button>
+        <>
+          <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
+            {busy ? 'Counting…' : 'Try new sources on owners that came back empty'}
+          </button>
+          <span className="text-sm text-gray-400">Connecting a source won’t restart past lookups. Review the count and spending cap first.</span>
+        </>
       )}
       {note && <span role="status">{note}</span>}
     </div>
