@@ -206,15 +206,15 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
       );
     }
     case 'failed': {
-      // Waiting on a source's credit (convex/lib/skipTrace.ts creditWaitError): not a failure, and it restarts on its own.
+      // A provider hold can outlast an account refill. Tracerfy needs an explicit retry.
       const waitingOn = creditWaitOf(cell);
       if (waitingOn)
         return (
           <span className="min-w-0" data-testid="credit-wait">
             <span className="flex items-center gap-1 text-gray-300 whitespace-nowrap">
-              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Waiting for {waitingOn} credit</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{waitingOn === 'Tracerfy' ? 'Tracerfy lookup on hold' : `Waiting for ${waitingOn} credit`}</span>
             </span>
-            <span className="block truncate text-[11px] text-gray-500">Starts again by itself once it's topped up</span>
+            <span className="block truncate text-[11px] text-gray-500">{waitingOn === 'Tracerfy' ? 'Manual retry required' : "Starts again by itself once it's topped up"}</span>
           </span>
         );
       return (
@@ -1062,9 +1062,17 @@ const STEP_TITLE: Record<OutreachField, string> = { person: 'Person behind the c
 /** The source a cell is waiting on for credit ("Tracerfy"), from the error the lookup wrote; nothing for a real failure. */
 export const creditWaitOf = (c: OutreachCell) => (c.status === 'failed' ? /^(.+?) is out of credit\. This lookup waits/.exec(c.error ?? '')?.[1] : undefined);
 
+// Saved errors from before manual retries still promise an automatic restart.
+const lookupError = (c: OutreachCell) => creditWaitOf(c) === 'Tracerfy'
+  ? 'Tracerfy lookup on hold. Check the balance before retrying.'
+  : c.error ?? "The lookup didn't go through.";
+
 /** What a step came to, for the badge at its right. */
-const stepBadge = (c: OutreachCell) =>
-  c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : creditWaitOf(c) ? 'Waiting for credit · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
+const stepBadge = (c: OutreachCell) => {
+  const waitingOn = creditWaitOf(c);
+  if (waitingOn) return waitingOn === 'Tracerfy' ? 'On hold · free' : 'Waiting for credit · free';
+  return c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
+};
 
 /**
  * How we found it: each step that has run, with every source's turn in
@@ -1107,7 +1115,9 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
                     <span className="mt-0.5 shrink-0">{TRY_ICON[t.outcome]}</span>
                     <span className="min-w-0">
                       <span className={t.outcome === 'skipped' ? 'text-gray-500' : 'text-gray-200'}>{ledgerName(t.source)}</span>
-                      {t.note && <span className="block text-xs text-gray-500 break-words">{t.note}</span>}
+                      {t.note && <span className="block text-xs text-gray-500 break-words">
+                        {t.source === 'tracerfy' && t.note === 'Out of credit; asked again once topped up' ? 'Credit hold. Manual retry required.' : t.note}
+                      </span>}
                     </span>
                   </li>
                 ))}
@@ -1115,7 +1125,7 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
             ) : s.cell.status === 'running' ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">Asking the sources now…</p>
             ) : s.cell.status === 'failed' ? (
-              <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-amber-300">{s.cell.error ?? "The lookup didn't go through."}</p>
+              <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-amber-300">{lookupError(s.cell)}</p>
             ) : s.cell.source ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">From {ledgerName(s.cell.source)}, before the ledger was kept.</p>
             ) : (
@@ -1340,7 +1350,7 @@ export const ContactSheet: React.FC<{
                 </div>
               ) : (
                 <div className="space-y-2 pt-1">
-                  {person.status === 'failed' && <p className="text-sm text-amber-300">{person.error ?? "The lookup didn't go through."}</p>}
+                  {person.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(person)}</p>}
                   <button type="button" onClick={() => enrich(['person'])} disabled={busy} className={quiet}>
                     <User className="w-4 h-4" /> Find the person behind the company
                   </button>
@@ -1418,7 +1428,7 @@ export const ContactSheet: React.FC<{
               <p className="text-sm text-gray-400">Looking up contact details…</p>
             ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
-                {phone.status === 'failed' && <p className="text-sm text-amber-300">{phone.error ?? "The lookup didn't go through."}</p>}
+                {phone.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(phone)}</p>}
                 <button
                   type="button"
                   onClick={() => (findPhone && !canPay ? onAddFunds() : enrich(fields))}

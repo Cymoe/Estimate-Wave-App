@@ -3674,7 +3674,7 @@ export const tryAgainLater = internalMutation({
   },
 });
 
-/** How often a source out of credit is asked again, by one lookup, to see whether it has been topped up. */
+/** How often a source without a separate balance check can be probed by one lookup. */
 export const CREDIT_PROBE_MS = 10 * 60 * 1000;
 /** How many waiting lookups one pass starts again once a source is topped up; the rest follow in the next pass. */
 const CREDIT_RESUME_MAX = 300;
@@ -3700,7 +3700,7 @@ export const claimCreditProbe = internalMutation({
   },
 });
 
-/** A source answered that it's out of credit: its lookups wait from now on, and it's asked again in 10 minutes. */
+/** Record a provider's rejection. Automatic probes only apply to sources without a separate balance check. */
 export const creditRanOut = internalMutation({
   args: { source: v.string(), note: v.string() },
   handler: async (ctx, { source, note }) => {
@@ -3711,14 +3711,14 @@ export const creditRanOut = internalMutation({
   },
 });
 
-/** A source that was out of credit answered properly: it's topped up, so every lookup waiting on it starts again. */
+/** A successful lookup clears the hold. A Tracerfy approval covers only the owners requested. */
 export const creditBack = internalMutation({
   args: { source: v.string() },
   handler: async (ctx, { source }) => {
     const row = await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique();
     if (!row) return null;
     await ctx.db.delete(row._id);
-    await ctx.scheduler.runAfter(0, internal.outreach.resumeCreditWaits, { source });
+    if (source !== "tracerfy") await ctx.scheduler.runAfter(0, internal.outreach.resumeCreditWaits, { source });
     return null;
   },
 });
@@ -3808,7 +3808,7 @@ export const resumeCreditWaits = internalMutation({
 });
 
 /**
- * Every 10 minutes (crons.ts): for each source out of credit whose probe time has come, one waiting lookup goes back in
+ * Every 10 minutes (crons.ts): for each eligible source whose probe time has come, one waiting lookup goes back in
  * line to ask it. If it answers properly, it's topped up and the rest follow (creditBack); if not, it waits 10 more
  * minutes. A source with nobody waiting on it is let go: the next lookup asks it as usual.
  */
@@ -3817,7 +3817,8 @@ export const probeCreditHolds = internalMutation({
   handler: async (ctx) => {
     let probing = 0;
     for (const row of await ctx.db.query("sourceCredit").take(50)) {
-      if (row.probeAt > Date.now()) continue;
+      // Never spend against an earlier request to find out if Tracerfy was refilled.
+      if (row.source === "tracerfy" || row.probeAt > Date.now()) continue;
       const { waiting: [one], pausedWait } = await ownersWaitingOn(ctx, row.source, 1);
       if (!one) {
         // A pause is not evidence that the provider has been topped up.

@@ -2656,7 +2656,7 @@ describe("a company's lists", () => {
     await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
-    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
+    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying." });
     expect(now.enrichment.phone.tries).toEqual([
       { source: "batchdata", outcome: "miss", note: "No match" },
       { source: "tracerfy", outcome: "error", note: "Tracerfy: HTTP 402 (Insufficient credits. Instant trace requires 5 credits per lookup. You have 0 credits.)" },
@@ -2676,11 +2676,12 @@ describe("a company's lists", () => {
       "fetch",
       vi.fn(async (url: string) => {
         const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        if (new URL(url).pathname.endsWith("/analytics/usage/")) return json({ balance: { credits: 5 } });
         return url.includes("batchdata") ? json({ results: { persons: [] } }) : json({ hit: false });
       }),
     );
-    // Topped up: once the 10 minutes are up, the next lookup asks Tracerfy again, and its proper answer lifts the hold.
-    vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
+    // An explicit retry can use a refill immediately. A real response, even a miss, clears the hold.
+    vi.setSystemTime(NOW + 1);
     await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect((await read()).rows.find((r) => r.id === ortiz.id)!.enrichment.phone.status).toBe("none");
@@ -4013,7 +4014,7 @@ describe("a company's lists", () => {
     expect(asked.some((u) => u.includes("anthropic"))).toBe(false);
   });
 
-  test("a source out of credit: its lookups wait instead of failing, and start again by themselves once it's topped up", async () => {
+  test("Tracerfy checks credit for approved retries only and never revives other waiting lookups", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const t = setup();
     await addParcels(t, ROLL);
@@ -4024,60 +4025,77 @@ describe("a company's lists", () => {
     for (const who of ["wealthy", "recent_buyer", "absentee"] as const) await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const [a, b] = (await read()).rows.filter((r) => !r.company);
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ tracerfy: 100_000, "tracerfy-dnc": 20_000 }));
     vi.stubEnv("TRACERFY_API_KEY", "tf-key");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
-    let dry = true;
+    const number = "4325550300";
+    await t.run(ctx => ctx.db.insert("outreachDncResults", { organizationId: org, results: [{ number, dnc: false, litigator: false }] }));
+    let credits: number | null = 0;
     let traces = 0;
+    let checks = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
-        const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-        if (url.endsWith("/dnc/lookup/")) {
-          const phones = (body as unknown as Array<{ phone: string }>).map((p) => p.phone);
-          return json({ results: phones.map((phone) => ({ phone, hit: false, national_dnc: false, state_dnc: false, state_dnc_list: [], litigator: false, is_clean: true })) });
+        if (new URL(url).pathname.endsWith("/analytics/usage/") && (init?.method ?? "GET") === "GET") {
+          checks++;
+          return credits === null ? Response.json({}, { status: 503 }) : Response.json({ balance: { credits } });
         }
+        if (!url.endsWith("/trace/lookup/") || init?.method !== "POST") throw new Error("Unexpected request");
         traces++;
-        if (dry) return json({ message: "Insufficient credits." }, 402);
-        return json({ hit: true, persons_count: 1, persons: [{ first_name: body.first_name, last_name: body.last_name, phones: [{ number: `43255503${traces}0`.slice(0, 10), type: "Mobile", rank: 1 }], emails: [] }] });
+        if (!credits) return Response.json({ message: "Insufficient credits." }, { status: 402 });
+        const { first_name, last_name } = JSON.parse(String(init.body));
+        return Response.json({ hit: true, persons: [{ first_name, last_name, phones: [{ number, type: "Mobile" }] }] });
       }),
     );
     const cell = async (id: string) => (await read()).rows.find((r) => r.id === id)!.enrichment.phone;
     const holds = async () => await t.run(async (ctx) => (await ctx.db.query("sourceCredit").collect()).map((r) => r.source));
+    const request = async (id: typeof a.id, runKey: string) => {
+      await co.as.mutation(api.outreach.enrich, {
+        organizationId: org, listId: null, contactIds: [id], fields: ["phone"], providerBudget: { runKey, capCents: 2000 },
+      });
+      await t.finishAllScheduledFunctions(() => {});
+    };
 
-    // Tracerfy runs dry: the phone waits on it (said plainly), and Tracerfy is held.
-    await legacyQueue(t, co, { organizationId: org, contactIds: [a.id], fields: ["phone"] });
-    await t.finishAllScheduledFunctions(() => {});
-    expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
+    await request(a.id, "dry");
+    expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying." });
     expect(await holds()).toEqual(["tracerfy"]);
-    expect(traces).toBe(1);
+    expect([traces, checks]).toEqual([1, 0]);
 
-    // The next owner asked for meanwhile isn't sent to Tracerfy at all: it waits too.
-    await legacyQueue(t, co, { organizationId: org, contactIds: [b.id], fields: ["phone"] });
-    await t.finishAllScheduledFunctions(() => {});
-    expect(traces).toBe(1);
+    // Zero credits, unavailability and less than one trace must all fail closed.
+    await request(b.id, "empty");
+    expect([traces, checks]).toEqual([1, 1]);
     expect((await cell(b.id)).tries).toContainEqual({ source: "tracerfy", outcome: "skipped", note: CREDIT_WAIT });
-    expect((await cell(b.id)).status).toBe("failed");
+    const waiting = await cell(b.id);
+    expect(waiting.status).toBe("failed");
+    credits = null;
+    await request(a.id, "unavailable");
+    expect(await holds()).toEqual(["tracerfy"]);
+    credits = 4;
+    await request(a.id, "insufficient");
+    expect([traces, checks]).toEqual([1, 3]);
+    expect(await holds()).toEqual(["tracerfy"]);
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org })).toMatchObject({ usedMicros: 0 });
 
-    // Before the 10 minutes are up, the check does nothing; after, one waiting owner asks Tracerfy. Still dry: it waits on.
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+    // Even a fully funded provider doesn't authorize a cron to run either owner.
+    credits = 100;
     vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
     await t.finishAllScheduledFunctions(() => {});
-    expect(traces).toBe(2);
+    expect([traces, checks]).toEqual([1, 3]);
     expect(await holds()).toEqual(["tracerfy"]);
 
-    // Topped up: the next check's owner gets its phone, and the other one starts again by itself and gets its own.
-    dry = false;
-    vi.setSystemTime(NOW + 2 * CREDIT_PROBE_MS + 2);
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
-    await t.finishAllScheduledFunctions(() => {});
+    // Only the approved owner runs, using a cached DNC check. No old work resumes.
+    await request(a.id, "approved-retry");
+    expect([traces, checks]).toEqual([2, 4]);
     expect(await holds()).toEqual([]);
+    const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+    await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
+    await t.finishAllScheduledFunctions(() => {});
     expect(await cell(a.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
-    expect(await cell(b.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
-    expect((await read()).balanceCents).toBe(800);
-    // Nothing left waiting: the check is a no-op.
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+    expect(await cell(b.id)).toEqual(waiting);
+    expect((await read()).balanceCents).toBe(900);
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org })).toMatchObject({ usedMicros: 100_000 });
   });
 
   test("running lookups hold what they could charge, so a second batch can't spend the same balance; a hit the balance can't pay for isn't handed over", async () => {

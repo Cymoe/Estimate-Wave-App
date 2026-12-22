@@ -2,6 +2,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import type { LandDeal } from '../../../convex/lib/landDeals';
+import type { TracerfyBalance } from '../../lib/api';
 import { MAX_ROWS } from '../../../convex/lib/outreach';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -74,6 +75,7 @@ const expectedBudget = (capCents = 2000) => ({ capCents, runKey: expect.stringMa
 const enrich = jest.fn<Promise<{queued: number; costCents: number; at: string}>, unknown[]>(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
 const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
+const tracerfyBalance = jest.fn<Promise<TracerfyBalance>, []>();
 const mockWatchCosts = jest.fn<() => void, [string, string | undefined, (costs: unknown) => void, () => void]>(() => () => {});
 const mockCompanyReport = jest.fn<() => void, unknown[]>(() => () => {});
 const retryFailed = jest.fn(async (_org: string, dryRun = false) => ({ asked: 2, dryRun, more: false }));
@@ -193,6 +195,7 @@ jest.mock('../../lib/api', () => ({
     tally: (...args: unknown[]) => tally(...(args as [])),
     watchProgress: (...args: unknown[]) => watchProgress(...(args as [string, (p: unknown) => void])),
     sources: (...args: unknown[]) => sources(...(args as [])),
+    tracerfyBalance: (...args: []) => tracerfyBalance(...args),
     retryFailed: (...args: Parameters<typeof retryFailed>) => retryFailed(...args),
     retryNewSources: (...args: unknown[]) => retryNewSources(...(args as [string, boolean?])),
     status: async () => ownersState,
@@ -659,19 +662,72 @@ describe('the Outreach page', () => {
     expect(enrich).not.toHaveBeenCalled();
   });
 
-  it('a source out of credit says so on Data sources: its lookups wait and start again by themselves', async () => {
+  it('checks the shared Tracerfy balance only on request and keeps the lookup hold separate', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];
     contacts = twoContacts();
     sources.mockImplementationOnce(async () => [
       { name: 'tracerfy', fields: ['phone', 'email'], connected: true, outOfCredit: '2026-11-05T14:00:00.000Z', stats: [{ field: 'phone', attempts: 4, hits: 2, chargedCents: 200, problem: 'Tracerfy: HTTP 402 (Insufficient credits.)' }] },
+      { name: 'tracerfy-dnc', fields: ['phone'], connected: true, stats: [] },
+    ]);
+    const checkedAt = '2026-12-21T18:00:00.000Z';
+    tracerfyBalance.mockResolvedValueOnce({ status: 'ok', credits: 0, checkedAt })
+      .mockResolvedValueOnce({ status: 'ok', credits: 1234, checkedAt });
+    await render('/outreach/l1');
+    await click('Data sources');
+    const panel = document.querySelector('[data-testid="sources-panel"]')!;
+    expect(tracerfyBalance).not.toHaveBeenCalled();
+    expect(panel.textContent?.match(/Check balance/g)).toHaveLength(1);
+    expect(panel.querySelector('[data-testid="source-problem"]')).toBeNull();
+    await click('Check balance');
+    expect(panel.textContent).toContain('0 credits shared with DNC');
+    expect(panel.querySelector('time')?.dateTime).toBe(checkedAt);
+    await click('Refresh balance');
+    expect(panel.textContent).toContain('1,234 credits shared with DNC');
+    expect(panel.textContent).toContain('Lookup hold since Nov 5');
+    expect(panel.textContent).not.toContain('Out of credit');
+    expect(tracerfyBalance.mock.calls).toEqual([[], []]);
+    expect(enrich).not.toHaveBeenCalled();
+    expect(retryFailed).not.toHaveBeenCalled();
+    expect(retryNewSources).not.toHaveBeenCalled();
+  });
+
+  it('disables a pending check and never shows a failed read as zero or exposes provider errors', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    sources.mockResolvedValueOnce([{ name: 'tracerfy', connected: true, stats: [] }]);
+    let resolve!: (answer: TracerfyBalance) => void;
+    tracerfyBalance.mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
+      .mockRejectedValueOnce(new Error('Private provider response'));
+    await render('/outreach/l1');
+    await click('Data sources');
+    await click('Check balance');
+    expect(button('Checking…').disabled).toBe(true);
+    await act(async () => resolve({ status: 'unauthorized', checkedAt: '2026-12-21T18:00:00.000Z' }));
+    expect(document.body.textContent).toContain('Check the Tracerfy API key.');
+    await click('Refresh balance');
+    expect(document.body.textContent).toContain('Balance unavailable.');
+    expect(document.body.textContent).not.toContain('Private provider response');
+    expect(document.body.textContent).not.toContain('0 credits shared');
+    expect(enrich).not.toHaveBeenCalled();
+    expect(retryFailed).not.toHaveBeenCalled();
+    expect(retryNewSources).not.toHaveBeenCalled();
+  });
+
+  it('hides balance checks for a disconnected Tracerfy key and leaves other providers unchanged', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    sources.mockResolvedValueOnce([
+      { name: 'tracerfy', connected: false, stats: [] },
+      { name: 'enformion', connected: true, outOfCredit: '2026-11-05T14:00:00.000Z', stats: [] },
     ]);
     await render('/outreach/l1');
     await click('Data sources');
-    const line = document.body.querySelector('[data-testid="source-credit"]')!;
-    expect(line.textContent).toMatch(/^Out of credit since Nov 5, .*\. Its lookups are waiting and start again by themselves once it's topped up\.$/);
-    // The raw 402 isn't repeated under it.
-    expect(document.body.querySelector('[data-testid="source-problem"]')).toBeNull();
+    expect(button('Check balance')).toBeFalsy();
+    expect(tracerfyBalance).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="source-credit"]')?.textContent).toMatch(/^Out of credit since Nov 5, .*\. Its lookups are waiting and start again by themselves once it's topped up\.$/);
   });
 
   it('answers at once: a change the server sends shows without a re-read, a lookup shows running before the server replies, and a refused status goes back', async () => {
@@ -1105,18 +1161,23 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="list-total"]')).toBeNull();
   });
 
-  it("a lookup waiting on a source's credit says so, not \"Lookup failed\", and has no Retry", async () => {
+  it('shows a manual Tracerfy hold for legacy results in both the row and the owner sheet', async () => {
     lists = [list];
     const wait = { status: 'failed', at: '2026-11-05T15:01:00Z', error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." };
-    contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: { phone: wait, email: wait, person: { status: 'none' } } })] };
+    const email = { ...wait, tries: [{ source: 'tracerfy', outcome: 'skipped', note: 'Out of credit; asked again once topped up' }] };
+    contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: { phone: wait, email, person: { status: 'none' } } })] };
     await render('/outreach/l1');
     const cells = document.body.querySelectorAll('[data-testid="contact-row"]')[0].querySelectorAll('[data-testid="credit-wait"]');
     expect(Array.from(cells).map((c) => c.textContent?.trim())).toEqual([
-      "Waiting for Tracerfy creditStarts again by itself once it's topped up",
-      "Waiting for Tracerfy creditStarts again by itself once it's topped up",
+      'Tracerfy lookup on holdManual retry required',
+      'Tracerfy lookup on holdManual retry required',
     ]);
     expect(document.body.querySelector('[data-testid="contact-row"]')!.textContent).not.toContain('Lookup failed');
     expect(Array.from(document.body.querySelectorAll('[data-testid="contact-row"] button')).some((b) => b.textContent === 'Retry')).toBe(false);
+    await act(async () => document.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
+    expect(document.body.textContent).toContain('Check the balance before retrying.');
+    expect(document.body.textContent).not.toContain('topped up');
+    expect(enrich).not.toHaveBeenCalled();
   });
 
   it('search and the quick filters narrow the table: ready to call, has email, needs you', async () => {

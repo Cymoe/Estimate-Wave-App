@@ -13,6 +13,7 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
+import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
@@ -71,7 +72,7 @@ function webPerson(spend?: (source: string) => Promise<void>): Vendor {
 
 /**
  * What this lookup learned about the sources' credit: one that said it's out is held (its lookups wait); one that was
- * held and answered properly is topped up, and every lookup waiting on it starts again.
+ * held and answered properly is available again. Tracerfy never restarts other owners.
  */
 async function creditNews(ctx: ActionCtx, tries: Try[], held: Set<string>) {
   const ranOut = new Map<string, string>();
@@ -167,14 +168,21 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
   if (simulate && !unified) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own, paid);
-  // A source out of credit is passed over (the field waits on it) until it's topped up; one lookup every few minutes
-  // asks it anyway, to find out whether it has been.
+  // In an approved lookup, check held Tracerfy using only its free account endpoint.
+  // The trace itself still has to be reached in the waterfall and pass its normal spend checks.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
   for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
     if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
-    else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f)) && !(await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name }))) {
-      external.push({ ...s, skipNote: CREDIT_WAIT });
+    else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
+      if (s.name === "tracerfy") {
+        // Only if the free sources leave a gap, once for phone and email together.
+        let ready: Promise<boolean> | undefined;
+        external.push({ ...s, creditReady: () => (ready ??= canTraceAfterHold()) });
+      } else {
+        const ready = await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name });
+        external.push(ready ? s : { ...s, skipNote: CREDIT_WAIT });
+      }
     } else external.push(s);
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
@@ -245,8 +253,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
-    // Nobody found it and a source that might have is out of credit: the field waits on it, and starts again by itself
-    // once it's topped up, rather than counting as a miss or a failure that needs a hand.
+    // Credit holds are distinct from misses and transient provider failures.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {
       await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, ...scope, error: creditWaitError(waitsOn), tries: o.tries, bulkDnc: field === "phone" && (spend ? bulkDnc : bulk) });

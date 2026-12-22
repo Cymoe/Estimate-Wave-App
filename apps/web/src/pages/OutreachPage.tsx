@@ -5,7 +5,7 @@ import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSq
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
-import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource, type ProviderBudget } from '../lib/api';
+import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource, type ProviderBudget, type TracerfyBalance } from '../lib/api';
 import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
 import { LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
@@ -142,6 +142,42 @@ function pruneGone(c: OutreachContacts, gone: Gone): OutreachContacts {
   return { ...c, rows };
 }
 
+const sourceTime = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const TracerfyCredits = () => {
+  const [busy, setBusy] = useState(false);
+  const [balance, setBalance] = useState<TracerfyBalance | null>(null);
+  const check = async () => {
+    setBusy(true);
+    try {
+      setBalance(await outreachAPI.tracerfyBalance());
+    } catch {
+      setBalance({ status: 'unavailable', checkedAt: new Date().toISOString() });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" className="text-[#7fb0e0] hover:text-white disabled:text-gray-400" disabled={busy} onClick={check}>
+        {busy ? 'Checking…' : balance ? 'Refresh balance' : 'Check balance'}{!busy && ' · Free'}
+      </button>
+      <span role="status" className="text-gray-300 tabular-nums">
+        {balance?.status === 'ok' ? (
+          <>
+            {balance.credits.toLocaleString('en-US')} {balance.credits === 1 ? 'credit' : 'credits'} shared with DNC
+            {' · '}Checked <time dateTime={balance.checkedAt}>{sourceTime(balance.checkedAt)}</time>
+          </>
+        ) : balance ? (
+          <span className="text-amber-300">
+            {balance.status === 'missing' ? 'Tracerfy key missing.' : balance.status === 'unauthorized' ? 'Check the Tracerfy API key.' : 'Balance unavailable. Try again later.'}
+          </span>
+        ) : null}
+      </span>
+    </>
+  );
+};
+
 /** Staff only: the stack in order, whether each source is connected, and how it has done for this company. */
 const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummary; rows: OutreachContact[] }> = ({ organizationId, list, rows }) => {
   const [sources, setSources] = useState<OutreachSource[] | null>(null);
@@ -180,10 +216,12 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
                   {s.name === 'treg' && !s.connected && ' Add TREG_TOKEN in Convex to enable Treg.'}
                 </span>
               )}
+              {s.name === 'tracerfy' && s.connected && <TracerfyCredits />}
               {s.outOfCredit && (
                 <span className="basis-full text-amber-300" data-testid="source-credit">
-                  Out of credit since {new Date(s.outOfCredit).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}. Its lookups are
-                  waiting and start again by themselves once it's topped up.
+                  {s.name === 'tracerfy'
+                    ? `Lookup hold since ${sourceTime(s.outOfCredit)}. Checking the balance won’t restart lookups.`
+                    : `Out of credit since ${sourceTime(s.outOfCredit)}. Its lookups are waiting and start again by themselves once it's topped up.`}
                 </span>
               )}
               {!s.outOfCredit && s.stats.some((st) => st.problem) && (

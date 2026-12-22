@@ -79,6 +79,8 @@ export type Vendor = {
   connected: boolean;
   /** Not asked on this lookup, with why ("Missed before"): an owner tried again for a newly connected source only. */
   skipNote?: string;
+  /** Check a held account for free only if this lookup actually reaches it. */
+  creditReady?: () => Promise<boolean>;
   /** Costs nothing per call: still asked for the person after a hit, so two sources naming the same one can be shown. */
   free?: boolean;
   /** How much a free source's word on the person counts: a filed record (3) outranks a permit's applicant (2), which outranks a guess from the roll (1). A higher one that disagrees takes over. */
@@ -1667,13 +1669,15 @@ export type Progress = (field: Field, tries: Try[], asking?: string) => Promise<
 export const NOT_CONNECTED = "Not connected";
 /** A source's note when an owner is tried again for a newly connected source: the sources that missed before aren't paid again. */
 export const MISSED_BEFORE = "Missed before; not asked again";
-/** A source's note while it's out of credit: not asked until it's topped up (one lookup now and then checks whether it is). */
+/** Persisted marker for a skipped source. Keep stable for previously saved lookup attempts. */
 export const CREDIT_WAIT = "Out of credit; asked again once topped up";
 /** A source's answer that says its account is out of credit or funds (Tracerfy's 402 "Insufficient credits.", OpenSOSData's "out of credit"). */
 export const isOutOfCredit = (note?: string) => /HTTP 402\b|out of credit|insufficient (credit|fund|balance)|no (credits|funds) (left|remaining)|credits? (exhausted|used up)/i.test(note ?? "");
 const CREDIT_LABEL: Record<string, string> = { tracerfy: "Tracerfy", enformion: "EnformionGO", batchdata: "BatchData", opensosdata: "OpenSOSData", leadmagic: "LeadMagic", "leadmagic-mobile": "LeadMagic", hunter: "Hunter", cobalt: "Cobalt" };
 /** The cell's error while it waits for a source's credit. */
-export const creditWaitError = (source: string) => `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits and starts again by itself once it's topped up.`;
+export const creditWaitError = (source: string) => source === "tracerfy"
+  ? "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying."
+  : `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits and starts again by itself once it's topped up.`;
 /** The source a field's tries say it's waiting on for credit, if any. */
 export const waitingOnCredit = (tries: Array<{ source: string; outcome: string; note?: string }>) =>
   tries.find((t) => (t.outcome === "skipped" && t.note === CREDIT_WAIT) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
@@ -1744,6 +1748,10 @@ export async function waterfall(
       const why = vendor.applies?.(input);
       if (why) {
         tries.push({ source: vendor.name, outcome: "skipped", note: why });
+        continue;
+      }
+      if (vendor.creditReady && !(await vendor.creditReady())) {
+        tries.push({ source: vendor.name, outcome: "skipped", note: CREDIT_WAIT });
         continue;
       }
       if (progress) await progress(field, [...tries], vendor.name).catch(() => {});

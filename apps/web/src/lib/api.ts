@@ -1633,11 +1633,12 @@ export type OutreachSource = {
   name: string;
   fields: OutreachField[];
   connected: boolean;
-  /** When it ran out of credit: its lookups wait, and start again by themselves once it's topped up. */
+  /** When the credit hold started. The provider's current balance may have changed. */
   outOfCredit?: string;
   /** problem: the source's last answer that needs a hand (a refused key, no credits), until it answers properly again. */
   stats: Array<{ field: OutreachField; attempts: number; hits: number; chargedCents: number; lastAt?: string; problem?: string; problemAt?: string }>;
 };
+export type TracerfyBalance = import('convex/server').FunctionReturnType<typeof api.tracerfyBalance.check>;
 /** count: what one list holds; total: how many owners the ask reaches (a floor when truncated). */
 export type OutreachPreview = { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
 export type OutreachInterpreted =
@@ -1885,6 +1886,7 @@ export const outreachAPI = {
   retryNewSources: (organizationId: string, dryRun = false, listId?: string, providerBudget?: ProviderBudget): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
     run('mutation', api.outreach.retryNewSources, defined({ organizationId, dryRun, listId, providerBudget: dryRun ? undefined : providerBudget })),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
+  tracerfyBalance: (): Promise<TracerfyBalance> => run('action', api.tracerfyBalance.check, {}),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),
   rebuild: (): Promise<{ fetched: number; added: number; updated: number; error?: string }> => run('action', api.outreachRebuild.rebuildNow, {}),

@@ -14,7 +14,7 @@ afterEach(() => {
 
 const source = "tracerfy";
 
-async function fixture() {
+async function fixture(source = "tracerfy") {
   // Keep the scheduler under test control, including the interval between queueing and dispatch.
   vi.useFakeTimers({ now: Date.parse("2026-11-05T15:00:00Z"), toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
@@ -123,7 +123,8 @@ test("a credit check leaves a paused land owner and the provider hold alone", as
 });
 
 test.each(["probe", "resume"])("%s skips both paused passes and reaches an older unrelated owner", async (mode) => {
-  const { t, waiting, pause, queue, cells, addHold, checkNoCharges } = await fixture();
+  const source = "enformion";
+  const { t, waiting, pause, queue, cells, addHold, checkNoCharges } = await fixture(source);
   const eligible = await waiting("eligible", "email");
   const manual = await waiting("manual");
   const automatic = await waiting("automatic", "email");

@@ -70,8 +70,8 @@ crons.interval("send outreach emails", { minutes: 5 }, internal.emailOutreach.se
 // The lookup queue starts itself (after a request, when a lookup ends); this
 // is the safety net should that chain ever break. One small read when empty.
 crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, {});
-// A paid source out of credit: every 10 minutes one waiting lookup checks whether it has been topped up; once it has,
-// every lookup waiting on it starts again (outreach.probeCreditHolds).
+// Other providers can retry one waiting lookup every ten minutes. Tracerfy has
+// a free balance endpoint and needs an explicit request to retry any lookup.
 crons.interval("outreach credit check", { minutes: 10 }, internal.outreach.probeCreditHolds, {});
 // A source newly connected (its key added on the deployment): the owners who came back empty while it wasn't are asked
 // by it alone, the sources that missed them not again (outreach.tryNewSources). Nothing to do costs one small read.

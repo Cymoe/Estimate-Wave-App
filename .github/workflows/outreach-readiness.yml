@@ -1,9 +1,15 @@
 name: Check Outreach provider settings
 
-# Confirm key changes on the deployed backend without deploying, looking up
-# owners, calling providers, or printing any credential or contact data.
+# Read-only settings. Only an explicit dispatch may also ask Convex for
+# Tracerfy's free account balance. No owner lookups or provider keys here.
 on:
   workflow_dispatch:
+    inputs:
+      balance_public_key:
+        description: "Optional RSA public key (base64 DER SPKI) for a sealed, free Tracerfy balance report"
+        required: false
+        type: string
+        default: ''
   push:
     branches: [main]
     paths: ['.github/workflows/outreach-readiness.yml']
@@ -29,6 +35,7 @@ jobs:
         working-directory: apps/web
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          BALANCE_PUBLIC_KEY: ${{ inputs.balance_public_key }}
         run: |
           node <<'NODE'
           const { spawnSync } = require("node:child_process");
@@ -36,12 +43,14 @@ jobs:
           const deployment = key?.match(/^(?:dev|prod|preview):([a-z0-9-]+)\|.+$/)?.[1];
           // Match the live web app, regardless of the Convex environment label.
           if (deployment !== "basic-owl-573") throw new Error("Expected the Webb Leads deployment");
-          const result = spawnSync("../../node_modules/.bin/convex", ["run", "outreach:readiness"], {
-            encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key },
-          });
-          if (result.status !== 0) throw new Error("Convex readiness query failed");
-          let config;
-          try { config = JSON.parse(result.stdout); } catch { throw new Error("Invalid readiness response"); }
+          function read(name) {
+            const result = spawnSync("../../node_modules/.bin/convex", ["run", name], {
+              encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key },
+            });
+            if (result.status !== 0) throw new Error("Convex check failed");
+            try { return JSON.parse(result.stdout); } catch { throw new Error("Invalid check response"); }
+          }
+          const config = read("outreach:readiness");
           const { exa, treg } = config?.freeDiscovery ?? {};
           const { connected, creditHold, screening } = config?.bulkDnc ?? {};
           if (![exa, treg, connected, creditHold].every(v => typeof v === "boolean") || !Number.isSafeInteger(screening)) {
@@ -50,4 +59,22 @@ jobs:
           console.log("Deployment", deployment);
           console.log("Free discovery enabled", { exa, treg });
           console.log("Bulk DNC", { connected, creditHold, screening });
+          if (process.env.BALANCE_PUBLIC_KEY) {
+            // Public logs must not disclose the account balance. Only the
+            // operator holding the corresponding private key can read it.
+            const { createPublicKey, publicEncrypt } = require("node:crypto");
+            const recipient = createPublicKey({
+              key: Buffer.from(process.env.BALANCE_PUBLIC_KEY, "base64"), type: "spki", format: "der",
+            });
+            if (recipient.asymmetricKeyType !== "rsa" || !(recipient.asymmetricKeyDetails?.modulusLength >= 2048)) {
+              throw new Error("Expected an RSA public key of at least 2048 bits");
+            }
+            const { status, credits, checkedAt } = read("tracerfyBalance:inspect");
+            if (["missing", "unauthorized", "unavailable"].includes(status)) throw new Error("Tracerfy balance " + status);
+            if (status !== "ok" || !Number.isSafeInteger(credits) || credits < 0 || !Number.isFinite(Date.parse(checkedAt))) {
+              throw new Error("Invalid balance response");
+            }
+            const report = JSON.stringify({ credits, checkedAt: new Date(checkedAt).toISOString() });
+            console.log("Sealed balance", publicEncrypt({ key: recipient, oaepHash: "sha256" }, Buffer.from(report)).toString("base64"));
+          }
           NODE
