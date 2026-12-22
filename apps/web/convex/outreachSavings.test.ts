@@ -69,7 +69,7 @@ test.each([false, true])("one retry for both fields retains their progress, hold
   vi.stubEnv("TRACERFY_API_KEY", "tf-test");
   vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api");
   vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
-  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ "tracerfy-dnc": 1000 }));
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
   let lookups = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/trace/lookup/")) {
@@ -106,7 +106,7 @@ test.each([false, true])("one retry for both fields retains their progress, hold
   await t.action(internal.outreachDnc.submit, { batchId });
   await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number: "4325550300", dnc: false, litigator: false }] });
   await t.mutation(internal.outreachDnc.settle, { batchId });
-  expect(await t.run(ctx => ctx.db.get(budgetId))).toMatchObject({ usedMicros: 301000, walletCents: UNLOCK_CENTS });
+  expect(await t.run(ctx => ctx.db.get(budgetId))).toMatchObject({ usedMicros: 320_000, walletCents: UNLOCK_CENTS });
   expect((await read()).enrichment).toMatchObject({ phone: { status: "found", chargedCents: UNLOCK_CENTS }, email: { status: "found" } });
   expect(await t.run(async (ctx) => ctx.db.query("walletTransactions").collect())).toHaveLength(1);
   expect(await queue()).toEqual([]);

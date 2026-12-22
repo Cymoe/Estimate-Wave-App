@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { FREE_LOOKUPS, UNLOCK_CENTS } from "./lib/outreach";
-import { openBudget } from "./outreachCosts";
+import { openBudget, reserveUsage } from "./outreachCosts";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -63,7 +63,7 @@ test("a single-contact lookup shares one cap across the trace and bulk scrub, wi
   const { t, as, organizationId, fetchMock, batch, submit, settle } = await fixture();
   for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID"]) vi.stubEnv(key, "");
   vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api");
-  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ tracerfy: 100_000, "tracerfy-dnc": 1_000 }));
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
   const contactId = await t.run((ctx) => ctx.db.insert("outreachContacts", {
     organizationId, name: "Vance Robert", key: "seller:VANCE", properties: 1, totalValueCents: 0,
     why: "Test", kinds: [], listIds: [], status: "new", createdAt: new Date().toISOString(),
@@ -80,12 +80,12 @@ test("a single-contact lookup shares one cap across the trace and bulk scrub, wi
     "https://mock.tracerfy.com/v1/api/trace/lookup/", "https://mock.tracerfy.com/v2/api/dnc/scrub/",
   ]);
   expect(await as.query(api.outreachCosts.latest, { organizationId })).toMatchObject({
-    capCents: 2000, active: true, usedMicros: 101_000, walletCents: 0, callablePhones: 0,
+    capCents: 2000, active: true, usedMicros: 120_000, walletCents: 0, callablePhones: 0,
   });
   await t.mutation(internal.outreachDnc.complete, { ...job, results: [clean("4325550001")] });
   await settle(job);
   expect(await as.query(api.outreachCosts.latest, { organizationId })).toMatchObject({
-    active: false, usedMicros: 101_000, walletCents: UNLOCK_CENTS, callablePhones: 1, blocked: 0,
+    active: false, usedMicros: 120_000, walletCents: UNLOCK_CENTS, callablePhones: 1, blocked: 0,
     providers: [{ source: "tracerfy", units: 1 }, { source: "tracerfy-dnc", units: 1 }],
   });
 });
@@ -197,9 +197,10 @@ test("a zero cap allows cached answers from a prior approval but blocks a new nu
   expect((await unknown())?.phones).toBeUndefined();
 });
 
-test.each(["missing rate", "missing key", "lost response"])("a single phone fails closed on %s", async (scenario) => {
+test.each(["disabled rate", "underpriced rate", "missing key", "lost response"])("a single phone fails closed on %s", async (scenario) => {
   const { t, approve, stage, read, batch, submit, settle, fetchMock } = await fixture();
-  if (scenario === "missing rate") vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", "{}");
+  if (scenario === "disabled rate") vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"tracerfy-dnc":0}');
+  if (scenario === "underpriced rate") vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"tracerfy-dnc":19999}');
   if (scenario === "missing key") vi.stubEnv("TRACERFY_API_KEY", "");
   if (scenario === "lost response") fetchMock.mockRejectedValueOnce(new Error("network error"));
   const budget = await approve("single");
@@ -213,4 +214,56 @@ test.each(["missing rate", "missing key", "lost response"])("a single phone fail
   expect((await contact())?.phones).toBeUndefined();
   expect((await contact())?.enrichment?.phone.status).toBe("failed");
   expect(await t.run((ctx) => ctx.db.query("walletTransactions").collect())).toEqual([]);
+});
+
+test("the default $20 admits exactly 1,000 bulk DNC checks, even with competing workers", async () => {
+  const { t, organizationId, read, fetchMock } = await fixture();
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
+  const { userId } = (await t.run(ctx => ctx.db.query("memberships").unique()))!;
+  const id = await t.run(ctx => openBudget(ctx, organizationId, userId, undefined));
+  const reserve = (units: number) => t.run(ctx => reserveUsage(ctx, id, organizationId, "tracerfy-dnc", units, true));
+  expect((await t.query(internal.outreach.readiness, {})).bulkDnc).toMatchObject({
+    priced: true, perNumberMicros: 20_000, screening: 0,
+  });
+  expect(await reserve(999)).toEqual({ ok: true, units: 999 });
+  expect(await read(id)).toMatchObject({ capCents: 2000, usedMicros: 19_980_000 });
+  const last = await Promise.all([reserve(1), reserve(1)]);
+  expect(last.filter(r => r.ok)).toHaveLength(1);
+  expect(await reserve(1)).toMatchObject({ ok: false, error: expect.stringContaining("cap") });
+  expect(await read(id)).toMatchObject({
+    usedMicros: 20_000_000, blocked: 2, walletCents: 0,
+    providers: [{ source: "tracerfy-dnc", usedMicros: 20_000_000, units: 1000, blocked: 2 }],
+  });
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test("a $19.90 trace reservation leaves five bulk checks, with duplicates and cached numbers excluded", async () => {
+  const { t, organizationId, approve, stage, read, batch, submit, uploads } = await fixture();
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"zerobounce":1000}');
+  const id = await approve("mixed");
+  expect(await t.run(ctx => reserveUsage(ctx, id, organizationId, "tracerfy", 199))).toEqual({ ok: true, units: 199 });
+  await t.run(ctx => ctx.db.insert("outreachDncResults", { organizationId, results: [clean("4325550007")] }));
+  await stage(id, "4325550001", "4325550002", "4325550003");
+  await stage(id, "4325550004", "4325550005", "4325550006");
+  await stage(id, "+1 432-555-0001", "4325550007");
+  const job = await batch();
+  await Promise.all([submit(job), submit(job)]);
+  expect(uploads()).toHaveLength(1);
+  expect(uploads()[0].sort()).toEqual(["4325550001", "4325550002", "4325550003", "4325550004", "4325550005"]);
+  expect(await read(id)).toMatchObject({
+    usedMicros: 20_000_000, blocked: 1, walletCents: 0,
+    providers: [{ source: "tracerfy", units: 199 }, { source: "tracerfy-dnc", usedMicros: 100_000, units: 5 }],
+  });
+  expect(await t.run(ctx => reserveUsage(ctx, id, organizationId, "zerobounce", 1))).toMatchObject({ ok: false });
+});
+
+test("a one-cent remainder cannot submit a two-cent check", async () => {
+  const { t, organizationId, approve, stage, read, batch, submit, fetchMock } = await fixture();
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"zerobounce":10000}');
+  const id = await approve("one-cent-left");
+  expect(await t.run(ctx => reserveUsage(ctx, id, organizationId, "zerobounce", 1999))).toEqual({ ok: true, units: 1999 });
+  await stage(id, "4325550001");
+  await submit(await batch());
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(await read(id)).toMatchObject({ usedMicros: 19_990_000, blocked: 1, walletCents: 0 });
 });

@@ -35,9 +35,14 @@ export async function openBudget(
 }
 
 // Upper bounds per physical request, except bulk DNC which is per number.
-// The known rates are $0.10 per OpenSOSData request and five $0.02 credits
-// per Tracerfy trace. Variable-cost AI cannot be authorized by a flat rate.
-const defaults: Record<string, number> = { opensosdata: 100_000, tracerfy: 100_000 };
+// A Tracerfy trace uses five credits. Bulk DNC uses one credit per number,
+// including numbers that come back blocked. Instant DNC is a different rate.
+const BULK_DNC_MICROS = 2 * MICROS_PER_CENT;
+const defaults: Record<string, number> = {
+  opensosdata: 100_000,
+  tracerfy: 100_000,
+  "tracerfy-dnc": BULK_DNC_MICROS,
+};
 function maxMicros(source: string): number | undefined {
   if (source === "claude") return;
   const setting = process.env.OUTREACH_PROVIDER_MAX_MICROS;
@@ -49,10 +54,14 @@ function maxMicros(source: string): number | undefined {
       if (Object.hasOwn(rates, source)) rate = rates[source];
     } catch { return; }
   }
-  return rate && Number.isSafeInteger(rate) && rate > 0 ? rate : undefined;
+  if (!Number.isSafeInteger(rate) || !rate || rate <= 0) return;
+  // An outdated lower override would let the actual bill exceed the cap.
+  if (source === "tracerfy-dnc" && rate < BULK_DNC_MICROS) return;
+  return rate;
 }
 
-export const screeningPriced = () => maxMicros("tracerfy-dnc") !== undefined;
+export const screeningRateMicros = () => maxMicros("tracerfy-dnc");
+export const screeningPriced = () => screeningRateMicros() !== undefined;
 
 // The budget document is the serialization point for all workers. Reserve
 // before external I/O. A timeout, miss or lost reply may still be billed.
@@ -67,7 +76,7 @@ export async function reserveUsage(
   // Don't pay solely for a phone if we already know that even one new
   // number couldn't be screened. The bulk submit still reserves separately
   // after deduplication, once the exact number of uncached lines is known.
-  const screening = needsScreening ? (tracerfyKey(process.env)?.trim() ? maxMicros("tracerfy-dnc") : undefined) : 0;
+  const screening = needsScreening ? (tracerfyKey(process.env)?.trim() ? screeningRateMicros() : undefined) : 0;
   const remaining = budget.capCents * MICROS_PER_CENT - budget.usedMicros;
   const fits = rate && screening !== undefined ? Math.floor(Math.max(0, remaining - screening) / rate) : 0;
   const accepted = fits >= units ? units : allowPartial && source === "tracerfy-dnc" ? fits : 0;

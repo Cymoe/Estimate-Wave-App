@@ -199,7 +199,7 @@ test("a retry cannot spend past the last affordable lookup, even after a 429", a
 test("one single-owner request meters the trace, mailbox and phone lines, then stages DNC instead of paying for a single scrub", async () => {
   for (const name of ["TRACERFY_API_KEY", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"])
     vi.stubEnv(name, "fixture");
-  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ zerobounce: 1000, twilio: 500, "tracerfy-dnc": 1000 }));
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ zerobounce: 1000, twilio: 500 }));
   const { run, read, budgetId } = await job(["phone", "email"], 2000);
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/trace/lookup/"))
@@ -224,8 +224,8 @@ test("one single-owner request meters the trace, mailbox and phone lines, then s
 });
 
 test.each([
-  ["unpriced screening", {}, 2000],
-  ["no screening headroom", { "tracerfy-dnc": 1000 }, 10],
+  ["disabled screening", { "tracerfy-dnc": 0 }, 2000],
+  ["one cent short of screening", {}, 11],
 ] as const)("a phone-only paid lookup is blocked with %s", async (_why, rates, capCents) => {
   vi.stubEnv("TRACERFY_API_KEY", "fixture");
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify(rates));
@@ -240,7 +240,7 @@ test.each([
 test("a fallback cannot buy a phone without a connected DNC service, including with a verified email", async () => {
   vi.stubEnv("ENFORMION_AP_NAME", "fixture");
   vi.stubEnv("ENFORMION_AP_PASSWORD", "fixture");
-  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ enformion: 100000, "tracerfy-dnc": 1000 }));
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ enformion: 100000 }));
   const { t, run, read } = await job(["phone"], 2000);
   const { owner } = await read();
   await t.run(ctx => ctx.db.patch(owner._id, { emails: [{ email: "jo@example.com", source: "permits", verified: true }] }));
