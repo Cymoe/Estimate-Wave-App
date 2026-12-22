@@ -48,7 +48,7 @@ function target(){
     const totals={count:members.length,phones:0,emails:0,verified:0,owners:0,held:0,previouslyFlagged:0,all:0,unverified:0,duplicates:0},outcomes={};
     let last=b._creationTime;
     const inc=k=>outcomes[k]=(outcomes[k]||0)+1;
-    const prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
+    const observed=[],prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
     for(const m of members){
       const c=await ctx.db.get(m.contactId);
       if(c.organizationId!==organizationId)throw Error("org");
@@ -72,7 +72,7 @@ function target(){
       for(const a of tries)if(["tracerfy","treg","emailvalidation","bouncelayer","zerobounce","reoon","enformion","leadocean"].includes(a.source))inc(a.source+"-"+a.outcome);
       const r=await ctx.db.query("outreachDncRetries").withIndex("by_contact",q=>q.eq("contactId",c._id)).first();
       if(r&&r._creationTime>=b._creationTime){
-        last=Math.max(last,r._creationTime);
+        last=Math.max(last,r._creationTime);observed.push(r._creationTime);
         for(const p of r.screen.phones){
           totals.held++;candidates.add(p.number);
           if(p.dnc||p.litigator)totals.previouslyFlagged++;
@@ -81,7 +81,7 @@ function target(){
       }
     }
     totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
-    return {organizationId,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
+    return {organizationId,observed,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
 const report={};
@@ -91,6 +91,26 @@ async function existing(t){
   if(!Number.isFinite(t.from)||!Number.isFinite(t.to)||t.to<t.from||t.to-t.from>90000)return;
   const start=BigInt(Math.floor(t.from))*1000000n, stop=BigInt(Math.ceil(t.to))*1000000n;
   const events=new Set();
+  report.shapes=[];
+  function matchRows(body){
+    if(!Array.isArray(body.values))return;
+    const stats={count:body.values.length,phases:0,withJob:0,matching:0,deleted:0,own:0,inRange:0};
+    report.shapes.push(stats);
+    for(const record of body.values){
+      const d=record?.value??record;
+      if(!d||d._deleted){stats.deleted++;continue}
+      if(!["gathering","submitting","polling","settling"].includes(d.phase))continue;
+      stats.phases++;
+      if(d.organizationId!==t.organizationId)continue;
+      stats.own++;
+      if(!(d._creationTime>=t.from&&d._creationTime<=t.to))continue;
+      stats.inRange++;
+      if(Number.isSafeInteger(d.jobId)&&d.jobId>0)stats.withJob++;
+      if(!Array.isArray(d.numbers)||d.numbers.length!==1||!t.candidates.includes(d.numbers[0]))continue;
+      stats.matching++;
+      if(Number.isSafeInteger(d.jobId)&&d.jobId>0)events.add(d.jobId);
+    }
+  }
   let cursor=start;
   for(let page=0;page<3&&cursor<=stop;page++){
     const url=new URL("https://basic-owl-573.convex.cloud/api/document_deltas");
@@ -100,13 +120,22 @@ async function existing(t){
     if(!delta.ok)return;
     const body=await delta.json();
     if(!Array.isArray(body.values))return;
-    for(const d of body.values){
-      if((d._table&&d._table!=="outreachDncBatches")||d.organizationId!==t.organizationId||d._deleted||!(d._creationTime>=t.from&&d._creationTime<=t.to))continue;
-      if(!Array.isArray(d.numbers)||d.numbers.length!==1||!t.candidates.includes(d.numbers[0]))continue;
-      if(Number.isSafeInteger(d.jobId)&&d.jobId>0)events.add(d.jobId);
-    }
+    matchRows(body);
     if(!body.hasMore||!body.cursor||BigInt(body.cursor)<=cursor)break;
     cursor=BigInt(body.cursor);
+  }
+  if(events.size<2 && t.observed.length===2){
+    report.snapshots=[];
+    for(const stop of t.observed) {
+      const ts=BigInt(Math.floor(stop-1500))*1000000n;
+      const url=new URL("https://basic-owl-573.convex.cloud/api/list_snapshot");
+      url.searchParams.set("snapshot",String(ts));url.searchParams.set("tableName","outreachDncBatches");url.searchParams.set("format","json");
+      const response=await fetch(url,{method:"GET",headers:{Authorization:"Convex "+key,Accept:"application/json"},redirect:"error",signal:AbortSignal.timeout(12000)});
+      report.snapshots.push(response.status);
+      if(!response.ok)break;
+      const body=await response.json();
+      matchRows(body);
+    }
   }
   report.matched=events.size;
   if(events.size!==2)return;
@@ -143,7 +172,7 @@ async function existing(t){
 }
 (async()=>{
   let t;
-  try{t=target();const {organizationId,candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
+  try{t=target();const {organizationId,observed,candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
   try{await existing(t)}catch{report.resultReadFailed=true}
   try{report.billing=await analytics()}catch{report.accountFailed=true}
   try{const r=JSON.parse(cli(["run","outreach:readiness"]));report.passes=r.passStatus;report.queue=r.lookupQueue}catch{report.checkFailed=true}
