@@ -18,14 +18,18 @@ viewing **Data sources** or deploying code never starts a new contact search.
   credits, is separate from the Outreach wallet. The wallet still charges a
   qualifying phone unlock even when its source was free. A provider may consume
   a credit on an unsuccessful lookup.
-- Email checks use available free accounts before the regular verifier.
-  An invalid address is discarded. Inconclusive or unverified personal candidates
-  stay private. Fresh phone results require Do Not Call screening. No messages
-  are sent by a lookup.
-- Staff can inspect the source history under **Data sources**. Manual retries
-  are scoped to a selected list. The legacy hourly check only revisits eligible
-  prior misses for newly connected standard vendors. It never initiates the new
-  people searches. Previous stopped passes stay stopped.
+- A permit email still awaiting verification leaves the other free searches open.
+  A rejected private email is cleared only if the job, owner and candidate still
+  match. A pending address cannot block a different LeadOcean result. The regular
+  verifier can check an unresolved address after free discovery. Fresh phone
+  results require Do Not Call screening. No messages are sent by a lookup.
+- Under **Data sources**, staff can preview the count and retry failed phones,
+  emails or both. Each owner counts once. Already queued or successful fields
+  stay untouched. The same discovery permissions and provider limits apply.
+  A staff retry has no Outreach wallet charge. Provider credits may be used.
+- Background credit checks and recovery skip owners on paused passes. A retry
+  paused while queued restores its failed fields before contacting a source.
+  The hourly check still targets newly connected standard vendors only.
 
 ### Provider settings
 
@@ -53,7 +57,7 @@ can leave a field for later providers in the same approved lookup.
 
 ### Regression checks
 
-Run `npm run test:convex -- convex/contactWaterfall.test.ts convex/waterfallDiscovery.test.ts convex/waterfallOcean.test.ts`
+Run `npm run test:convex -- convex/contactWaterfall.test.ts convex/waterfallDiscovery.test.ts convex/waterfallOcean.test.ts convex/pausedCredit.test.ts`
 from `apps/web`. These tests use synthetic records, mocked requests and an in-memory database.
 
 ### Owner age

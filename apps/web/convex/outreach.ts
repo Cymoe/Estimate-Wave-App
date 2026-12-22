@@ -2125,7 +2125,27 @@ export const readiness = internalQuery({
     const on = (xs: Array<{ name: string; connected: boolean }>) => Object.fromEntries(xs.map((x) => [x.name, x.connected]));
     const rolls = await ctx.db.query("permitSources").take(200);
     const waiting = await ctx.db.query("outreachQueue").take(2000);
+    // Check the configured workspace at deploy time. No titles, identifiers
+    // or contact data leave Convex and no worker is scheduled by this query.
+    const listKey = env.OUTREACH_LEADOCEAN_LIST_ID?.trim();
+    const listId = listKey && ctx.db.normalizeId("outreachLists", listKey);
+    const list = listId ? await ctx.db.get(listId) : null;
+    const org = list?.organizationId ?? ctx.db.normalizeId("organizations", env.OUTREACH_AGE_ORG_ID?.trim() || "");
+    const passStatus = [];
+    if (org) {
+      const passes = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", org)).order("desc").take(10);
+      for (const pass of passes) {
+        if (pass.companyListId && pass.companyListId !== listId) continue;
+        const owners = passOwners(pass);
+        passStatus.push({
+          mode: pass.companyListId ? "company" : pass.automatic ? "individual" : "general",
+          state: pass.state, total: pass.total, screened: pass.screened, submitted: pass.submitted,
+          inQueue: waiting.length >= 2000 ? null : waiting.filter(q => q.organizationId === org && owners.has(q.contactId)).length,
+        });
+      }
+    }
     return {
+      passStatus,
       simulatedLookups: simulating(),
       sources: on(vendors(env)),
       freeDiscovery: freeDiscoveryStatus(env),
@@ -3126,6 +3146,12 @@ async function requireLookupList(ctx: QueryCtx, org: Id<"organizations">, id: Id
   if (!list || list.organizationId !== org || list.archivedAt || list.removing) fail("NOT_FOUND", "This list is unavailable.");
 }
 
+// A later round replaces ids with the deferred subset. Owners already
+// tallied in the same pass must stay protected too.
+function passOwners(pass: Doc<"outreachFreePasses">) {
+  return new Set([...pass.ids, ...pass.deferred, ...pass.missing, ...pass.screen, ...pass.emailOnly, ...(pass.individualScreens ?? [])]);
+}
+
 // Background backfills and staff retries must not silently include a paused pass.
 async function pausedOwners(ctx: QueryCtx, org: Id<"organizations">) {
   const paused = new Set<Id<"outreachContacts">>();
@@ -3133,7 +3159,7 @@ async function pausedOwners(ctx: QueryCtx, org: Id<"organizations">) {
     const pass = await ctx.db.query("outreachFreePasses").withIndex("by_org", q => q.eq("organizationId", org))
       .filter(q => q.eq(q.field("companyListId"), undefined))
       .filter(q => automatic ? q.eq(q.field("automatic"), true) : q.neq(q.field("automatic"), true)).order("desc").first();
-    if (pass && pass.state !== "done") for (const id of pass.ids) paused.add(id);
+    if (pass && pass.state !== "done") for (const id of passOwners(pass)) paused.add(id);
   }
   return paused;
 }
@@ -3144,6 +3170,10 @@ async function currentLookup(ctx: QueryCtx, { contactId, queueId, listId }: { co
   const c = await ctx.db.get(contactId);
   if (!row || row.state !== "active" || row.contactId !== contactId || !c || c.organizationId !== row.organizationId ||
       row.listId !== listId || !row.fields.length || c.afterLookup) return false;
+  if (row.staffRetryBy) {
+    const staff = await ctx.db.get(row.staffRetryBy);
+    if (!row.free || !staff || !isStaff(staff) || (await pausedOwners(ctx, row.organizationId)).has(contactId)) return false;
+  }
   if (listId) {
     const list = await ctx.db.get(listId);
     if (!list || list.archivedAt || list.removing || list.organizationId !== c.organizationId || !c.listIds.includes(listId)) return false;
@@ -3155,6 +3185,37 @@ async function currentLookup(ctx: QueryCtx, { contactId, queueId, listId }: { co
   });
 }
 export const lookupCurrent = internalQuery({ args: lookupScope, handler: currentLookup });
+
+// Recheck after the scheduler delay, just before the action can contact a
+// source. A paused retry releases its reservation without losing the failure
+// history that made it retryable. Never overwrite a newer job's field.
+export const beginRetry = internalMutation({
+  args: lookupScope,
+  handler: async (ctx, { queueId, contactId, listId }) => {
+    const job = await ctx.db.get(queueId);
+    if (!job || job.state !== "active" || job.contactId !== contactId || job.listId !== listId) return false;
+    const c = await ctx.db.get(contactId);
+    if (!c || c.organizationId !== job.organizationId) return false;
+    const cells = { ...cellsOf(c) };
+    const matching = job.fields.filter(f => cells[f]?.status === "running" && cells[f]?.at === job.at);
+    const actor = job.staffRetryBy && await ctx.db.get(job.staffRetryBy);
+    if (matching.length && matching.length === job.fields.length && !c.afterLookup &&
+        (!job.staffRetryBy || (actor && isStaff(actor))) && !(await pausedOwners(ctx, c.organizationId)).has(contactId)) return true;
+    for (const field of matching) {
+      if (field !== "research") {
+        cells[field] = job.retryCells?.[field] ?? {
+          status: "failed", at: nowIso(), requestedBy: cells[field]?.requestedBy, error: STOPPED_ERROR,
+        };
+      }
+    }
+    if (matching.length) {
+      await ctx.db.patch(contactId, { enrichment: cells, updatedAt: nowIso() });
+      await clearProgress(ctx, contactId, matching);
+    }
+    // lookupDone releases the queue row in the action's finally block.
+    return false;
+  },
+});
 export const reserveLookupLite = internalMutation({
   args: lookupScope,
   handler: async (ctx, job): Promise<boolean> => {
@@ -3400,7 +3461,7 @@ async function pumpQueue(ctx: MutationCtx) {
           continue;
         }
         await ctx.db.patch(row._id, { state: "active", startedAt: nowMs });
-        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.listId ? {listId: row.listId} : {}), ...(row.unified ? {unified: true} : {}), ...(row.discovery ? { discovery: true } : {}), ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
+        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.retryCells ? { retry: true } : {}), ...(row.listId ? {listId: row.listId} : {}), ...(row.unified ? {unified: true} : {}), ...(row.discovery ? { discovery: true } : {}), ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
         // The watchdog: should the lookup be killed before it writes anything, these cells still end up failed, with Retry.
         await ctx.scheduler.runAfter(GIVE_UP_AFTER_MS, internal.outreach.giveUp, { contactId: row.contactId, fields: row.fields, at: row.at, queueId: row._id });
         running.set(w.organizationId, (running.get(w.organizationId) ?? 0) + 1);
@@ -3581,7 +3642,9 @@ export const tryAgainLater = internalMutation({
     // Move the reservation to the next job so a retry never holds two phone charges.
     if (job) await ctx.db.patch(job._id, { fields: job.fields.filter((f) => !fields.includes(f)) });
     const price = job?.free || !cell.requestedBy ? { free: true } : field === "phone" ? { phoneCents: job?.phoneCents ?? phoneCents(c) } : {};
-    await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId, fields, at, notBefore: Date.now() + wait, state: "queued", bulk: job?.bulk ?? bulk, ...(job?.listId ? {listId:job.listId} : {}), attempt: attempt + 1, ...price, ...(skip?.length ? { skip } : {}) });
+    await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId, fields, at, notBefore: Date.now() + wait, state: "queued", bulk: job?.bulk ?? bulk, ...(job?.listId ? {listId:job.listId} : {}), attempt: attempt + 1, ...price, ...(skip?.length ? { skip } : {}),
+      retryCells: job?.retryCells, staffRetryBy: job?.staffRetryBy,
+    });
     await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
     for (const f of fields) {
       const history = f === "email" && emailTries ? emailTries : tries;
@@ -3673,24 +3736,32 @@ async function requeueWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, fiel
   await ctx.db.patch(c._id, { enrichment: cells, updatedAt: now });
   await clearProgress(ctx, c._id, [...fields]);
   const price = !requestedBy ? { free: true } : fields.includes("phone") ? { phoneCents: phoneCents(c) } : {};
-  await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", bulk, ...price, ...(skip.length ? { skip } : {}) });
+  const retryCells = Object.fromEntries(fields.map(f => [f, cellFor(cellsOf(c), f)]));
+  await ctx.db.insert("outreachQueue", { organizationId: c.organizationId, contactId: c._id, fields: [...fields], at: now, notBefore: Date.now(), state: "queued", bulk, retryCells, ...price, ...(skip.length ? { skip } : {}) });
 }
 
 /** The owners waiting on a source's credit, newest first, across every company; at most `limit`. */
 async function ownersWaitingOn(ctx: MutationCtx, source: string, limit: number) {
   const out: Array<{ contact: Doc<"outreachContacts">; fields: Array<"person" | "phone" | "email"> }> = [];
+  let pausedWait = false;
   for (const org of await ctx.db.query("organizations").take(50)) {
+    let paused: Set<Id<"outreachContacts">> | undefined;
     const rows = await ctx.db.query("outreachContacts").withIndex("by_organization_and_updated", (q) => q.eq("organizationId", org._id)).order("desc").take(2000);
     for (const c of rows) {
-      if (out.length >= limit) return out;
       if (isSampleRun(c)) continue;
       const fields = creditWaits(c, source);
       if (!fields.length) continue;
+      paused ??= await pausedOwners(ctx, org._id);
+      if (paused.has(c._id)) {
+        pausedWait = true;
+        continue;
+      }
       if ((await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)))) continue;
       out.push({ contact: c, fields });
+      if (out.length >= limit) return { waiting: out, pausedWait };
     }
   }
-  return out;
+  return { waiting: out, pausedWait };
 }
 
 /** A source is topped up: every lookup that waited on it starts again (in passes of a few hundred). */
@@ -3699,7 +3770,7 @@ export const resumeCreditWaits = internalMutation({
   handler: async (ctx, { source }) => {
     // Held again since (it ran dry once more): they keep waiting.
     if (await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", source)).unique()) return { resumed: 0 };
-    const waiting = await ownersWaitingOn(ctx, source, CREDIT_RESUME_MAX);
+    const { waiting } = await ownersWaitingOn(ctx, source, CREDIT_RESUME_MAX);
     for (const w of waiting) await requeueWaiting(ctx, w.contact, w.fields);
     if (waiting.length) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
     if (waiting.length >= CREDIT_RESUME_MAX) await ctx.scheduler.runAfter(60_000, internal.outreach.resumeCreditWaits, { source });
@@ -3718,9 +3789,10 @@ export const probeCreditHolds = internalMutation({
     let probing = 0;
     for (const row of await ctx.db.query("sourceCredit").take(50)) {
       if (row.probeAt > Date.now()) continue;
-      const [one] = await ownersWaitingOn(ctx, row.source, 1);
+      const { waiting: [one], pausedWait } = await ownersWaitingOn(ctx, row.source, 1);
       if (!one) {
-        await ctx.db.delete(row._id);
+        // A pause is not evidence that the provider has been topped up.
+        if (!pausedWait) await ctx.db.delete(row._id);
         continue;
       }
       await requeueWaiting(ctx, one.contact, one.fields);
@@ -4096,17 +4168,12 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
     return { asked, dryRun, more: asked >= RETRY_FAILED_MAX, sources: [...sources] };
 }
 
-/**
- * Staff's "Retry failed lookups" button on a company's Outreach page: every owner there whose phone lookup failed (a
- * source's credit ran out, or it answered with an error) is asked for again, with the email where that failed too.
- * Re-running a list skips owners already marked failed, so without this they stay empty for good (they did, Nov 2026,
- * after Tracerfy ran dry). `dryRun` only counts, so the page can say how many and what it will cost before anything is
- * spent. Charged to nobody's Outreach balance: the source bills its own account. Goes through the queue like any lookup.
- */
+// Count owners once, then retry only the failed fields that are not already
+// covered. Staff confirmation authorizes provider usage, never a wallet debit.
 export const retryFailed = mutation({
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), dryRun: v.optional(v.boolean()) },
   handler: async (ctx, { organizationId, listId, dryRun = false }) => {
-    await requireStaff(ctx);
+    const staff = await requireStaff(ctx);
     if (listId) await requireLookupList(ctx, organizationId, listId);
     const paused = await pausedOwners(ctx, organizationId);
     const now = nowIso();
@@ -4116,20 +4183,25 @@ export const retryFailed = mutation({
       if (asked >= RETRY_FAILED_MAX) break;
       if (isSampleRun(c) || paused.has(c._id)) continue;
       const cells = cellsOf(c);
-      const phone = cellFor(cells, "phone");
-      if (phone.status !== "failed") continue;
-      const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.includes("phone"));
-      if (covered) continue;
+      const failed = (["phone", "email"] as const).filter(f => cells[f].status === "failed");
+      if (!failed.length) continue;
+      const queue = await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", c._id)).collect();
+      const open = failed.filter(f => !queue.some(row => row.fields.includes(f)));
+      if (!open.length) continue;
       asked++;
       if (dryRun) continue;
-      const redoEmail = cellFor(cells, "email").status === "failed";
-      await ctx.db.patch(c._id, {
-        enrichment: { ...cells, phone: { status: "running", at: now }, ...(redoEmail ? { email: { status: "running", at: now } } : {}) },
-        updatedAt: now,
+      const enrichment = { ...cells };
+      for (const field of open) enrichment[field] = { status: "running", at: now };
+      await ctx.db.patch(c._id, { enrichment, updatedAt: now });
+      await clearProgress(ctx, c._id, open);
+      const fields = await reuseTrace(ctx, c, open, now, true);
+      if (fields.length) await ctx.db.insert("outreachQueue", {
+        organizationId, listId, contactId: c._id, fields, at: now, notBefore: Date.now(), state: "queued",
+        bulk: fields.includes("phone") && phoneScrub(process.env).connected,
+        unified: true, discovery: freeDiscoveryStatus(process.env).exa,
+        staffRetryBy: staff._id, free: true,
+        retryCells: Object.fromEntries(fields.map(f => [f, cellFor(cells, f)])),
       });
-      await clearProgress(ctx, c._id, redoEmail ? ["phone", "email"] : ["phone"]);
-      const fields = await reuseTrace(ctx, c, redoEmail ? ["phone", "email"] : ["phone"], now, true);
-      if (fields.length) await ctx.db.insert("outreachQueue", { organizationId, ...(listId ? {listId} : {}), contactId: c._id, fields, at: now, notBefore: Date.now(), state: "queued", bulk: phoneScrub(process.env).connected, free: true });
     }
     if (asked && !dryRun) await ctx.scheduler.runAfter(0, internal.outreach.pump, {});
     return { asked, dryRun, more: asked >= RETRY_FAILED_MAX };

@@ -2033,6 +2033,13 @@ export default defineSchema({
     // Only an explicit lookup can authorize new discovery. Old jobs cannot inherit it.
     listId: v.optional(v.id("outreachLists")),
     unified: v.optional(v.boolean()),
+    // Staff retries are explicit but have no customer wallet payer. Keep the
+    // approving user separate from the chargeable requestedBy on a field.
+    staffRetryBy: v.optional(v.id("users")),
+    // Restore only these failed fields if a pause wins the race with dispatch.
+    retryCells: v.optional(v.object({
+      phone: v.optional(outreachCell), email: v.optional(outreachCell), person: v.optional(outreachCell),
+    })),
     oceanClaimed: v.optional(v.boolean()),
     discovery: v.optional(v.boolean()),
     screen: v.optional(dncCandidates),

@@ -18,7 +18,7 @@ import {
 } from "./freePass";
 import { isSampleAddress } from "./lib/emailOutreach";
 import { mutationDef, queryDef } from "./lib/actor";
-import { validPhone } from "./lib/individualProviders";
+import { validEmail, validPhone } from "./lib/individualProviders";
 import { oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
 import { officerPlan } from "./lib/officerSearch";
 import type { Email, Phone, TraceInput } from "./lib/skipTrace";
@@ -66,12 +66,15 @@ async function active(ctx: QueryCtx, args: Job & { needs: Needs; original?: stri
   const open = gaps(contact, { companyListId: listId });
   const fields = {
     phone: needs.phone && q.fields.includes("phone") && open.phone && !cached?.phone,
-    email: needs.email && q.fields.includes("email") && open.email && !cached?.pending,
+    // The parent tests the saved address first and closes this field on a
+    // verified hit. An unresolved hold still needs other free candidates.
+    email: needs.email && q.fields.includes("email") && open.email,
   };
   if (!fields.phone && !fields.email) return;
   return {
     contact,
     fields,
+    pendingAddress: cached?.pending && validEmail(cached.pending.email),
     known,
     county,
     original: identity,
@@ -160,6 +163,7 @@ const filterDef = queryDef({
     if (fields.email)
       for (const address of args.emails) {
         if (
+          address !== row.pendingAddress &&
           !known.has("e:" + address) &&
           !isSampleAddress(address) &&
           !contact.emails?.some((e) => e.email.trim().toLowerCase() === address) &&

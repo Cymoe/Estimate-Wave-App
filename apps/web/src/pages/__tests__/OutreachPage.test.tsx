@@ -74,6 +74,7 @@ const enrich = jest.fn(async () => ({ queued: 1, costCents: 100, at: '2026-11-05
 const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
 const mockCompanyReport = jest.fn<() => void, unknown[]>(() => () => {});
+const retryFailed = jest.fn(async (_org: string, dryRun = false) => ({ asked: 2, dryRun, more: false }));
 const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
 const getContacts = jest.fn(async () => contacts);
 // The live feed: a test can push what the server would send. The page reads its view once, then hears only of owners
@@ -189,7 +190,7 @@ jest.mock('../../lib/api', () => ({
     tally: (...args: unknown[]) => tally(...(args as [])),
     watchProgress: (...args: unknown[]) => watchProgress(...(args as [string, (p: unknown) => void])),
     sources: (...args: unknown[]) => sources(...(args as [])),
-    retryFailed: async () => ({ asked: 0, dryRun: true, more: false }),
+    retryFailed: (...args: Parameters<typeof retryFailed>) => retryFailed(...args),
     retryNewSources: (...args: unknown[]) => retryNewSources(...(args as [string, boolean?])),
     status: async () => ownersState,
     rebuild: () => rebuild(),
@@ -516,6 +517,33 @@ describe('the Outreach page', () => {
       ['o1', ['r1'], ['email'], undefined, true, 'l1'],
       ['o1', ['r2'], ['phone'], undefined, true, 'l1'],
     ]);
+  });
+
+  it('previews failed fields by owner and retries only after staff confirm the selected list', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [{ ...list, id: 'land', title: 'Paused landowners' }, list];
+    const failed = { status: 'failed', error: 'Unavailable' };
+    const found = { status: 'found' };
+    contacts = { ...twoContacts(), rows: [
+      contact('r1', { enrichment: { person: found, phone: found, email: failed } }),
+      contact('r2', { enrichment: { person: found, phone: failed, email: failed } }),
+    ] };
+    await render('/outreach/l1');
+    await click('Data sources');
+    expect(retryFailed).not.toHaveBeenCalled();
+    await click('Retry failed lookups');
+    const panel = document.querySelector('[data-testid="retry-failed"]')!;
+    expect(panel.textContent).toContain('Retry just the failed fields (phone, email or both) for 2 owners on this list?');
+    expect(panel.textContent).toContain('Retrying may use provider credits. No Outreach wallet charge.');
+    await click('Cancel');
+    expect(retryFailed.mock.calls).toEqual([['o1', true, 'l1']]);
+    expect(button('Yes, retry them')).toBeFalsy();
+    await click('Retry failed lookups');
+    retryFailed.mockResolvedValueOnce({ asked: 1, dryRun: false, more: false });
+    await click('Yes, retry them');
+    expect(retryFailed.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1']]);
+    expect(panel.querySelector('[role="status"]')?.textContent).toBe('Retrying failed lookups for 1 owner.');
+    expect(enrich).not.toHaveBeenCalled();
   });
 
   it('staff can ask a newly connected source about owners that came back empty, counted first, without asking the sources that missed again', async () => {

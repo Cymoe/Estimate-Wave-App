@@ -109,7 +109,7 @@ export async function contactWaterfall(
   const outcomes = new Map<Field, Outcome>();
   const need = (f: Field) => fields.includes(f) && !outcomes.get(f)?.source;
   const gaps = (): Needs => ({ person: need("person"), phone: need("phone"), email: need("email") });
-  const pending: { email: Email; source: string }[] = [];
+  const pending = new Map<string, { email: Email; source: string }>();
   function remember(o: Outcome) {
     const prior = outcomes.get(o.field);
     if (prior) {
@@ -123,18 +123,23 @@ export async function contactWaterfall(
   }
   async function confirmed(emails: Email[], source: string) {
     const valid = await checks.check(emails, true, false);
-    if (!valid.length)
-      for (const email of emails.slice(0, CHECK_AT_MOST)) {
-        if ((await checks.verify(email.email)).verdict === "pause") pending.push({ email, source });
-      }
+    if (valid.length) return valid;
+    // Defer only unavailable checks. Use the same normalized, bounded set as
+    // the free verifier and keep the original source across duplicate hits.
+    for (const email of dedupeEmails(emails).slice(0, CHECK_AT_MOST)) {
+      if (!pending.has(email.email) && (await checks.verify(email.email)).verdict === "pause")
+        pending.set(email.email, { email, source });
+    }
     return valid;
   }
-  const stage = async (stack: Vendor[], wanted: Field[], paid = false) => {
+  const stage = async (stack: Vendor[], wanted: Field[]) => {
     const open = wanted.filter(need);
     if (!open.length) return;
     if (!(await current())) throw new Error("Lookup is no longer active.");
+    // A permit can answer the phone field while its mailbox still needs
+    // verification. Only a confirmed mailbox closes email discovery.
     const answers = await waterfall(who, stack, open, reuse, progress, bulkDnc, (emails, vendor) =>
-      vendor.discovery ? confirmed(emails, vendor.name) : checks.check(emails, false, paid),
+      vendor.free ? confirmed(emails, vendor.name) : checks.check(emails, false, true),
     );
     for (const o of answers) remember(o);
   };
@@ -180,21 +185,13 @@ export async function contactWaterfall(
 
   // A registry can identify a previously unknown officer. That creates a
   // fresh opportunity for shared records and person searches before paid tracing.
-  await stage(paid, ["person"], true);
+  await stage(paid, ["person"]);
   if (!officer && who.person && (need("phone") || need("email"))) {
     await stage([], ["email", "phone"]);
     await extend("linked", options.linked);
     if (options.ocean) await extend("leadocean", options.ocean);
   }
-  const inbox = outcomes.get("email");
-  if (inbox?.source && inbox.source !== "shared" && inbox.found.emails?.length) {
-    inbox.found.emails = await checks.check(inbox.found.emails, false, true);
-    if (!inbox.found.emails.length) {
-      inbox.source = undefined;
-      who = { ...who, emails: options.input.emails };
-    }
-  }
-  for (const { email, source } of pending) {
+  for (const { email, source } of pending.values()) {
     if (!need("email")) break;
     const emails = await checks.check([email], true, true);
     if (emails.length)
@@ -206,7 +203,7 @@ export async function contactWaterfall(
         tries: [{ source, outcome: "hit", note: "Confirmed by email check" }],
       });
   }
-  await stage(paid, ["email", "phone"], true);
+  await stage(paid, ["email", "phone"]);
   const results = [...outcomes.values()];
   // Keep a complete field history even when paid sources were bypassed.
   for (const o of results)

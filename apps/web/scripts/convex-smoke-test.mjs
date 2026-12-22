@@ -26,7 +26,10 @@ function check(condition, message) {
 }
 
 // Read-only configuration check. Never run a lookup or print owner data during deploy.
-const { bulkDnc, freeDiscovery, freePassHasRuns, individualBatchesExist, automaticPassExists, starterSearch } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+const { bulkDnc, freeDiscovery, freePassHasRuns, individualBatchesExist, automaticPassExists, starterSearch, passStatus } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+for (const { mode, state, total, screened, submitted, inQueue } of passStatus ?? []) {
+  console.log(`Outreach pass mode=${mode} state=${state} total=${total} inQueue=${inQueue ?? "unknown"} screened=${screened} submitted=${submitted}`);
+}
 check(typeof freeDiscovery?.exa === "boolean" && typeof freeDiscovery.treg === "boolean", "free discovery configuration is available");
 console.log(`Free pass has runs=${freePassHasRuns}`);
 check(typeof individualBatchesExist === "boolean", "individual owner batches are available");

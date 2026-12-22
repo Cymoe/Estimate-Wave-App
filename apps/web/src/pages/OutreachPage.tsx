@@ -260,10 +260,7 @@ const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ o
   );
 };
 
-/**
- * Staff only: asks again for the lookups that failed (a source ran out of credit, or answered with an error). Running a
- * list again skips those, so they'd stay empty. It counts first and says what it will cost; nothing is spent until Yes.
- */
+/** Staff review the owner count before retrying failed phone or email fields. */
 const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
   const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -273,14 +270,13 @@ const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ org
     setNote(null);
     try {
       const out = await outreachAPI.retryFailed(organizationId, dryRun, listId);
-      if (dryRun) setCount(out.asked ? out : null);
-      else setCount(null);
+      setCount(dryRun && out.asked ? out : null);
       setNote(
-        dryRun
-          ? out.asked
+        !out.asked
+          ? 'No failed phone or email lookups to retry on this list.'
+          : dryRun
             ? null
-            : 'No failed lookups to retry.'
-          : `${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'lookup is' : 'lookups are'} being tried again. Numbers fill in over the next few minutes.${out.more ? ' There are more: press it again when these finish.' : ''}`,
+            : `Retrying failed lookups for ${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner' : 'owners'}.${out.more ? ' Retry the remaining owners when these finish.' : ''}`,
       );
     } catch (e) {
       setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
@@ -293,8 +289,8 @@ const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ org
       {count ? (
         <>
           <span className="text-amber-200">
-            {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'lookup' : 'lookups'} failed on this list. Retrying may use provider credits. No Outreach wallet charge.
+            Retry just the failed fields (phone, email or both) for {count.asked.toLocaleString('en-US')}
+            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
           </span>
           <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
             {busy ? 'Starting…' : 'Yes, retry them'}

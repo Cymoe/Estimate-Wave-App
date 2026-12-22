@@ -1,14 +1,15 @@
-// Read-only evidence for an explicit lookup in the original queue. Never
-// schedules a second pass, saves a contact or authorizes a call.
+// Evidence for an explicit lookup in the original queue. Only the rejected
+// pending address may be cleared here. The queue owns the contact and billing.
 import { v, type Infer, type ObjectType, type PropertyValidators } from "convex/values";
-import type { RegisteredQuery } from "convex/server";
+import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { listsState, onDoNotCall } from "./calls";
+import { isStaff } from "./lib/access";
 import { allowedToRun, eligible, snapshot, suppressed } from "./freePass";
 import { cellFor, cellsOf, freeIdentity, isCompany, knownFor, knownOf, savedFreeCandidate } from "./outreach";
-import { outreachPerson } from "./schema";
+import { outreachEmail, outreachPerson } from "./schema";
 import { isSampleAddress } from "./lib/emailOutreach";
 import { freeCompany } from "./lib/freeCompany";
 import type { Check } from "./lib/freeEmail";
@@ -41,7 +42,7 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
     !row?.unified ||
     !row.discovery ||
     row.state !== "active" ||
-    row.free ||
+    Boolean(row.free) !== Boolean(row.staffRetryBy) ||
     row.skip?.length ||
     row.attempt ||
     row.screen ||
@@ -54,7 +55,14 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
   if (!c || c.organizationId !== row.organizationId || (!isCompany(c) && !individual(c))) return;
   const cells = { ...cellsOf(c) };
   const requestedBy = cellFor(cells, fields[0]).requestedBy;
-  if (!requestedBy) return;
+  // Retry authorizations live on the queue. Putting staff in a contact's
+  // requestedBy field would bill the customer for an operator retry.
+  const actor = row.staffRetryBy ?? requestedBy;
+  if (!actor) return;
+  if (row.staffRetryBy) {
+    const staff = await ctx.db.get(row.staffRetryBy);
+    if (requestedBy || !staff || !isStaff(staff) || !row.retryCells) return;
+  }
   for (const field of fields) {
     const cell = cellFor(cells, field);
     if (
@@ -72,7 +80,7 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
       cells[key] = { ...cell, status: "locked" };
   }
   const contact = { ...c, enrichment: cells };
-  if (!eligible(contact, row) || !(await allowedToRun(ctx, { organizationId: c.organizationId, requestedBy }))) return;
+  if (!eligible(contact, row) || !(await allowedToRun(ctx, { organizationId: c.organizationId, requestedBy: actor }))) return;
   const listId = job.listId ?? c.listIds[0];
   const list = listId && (await ctx.db.get(listId));
   if (job.listId && (!list || !c.listIds.includes(job.listId) || list.archivedAt || list.removing || list.filling))
@@ -100,6 +108,7 @@ type Context = {
   phones: Phone[];
   emails: Email[];
   pending?: Email;
+  pendingId?: Id<"outreachFreeCandidates">;
 };
 type Site = { id: Id<"parcels">; address: string; key: string };
 type Sites = { next: string | null; sites: Site[] };
@@ -113,7 +122,7 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
     const { contact: c, county, identity } = live;
     if (knownFor(c, await knownOf(ctx, c.organizationId))) return null;
     const company = isCompany(c);
-    const pending = args.fields.includes("email") ? (await savedFreeCandidate(ctx, c))?.pending : undefined;
+    const cached = args.fields.includes("email") ? await savedFreeCandidate(ctx, c) : null;
     // State filings found earlier in this same lookup are still in memory.
     if (c.person && args.person && snapshot(c) !== snapshot({ ...c, person: args.person })) return null;
     if (!c.person && args.person && !live.findingOfficer) return null;
@@ -134,7 +143,8 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
       name: c.name,
       company: c.company,
       individual: !company,
-      pending,
+      pending: cached?.pending,
+      pendingId: cached?.pending ? cached._id : undefined,
       kinds: c.kinds,
       person,
       peers: linked?.peers ?? [],
@@ -144,6 +154,24 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
     };
   },
 });
+
+// A late verifier must never clear a replacement, a phone held for screening,
+// or a hold belonging to a changed owner or a canceled job.
+const rejectedArgs = { ...currentArgs, pendingId: v.id("outreachFreeCandidates"), pending: outreachEmail };
+export const rejectPending: RegisteredMutation<"internal", ObjectType<typeof rejectedArgs>, Promise<null>> =
+  internalMutation({
+    args: rejectedArgs,
+    handler: async (ctx, args) => {
+      const live = await currentDiscovery(ctx, args);
+      if (!live || !args.fields.includes("email")) return null;
+      const cached = await savedFreeCandidate(ctx, live.contact);
+      if (cached?._id !== args.pendingId || JSON.stringify(cached.pending) !== JSON.stringify(args.pending))
+        return null;
+      if (cached.phone) await ctx.db.patch(cached._id, { pending: undefined });
+      else await ctx.db.delete(cached._id);
+      return null;
+    },
+  });
 
 // Before verification, accepting a number, and again before returning to the
 // queue, check current suppression and organization records.
@@ -342,20 +370,21 @@ export async function discoverContacts(
       if (verdict === "valid") email = { ...e, verified: true };
       // The parent still has to verify a pending candidate before publishing.
       else if (verdict === "pause") email = { email: e.email, source: e.source };
+      return verdict;
     }
   }
   let person: Found["person"];
-  const pending = row.pending;
-  if (
-    wantEmail() &&
-    pending &&
-    pending.verified !== false &&
-    pending.nameMatch !== false &&
-    pending.grade !== "F" &&
-    !pending.checked
-  ) {
+  const { pending, pendingId } = row;
+  if (wantEmail() && pending && pendingId) {
     const address = validEmail(pending.email);
-    if (address) await keep({ phones: [], emails: [{ email: address, source: pending.source }] });
+    const rejected = !address || pending.verified === false || pending.nameMatch === false || pending.grade === "F";
+    const verdict = !rejected && !pending.checked
+      ? await keep({ phones: [], emails: [{ email: address, source: pending.source }] })
+      : undefined;
+    // A paused or inconclusive check is not a rejection. Leave those holds
+    // available until a verified replacement is saved.
+    if (rejected || verdict === "invalid")
+      await ctx.runMutation(internal.waterfallDiscovery.rejectPending, { ...live, pendingId, pending });
   }
   if (row.individual && missing()) {
     const who = searchIdentity({ name: row.name, kinds: row.kinds, mailing: input.mailing });

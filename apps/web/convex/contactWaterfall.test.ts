@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
-import type { Field, Vendor, Found } from "./lib/skipTrace";
+import { CHECK_AT_MOST, type Field, type Vendor, type Found } from "./lib/skipTrace";
 import { setup, signUp } from "./test.setup";
 
 const person = { name: "Dana Reyes", source: "roll" };
@@ -91,6 +91,107 @@ test("LeadOcean can fill an email-only gap without a phone request or any paid s
   expect(results).toMatchObject([{ field: "email", source: "leadocean", found: { emails: [{ verified: true }] } }]);
   expect(results[0].found.phones).toBeUndefined();
   expect(paid).not.toHaveBeenCalled();
+});
+
+const permitMailbox = { email: "office@mesaridge.com", source: "permits" };
+const permits: Vendor = {
+  name: "permits",
+  free: true,
+  connected: true,
+  fields: ["email", "phone"],
+  trace: async () => ({ emails: [permitMailbox], phones: [{ ...phone, source: "permits" }] }),
+};
+
+test.each(["pause", "unsure", "invalid"] as const)(
+  "a permit email with verdict %s leaves email discovery open and preserves the permit phone",
+  async (verdict) => {
+    const linked = vi.fn(async () => ({ emails: [{ ...email, verified: true }] }));
+    const regular = { ...verifier, verify: vi.fn(async () => "invalid" as const) };
+    const results = await contactWaterfall({
+      ...options,
+      vendors: [permits, lookup],
+      freeCheck: async () => ({ verdict }),
+      verifier: regular,
+      linked,
+    });
+    expect(linked).toHaveBeenCalledWith(input, { email: true, phone: false, person: false });
+    expect(results.find((r) => r.field === "phone")).toMatchObject({ source: "permits" });
+    expect(results.find((r) => r.field === "email")).toMatchObject({
+      source: "linked",
+      found: { emails: [{ ...email, verified: true }] },
+    });
+    expect(regular.verify).not.toHaveBeenCalled();
+    expect(paid).not.toHaveBeenCalled();
+  },
+);
+
+test("a free confirmation of a permit address stops all further email requests", async () => {
+  const linked = vi.fn(async () => ({}));
+  const ocean = vi.fn(async () => ({}));
+  const r = await contactWaterfall({ ...options, fields: ["email"], vendors: [permits, lookup], linked, ocean });
+  expect(r).toMatchObject([{ source: "permits", found: { emails: [{ ...permitMailbox, verified: true }] } }]);
+  expect(freeCheck).toHaveBeenCalledTimes(1);
+  expect(linked).not.toHaveBeenCalled();
+  expect(ocean).not.toHaveBeenCalled();
+  expect(verifier.verify).not.toHaveBeenCalled();
+  expect(paid).not.toHaveBeenCalled();
+});
+
+test("when free verification pauses, try every free alternative before checking a permit or buying a trace", async () => {
+  const trace = vi.fn(async () => ({}));
+  const publicSource: Vendor = { ...permits, discovery: true, name: "exa", trace };
+  const linked = vi.fn(async () => ({}));
+  const ocean = vi.fn(async () => ({ emails: [{ ...permitMailbox, email: permitMailbox.email.toUpperCase() }] }));
+  const check = vi.fn(async () => ({ verdict: "pause" as const }));
+  const regular = { ...verifier, verify: vi.fn(async () => "invalid" as const) };
+  const fallback = vi.fn(async () => ({ emails: [{ ...email, verified: true }] }));
+  const r = await contactWaterfall({
+    ...options,
+    fields: ["email"],
+    vendors: [permits, publicSource, { ...lookup, trace: fallback }],
+    freeCheck: check,
+    linked,
+    ocean,
+    verifier: regular,
+  });
+  expect(r[0].source).toBe("paid");
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(regular.verify).toHaveBeenCalledTimes(1);
+  for (const free of [linked, trace, ocean])
+    expect(free.mock.invocationCallOrder[0]).toBeLessThan(regular.verify.mock.invocationCallOrder[0]);
+  expect(regular.verify.mock.invocationCallOrder[0]).toBeLessThan(fallback.mock.invocationCallOrder[0]);
+});
+
+test("a deferred permit email keeps its source after confirmation and avoids a paid trace", async () => {
+  const r = await contactWaterfall({
+    ...options,
+    fields: ["email"],
+    vendors: [permits, lookup],
+    freeCheck: async () => ({ verdict: "pause" }),
+    ocean: async () => ({ emails: [{ ...permitMailbox, source: "leadocean" }] }),
+  });
+  expect(r).toMatchObject([{ source: "permits", found: { emails: [{ ...permitMailbox, verified: true }] } }]);
+  expect(verifier.verify).toHaveBeenCalledTimes(1);
+  expect(paid).not.toHaveBeenCalled();
+});
+
+test("the paid verification limit applies once across duplicate permits and later free sources", async () => {
+  const addresses = Array.from({ length: CHECK_AT_MOST + 1 }, (_, i) => ({
+    ...permitMailbox,
+    email: `office${i}@mesaridge.com`,
+  }));
+  const trace = async () => ({ emails: [addresses[0], addresses[0], ...addresses] });
+  const regular = { ...verifier, verify: vi.fn(async () => "invalid" as const) };
+  const r = await contactWaterfall({
+    ...options,
+    fields: ["email"],
+    vendors: [{ ...permits, trace }],
+    freeCheck: async () => ({ verdict: "pause" }),
+    verifier: regular,
+    ocean: async () => ({ emails: addresses.slice(-1) }),
+  });
+  expect(regular.verify.mock.calls).toEqual(addresses.slice(0, CHECK_AT_MOST).map(({ email }) => [email]));
+  expect(r[0].source).toBeUndefined();
 });
 
 test("when free verification is exhausted, a single paid check of a duplicate precedes any paid search", async () => {
@@ -309,5 +410,80 @@ test("manual retry respects the selected list and an unrelated paused land pass 
   await t.finishAllScheduledFunctions(() => {});
   expect(await t.run((ctx) => ctx.db.get(passId))).toEqual(prior);
   expect(await t.run((ctx) => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("staff preview and retry of just a failed email use the free waterfall and leave the saved phone alone", async () => {
+  const { as, t, at, args, read, contactId, request, other } = await fixture();
+  const ops = await signUp(t, "ops@local.example", { role: "super_admin" });
+  const { organizationId, listId } = args;
+  const enrichment = {
+    phone: { status: "found" as const, at, chargedCents: 100, source: "saved" },
+    email: { status: "failed" as const, at, error: "unavailable" },
+    person: { status: "locked" as const },
+  };
+  await t.run(ctx => ctx.db.patch(contactId, { enrichment, phones: [phone] }));
+  const before = await read();
+  const preview = { organizationId, listId, dryRun: true };
+  await expect(as.mutation(api.outreach.retryFailed, preview)).rejects.toThrow();
+  expect((await ops.as.mutation(api.outreach.retryFailed, { ...preview, listId: other })).asked).toBe(0);
+  expect((await ops.as.mutation(api.outreach.retryFailed, preview)).asked).toBe(1);
+  expect(await read()).toEqual(before);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  expect(request).not.toHaveBeenCalled();
+  expect((await ops.as.mutation(api.outreach.retryFailed, { organizationId, listId })).asked).toBe(1);
+  expect((await ops.as.mutation(api.outreach.retryFailed, preview)).asked).toBe(0);
+  await t.finishAllScheduledFunctions(() => {});
+  const after = await read();
+  expect(after?.enrichment?.email).toMatchObject({ status: "found", source: "linked" });
+  expect(after?.emails).toMatchObject([{ email: email.email, verified: true }]);
+  expect(after?.enrichment?.phone).toEqual(before?.enrichment?.phone);
+  expect(after?.phones).toEqual(before?.phones);
+  expect(request.mock.calls.every(([url]) => ["mcp.exa.ai", "api.email-validation.org"].includes(new URL(url).hostname))).toBe(true);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("outreachDncBatches").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+});
+
+test.each(["phone", "email"] as const)("a covered %s never prevents an independent retry of the other failed field", async (covered) => {
+  const { t, at, args, contactId, request } = await fixture();
+  vi.useFakeTimers({ now: Date.parse(at), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const ops = await signUp(t, "operator@local.example", { role: "staff" });
+  const { organizationId, listId } = args;
+  const failed = { status: "failed" as const, at };
+  await t.run(async ctx => {
+    await ctx.db.patch(contactId, { enrichment: { phone: failed, email: failed, person: { status: "locked" } } });
+    await ctx.db.insert("outreachQueue", {
+      organizationId, contactId, fields: [covered], state: "active", at, notBefore: Date.now(),
+    });
+  });
+  const retry = () => ops.as.mutation(api.outreach.retryFailed, { organizationId, listId });
+  expect((await retry()).asked).toBe(1);
+  expect((await retry()).asked).toBe(0);
+  const queue = await t.run(ctx => ctx.db.query("outreachQueue").collect());
+  const field = covered === "phone" ? "email" : "phone";
+  expect(queue).toHaveLength(2);
+  expect(queue.find(r => r.state === "queued")).toMatchObject({
+    fields: [field], free: true, listId, unified: true, discovery: true, staffRetryBy: ops.userId,
+  });
+  expect(request).not.toHaveBeenCalled();
+  vi.clearAllTimers();
+});
+
+test("revoking staff after scheduling restores the original error without lookup, debit or screening", async () => {
+  const { t, at, args, contactId, read, request } = await fixture();
+  vi.useFakeTimers({ now: Date.parse(at), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const ops = await signUp(t, "operator@local.example", { role: "staff" });
+  const { organizationId, listId } = args;
+  const failed = { status: "failed" as const, at, error: "unavailable" };
+  const enrichment = { phone: failed, email: failed, person: { status: "locked" as const } };
+  await t.run(ctx => ctx.db.patch(contactId, { enrichment }));
+  expect((await ops.as.mutation(api.outreach.retryFailed, { organizationId, listId })).asked).toBe(1);
+  await t.run(ctx => ctx.db.delete(ops.userId));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  expect((await read())?.enrichment).toEqual(enrichment);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+  expect(await t.run(ctx => ctx.db.query("outreachDncBatches").collect())).toEqual([]);
   expect(request).not.toHaveBeenCalled();
 });

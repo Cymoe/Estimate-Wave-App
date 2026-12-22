@@ -30,7 +30,7 @@ import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { listId?: import("./_generated/dataModel").Id<"outreachLists">; unified?: boolean; discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
+type TraceArgs = { listId?: import("./_generated/dataModel").Id<"outreachLists">; retry?: boolean; unified?: boolean; discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -101,10 +101,16 @@ async function retryWhenBusy(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, o: 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
   /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), listId: v.optional(v.id("outreachLists")), unified: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), listId: v.optional(v.id("outreachLists")), retry: v.optional(v.boolean()), unified: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
   handler: async (ctx, args: TraceArgs): Promise<null> => {
     const { queueId } = args;
     try {
+      // Credit recoveries queued on the previous version have no retry
+      // marker, list or discovery approval. Guard those too.
+      const legacy = !args.unified && !args.listId && !args.discovery && args.fields.some(f => f !== "research");
+      if (queueId && (args.retry || legacy) && !await ctx.runMutation(internal.outreach.beginRetry, {
+        queueId, contactId: args.contactId, listId: args.listId,
+      })) return null;
       await run(ctx, args);
     } catch (e) {
       // The safety net: whatever is still running for this request is failed with the reason, so Retry shows up.

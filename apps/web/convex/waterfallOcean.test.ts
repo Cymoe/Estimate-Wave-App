@@ -1,8 +1,12 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
+import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
+import type { Check } from "./lib/freeEmail";
+import type { Email } from "./lib/skipTrace";
 import { freeIdentity } from "./outreach";
 import { setup, signUp } from "./test.setup";
+import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
 
 const company = "Mesa Ridge Land LLC";
@@ -73,6 +77,7 @@ async function fixture(options: { fresh?: boolean; weak?: boolean; paid?: boolea
   vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
   vi.stubEnv("LEADOCEAN_FREE_API_KEY", "test-key");
   vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
+  for (const key of ["TREG_TOKEN", "TREG_TEAM_TOKEN", "TREG_API_KEY"]) vi.stubEnv(key, "");
   const t = setup();
   const { organizationId, userId } = await signUp(t, "admin@test.example");
   const at = new Date().toISOString();
@@ -129,10 +134,135 @@ async function fixture(options: { fresh?: boolean; weak?: boolean; paid?: boolea
     userId,
     at,
     request,
+    action,
     run: (needs = both) => waterfallOcean(action, job, input, needs),
     usage: () => t.run((ctx) => ctx.db.query("outreachOceanUsage").unique()),
   };
 }
+
+const held = { email: "old@mesaridgeland.com", source: "exa" };
+const privatePhone = { number: "4325550199", type: "mobile" as const, source: "private" };
+async function pendingFixture(pending: Email = held, withPhone = true) {
+  const f = await fixture();
+  const { t, organizationId, job, action } = f;
+  const id = await t.run(async (ctx) =>
+    ctx.db.insert("outreachFreeCandidates", {
+      contactId: job.contactId,
+      organizationId,
+      identity: freeIdentity((await ctx.db.get(job.contactId))!),
+      pending,
+      phone: withPhone ? privatePhone : undefined,
+    }),
+  );
+  const read = () => t.run((ctx) => ctx.db.get(id));
+  const verify = vi.fn<(_: string) => Promise<Check>>(async (address) => ({
+    verdict: address === email ? "valid" : "invalid",
+  }));
+  const search = vi.fn(async () => []);
+  const linked = () =>
+    discoverContacts(action, job, input, { person: false, phone: false, email: true }, search, verify);
+  const paid = vi.fn(async () => ({}));
+  const regular = vi.fn(async () => "invalid" as const);
+  const lookup = () => {
+    const current = async () => true;
+    const verifier = { name: "regular", connected: true, verify: regular };
+    const checks = mailboxChecks(verify, verifier, current);
+    return contactWaterfall(
+      {
+        input,
+        current,
+        fields: ["email"],
+        vendors: [{ name: "paid", fields: ["email"], connected: true, trace: paid }],
+        bulkDnc: false,
+        freeCheck: verify,
+        verifier,
+        linked: (who, needs) => discoverContacts(action, job, who, needs, search, checks.verify),
+        ocean: (who, needs) => waterfallOcean(action, job, who, needs),
+      },
+      checks,
+    );
+  };
+  return { ...f, id, read, verify, linked, search, paid, regular, lookup };
+}
+
+test.each(["invalid", "unsure", "pause"] as const)(
+  "pending email verdict %s allows a distinct free LeadOcean result before paid providers",
+  async (verdict) => {
+    const { lookup, verify, read, paid, regular, usage } = await pendingFixture();
+    verify.mockResolvedValueOnce({ verdict });
+    expect(await lookup()).toMatchObject([
+      { field: "email", source: "leadocean", found: { emails: [{ email, verified: true }] } },
+    ]);
+    expect(verify.mock.calls).toEqual([[held.email], [email]]);
+    expect(paid).not.toHaveBeenCalled();
+    expect(regular).not.toHaveBeenCalled();
+    expect(await usage()).toMatchObject({ reserved: 2 });
+    const row = await read();
+    expect(row?.phone).toEqual(privatePhone);
+    expect(row?.pending).toEqual(verdict === "invalid" ? undefined : held);
+  },
+);
+
+test("a successfully checked hold needs no additional email search or paid check", async () => {
+  const { lookup, verify, read, request, search, paid, regular, usage } = await pendingFixture();
+  verify.mockResolvedValueOnce({ verdict: "valid" });
+  expect(await lookup()).toMatchObject([
+    { field: "email", source: "linked", found: { emails: [{ email: held.email, verified: true }] } },
+  ]);
+  expect(verify).toHaveBeenCalledTimes(1);
+  expect(request).not.toHaveBeenCalled();
+  expect(search).not.toHaveBeenCalled();
+  expect(paid).not.toHaveBeenCalled();
+  expect(regular).not.toHaveBeenCalled();
+  expect(await usage()).toBeNull();
+  expect(await read()).toMatchObject({ pending: held, phone: privatePhone });
+});
+
+test("an invalid hold with no phone expires, and opted-out replacements stay private", async () => {
+  const { t, organizationId, at, read, linked, run, verify } = await pendingFixture(held, false);
+  await t.run((ctx) => ctx.db.insert("emailOptOuts", { organizationId, email, at, how: "reply" }));
+  expect(await linked()).toEqual({});
+  expect(verify).toHaveBeenCalledWith(held.email);
+  expect(await read()).toBeNull();
+  expect(await run({ email: true, phone: false })).toEqual({ phones: [], emails: [] });
+});
+
+test("an old rejected address needs no second verification and cannot suppress a replacement", async () => {
+  const { lookup, read, verify, paid, regular } = await pendingFixture({ ...held, verified: false });
+  expect(await lookup()).toMatchObject([{ source: "leadocean", found: { emails: [{ email, verified: true }] } }]);
+  expect(verify.mock.calls).toEqual([[email]]);
+  expect((await read())?.pending).toBeUndefined();
+  expect(paid).not.toHaveBeenCalled();
+  expect(regular).not.toHaveBeenCalled();
+});
+
+test("a matching LeadOcean address cannot bypass an unresolved private hold", async () => {
+  const pending = { ...held, email: email.toUpperCase() };
+  const { run, linked, verify, read } = await pendingFixture(pending);
+  verify.mockResolvedValueOnce({ verdict: "unsure" });
+  expect(await linked()).toEqual({});
+  expect(await run({ email: true, phone: false })).toEqual({ phones: [], emails: [] });
+  expect(verify.mock.calls).toEqual([[email]]);
+  expect(await read()).toMatchObject({ pending, phone: privatePhone });
+});
+
+test("a changed hold or canceled request survives a late rejection of an older address", async () => {
+  const { t, id, job, linked, read, verify } = await pendingFixture();
+  const replacement = { ...held, email: "new@mesaridgeland.com" };
+  verify.mockImplementationOnce(async () => {
+    await t.run((ctx) => ctx.db.patch(id, { pending: replacement }));
+    return { verdict: "invalid" };
+  });
+  await linked();
+  expect(await read()).toMatchObject({ pending: replacement, phone: privatePhone });
+  verify.mockImplementationOnce(async () => {
+    await t.run((ctx) => ctx.db.delete(job.queueId));
+    return { verdict: "invalid" };
+  });
+  await linked();
+  expect(verify.mock.calls).toEqual([[held.email], [replacement.email]]);
+  expect(await read()).toMatchObject({ pending: replacement, phone: privatePhone });
+});
 
 test("a single claim covers both fields, deduplicates candidates and leaves verification and screening to the caller", async () => {
   const { run, t, request, usage, job } = await fixture();
