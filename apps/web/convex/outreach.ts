@@ -19,7 +19,7 @@ import {
 } from "./_generated/server";
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
-import { openBudget, providerBudget, recordResults, screeningPriced } from "./outreachCosts";
+import { openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
 import { listsState, onDoNotCall } from "./calls";
@@ -2160,6 +2160,7 @@ export const readiness = internalQuery({
       doNotCallScrub: phoneScrub(env).connected,
       bulkDnc: {
         priced: screeningPriced(),
+        perNumberMicros: screeningRateMicros() ?? null,
         connected: phoneScrub(env).connected,
         creditHold: Boolean(await ctx.db.query("sourceCredit").withIndex("by_source", (q) => q.eq("source", "tracerfy")).first()),
         screening: waiting.filter((w) => w.state === "screening").length,

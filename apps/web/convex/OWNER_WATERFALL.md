@@ -61,15 +61,20 @@ US dollar. One cent is 10,000. Verify the maximum against the active contract,
 including minimum charges and rounding, before enabling a rate. Review it
 again when the plan changes.
 
-- Each HTTP attempt reserves one unit. The two built-in rates are 100,000
-  for `opensosdata` and 100,000 for `tracerfy` (five $0.02 credits).
+- Each HTTP attempt reserves one unit except for bulk DNC. Both
+  `opensosdata` and `tracerfy` default to 100,000 per request.
 - Other optional IDs are `cobalt`, `batchdata`, `enformion`, `leadmagic-mobile`,
   `hunter`, `leadmagic`, `zerobounce`, `trestle` and `twilio`.
-- `tracerfy-dnc` needs the maximum cost **per submitted number**, even for
-  a batch of one. Already screened and locally blocked numbers skip the
-  paid check. If only part of a batch fits, the queue prioritizes one number
-  per owner. Unscreened numbers stay private. A phone-only paid search also
-  requires enough budget for at least one new screening at the time of search.
+- `tracerfy-dnc` defaults to 20,000 **per distinct number submitted** to
+  [bulk DNC](https://www.tracerfy.com/dnc-scrubbing), including numbers that
+  come back blocked. This is one $0.02 credit. Lower overrides disable the
+  provider to prevent undercounting. Use zero to disable it explicitly.
+  Already screened and locally blocked numbers skip the paid check.
+  If only part of a batch fits, the queue prioritizes one number per owner.
+  Unscreened numbers stay private. A phone-only paid search also requires
+  enough budget for at least one new screening at the time of search.
+  For example, if a $20 approval has $19.90 reserved for tracing, only
+  five more two-cent checks fit.
 - Missing or invalid rates block that provider. Invalid JSON blocks all paid
   requests. Variable-price Claude research is skipped in contact lookups.
   No rates are supplied by the browser.

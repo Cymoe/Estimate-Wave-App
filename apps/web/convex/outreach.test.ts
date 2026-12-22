@@ -864,7 +864,7 @@ describe("bulk DNC screening in Outreach", () => {
 
     vi.useFakeTimers();
     for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TRACERFY_DNC_API_BASE"]) vi.stubEnv(key, "");
-    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ "tracerfy-dnc": 1000 }));
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
     vi.stubEnv("TRACERFY_API_KEY", "tf-test");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
     const dnc = "https://mock.tracerfy.com/v2/api/dnc";
