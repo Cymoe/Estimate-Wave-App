@@ -21,8 +21,11 @@ const freeArgs = { token: "test", input: { name: company, company, mailing }, ne
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-async function fixture() {
-  vi.useFakeTimers({ now: Date.parse("2026-11-05T15:00:00Z"), toFake: ["Date"] });
+async function fixture(controlScheduler = false) {
+  // Vitest keeps the initial clock if useFakeTimers is called again. Install
+  // scheduler mocks up front so a pending wake cannot leak into another test.
+  vi.useFakeTimers({ now: Date.parse("2026-11-05T15:00:00Z"),
+    toFake: controlScheduler ? ["Date", "setTimeout", "clearTimeout"] : ["Date"] });
   vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
   vi.stubEnv("TREG_TOKEN", "only-a-test");
   // Even with every paid service enabled, this path must never call one.
@@ -386,8 +389,8 @@ test("cross-list free checks reuse successful searches including misses and keep
     expect(await t.run(ctx=>ctx.db.query(table).first())).toBeNull();
 });
 
-async function investors() {
-  const f = await fixture();
+async function investors(controlScheduler = false) {
+  const f = await fixture(controlScheduler);
   const base = f.request.getMockImplementation()!;
   f.request.mockImplementation(async(url,init)=>{
     if (String(url).startsWith("https://mcp.exa.ai/")) vi.setSystemTime(Date.now()+2000);
@@ -409,8 +412,7 @@ async function investors() {
 }
 
 test("a scoped hold invalidates old timers, preserves saved checks and leaves land untouched", async () => {
-  const { t, as, organizationId, companyListId, launch, request, start, status } = await investors();
-  vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const { t, as, organizationId, companyListId, launch, request, start, status } = await investors(true);
   vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
   const land = await start();
   await as.mutation(api.freePass.control, { organizationId, passId: land, generation: 0, action: "stop" });
@@ -439,10 +441,10 @@ test("a scoped hold invalidates old timers, preserves saved checks and leaves la
 });
 
 test("operator hold rejects an unconfigured, newer, running, or mismatched company pass", async () => {
-  const { t, companyListId, launch, request } = await investors();
-  vi.useFakeTimers({ now: Date.now(), toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const { t, companyListId, launch, request } = await investors(true);
   const passId = await launch();
-  vi.advanceTimersByTime(10);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  vi.setSystemTime(Date.now() + 10);
   const args = { expectedTotal: 2, expectedCounty: "Midland", observedAt: Date.now() };
   const hold = (patch: Partial<typeof args> = {}) => t.mutation(internal.freePass.pauseWaitingCompany, { ...args, ...patch });
   vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", "");
@@ -458,6 +460,8 @@ test("operator hold rejects an unconfigured, newer, running, or mismatched compa
   expect(await t.run(ctx => ctx.db.get(passId))).toMatchObject({ state: "waiting", generation: 0 });
   expect(request).not.toHaveBeenCalled();
   vi.clearAllTimers();
+  vi.advanceTimersByTime(2000);
+  expect(request).not.toHaveBeenCalled();
 });
 
 test("company checks share one free verdict, preserve the paused land pass and disable paid follow-up",async()=>{
