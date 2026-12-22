@@ -7,14 +7,14 @@ const key=process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi,"|");
 if (!/^(?:dev|prod):basic-owl-573\|.+$/.test(key)) throw Error('Deployment mismatch');
 function cli(args) {
   const r=spawnSync("../../node_modules/.bin/convex",args,{encoding:"utf8",timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
-  if(r.status!==0)throw Error('CLI');
+  if(r.status!==0)throw Error((r.stderr??"").match(/too many (?:bytes|documents|reads|writes)|UNAUTHENTICATED|FORBIDDEN|INVALID|NOT_FOUND|timed out|SyntaxError|[A-Za-z]+Error|conflict|exceeded|unauthorized|limit exceeded|not a function|invalid arguments/i)?.[0]||"CLI");
   return r.stdout.trim();
 }
 const setting=k=>cli(['env','get',k]);
 const read=q=>JSON.parse(cli(['run','--inline-query',q]));
 const report={};
 async function check(label,fn) {
-  try {report[label]=await fn()} catch(e){report[label]={failed:true,type:e.name==="SyntaxError"?"parse":"check"}}
+  try {report[label]=await fn()} catch(e){report[label]={failed:true,type:e.name==="SyntaxError"?"parse":e.code==="MODULE_NOT_FOUND"?"module":/^[a-zA-Z ]{1,29}$/.test(e.message)?e.message:"check"}}
 }
 const n=value=>/^-?\d+(?:\.0+)?$/.test(String(value))&&Number.isSafeInteger(Number(value))?Number(value):null;
 const bool=v=>typeof v==="boolean"?v:null;
@@ -41,7 +41,7 @@ async function analytics() {
 function target(){
   const id=setting("OUTREACH_LEADOCEAN_LIST_ID");
   if(createHash("sha256").update(id).digest("hex")!=="e7666e05929ddc65c76e44773a640b88a080fbf663004611e99fc7327d093fe1")return {mismatch:true};
-  const ts=require("../../node_modules/typescript");
+  const ts=require("typescript");
   const code=readFileSync("convex/outreach.ts","utf8");
   function part(a,b){const i=code.indexOf(a),j=code.indexOf(b,i);if(i<0||j<i)throw Error("scope");return code.slice(i,j)}
   const helpers=ts.transpileModule((part("const LOCKED:","/**\n * Whether the contact")+part("const NAME_FILLER","/** The county an owner")).replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
@@ -75,6 +75,18 @@ function target(){
       if(e.phone.status==="none"&&!open(e.phone))inc("freshMissPhone");
       if(e.email.status==="none"&&!open(e.email))inc("freshMissEmail");
       if(f.length)inc("open");
+      if(!c.person?.name)inc("unnamed");
+      if(!phone)inc("noCallable");
+      if(!c.phones?.length)inc("noPhone");
+      if(!c.emails?.length)inc("noEmail");
+      if(!c.phones?.length||!c.emails?.length)inc("missing");
+      if(f.includes("phone")&&c.phones?.length)inc("hasData");
+      if(f.includes("phone")&&!c.person?.name)inc("needsPersonPhone");
+      if(f.includes("email")&&!c.person?.name)inc("needsPersonEmail");
+      if(f.includes("phone")&&e.phone.bulkDnc)inc("held");
+      if(company)inc("company");
+      if(!phone&&!email)inc("neither");
+      if(!c.person?.name&&e.person.status==="none")inc("nonePerson");
     }
     return {count:members.length,stats,groups,free:Math.max(0,5-(org.outreachFreeUsed??0)),funded:(org.walletBalanceCents??0)>=36000};
   `);
