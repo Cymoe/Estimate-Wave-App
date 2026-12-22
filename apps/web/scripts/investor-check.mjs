@@ -6,7 +6,7 @@ const json=JSON.stringify;
 const output=(k,v)=>console.log('OUTREACH',k,json(v));
 const ids=['v5713yqq0rebh6b3gyv48g5s118me6cj','v57889mhyjmv1qh169vj6c1dax8mfhp2'];
 function run(name,args,user){
-  check(['--inline-query','freePass:status','freePass:checkLeadOcean'].includes(name),'Unsupported operation');
+  check(['--inline-query','freePass:status','freePass:checkLeadOcean','freePass:runLeadOcean'].includes(name),'Unsupported operation');
   const options=user?['--identity',json({subject:user})]:[];
   const r=spawnSync('../../node_modules/.bin/convex',['run',...options,name,typeof args==='string'?args:json(args)],
     {encoding:'utf8',timeout:60000,maxBuffer:8*1024*1024,env:{...process.env,CONVEX_DEPLOY_KEY:key}});
@@ -154,12 +154,6 @@ function progress(){
 }
 let p=progress();
 check(p.cycle===1797894613534,"Unexpected discovery cycle");
-for(let i=0;i<24 && p.state==="running";i++){
-  await new Promise(resolve=>setTimeout(resolve,8000));
-  p=progress();
-  check(p?.cycle===1797894613534 && p.total===180 && !p.screened && !p.submitted && !p.totalCents && !p.verifiers.includes("ZeroBounce"),"Unexpected pass");
-  if(Date.now()-p.updated>310000)break;
-}
 for(const [automatic,total] of [[false,1963],[true,1352]]){
  const p=run("freePass:status",{organizationId,automatic},userId);
  output("land",{automatic,total:p?.total,state:p?.state,completed:p?.completed,starter:p?.starter});
@@ -182,4 +176,23 @@ const audit=read(base+`
 output("audit",audit);
 check(audit.scope===180 && !audit.externalRefs && audit.started===1797839321966.2024 && !p.verifiers.includes("ZeroBounce"),"Wrong scope");
 
-if (p.state!=="running"&&p.leadOcean?.configured)output("account",run("freePass:checkLeadOcean",target,userId));
+// Single-use authorization for the audited pre-upgrade generation only.
+// Never change configuration, continue an interrupted search or launch another pass.
+check(process.env.GITHUB_RUN_ATTEMPT==="1" && p.generation===1744 && p.state==="waiting" &&
+ p.wake===1797982622949 && !p.batchOpen && p.savedChecks.total===460 && p.savedChecks.remaining===0 &&
+ p.rechecks.remaining===30 && audit.ids===97 && !audit.debits && !audit.dnc && !audit.oceanRemaining &&
+ baseline.manager===165 && baseline.eligible===177 && baseline.names===84 && baseline.identities===84 &&
+ baseline.managerGap===89 && p.stats?.oceanNames===84 && p.stats.oceanRows===89 && p.stats.oceanTotal===89 &&
+ p.stats.oceanSearches===74 && p.stats.oceanReserved===370 && !p.stats.oceanV2 && !p.stats.oceanEnriched &&
+ p.leadOcean?.configured && p.leadOcean.available && p.leadOcean.improvedRetry && !p.leadOcean.running &&
+ audit.now<p.wake-3600000,"Review changed investor scope");
+const acct=run("freePass:checkLeadOcean",target,userId);
+output("account",acct);
+check(acct.ok===true && Number.isInteger(acct.remaining) && acct.remaining>=89*6 && acct.remaining<=1000,
+ "Free plan or allowance not confirmed");
+run("freePass:runLeadOcean",{...target,passId:p.passId,generation:p.generation,improvedRetry:true},userId);
+output("queued",{investors:180,gapRows:89,decisionMakers:84});
+await new Promise(resolve=>setTimeout(resolve,4000));
+const started=progress();
+check(started.stats?.oceanV2===1 && started.stats.oceanPriorSearches===74 && started.stats.oceanNames===84 &&
+ started.stats.oceanTotal===89 && started.generation>p.generation, "Review improved search status");
