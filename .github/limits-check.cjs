@@ -1,4 +1,4 @@
-// Only read-only account analytics and queries. No lookup, billing or write calls.
+// Read only. Do not send or search for any contacts.
 const {spawnSync} = require("node:child_process");
 const {readFileSync} = require("node:fs");
 const {createHash,createPublicKey,publicEncrypt} = require("node:crypto");
@@ -12,10 +12,6 @@ function cli(args) {
 }
 const setting=k=>cli(['env','get',k]);
 const read=q=>JSON.parse(cli(['run','--inline-query',q]));
-const report={};
-async function check(label,fn) {
-  try {report[label]=await fn()} catch(e){report[label]={failed:true,type:e.name==="SyntaxError"?"parse":e.code==="MODULE_NOT_FOUND"?"module":/^[a-zA-Z ]{1,29}$/.test(e.message)?e.message:"check"}}
-}
 const n=value=>/^-?\d+(?:\.0+)?$/.test(String(value))&&Number.isSafeInteger(Number(value))?Number(value):null;
 const bool=v=>typeof v==="boolean"?v:null;
 async function analytics() {
@@ -33,110 +29,75 @@ async function analytics() {
       if(n(b?.credits)===null)continue;
       const rates={};
       for (const k of ["dnc.batch","instant_trace"])rates[k]=n(data.usage?.find?.(s=>s.service_key===k)?.rate);
-      return {outcomes,credits:n(b.credits),negative:n(b.negative_credits),auto:bool(auto?.enabled),threshold:n(auto?.threshold),hasPayment:bool(auto?.has_payment_method),rates};
+      const usage=Object.fromEntries(Object.keys(rates).map(k=>{const entry=data.usage.find(s=>s.service_key===k);return [k,[n(entry?.requests),n(entry?.hits),n(entry?.credits)]]}));
+      return {outcomes,usage,credits:n(b.credits),negative:n(b.negative_credits),auto:bool(auto?.enabled),threshold:n(auto?.threshold),hasPayment:bool(auto?.has_payment_method),rates};
     } catch {outcomes.push(0)}
   }
   return {outcomes};
 }
+const runKey="outreach-d35c145e-725a-434c-9397-8f366472ffa0";
+const sha=v=>createHash("sha256").update(v).digest("hex");
 function target(){
   const id=setting("OUTREACH_LEADOCEAN_LIST_ID");
   if(createHash("sha256").update(id).digest("hex")!=="e7666e05929ddc65c76e44773a640b88a080fbf663004611e99fc7327d093fe1")return {mismatch:true};
-  const ts=require("typescript");
-  const code=readFileSync("convex/outreach.ts","utf8");
-  function part(a,b){const i=code.indexOf(a),j=code.indexOf(b,i);if(i<0||j<i)throw Error("scope");return code.slice(i,j)}
-  const helpers=ts.transpileModule((part("const LOCKED:","/**\n * Whether the contact")+part("const NAME_FILLER","/** The county an owner")+part("function passOwners(","const lookupScope =")).replaceAll("export ",""),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,removeComments:true}}).outputText;
-  return read(helpers+`
-    const isSampleRun=c=>Boolean(c.note?.startsWith("Sample"));
-    const listId=${JSON.stringify(id)},l=await ctx.db.get(listId),d=l?.definition;
-    if(!l||l.removing||l.archivedAt||l.filling||d.who!=="investor"||d.minParcels!==5||!d.companyOwned||d.county!=="Midland"||l.rowCount!==180)return {badList:true};
-    const organizationId=l.organizationId,org=await ctx.db.get(organizationId);
-    const user=await ctx.db.get(l.createdBy),member=await ctx.db.query("memberships").withIndex("by_organization_and_user",q=>q.eq("organizationId",organizationId).eq("userId",user._id)).first();
-    if(!org?.isActive||org.isSample||!user||(member?.role!=="owner"&&user.role!=="super_admin"))return {badOrg:true};
+  return read(`
+    const listId=${JSON.stringify(id)},l=await ctx.db.get(listId),organizationId=l.organizationId;
+    const b=await ctx.db.query("outreachBudgets").withIndex("by_org_run",q=>q.eq("organizationId",organizationId).eq("runKey",${JSON.stringify(runKey)})).unique();
+    if(!b||b.listId!==listId)return {missing:true};
     const members=await ctx.db.query("outreachMembers").withIndex("by_list",q=>q.eq("listId",listId)).collect();
-    if(members.length!==180||new Set(members.map(m=>m.contactId)).size!==180)return {badCount:true};
-    const known=await knownOf(ctx,organizationId),stats={},groups={},paused=await pausedOwners(ctx,organizationId), prior={};
-    const inc=(k,v=1)=>stats[k]=(stats[k]||0)+v;
-    const open=c=>c.status==="locked"||c.status==="failed"||c.status==="none"&&(!c.at||Date.now()>=Date.parse(c.at)+30*86400000);
-    for(const m of members) {
+    const totals={count:members.length,phones:0,emails:0,verified:0,owners:0,held:0,previouslyFlagged:0,all:0,unverified:0,duplicates:0},outcomes={};
+    let last=b._creationTime;
+    const inc=k=>outcomes[k]=(outcomes[k]||0)+1;
+    const prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
+    for(const m of members){
       const c=await ctx.db.get(m.contactId);
-      if(!c||m.organizationId!==organizationId||c.organizationId!==organizationId||!c.listIds.includes(listId))return {badRow:true};
-      const e=cellsOf(c),company=c.company!==undefined&&!c.kinds.includes("realtor");
-      if(isSampleRun(c)||c.afterLookup||Object.values(e).some(f=>f?.simulated||f?.status==="running"))inc("unsafe");
-      const phone=c.phones?.some(p=>p.dnc===false&&!p.litigator&&/^1?\\d{10}$/.test(p.number.replace(/\\D/g,""))),email=c.emails?.some(x=>x.verified===true&&x.email.trim());
-      if(phone)inc("phone");if(email)inc("verified");if(phone&&email)inc("both");if(phone||email)inc("reachable");
-      if(c.person?.name)inc("people");if(c.phones?.length)inc("anyPhone");if(c.emails?.length)inc("anyEmail");
-      if(c.phones?.some(p=>!p.dnc&&!p.litigator))inc("uiCallable");
-      if(c.phones?.some(p=>p.dnc===false))inc("explicitClear");
-      if(c.phones?.some(p=>p.dnc===true))inc("anyDnc");
-      if(paused.has(c._id))inc("staffProtected");
-      if(!paused.has(c._id)&&[e.phone.status,e.email.status].includes("failed"))inc("staffFailed");
-      if(c.leadId||knownFor(c,known)){inc("known");continue}
-      const f=["person","phone","email"].filter(k=>(k!=="person"||company)&&open(e[k]));
-      const group=f.join("+")||"unchanged";groups[group]=(groups[group]||0)+1;
-      if(f.includes("phone"))inc(company?"companyPhones":"individualPhones");
-      if(f.includes("email"))inc("emails");
-      if(!c.person?.name&&f.length)inc("unnamedOpen");
-      if(!c.person?.name&&!f.includes("person")&&f.length)inc("unnamedPhoneEmail");
-      if(e.phone.status==="none"&&!open(e.phone))inc("freshMissPhone");
-      if(e.email.status==="none"&&!open(e.email))inc("freshMissEmail");
-      if(f.length)inc("open");
-      if(!c.person?.name)inc("unnamed");
-      if(f.length && paused.has(c._id))inc("staffProtectedOpen");
-      if(!c.phones?.length||!c.emails?.length) {
-        const fields=[...(!c.phones?.length?["phone"]:[]),...(!c.emails?.length?["email"]:[])];
-        const attempts=fields.flatMap(k=>e[k].tries??[]);
-        const trace=attempts.filter(t=>t.source==="tracerfy");
-        if(trace.length&&trace.every(t=>t.outcome==="skipped")) {
-          const reason=t=>t.note==="Missed before; not asked again"?"priorMiss":/credit/i.test(t.note||"")?"hold":/address/i.test(t.note||"")?"address":/connected/i.test(t.note||"")?"offline":/found/i.test(t.note||"")?"already":"other";
-          for (const why of new Set(trace.map(reason)))inc((f.length?"due-":"other-")+why);
-          if(!c.property?.address)inc("noProperty");
-          if(!c.person?.name)inc("noOfficer");
-          if(c.person?.address)inc("officerAddress");
-          if(c.phones?.length&&c.phones.some(p=>!p.dnc&&!p.litigator))inc("canAlreadyCall");
-        }
-        if(trace.some(t=>t.outcome==="miss")&&c.person?.name&&e.person.at&&fields.every(k=>e[k].at<e.person.at))inc("personChangedSinceMiss");
-        const k=(f.length?"open":"recent")+"-"+fields.join("+")+"-"+["hit","miss","error","skipped"].filter(v=>trace.some(t=>t.outcome===v)).join("+");
-        prior[k]=(prior[k]||0)+1;
-        if(!paused.has(c._id))inc("staffEligibleGap");
-        if(!f.length&&c.phones?.length)inc("recentEmailOnly");
-        if(!f.length&&!c.person?.name)inc("recentUnnamed");
-        if(!f.length&&attempts.some(t=>["exa","treg","linked","leadocean"].includes(t.source)))inc("recentSawFree");
-        if(!f.length&&attempts.some(t=>t.source==="tracerfy"&&t.outcome==="miss"))inc("recentTraceMiss");
-        if(!f.length&&attempts.some(t=>t.source==="enformion"&&t.outcome==="miss"))inc("recentOtherMiss");
-        if(!f.length&&!trace.length)inc("recentNoTrace");
-        if(!f.length&&trace.some(t=>t.outcome==="skipped"))inc("recentSkipped");
-        if(!f.length&&fields.some(k=>e[k].at)) {
-          const day=new Date(Math.min(...fields.map(k=>Date.parse(e[k].at||"")||Date.now()))+30*86400000).toISOString().slice(0,10);
-          const label="due-"+day;prior[label]=(prior[label]||0)+1;
-        }
-        if(f.includes("phone")&&e.phone.tries?.at(-1)?.source==="tracerfy-dnc")inc("lastDnc");
-        if(f.length&&e.phone.status==="failed")inc("failedPhone");
-        if(f.length&&e.email.status==="failed")inc("failedEmail");
-        if(f.length&&e.person.status==="failed")inc("failedPerson");
-        if(!c.phones?.length&&c.person?.name)inc("phoneGapWithName");
-        if(!c.emails?.length&&c.person?.name)inc("emailGapWithName");
+      if(c.organizationId!==organizationId)throw Error("org");
+      if(c.phones?.length)totals.phones++;
+      if(c.emails?.length)totals.emails++;
+      if(c.emails?.some(e=>e.verified===true))totals.verified++;
+      const match=c.enrichment?.phone?.budgetId===b._id&&c.enrichment?.email?.budgetId===b._id;
+      for(const e of c.emails??[])if(e.email?.trim())(match?fresh:prev).add(e.email.trim().toLowerCase());
+      if(!match)continue;
+      totals.owners++;
+      for(const e of c.emails??[]){totals.all++;if(e.verified!==true)totals.unverified++}
+      const phone=c.enrichment.phone,email=c.enrichment.email;
+      if(phone.error){
+        const msg=phone.error;
+        const known=["Missing or untrusted","Invalid phone","Incomplete or inconsistent","Missing bulk DNC","Invalid Tracerfy","Unexpected Tracerfy","Tracerfy returned different","Submission unconfirmed","Could not read","Bulk Do Not Call screening timed","Bulk Do Not Call screening failed","Provider spending cap","Incomplete Do Not Call","Tracerfy bulk DNC: HTTP"];
+        const err=known.find(k=>msg.startsWith(k));
+        inc(err??"nonstandard");
+        if(msg.includes("HTTP "))inc((msg.match(/HTTP [0-9]{3}/)||["unknown"])[0]);
       }
-      if(!phone)inc("noCallable");
-      if(!c.phones?.length)inc("noPhone");
-      if(!c.emails?.length)inc("noEmail");
-      if(!c.phones?.length||!c.emails?.length)inc("missing");
-      if(f.includes("phone")&&c.phones?.length)inc("hasData");
-      if(f.includes("phone")&&!c.person?.name)inc("needsPersonPhone");
-      if(f.includes("email")&&!c.person?.name)inc("needsPersonEmail");
-      if(f.includes("phone")&&e.phone.bulkDnc)inc("held");
-      if(company)inc("company");
-      if(!phone&&!email)inc("neither");
-      if(!c.person?.name&&e.person.status==="none")inc("nonePerson");
+      const tries=email.tries||[];
+      for(const a of tries)if(["tracerfy","treg","emailvalidation","bouncelayer","zerobounce","reoon","enformion","leadocean"].includes(a.source))inc(a.source+"-"+a.outcome);
+      const r=await ctx.db.query("outreachDncRetries").withIndex("by_contact",q=>q.eq("contactId",c._id)).first();
+      if(r&&r._creationTime>=b._creationTime){
+        last=Math.max(last,r._creationTime);
+        for(const p of r.screen.phones){
+          totals.held++;candidates.add(p.number);
+          if(p.dnc||p.litigator)totals.previouslyFlagged++;
+          else unflagged.add(p.number);
+        }
+      }
     }
-    return {count:members.length,stats,groups,prior,free:Math.max(0,5-(org.outreachFreeUsed??0)),funded:(org.walletBalanceCents??0)>=36000};
+    totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
+    return {totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
+const report={};
+async function docs(){
+  const r=await fetch("https://www.tracerfy.com/skip-tracing-api-documentation/download.md",{method:"GET",redirect:"error",signal:AbortSignal.timeout(12000)});
+  report.docsStatus=r.status;
+  if(!r.ok)return;
+  const md=await r.text();
+  report.paths=Array.from(new Set(md.match(/GET \/v2\/api\/dnc\/[a-z_\-{}\/0-9]*/ig)||[])).slice(0,15);
+  report.jobFields=Array.from(new Set((md.split(/\n(?=## )/).filter(a=>a.includes("GET /v2/api/dnc/")).join("\n").match(/"[a-z_]{2,30}":/g)||[]).map(x=>x.slice(1,-2)))).slice(0,45);
+}
 (async()=>{
-  await check("config",()=>{const {passStatus,simulatedLookups,bulkDnc,lookupQueue,sources,freeDiscovery,phoneCheckers}=JSON.parse(cli(["run","outreach:readiness"]));return {passStatus,simulatedLookups,bulkDnc,lookupQueue,sources,freeDiscovery,phoneCheckers}});
-  await check("scope",target);
-  await check("prices",()=>{const v=setting("OUTREACH_PROVIDER_MAX_MICROS"),p=v?JSON.parse(v):{};return {trace:n(p.tracerfy??100000),dnc:n(p["tracerfy-dnc"]??20000),other:Object.keys(p).some(k=>!["opensosdata","tracerfy","tracerfy-dnc"].includes(k)&&n(p[k])>0),sos:n(p.opensosdata??100000)}});
-  await check("billing",analytics);
-  if(!Number.isInteger(report.billing?.credits))await check("fallback",()=>{const r=JSON.parse(cli(["run","tracerfyBalance:inspect"]));return {credits:n(r.credits)}});
+  try{report.scope=target()}catch{report.targetFailed=true}
+  try{await docs()}catch{report.docError=true}
+  try{report.billing=await analytics()}catch{report.accountFailed=true}
+  try{const r=JSON.parse(cli(["run","outreach:readiness"]));report.passes=r.passStatus;report.queue=r.lookupQueue}catch{report.checkFailed=true}
   const data=Buffer.from(JSON.stringify(report));
   for(let i=0;i<data.length;i+=270)console.log("SEALED"+(i/270),publicEncrypt({key:recipient,oaepHash:"sha256"},data.subarray(i,i+270)).toString("base64"));
 })().catch(()=>{process.exitCode=1});
