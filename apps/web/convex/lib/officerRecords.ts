@@ -10,10 +10,10 @@ import { validEmail, validPhone } from "./individualProviders";
 import { mailbox, note, personLocation } from "./investorDiscovery";
 import { companyKey, mailKey } from "./outreach";
 import { norm, street } from "./ownerSearch";
-import { isCompanyName, splitName, type Email, type Phone } from "./skipTrace";
+import { isCompanyName, plainName, splitName, type Email, type Phone } from "./skipTrace";
 
 type Contact = Doc<"outreachContacts">;
-type Result = { phones: Phone[]; emails: Email[]; stats: Record<string, number>; peers: string[] };
+type Result = { phones: Phone[]; emails: Email[]; stats: Record<string, number>; peers: string[]; aliases: string[] };
 const display = (s?: string) =>
   (s ?? "")
     .trim()
@@ -23,8 +23,13 @@ const intermediary = (title?: string) =>
   /^\s*agent\s*$|\b(?:registered agent|agent for service|attorney|counsel)\b/i.test(title ?? "");
 const residential = (s?: string) => !!s && /^\d+\s+\S/.test(s.trim()) && !/\bP\.?\s*O\.?\s*BOX\b/i.test(s);
 
-export async function officerRecords(ctx: QueryCtx, c: Contact, county: string): Promise<Result> {
-  const result: Result = { phones: [], emails: [], stats: {}, peers: [] };
+// Keep the entity suffix for taxpayer comparisons. "Oak LLC" and "Oak Inc"
+// at one site do not establish that the operator is also the landlord.
+const dba = /\b(?:d[./ ]*b[./ ]*a|doing business as)\b\.?/i;
+const legalName = (s: string) => plainName(s.split(dba, 1)[0].replace(/&/g, " AND "));
+
+export async function officerRecords(ctx: QueryCtx, c: Contact, county: string, withAliases = false): Promise<Result> {
+  const result: Result = { phones: [], emails: [], stats: {}, peers: [], aliases: [] };
   const { stats } = result;
   const name = display(c.person?.name);
   const { first, last } = splitName(name, "person");
@@ -99,6 +104,14 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string):
   }
   const peers: Contact[] = [];
   const companies = new Set([companyKey(c.company)]);
+  const aliases = new Map<string, string>();
+  const addAlias = (value: string | undefined) => {
+    const text = value?.trim();
+    if (!text || text.length > 150 || aliases.size >= 16 || /[@:\r\n]|\d{7}/.test(text)) return;
+    const key = plainName(text);
+    if (key.length >= 4 && key !== plainName(name) && !/^(?:NONE|UNKNOWN|REDACTED|NOT APPLICABLE)$/.test(key))
+      aliases.set(key, text);
+  };
   for (const r of related.values()) {
     if (r.kinds.includes("realtor")) continue;
     if (r.company) {
@@ -116,6 +129,7 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string):
       peers.push(r);
       companies.add(companyKey(r.company));
       result.peers.push(r.company);
+      if (withAliases && sameHome) addAlias(r.person?.via);
       note(stats, "linkedCompanies");
     } else {
       // Appraisal roll names are surname first. Require the officer's own
@@ -136,6 +150,40 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string):
     add("officer-records", r.phones, r.emails);
   }
 
+  // Only the LeadOcean path needs operator names. The sign at a property
+  // can belong to a tenant. Use the Comptroller's outlet name only when its
+  // taxpayer matches the legal owner on an active parcel of this company.
+  // Share one query budget across the target and all corroborated peers.
+  const checkedSites = new Set<string>();
+  async function operatingNames(company: string, parcels: Doc<"parcels">[]) {
+    const owner = legalName(company);
+    if (!companyKey(owner) || !isCompanyName(owner)) return;
+    for (const parcel of parcels) {
+      if (parcel.retiredAt || !parcel.companyOwned || legalName(parcel.owner) !== owner) continue;
+      if (dba.test(parcel.owner)) addAlias(parcel.owner);
+      const key = parcel.addressKey;
+      const site = owner + "|" + key;
+      if (!key || checkedSites.size >= 8 || checkedSites.has(site)) continue;
+      checkedSites.add(site);
+      const outlets = await ctx.db
+        .query("outlets")
+        .withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key))
+        .take(8);
+      for (const o of outlets) {
+        if (!o.taxpayer || legalName(o.taxpayer) !== owner) continue;
+        if (dba.test(o.taxpayer)) addAlias(o.taxpayer);
+        if (plainName(o.name) !== owner) addAlias(o.name);
+      }
+    }
+  }
+  if (withAliases) {
+    const parcels = await ctx.db
+      .query("parcels")
+      .withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", c.key))
+      .take(12);
+    await operatingNames(c.company, parcels);
+  }
+
   // The target company's own portfolio has a separate paginated pass.
   // Bound extra reads for sister companies and require the officer's name,
   // the exact entity and an explicit owner role on the same permit entry.
@@ -146,6 +194,7 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string):
       .query("parcels")
       .withIndex("by_county_and_owner_key", (q) => q.eq("county", county).eq("ownerKey", peer.key))
       .take(12);
+    if (withAliases) await operatingNames(peer.company!, parcels);
     const keys = new Set(
       parcels.filter((p) => !p.retiredAt && p.addressKey && companyKey(p.owner) === company).map((p) => p.addressKey),
     );
@@ -173,6 +222,8 @@ export async function officerRecords(ctx: QueryCtx, c: Contact, county: string):
         }
     }
   }
+
+  result.aliases = [...aliases.values()];
 
   // TREC does not supply phone numbers or email addresses. Use a unique
   // active license under a corroborated sponsoring firm to locate a saved

@@ -896,7 +896,8 @@ export const searchOfficers = internalAction({
           if (group.ocean && !oceanIssue && missing()) {
             const result = ocean
               ? await ocean(
-                  input, portfolio, stats,
+                  // A storefront sign alone may identify a tenant. Only use corroborated aliases.
+                  input, { ...portfolio, alias: undefined }, stats,
                   (records) => ctx.runMutation(internal.freePass.reserveOcean, { ...args, identity, records }),
                   { phone: needPhone && !phone, email: needEmail && !email && !pending },
                 ).catch(() => ({ issue: oceanUnavailable }))

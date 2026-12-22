@@ -2,17 +2,17 @@
 // trust a provider's "verified" label as permission to email or call.
 import { brand } from "./freeDiscovery";
 import { validEmail, validPhone } from "./individualProviders";
-import { businessDomain, mailbox, type Portfolio } from "./investorDiscovery";
+import { businessDomain, mailbox, personLocation, type Portfolio } from "./investorDiscovery";
 import { officerPlan } from "./officerSearch";
-import { norm } from "./ownerSearch";
+import { norm, street } from "./ownerSearch";
 import { plainName, STATE_NAMES, type Email, type Phone, type TraceInput } from "./skipTrace";
 
 type Row = Record<string, unknown>;
 const obj = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
 const list = (v: unknown): Row[] => (Array.isArray(v) ? v.map(obj) : []);
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
-const excluded =
-  /\b(?:registered agent|service of process|attorney|counsel|former|previous|retired|assistant|deceased|tenant)\b/i;
+const intermediary = /\b(?:agent|service of process|attorney|counsel|assistant|deceased|tenant|nominee)\b/i;
+const former = /\b(?:former(?:ly)?|previous(?:ly)?|retired|ex[- ](?:owner|manager|director|president))\b/i;
 
 function flagged(row: Row) {
   return (
@@ -30,33 +30,47 @@ function flagged(row: Row) {
   );
 }
 
+type Plan = NonNullable<ReturnType<typeof officerPlan>>;
+type Decision = { confidence: "confirmed" | "probable" | "rejected"; reason: string };
+const reject = (reason: string): Decision => ({ confidence: "rejected", reason });
+const probable = (reason: string): Decision => ({ confidence: "probable", reason });
+
 function parts(name: string) {
-  const tokens = norm(name).split(" ");
-  const suffix = /^(jr|sr|ii|iii|iv)$/.test(tokens.at(-1)!) ? tokens.pop() : undefined;
+  const trailing = /(?:^|[ ,]+)(junior|senior|jr|sr|ii|iii|iv)\.?$/i;
+  const [left, right, extra] = name
+    .trim()
+    .replace(trailing, "")
+    .split(/\s*,\s*/);
+  const generation = name.trim().match(trailing)?.[1] ?? left.match(trailing)?.[1];
+  const suffix = generation?.toLowerCase().replace("junior", "jr").replace("senior", "sr");
+  const full = right ? right + " " + left.replace(trailing, "") : left;
+  const tokens =
+    extra == null && /^[\p{L} .’'-]+$/u.test(full)
+      ? norm(full)
+          .replace(/^(mr|mrs|ms|dr) /, "")
+          .split(" ")
+      : [];
   return { first: tokens.shift(), last: tokens.pop(), middle: tokens, suffix };
 }
 
-function sameName(expected: string, full: string) {
+// Missing middle names are common on professional profiles. Never accept a
+// conflicting initial, mismatched generation or an initial-only first name.
+function nameEvidence(expected: string, full: string) {
   const a = parts(expected),
     b = parts(full);
-  if (!a.last || a.first !== b.first || a.last !== b.last || a.suffix !== b.suffix) return false;
-  if (!a.middle.length || !b.middle.length) return true;
-  return (
-    a.middle.length === b.middle.length &&
-    a.middle.every(
-      (m, i) => m === b.middle[i] || (m[0] === b.middle[i][0] && (m.length === 1 || b.middle[i].length === 1)),
-    )
-  );
-}
-
-type Plan = NonNullable<ReturnType<typeof officerPlan>>;
-function local(plan: Plan, location: Row) {
-  const city = norm(str(location.city)),
-    state = norm(str(location.state));
-  if (!city || !state || !us(location)) return false;
-  return plan.places.some(
-    (p) => norm(p.city) === city && (state === p.state.toLowerCase() || state === STATE_NAMES[p.state]),
-  );
+  if (!b.first || !b.last || a.last !== b.last || (a.suffix && b.suffix && a.suffix !== b.suffix)) return "conflict";
+  if (a.first !== b.first && b.first !== a.first?.[0]) return "conflict";
+  if (
+    a.middle.length &&
+    b.middle.length &&
+    (a.middle.length !== b.middle.length ||
+      a.middle.some(
+        (m, i) => m !== b.middle[i] && (m[0] !== b.middle[i][0] || (m.length !== 1 && b.middle[i].length !== 1)),
+      ))
+  )
+    return "conflict";
+  if (a.first !== b.first || a.suffix !== b.suffix) return "weak";
+  return a.middle.length === b.middle.length ? "full" : "partial";
 }
 
 function us(row: Row) {
@@ -65,50 +79,165 @@ function us(row: Row) {
   );
 }
 
-function corroborated(input: TraceInput, portfolio: Portfolio, plan: Plan, person: Row, thin = false) {
-  const { name } = plan;
-  const profile = obj(person.profile_data),
-    contact = obj(person.contact_data);
-  const meta = obj(person.meta),
+// No guessed abbreviations, name substrings or fuzzy matches. Only explicit
+// DBA forms from linked entities are alternate names for the filed business.
+function businessNames(value?: string) {
+  return (value ?? "")
+    .split(/\b(?:d[./ ]*b[./ ]*a|doing business as)\b\.?/i)
+    .map((n) => brand(n.replace(/&/g, " AND ")))
+    .filter((n) => n.length >= 4 && !/^(?:REAL ESTATE|PROPERTIES|HOLDINGS|INVESTMENTS|MANAGEMENT|UNKNOWN)$/.test(n));
+}
+function affiliation(input: TraceInput, portfolio: Portfolio, plan: Plan, profile: Row, contact: Row) {
+  const personal = new Set([input.person?.name, plan.name, plan.short].map(plainName));
+  const companies = [
+    input.company,
+    input.name,
+    input.person?.via,
+    portfolio.alias,
+    ...(portfolio.aliases ?? []),
+    ...portfolio.peers,
+  ]
+    .flatMap(businessNames)
+    .filter((n) => !personal.has(n));
+  const jobs = list(contact.contact_current_experiences).filter((job) =>
+    businessNames(str(job.company_name)).some((n) => companies.includes(n)),
+  );
+  const headline = str(profile.profile_headline);
+  if (intermediary.test(headline) || jobs.some((j) => intermediary.test(str(j.job_title)))) return "unsafe";
+  // "Owner at Mesa Copper | Former CFO at Other Co" still describes an
+  // active role. Do reject prior roles at the target or an unclear retirement.
+  const past = headline.split(/[|;•,]/).some((segment) => {
+    if (!former.test(segment)) return false;
+    const named = plainName(segment.replace(/&/g, " AND "));
+    if (companies.some((n) => (" " + named + " ").includes(" " + n + " "))) return true;
+    if (/(?:\bat\b|@)\s+\S/i.test(segment)) return false;
+    return (
+      /\b(retired|owner|member|manager|partner|director|president|principal|founder|ceo)\b/i.test(segment) ||
+      jobs.some((job) => str(job.job_title) && norm(segment).endsWith(" " + norm(str(job.job_title))))
+    );
+  });
+  if (
+    past ||
+    /^(false|0|no|left|former|inactive|not at company)$/.test(norm(String(contact.contact_still_at_company_status))) ||
+    jobs.some((j) => j.end_date || (j.current != null && j.current !== true) || former.test(str(j.job_title)))
+  )
+    return "former";
+  return jobs.length ? "current" : "missing";
+}
+
+// Match only the person's filing to the person's own structured location.
+// A portfolio street, business office, PO box or city alone cannot qualify.
+function filedAddress(input: TraceInput, plan: Plan, location: Row) {
+  const filed = personLocation(input, plan.short);
+  if (!filed?.zip || !/^\d+\s+\S/.test(filed.street) || /\b(box|pmb|c o|care of|agent|mailbox)\b/.test(filed.street))
+    return false;
+  const address = str(location.street ?? location.street_address ?? location.address_line_1 ?? location.address);
+  const postal = str(location.postal_code ?? location.zip_code ?? location.zip);
+  const unit = str(location.address_line_2 ?? location.street_2 ?? location.unit);
+  const state = norm(str(location.state));
+  return (
+    !!address &&
+    street(address + " " + unit) === filed.street &&
+    norm(str(location.city)) === filed.city &&
+    (!state || state === filed.state || state === STATE_NAMES[filed.state.toUpperCase()]) &&
+    /^\d{5}(-\d{4})?$/.test(postal) &&
+    postal.slice(0, 5) === filed.zip
+  );
+}
+
+function personId(row: Row, thin: boolean) {
+  const id = obj(obj(row.meta).source_ids).person_id ?? (thin ? row.person_id : undefined);
+  if (typeof id === "string" && /^\d{1,32}$/.test(id) && (row.person_id == null || row.person_id === id)) return id;
+}
+
+function decide(
+  input: TraceInput,
+  portfolio: Portfolio,
+  plan: Plan | undefined,
+  row: Row,
+  thin: boolean,
+  id?: string,
+): Decision {
+  if (!plan || intermediary.test(input.person?.title ?? "")) return reject("unsafe");
+  if (former.test(input.person?.title ?? "")) return reject("former");
+  if (!id) return reject("invalidId");
+  const profile = obj(row.profile_data),
+    contact = obj(row.contact_data),
     location = obj(profile.profile_address);
-  const id = obj(meta.source_ids).person_id ?? (thin ? person.person_id : undefined);
-  if (typeof id !== "string" || !/^\d{1,32}$/.test(id) || (person.person_id != null && person.person_id !== id)) return;
-  if (!local(plan, location)) return;
-  // A masked search can select an ID for enrichment only. The enriched
-  // record is always rechecked in full, including its name, before use.
-  if (thin && !profile.profile_full_name) {
+  if (flagged(row) || flagged(contact) || flagged(profile)) return reject("suppressed");
+  const masked = thin && !profile.profile_full_name;
+  const evidence = nameEvidence(plan.name, str(profile.profile_full_name));
+  const country = !!(location.country_code || location.country);
+  if (masked) {
+    const { first, last } = parts(plan.name),
+      view = obj(row.meta).view;
+    if (row.person_id !== id || (view != null && view !== "thin")) return reject("invalidId");
     if (
-      person.person_id !== id ||
-      (meta.view != null && meta.view !== "thin") ||
-      !(location.country_code || location.country)
+      (profile.profile_first_name != null && norm(str(profile.profile_first_name)) !== first) ||
+      (profile.profile_last_name != null && norm(str(profile.profile_last_name)) !== last)
     )
-      return;
-    const { first, last } = parts(name);
-    if (profile.profile_first_name != null && norm(str(profile.profile_first_name)) !== first) return;
-    if (profile.profile_last_name != null && norm(str(profile.profile_last_name)) !== last) return;
-  } else if (!sameName(name, str(profile.profile_full_name))) return;
+      return reject("nameMismatch");
+  } else if (evidence === "conflict") return reject("nameMismatch");
+  const city = norm(str(location.city)),
+    state = norm(str(location.state));
   if (
-    flagged(person) ||
-    flagged(contact) ||
-    flagged(profile) ||
-    excluded.test(str(profile.profile_headline)) ||
-    /^(false|0|no|left|former|inactive|not_at_company)$/i.test(String(contact.contact_still_at_company_status))
-  )
-    return;
-  const companies = [input.company, input.person?.via, portfolio.alias, ...portfolio.peers]
-    .map((s) => brand(s ?? ""))
-    .filter((s) => s.length >= 4 && s !== plainName(name));
-  if (
-    !list(contact.contact_current_experiences).some(
-      (job) =>
-        !job.end_date &&
-        (job.current == null || job.current === true) &&
-        !excluded.test(str(job.job_title)) &&
-        companies.includes(brand(str(job.company_name))),
+    !us(location) ||
+    !plan.places.some(
+      (p) =>
+        (!city || norm(p.city) === city) &&
+        (!state || state === p.state.toLowerCase() || state === STATE_NAMES[p.state]),
     )
   )
-    return;
-  return id;
+    return reject("locationMismatch");
+  const role = affiliation(input, portfolio, plan, profile, contact);
+  if (role === "unsafe" || role === "former") return reject(role);
+  if (!masked && evidence === "weak") return probable("weakName");
+  const address = !masked && evidence === "full" && filedAddress(input, plan, location);
+  if (!city || (masked && !country) || (!state && !address && !(role === "current" && country && evidence === "full")))
+    return probable("weakLocation");
+  if (role !== "current" && !address) return probable("weakAffiliation");
+  return { confidence: "confirmed", reason: masked ? "masked" : role === "current" ? "employer" : "address" };
+}
+
+export function assessLeadOcean(
+  input: TraceInput,
+  portfolio: Portfolio,
+  rows: unknown[],
+  thin = false,
+  need = { phone: true, email: true },
+): { id?: string; decisions: Decision[]; selectedIndexes?: number[]; ambiguous?: boolean } {
+  const plan = officerPlan(input, portfolio);
+  const ids = new Set<string>(),
+    blocked = new Set<string>();
+  const candidates = rows.map((result) => {
+    const row = obj(result),
+      thinRow = thin || obj(row.meta).view === "thin",
+      id = personId(row, thinRow),
+      contact = obj(row.contact_data);
+    const decision = decide(input, portfolio, plan, row, thinRow, id);
+    if (id && decision.confidence === "confirmed") ids.add(id);
+    if (id && decision.reason === "suppressed") blocked.add(id);
+    const usable = (need.email && contact.has_email !== false) || (need.phone && contact.has_phone !== false);
+    return { id, decision, usable };
+  });
+  // Resolve competing identities before checking which one has a contact.
+  // Otherwise a missing field on a namesake could break a tie.
+  let selected: string | undefined;
+  const selectedIndexes: number[] = [];
+  const decisions = candidates.map(({ id, decision, usable }, index) => {
+    if (!id || decision.confidence !== "confirmed") return decision;
+    if (blocked.has(id)) return reject("suppressed");
+    if (ids.size > 1) return probable("ambiguous");
+    if (!usable) return reject("noFields");
+    selected = id;
+    selectedIndexes.push(index);
+    return decision;
+  });
+  return {
+    decisions,
+    ...(selected ? { id: selected, selectedIndexes } : {}),
+    ...(ids.size > 1 ? { ambiguous: true } : {}),
+  };
 }
 
 export function matchLeadOcean(
@@ -118,19 +247,13 @@ export function matchLeadOcean(
   thin = false,
   need = { phone: true, email: true },
 ): string | undefined {
-  const plan = officerPlan(input, portfolio);
-  if (!plan) return;
-  const ids = new Set<string>();
-  let usable: string | undefined;
-  for (const result of rows) {
-    const row = obj(result),
-      contact = obj(row.contact_data);
-    const id = corroborated(input, portfolio, plan, row, thin);
-    if (!id) continue;
-    ids.add(id);
-    if ((need.email && contact.has_email !== false) || (need.phone && contact.has_phone !== false)) usable = id;
-  }
-  return ids.size === 1 ? usable : undefined;
+  return assessLeadOcean(input, portfolio, rows, thin, need).id;
+}
+
+export function assessLeadOceanReveal(input: TraceInput, portfolio: Portfolio, id: string, person: unknown): Decision {
+  const row = obj(person);
+  if (!id || personId(row, false) !== id) return reject("invalidId");
+  return decide(input, portfolio, officerPlan(input, portfolio), row, false, id);
 }
 
 const source = "LeadOcean";
@@ -145,7 +268,7 @@ export function leadOceanContacts(input: TraceInput, portfolio: Portfolio, id: s
   const plan = officerPlan(input, portfolio),
     row = obj(person),
     contact = obj(row.contact_data);
-  if (!id || !plan || corroborated(input, portfolio, plan, row) !== id) return { phones, emails };
+  if (!plan || assessLeadOceanReveal(input, portfolio, id, row).confidence !== "confirmed") return { phones, emails };
   const { first, last } = parts(plan.name);
   // A suppression wins even if the provider repeats the same contact point
   // in a different format without that flag.

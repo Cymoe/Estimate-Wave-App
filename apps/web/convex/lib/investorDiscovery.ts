@@ -14,6 +14,7 @@ export type Portfolio = {
   city: string;
   county: string;
   alias?: string;
+  aliases?: string[];
   peers: string[];
   streets: string[];
   domains: string[];

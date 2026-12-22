@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { leadOceanContacts, matchLeadOcean } from "./lib/leadOceanMatch";
+import { assessLeadOcean, assessLeadOceanReveal, leadOceanContacts, matchLeadOcean } from "./lib/leadOceanMatch";
 
 const company = "Mesa Copper LLC";
 const person = {
@@ -97,7 +97,17 @@ test("a masked plan needs one exact employer and location before reveal and a fu
     contact_data: { contact_current_experiences: [job] },
   };
   const thin = (...rows: unknown[]) => matchLeadOcean(input, portfolio, rows, true);
-  expect(match(masked)).toBeUndefined();
+  expect(match({ ...masked, meta: {} })).toBeUndefined();
+  expect(assessLeadOcean(input, portfolio, [masked])).toEqual({
+    id,
+    selectedIndexes: [0],
+    decisions: [{ confidence: "confirmed", reason: "masked" }],
+  });
+  expect(match({ ...masked, profile_data: { profile_address: { ...address, country_code: null } } })).toBeUndefined();
+  expect(
+    match({ ...masked, contact_data: { contact_current_experiences: [{ company_name: "Wrong firm" }] } }),
+  ).toBeUndefined();
+  expect(contacts({ ...masked, contact_data: enriched.contact_data })).toEqual(none);
   expect(thin(masked)).toBe(id);
   expect(thin(masked, { ...masked, person_id: "22" })).toBeUndefined();
   expect(thin({ ...masked, profile_data: { ...masked.profile_data, profile_first_name: "Dana" } })).toBe(id);
@@ -156,4 +166,180 @@ test("ignore risky, personal, generic and other-company mailboxes and flagged or
   expect(
     contacts({ ...row, contact_data: { ...contact, contact_emails: [email, email], contact_phones: [phone, phone] } }),
   ).toEqual(contacts(enriched));
+});
+
+test("a complete name and exact personal filing street, unit, ZIP and city can stand in for an employer", () => {
+  const location = { street: "14 Pine Rd.", city: "Big Spring", state: "TX", postal_code: "79720-1234" };
+  const noEmployer = {
+    ...enriched,
+    profile_data: { profile_full_name: "Reyes, Dana M.", profile_address: location },
+    contact_data: { ...enriched.contact_data, contact_current_experiences: [] },
+  };
+  expect(assessLeadOcean(input, portfolio, [noEmployer])).toEqual({
+    id,
+    selectedIndexes: [0],
+    decisions: [{ confidence: "confirmed", reason: "address" }],
+  });
+  expect(contacts(noEmployer)).toEqual(contacts(enriched));
+  expect(
+    match({
+      ...noEmployer,
+      profile_data: { ...noEmployer.profile_data, profile_address: { ...location, state: null } },
+    }),
+  ).toBe(id);
+  for (const fields of [
+    { street: "14 Pine Rd, Ste 2" },
+    { address_line_2: "Apt 2" },
+    { street: "114 Pine Road" },
+    { street: "" },
+    { postal_code: "79721" },
+    { postal_code: null },
+    { city: "Midland" },
+    { state: "MI" },
+  ]) {
+    const candidate = {
+      ...noEmployer,
+      profile_data: { ...noEmployer.profile_data, profile_address: { ...location, ...fields } },
+    };
+    expect(match(candidate)).toBeUndefined();
+    expect(contacts(candidate)).toEqual(none);
+  }
+  for (const street of ["PO Box 1234", "14 PMB 42", "14 c/o Office Service", "14 Mailbox 333"]) {
+    const owner = { ...input, person: { ...person, address: street + ", Big Spring, TX, 79720" } };
+    const candidate = {
+      ...noEmployer,
+      profile_data: { ...noEmployer.profile_data, profile_address: { ...location, street } },
+    };
+    expect(matchLeadOcean(owner, portfolio, [candidate])).toBeUndefined();
+  }
+  const officeOnly = {
+    ...noEmployer,
+    profile_data: { ...noEmployer.profile_data, profile_address: { city: "Big Spring", state: "TX" } },
+    contact_data: {
+      ...noEmployer.contact_data,
+      contact_current_experiences: [{ company_name: "Other Firm", office_address: location }],
+    },
+  };
+  expect(contacts(officeOnly)).toEqual(none);
+  expect(assessLeadOceanReveal(input, portfolio, id, officeOnly)).toEqual({
+    confidence: "probable",
+    reason: "weakAffiliation",
+  });
+});
+
+test("exact linked trade names count without guessing similar firms or domains", () => {
+  const company_name = "Trinity & Powell";
+  const trade = { ...row, contact_data: { ...contact, contact_current_experiences: [{ ...job, company_name }] } };
+  const alias = "Blue Springs Holdings LLC D/B/A Trinity and Powell";
+  for (const candidate of [
+    { ...input, company: alias },
+    { ...input, name: alias.replace("D/B/A", "DBA") },
+    { ...input, person: { ...person, via: alias.replace("D/B/A", "doing business as") } },
+  ])
+    expect(matchLeadOcean(candidate, portfolio, [trade])).toBe(id);
+  for (const extra of [{ aliases: [alias] }, { alias }, { peers: [alias] }])
+    expect(matchLeadOcean(input, { ...portfolio, ...extra }, [trade])).toBe(id);
+  expect(
+    matchLeadOcean(input, { ...portfolio, alias: alias + " Properties", domains: ["trinitypowell.com"] }, [trade]),
+  ).toBeUndefined();
+  expect(
+    matchLeadOcean(input, { ...portfolio, alias: person.name }, [
+      { ...row, contact_data: { ...contact, contact_current_experiences: [{ company_name: person.name }] } },
+    ]),
+  ).toBeUndefined();
+});
+
+test("handle initials, suffixes and omissions without accepting contradictory names or location", () => {
+  const named = (name: string, fields: Record<string, unknown> = {}) => ({
+    ...enriched,
+    profile_data: { profile_full_name: name, profile_address: { ...address, ...fields } },
+  });
+  expect(match(named("REYES, Dana Marie", { state: null }))).toBe(id);
+  const junior = { ...input, person: { ...person, name: "Reyes, Dana M., Jr." } };
+  expect(matchLeadOcean(junior, portfolio, [named("Mr. Dana M Reyes Junior")])).toBe(id);
+  expect(matchLeadOcean(junior, portfolio, [named("Reyes Jr., Dana M.")])).toBe(id);
+  expect(matchLeadOcean(junior, portfolio, [named("Dana M Reyes Sr.")])).toBeUndefined();
+  const probable = [
+    named("D. Reyes"),
+    named("Dana Reyes Jr."),
+    named("Dana Reyes", { state: null }),
+    named("Dana M Reyes", { city: null }),
+    named("Dana M Reyes", { state: null, country_code: null }),
+  ];
+  const assessment = assessLeadOcean(input, portfolio, probable);
+  expect(assessment.decisions.map((d) => d.reason)).toEqual([
+    "weakName",
+    "weakName",
+    "weakLocation",
+    "weakLocation",
+    "weakLocation",
+  ]);
+  expect(assessment.decisions.every((d) => d.confidence === "probable")).toBe(true);
+  expect(assessment.id).toBeUndefined();
+  expect(assessment.selectedIndexes).toBeUndefined();
+  for (const candidate of probable) expect(contacts(candidate)).toEqual(none);
+  expect(
+    assessLeadOcean(input, portfolio, [named("Dana Lee Reyes"), named("Dana M Reyes", { state: "MI" })]).decisions,
+  ).toEqual([
+    { confidence: "rejected", reason: "nameMismatch" },
+    { confidence: "rejected", reason: "locationMismatch" },
+  ]);
+});
+
+test("a prior unrelated role is allowed, but a departed or intermediary match never qualifies", () => {
+  const headline = (profile_headline: string) => ({ ...enriched, profile_data: { ...profile, profile_headline } });
+  expect(match(headline("Owner, Mesa Copper | Former CFO at Big Bend Group"))).toBe(id);
+  expect(match(headline("Former teacher • Owner at Mesa Copper"))).toBe(id);
+  expect(match(headline("Owner, former teacher"))).toBe(id);
+  for (const title of [
+    "Former president of Mesa Copper",
+    "Former owner",
+    "Registered Agent at Mesa Copper",
+    "Attorney for Mesa Copper",
+  ]) {
+    expect(match(headline(title))).toBeUndefined();
+    expect(contacts(headline(title))).toEqual(none);
+  }
+  expect(assessLeadOceanReveal(input, portfolio, id, headline("Former CFO at Mesa Copper"))).toEqual({
+    confidence: "rejected",
+    reason: "former",
+  });
+  expect(assessLeadOceanReveal(input, portfolio, id, headline("Registered agent"))).toEqual({
+    confidence: "rejected",
+    reason: "unsafe",
+  });
+});
+
+test("count decisions without contacts, keep duplicates indexed, withhold all competing or suppressed IDs", () => {
+  expect(assessLeadOcean(input, portfolio, [row, null, row])).toEqual({
+    id,
+    selectedIndexes: [0, 2],
+    decisions: [
+      { confidence: "confirmed", reason: "employer" },
+      { confidence: "rejected", reason: "invalidId" },
+      { confidence: "confirmed", reason: "employer" },
+    ],
+  });
+  expect(assessLeadOcean(input, portfolio, [row, { ...row, is_dnc: true }])).toEqual({
+    decisions: [
+      { confidence: "rejected", reason: "suppressed" },
+      { confidence: "rejected", reason: "suppressed" },
+    ],
+  });
+  const other = {
+    ...row,
+    meta: { source_ids: { person_id: "23" } },
+    contact_data: { ...contact, has_phone: false, has_email: false },
+  };
+  expect(assessLeadOcean(input, portfolio, [row, other])).toEqual({
+    ambiguous: true,
+    decisions: [
+      { confidence: "probable", reason: "ambiguous" },
+      { confidence: "probable", reason: "ambiguous" },
+    ],
+  });
+  expect(assessLeadOcean(input, portfolio, [other])).toEqual({
+    decisions: [{ confidence: "rejected", reason: "noFields" }],
+  });
+  expect(assessLeadOceanReveal(input, portfolio, id, other)).toEqual({ confidence: "rejected", reason: "invalidId" });
 });

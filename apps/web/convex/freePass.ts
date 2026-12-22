@@ -482,6 +482,7 @@ export const status = query({
       leadOcean: oceanScope(companyListId) ? {
         configured: !!oceanKey(companyListId), available: oceanAvailable(p),
         running: !!p.officers?.ocean && p.state === "running", reason: p.oceanIssue,
+        improvedRetry: legacyOceanRetry(p) && oceanAvailable(p),
       } : undefined,
       verifiers: enabledVerifiers(process.env), managerSearches:p.managerSearches, stats:p.stats, cycle:p.cycle,
       rechecks:p.rechecks&&{...p.rechecks,remaining:p.savedChecks?.queue.filter(x=>x.recheck).length??0},
@@ -1032,6 +1033,7 @@ async function groupOfficers(ctx: MutationCtx, p: Pass, ids: Pass["ids"], resume
       stats.officerTotal = total;
     }
     if (ocean) {
+      stats.oceanV2 = 1;
       stats.oceanNames = groups.size;
       stats.oceanTotal = total;
     }
@@ -1076,6 +1078,34 @@ async function advanceOfficer(ctx: MutationCtx, p: Pass) {
 // An add-on checks only the gaps in this company list. A saved key must
 // never turn a scheduled retry or another organization's pass into a search.
 const oceanList = { ...org, companyListId: v.id("outreachLists") };
+// Only a finished legacy search without a reveal may opt into the new
+// matcher once. No retry code or scheduler consults this predicate.
+function legacyOceanRetry(p: Pass) {
+  const s = p.stats;
+  return !!(
+    s?.oceanTotal &&
+    s.oceanRows === s.oceanTotal &&
+    s.oceanSearches &&
+    !s.oceanV2 &&
+    !s.oceanEnriched &&
+    !s.oceanVerified &&
+    !s.oceanPending &&
+    !s.oceanHeld &&
+    !p.oceanRemaining?.length &&
+    !p.oceanIssue
+  );
+}
+
+// Preserve the lifetime reservation and the old search count, but don't
+// attribute the previous run's unknown outcomes to a new match rule.
+function separateLegacyStats(stats: Record<string, number>) {
+  const prior = stats.oceanSearches;
+  for (const k of Object.keys(stats)) {
+    if (k.startsWith("ocean") && k !== "oceanReserved") delete stats[k];
+  }
+  if (prior) stats.oceanPriorSearches = prior;
+}
+
 function oceanAvailable(p: Pass) {
   return (
     (p.state === "done" || (p.state === "waiting" && !!p.wake && p.wake > Date.now())) &&
@@ -1086,7 +1116,7 @@ function oceanAvailable(p: Pass) {
     !p.submitted &&
     !p.automatic &&
     !p.blocked.includes("finish") &&
-    (!p.stats?.oceanTotal || !!p.oceanRemaining?.length) &&
+    (!p.stats?.oceanTotal || !!p.oceanRemaining?.length || legacyOceanRetry(p)) &&
     (p.stats?.oceanReserved ?? 0) < oceanCeiling
   );
 }
@@ -1112,14 +1142,15 @@ export const checkLeadOcean = action({
 });
 
 export const runLeadOcean = mutation({
-  args: { ...oceanList, ...work },
+  args: { ...oceanList, ...work, improvedRetry: v.optional(v.boolean()) },
   handler: async (ctx, args) => {
     const { organizationId, companyListId } = args;
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization) || !oceanKey(companyListId) || !(await listActive(ctx, args)))
       fail("FORBIDDEN", "LeadOcean is not enabled for this list.");
     const p = await latest(ctx, organizationId, false, companyListId);
-    if (!p || p._id !== args.passId || p.generation !== args.generation || !oceanAvailable(p))
+    if (!p || p._id !== args.passId || p.generation !== args.generation || !oceanAvailable(p) ||
+        legacyOceanRetry(p) !== !!args.improvedRetry)
       fail("INVALID", "Refresh the free pass before checking decision makers.");
     await requireBatchClosed(ctx, p);
     const members = await ctx.db
@@ -1140,7 +1171,9 @@ export const runLeadOcean = mutation({
     )
       fail("INVALID", "LeadOcean requires the same full company list. Refresh the list first.");
     p.requestedBy = user._id;
+    if (args.improvedRetry && p.stats) separateLegacyStats(p.stats);
     if (p.oceanRemaining?.length) {
+      (p.stats ??= {}).oceanV2 = 1;
       p.officers = {
         groups: p.oceanRemaining,
         index: 0,
@@ -1173,7 +1206,7 @@ export const reserveOcean = internalMutation({
       !p.officers.groups[p.officers.index]?.includes(officer) ||
       !oceanKey(p.companyListId) ||
       !Number.isSafeInteger(records) ||
-      records < 1 ||
+      records < 0 ||
       records > oceanLimit ||
       !(await allowedToRun(ctx, p)) ||
       !(await listActive(ctx, p))
@@ -1191,6 +1224,9 @@ export const reserveOcean = internalMutation({
       cached = await savedFreeCandidate(ctx, c);
     if ((!open.email || cached?.pending) && (!open.phone || cached?.phone)) return false;
     const stats = (p.stats ??= {});
+    // Sizing sends a name but costs zero. Apply the same membership,
+    // generation and open-field checks without incrementing any budget.
+    if (records === 0) return (stats.oceanReserved ?? 0) < oceanCeiling;
     const reserved = (stats.oceanReserved ?? 0) + records;
     if (reserved > oceanCeiling) return false;
     stats.oceanReserved = reserved;
@@ -1317,8 +1353,18 @@ export const officerInput = internalQuery({
     const county = list.definition.county;
     const input = { company: c.company, name: c.name, person: c.person, mailing: c.mailing };
     const records =
-      needPhone || needEmail ? await officerRecords(ctx, c, county) : { phones: [], emails: [], stats: {}, peers: [] };
-    const portfolio = { city: cityOf(county), county, alias: c.brand, peers: records.peers, streets: [], domains: [] };
+      needPhone || needEmail
+        ? await officerRecords(ctx, c, county, !!p.officers.ocean)
+        : { phones: [], emails: [], stats: {}, peers: [], aliases: [] };
+    const portfolio = {
+      city: cityOf(county),
+      county,
+      alias: c.brand,
+      aliases: records.aliases,
+      peers: records.peers,
+      streets: [],
+      domains: [],
+    };
     return { input, portfolio, records, identity: snapshot(c), needPhone, needEmail };
   },
 });
@@ -1468,9 +1514,17 @@ export const saveOfficers = internalMutation({
         .first();
       const combined: Record<string, number> =
         previous?.passId === passId && previous.cycle === p.cycle ? { ...previous.stats } : {};
+      if (p.officers.ocean) {
+        if (totals.oceanPriorSearches && !combined.oceanV2) separateLegacyStats(combined);
+        combined.oceanV2 = 1;
+        // Ordinals are local to a single review. A continued attempt can
+        // have a different ordering and must not inherit stale reasons.
+        if (stats.oceanCounts || stats.oceanReuse)
+          for (const key of Object.keys(combined)) if (key.startsWith("oceanProfile")) delete combined[key];
+      }
       for (const [key, count] of Object.entries(stats)) {
         note(combined, key, count);
-        note(totals, key, count);
+        if (!key.startsWith("oceanProfile")) note(totals, key, count);
       }
       const result = pending
         ? "Awaiting free email verification"

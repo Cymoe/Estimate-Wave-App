@@ -14,6 +14,7 @@ const mockAges=jest.fn();
 const mockBalances = jest.fn();
 const mockOceanCheck = jest.fn();
 const mockOceanRun = jest.fn();
+const mockReview = jest.fn();
 const mockStart = jest.fn();
 const mockApprove = jest.fn(async () => ({ chargedAtMost: 200, more: false, generation: 11 }));
 const mockPrepare=jest.fn();
@@ -29,6 +30,7 @@ jest.mock('../../../lib/api', () => ({ individualAPI: {
   checkFreeBalances:(id:string)=>mockBalances(id),
   checkLeadOcean:(...args: unknown[])=>mockOceanCheck(...args),
   runLeadOcean:(...args: unknown[])=>mockOceanRun(...args),
+  fieldReview:(...args: unknown[])=>mockReview(...args),
   watchFreePass: (_: string, onChange: (v: unknown) => void, _error:unknown, automatic=false) => { onChange(automatic ? null : report); return () => {}; },
   contacts: (...args: []) => mockContacts(...args),
   startFreePass: (...args: unknown[]) => mockStart(...args),
@@ -175,10 +177,11 @@ test('a company report distinguishes free limits, private candidates and delayed
   expect(mockStart).not.toHaveBeenCalled();
 });
 
-async function openInvestors(leadOcean: NonNullable<FreePassStatus['leadOcean']>, filtered=false) {
+async function openInvestors(leadOcean: Partial<NonNullable<FreePassStatus['leadOcean']>>, filtered=false, stats?: Record<string,number>) {
   report = {
-    ...completed, title:'Investors', state:leadOcean.reason ? 'done' : 'waiting', wake:Date.now()+60_000, leadOcean,
-    stats: { oceanTotal:89, oceanNames:84, oceanRows:19, oceanHeld:3, oceanVerified:2, oceanPending:4, oceanReserved:36 },
+    ...completed, title:'Investors', state:leadOcean.reason ? 'done' : 'waiting', wake:Date.now()+60_000,
+    leadOcean:{configured:true,available:true,running:false,reason:undefined,improvedRetry:false,...leadOcean},
+    stats: stats ?? { oceanTotal:89, oceanNames:84, oceanRows:19, oceanHeld:3, oceanVerified:2, oceanPending:4, oceanReserved:36 },
     savedChecks: { byVerifier:undefined, reason:undefined, total:1, valid:1, unsure:0, invalid:0, remaining:0, skipped:0, attempts:1 },
   };
   const list = { ...lists[0], definition: { companyOwned:true } } as OutreachListSummary;
@@ -236,4 +239,57 @@ test('filtering the investor list prevents a full-list LeadOcean launch',async()
   await click('Check LeadOcean');
   expect(button('Run LeadOcean').disabled).toBe(true);
   expect(mockOceanRun).not.toHaveBeenCalled();
+});
+
+test('legacy searches lack confidence data and require a separately confirmed one-time retry',async()=>{
+  mockOceanCheck.mockResolvedValueOnce({ok:true,message:'Free plan confirmed',remaining:600});
+  await openInvestors({improvedRetry:true},false,{oceanTotal:89,oceanRows:89,oceanSearches:74,oceanNoMatch:74});
+  expect(el.textContent).toContain('This earlier run did not record match reasons.');
+  expect(el.textContent).not.toContain('0 probable');
+  expect(button('Run improved search')).toBeUndefined();
+  await click('Check LeadOcean');
+  await click('Run improved search');
+  expect(document.body.textContent).toContain('one-time retry will use additional free LeadOcean records');
+  await click('Cancel');
+  expect(mockOceanRun).not.toHaveBeenCalled();
+  await click('Run improved search');
+  await click('Confirm LeadOcean');
+  expect(mockOceanRun).toHaveBeenCalledWith('org','list0','pass',10,true);
+  expect(mockOceanRun).toHaveBeenCalledTimes(1);
+  expect(mockStart).not.toHaveBeenCalled();
+});
+
+test('LeadOcean shows aggregate decisions separately from the selected investor’s anonymous profiles',async()=>{
+  await openInvestors({available:false},false,{
+    oceanV2:1,oceanPriorSearches:30,oceanCounts:15,oceanSearches:5,oceanMissingState:7,oceanEmpty:4,oceanRefined:2,oceanCapped:1,
+    oceanReturned:10,oceanConfirmed:2,oceanProbable:3,oceanRejected:5,oceanMasked:1,oceanReasonEmployer:2,
+    oceanReasonWeakAffiliation:3,oceanReasonNameMismatch:5,oceanEnriched:2,oceanNoContacts:1,oceanRevealRejected:1,
+    oceanProfile1_rejected_nameMismatch:1,
+  });
+  expect(el.textContent).toContain('2 confirmed · 3 probable · 5 rejected');
+  expect(el.textContent).toContain('Searches in the previous run');
+  expect(el.textContent).toContain('Missing fields on search profiles');
+  expect(el.textContent).toContain('Masked profiles without a full check');
+  expect(el.textContent).toContain('Searches with no results');
+  expect(el.textContent).toContain('Searches broadened or narrowed');
+  expect(el.textContent).toContain('Too many results for a complete match check');
+  expect(el.textContent).toContain('No clear link to the investor');
+  expect(el.textContent).toContain('Identity failed the full profile check');
+  expect(el.textContent).not.toContain('Profile 1');
+  expect(mockReview).not.toHaveBeenCalled();
+  mockReview.mockResolvedValueOnce({result:'No additional confirmed match',at:Date.now(),stats:{
+    oceanV2:1,oceanRejected:1,oceanProbable:1,oceanProfile1_rejected_nameMismatch:1,
+    oceanProfile2_probable_weakLocation:1,oceanProfile3_rejected_unrecognized:1,
+  }});
+  await act(async()=>{
+    const select=el.querySelector('select')!;
+    select.value='1';
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  expect(mockReview).toHaveBeenCalledWith('org','list0','1');
+  expect(el.textContent).toContain('Profile 1 · rejected · Name conflicts with the filing');
+  expect(el.textContent).toContain('Profile 2 · probable · Location needs more evidence');
+  expect(el.textContent).not.toMatch(/oceanProfile|oceanV2|oceanReason|unrecognized/);
+  expect(mockOceanRun).not.toHaveBeenCalled();
+  expect(mockOceanCheck).not.toHaveBeenCalled();
 });

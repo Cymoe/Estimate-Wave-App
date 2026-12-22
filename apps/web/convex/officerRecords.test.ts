@@ -192,3 +192,65 @@ test("an individual roll record requires a personal address, and registered agen
   await t.run((ctx) => ctx.db.patch(target, { person: { ...person, title: "Registered Agent" } }));
   expect(await read()).toMatchObject({ phones: [], emails: [] });
 });
+
+test("LeadOcean aliases require active ownership and a matching sales-tax entity, including linked companies", async () => {
+  const { t, target, peer, read } = await fixture();
+  const readAliases = () =>
+    t.run(async (ctx) => (await officerRecords(ctx, (await ctx.db.get(target))!, "Midland", true)).aliases);
+  const parcel = {
+    county: "Midland",
+    cadId: "1",
+    importedAt: now,
+    useCode: "F1",
+    siteAddress: "8 Hill St",
+    addressKey: "8 HILL ST",
+    owner: "Mesa Ridge LLC DBA Copper Ridge",
+    ownerKey: "target",
+    mailing,
+    ownerOccupied: false,
+    companyOwned: true,
+  };
+  const outlet = {
+    county: "Midland",
+    address: parcel.siteAddress,
+    addressKey: parcel.addressKey,
+    taxpayerNumber: "100",
+    outletNumber: "1",
+    name: "Prairie Properties",
+    city: "Midland",
+    taxpayer: "MESA RIDGE, L.L.C.",
+    importedAt: now,
+    seenAt: now,
+  };
+  const targetParcel = await t.run(async (ctx) => {
+    await ctx.db.patch(target, { brand: "Tenant Sign" });
+    await ctx.db.patch(peer, { person: { ...person, via: "Aspen Management LLC" } });
+    await ctx.db.insert("outlets", outlet);
+    await ctx.db.insert("outlets", { ...outlet, taxpayer: "Mesa Ridge Inc", name: "Tenant Sign" });
+    await ctx.db.insert("outlets", { ...outlet, taxpayer: undefined, name: "Unverified Store" });
+    await ctx.db.insert("outlets", { ...outlet, county: "Ector", name: "Another County" });
+    const peerSite = "9 HILL ST";
+    await ctx.db.insert("parcels", { ...parcel, cadId: "2", addressKey: peerSite, owner: sister, ownerKey: "sister" });
+    await ctx.db.insert("outlets", { ...outlet, addressKey: peerSite, taxpayer: sister, name: "Aspen Supply" });
+    return ctx.db.insert("parcels", parcel);
+  });
+  expect((await read()).aliases).toEqual([]);
+  expect((await readAliases()).sort()).toEqual(
+    ["Aspen Management LLC", "Aspen Supply", parcel.owner, "Prairie Properties"].sort(),
+  );
+  await t.run(async (ctx) => {
+    await ctx.db.patch(targetParcel, { retiredAt: now });
+    await ctx.db.patch(peer, { person: { ...person, name: "Other Owner" } });
+  });
+  expect(await readAliases()).toEqual([]);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(targetParcel, { retiredAt: undefined, owner: "Unrelated LLC" });
+    await ctx.db.patch(peer, { person, status: "skip" });
+  });
+  expect(await readAliases()).toEqual([]);
+  await t.run(async (ctx) => {
+    await ctx.db.patch(targetParcel, { owner: company });
+    await ctx.db.patch(target, { person: { ...person, title: "Registered Agent" } });
+  });
+  expect(await readAliases()).toEqual([]);
+});

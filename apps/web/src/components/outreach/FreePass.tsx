@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { individual } from '../../../convex/lib/ownerSearch';
 import { IndividualPass } from './IndividualPass';
+import { LeadOceanDiagnostics } from './LeadOceanDiagnostics';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import { outreachAPI, type AgeCheckStatus, type FreeMode, type FreePassStatus, type OutreachContact, type OutreachListSummary } from '../../lib/api';
 import { useConfirm } from '../common/ConfirmDialog';
@@ -43,6 +44,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const companyListId = list?.definition?.companyOwned ? list.id : undefined;
   const pass = personalOnly ? automatic : standard;
   const ocean = !personalOnly && companyListId ? pass?.leadOcean : undefined;
+  const oceanAction = ocean?.improvedRetry ? 'Run improved search' : ocean?.reason ? 'Continue LeadOcean' : 'Run LeadOcean';
   const [checked, setChecked] = useState<{
     passId: string;
     generation: number;
@@ -115,12 +117,15 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
   const runOcean = () => action(async () => {
     if (!companyListId || !pass || !ocean?.available || !oceanAccount?.ok) return;
     if (!await confirm({
-      title: (ocean.reason ? 'Continue' : 'Run') + ' LeadOcean for decision makers?',
-      message: pass.title + '. We’ll send names and cities to LeadOcean to find missing work emails and direct phones using free records only. We’ll verify emails and keep phone candidates private. No other lists, screening orders or messages.',
+      title: oceanAction + ' for decision makers?',
+      message: pass.title + '. ' + (ocean.improvedRetry ? 'This one-time retry will use additional free LeadOcean records. ' : '') +
+        'We’ll search LeadOcean by name, city and state and check street addresses locally. We’ll request details only for strong matches, verify work emails and hold phones privately. Free records only. No other lists, screening orders or messages.',
       tone: 'default', confirmLabel: 'Confirm LeadOcean · $0',
     })) return;
     setChecked(undefined);
-    await outreachAPI.runLeadOcean(organizationId, companyListId, pass.passId, pass.generation);
+    const target = [organizationId, companyListId, pass.passId, pass.generation] as const;
+    if (ocean.improvedRetry) await outreachAPI.runLeadOcean(...target, true);
+    else await outreachAPI.runLeadOcean(...target);
   });
   const control = (kind: 'resume' | 'stop' | 'finish') => action(async () => {
     if (!pass) return;
@@ -206,20 +211,22 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
               <p>{number(pass.stats.oceanNames ?? 0)} distinct names · {number(pass.stats.oceanRows ?? 0)} of {number(pass.stats.oceanTotal)} investor records reviewed</p>
               <p>{number(pass.stats.oceanVerified ?? 0)} verified emails added · {number(pass.stats.oceanPending ?? 0)} queued for verification · {number(pass.stats.oceanHeld ?? 0)} new phone holds</p>
             </div>}
+            {pass.stats && <LeadOceanDiagnostics stats={pass.stats}/>}
             {ocean.reason && <p role="status">{ocean.reason}</p>}
             {!ocean.configured && <p className="break-words">Set LEADOCEAN_FREE_API_KEY in Convex to connect this list.</p>}
             {ocean.configured && !ocean.running && <>
-              {ocean.available && <p>Check the free allowance before searching for missing work emails and direct phones. The check sends no names.</p>}
+              {ocean.available && <p>{ocean.improvedRetry && 'The earlier search found no confirmed matches. You can retry once with improved matching. Scheduled retries won’t use LeadOcean. '}Check the free allowance before searching for missing work emails and direct phones. The check sends no names.</p>}
               {oceanAccount && <p role="status" className={oceanAccount.ok ? 'text-[#99caff]' : 'text-amber-300'}>
                 {oceanAccount.message}{oceanAccount.remaining != null && ' · ' + number(oceanAccount.remaining) + ' free records left'}
               </p>}
               <div className="flex flex-wrap gap-2">
                 <button type="button" className={button} disabled={busy} onClick={checkOcean}>Check LeadOcean</button>
-                {ocean.available && oceanAccount?.ok && <button type="button" className={primary} disabled={busy || disabled || filtered} onClick={runOcean}>{ocean.reason ? 'Continue' : 'Run'} LeadOcean · $0</button>}
+                {ocean.available && oceanAccount?.ok && <button type="button" className={primary} disabled={busy || disabled || filtered} onClick={runOcean}>{oceanAction} · $0</button>}
               </div>
               {filtered && ocean.available && <p>Clear the filters to run LeadOcean for the whole list.</p>}
             </>}
           </div>}
+          {companyListId && !ocean && pass.stats && <LeadOceanDiagnostics stats={pass.stats}/>}
           {companyListId && pass.stats && <CompanyReport key={String(pass.cycle)} stats={pass.stats} rows={rows} organizationId={organizationId} listId={companyListId}/>}
           {personalOnly && <p>{pass.starter ? 'Exa Starter · free credits only' : 'Exa · keyless free searches'} · {number(pass.noEmail)} checked owners still need email.</p>}
           {personalOnly && pass.includeAge && <p>{number(pass.agesAdded ?? 0)} birth years added · Check the Confirmed Boomers tab for owners born in 1946–1964.</p>}
@@ -290,10 +297,7 @@ export function FreePass({ organizationId, rows, list, lists, filtered, disabled
 
 const reportLabels: Record<string,string>={
   oceanNames:'LeadOcean · Distinct names',oceanTotal:'LeadOcean · Investor records to check',oceanRows:'LeadOcean · Investor records reviewed',
-  oceanSearches:'LeadOcean · Searches',oceanEnriched:'LeadOcean · Profiles enriched',oceanNoMatch:'LeadOcean · No confirmed match',
   oceanVerified:'LeadOcean · Verified emails added',oceanHeld:'LeadOcean · New private phone holds',oceanPending:'LeadOcean · Emails awaiting verification',
-  oceanError:'LeadOcean · Unavailable lookups',oceanReserved:'LeadOcean · Maximum free records reserved',
-  oceanSkipped:'LeadOcean · Skipped records',oceanReuse:'LeadOcean · Duplicate searches avoided',
   officerPlanned:'Records needing public searches',officerWithPages:'Records with public results',
   officerTotal:'Investor records to check',officerNames:'Distinct decision-maker names',officerRows:'Investor records reviewed',
   officerHeld:'New private phone holds',officerVerified:'New verified emails',officerPending:'New emails queued for verification',
@@ -318,7 +322,7 @@ const labels:Record<string,string>={candidate:'Candidate',attempt:'Searches',lim
 const sourceLabels:Record<string,string>={'officer-affiliation':'Name and affiliation','officer-records':'Related records','officer-license':'License','officer-permit':'Related permit',starter:'Exa Starter',exa:'Exa',tdlr:'Texas TDLR',chamber:'Midland Chamber', 'portfolio-permits':'Portfolio permits','officer-address':'Name and address','treg-companies-enrich':'Treg company data','treg-people-email-verify':'Treg email verification',akta:'Akta',companyenrich:'CompanyEnrich',dropleads:'Dropleads',forager:'Forager',jobspipe:'JobsPipe'};
 function Counts({stats}:{stats:Record<string,number>}){
   return <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-xs">
-    {Object.entries(stats).filter(([k,n])=>n>0&&k!=='awaitingVerification').sort(([a],[b])=>a.localeCompare(b)).map(([k,n])=>{
+    {Object.entries(stats).filter(([k,n])=>n>0&&k!=='awaitingVerification'&&(!k.startsWith('ocean')||reportLabels[k])).sort(([a],[b])=>a.localeCompare(b)).map(([k,n])=>{
       const [kind,...rest]=k.split('-'), source=rest.join('-');
       return <div key={k} className="contents"><dt className="break-words">{reportLabels[k]??[labels[kind]??kind,sourceLabels[source]??source.replace(/-/g,' ')].join(' · ')}</dt>
       <dd className="text-white tabular-nums">{number(n)}</dd></div>;
@@ -348,7 +352,7 @@ function CompanyReport({stats,rows,organizationId,listId}:{stats:Record<string,n
     </label>
     {id&&<div className="mt-2 space-y-2">
       <p>{failed?'Report unavailable':result===undefined?'Loading…':result===null?'No discovery recorded this pass. This row may be complete, excluded or still queued.':result.result+' · '+new Date(result.at).toLocaleString()}</p>
-      {result&&<Counts stats={result.stats}/>}
+      {result&&<><LeadOceanDiagnostics stats={result.stats} investor/><Counts stats={result.stats}/></>}
       <button type="button" className={button} onClick={()=>update(n=>n+1)}>Refresh report</button>
     </div>}
   </details>;

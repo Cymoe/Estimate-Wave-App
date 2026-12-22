@@ -1796,8 +1796,8 @@ export const outreachAPI = {
     run('action', api.freePass.checkBalances, {organizationId}),
   checkLeadOcean: (organizationId: string, companyListId: string): Promise<{ok: boolean; message: string; remaining?: number}> =>
     run('action', api.freePass.checkLeadOcean, { organizationId, companyListId }),
-  runLeadOcean: (organizationId: string, companyListId: string, passId: string, generation: number): Promise<void> =>
-    run('mutation', api.freePass.runLeadOcean, { organizationId, companyListId, passId, generation }),
+  runLeadOcean: (organizationId: string, companyListId: string, passId: string, generation: number, improvedRetry?: true): Promise<void> =>
+    run('mutation', api.freePass.runLeadOcean, { organizationId, companyListId, passId, generation, ...(improvedRetry ? { improvedRetry } : {}) }),
   fieldReview: (organizationId:string, companyListId:string, contactId:string): Promise<{stats:Record<string,number>;result:string;at:number}|null> =>
     run('query',api.freePass.fieldReview,{organizationId,companyListId,contactId}),
   watchFreePass: (organizationId: string, update: (pass: FreePassStatus | null) => void, error: (e: Error) => void, automatic = false, companyListId?: string) =>

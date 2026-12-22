@@ -987,12 +987,13 @@ async function oceanFixture(waiting = true) {
   vi.stubEnv("LEADOCEAN_FREE_API_KEY", "test-key");
   vi.stubEnv("OUTREACH_LEADOCEAN_LIST_ID", companyListId);
   request.mockClear();
-  const respond = async (url: RequestInfo | URL) => {
+  const respond = async (url: RequestInfo | URL, options?: RequestInit) => {
     vi.setSystemTime(Date.now() + 500);
     switch (String(url)) {
       case oceanBase + "account":
         return Response.json({ success: true, data: freeAccount });
       case oceanBase + "people/search":
+        if (JSON.parse(String(options?.body)).count === true) return Response.json({data: [], meta: { countOnly: true, total: 1 }});
         return Response.json({ success: true, data: [oceanPerson] });
       case oceanBase + "people/enrich":
         return Response.json({
@@ -1076,7 +1077,11 @@ test("add LeadOcean once to a waiting full investor pass, reusing searches and p
       oceanRows: 2,
       oceanSearches: 1,
       oceanEnriched: 1,
-      oceanReserved: 6,
+      oceanReserved: 2,
+      oceanReturned: 1,
+      oceanCounts: 1,
+      oceanConfirmed: 2,
+      oceanReasonEmployer: 2,
       oceanReuse: 1,
       oceanHeld: 2,
       oceanVerified: 2,
@@ -1087,6 +1092,8 @@ test("add LeadOcean once to a waiting full investor pass, reusing searches and p
     oceanBase + "account",
     oceanBase + "people/search",
     oceanBase + "account",
+    oceanBase + "people/search",
+    oceanBase + "account",
     oceanBase + "people/enrich",
     "https://treg.to/call/treg.people.email.verify:free",
   ]);
@@ -1094,9 +1101,13 @@ test("add LeadOcean once to a waiting full investor pass, reusing searches and p
     q: name,
     country: ["US"],
     city: ["midland"],
-    limit: 5,
+    limit: 1,
+    count: true,
   });
   expect(JSON.parse(String(request.mock.calls[3][1]?.body))).toEqual({
+    q: name, country: ["US"], city: ["midland"], limit: 1,
+  });
+  expect(JSON.parse(String(request.mock.calls[5][1]?.body))).toEqual({
     person_id: "12000000000000000001",
     reveal_email: true,
   });
@@ -1147,8 +1158,8 @@ test("fresh company passes use LeadOcean only for open fields before public fall
     await ctx.db.patch(firm, { phones: [{ number: office, type: "mobile", source: "prior" }] });
     await ctx.db.patch(owner, { status: "skip" });
   });
-  request.mockImplementation(async (url) =>
-    String(url).includes("treg.to") ? new Response("", { status: 429 }) : respond(url),
+  request.mockImplementation(async (url, options) =>
+    String(url).includes("treg.to") ? new Response("", { status: 429 }) : respond(url, options),
   );
   await as.mutation(api.freePass.start, { ...scope, contactIds: [firm, owner], peopleFirst: true, title: "Investors" });
   await finish();
@@ -1161,4 +1172,76 @@ test("fresh company passes use LeadOcean only for open fields before public fall
   expect(held?.pending?.email).toBe(namedEmail);
   expect(held?.phone).toBeUndefined();
   expect(request.mock.calls.filter(([url]) => /exa\.ai|zerobounce/.test(String(url)))).toHaveLength(0);
+});
+
+test("the legacy zero-reveal pass needs explicit improved consent once, keeps budget and separates private diagnostics", async () => {
+  const { t, as, scope, run, request, report, finish, firm } = await oceanFixture(false);
+  const before = await report();
+  await t.run(async (ctx) =>
+    ctx.db.patch(before.passId, {
+      stats: {
+        ...before.stats,
+        oceanTotal: 2,
+        oceanNames: 1,
+        oceanRows: 2,
+        oceanSearches: 1,
+        oceanNoMatch: 2,
+        oceanReserved: 5,
+      },
+    }),
+  );
+  const legacy = await report();
+  expect(legacy.leadOcean).toMatchObject({ available: true, improvedRetry: true, running: false });
+  await expect(run(legacy)).rejects.toThrow();
+  expect(request).not.toHaveBeenCalled();
+  const retry = (generation: number) =>
+    as.mutation(api.freePass.runLeadOcean, {
+      ...scope,
+      passId: legacy.passId,
+      generation,
+      improvedRetry: true,
+    });
+  await retry(legacy.generation);
+  await expect(retry(legacy.generation)).rejects.toThrow();
+  await finish();
+  const after = await report();
+  expect(after.leadOcean).toMatchObject({ available: false, improvedRetry: false, running: false });
+  expect(after.stats).toMatchObject({
+    oceanPriorSearches: 1,
+    oceanCounts: 1,
+    oceanSearches: 1,
+    oceanReserved: 7,
+    oceanV2: 1,
+    oceanRows: 2,
+    oceanReturned: 1,
+    oceanConfirmed: 2,
+    oceanReasonEmployer: 2,
+  });
+  expect(after.stats).not.toHaveProperty("oceanNoMatch");
+  expect(JSON.stringify(after)).not.toContain("oceanProfile");
+  const review = await as.query(api.freePass.fieldReview, { ...scope, contactId: firm });
+  expect(review?.stats).toMatchObject({ oceanProfile1_confirmed_employer: 1, oceanConfirmed: 1 });
+  expect(JSON.stringify(review)).not.toMatch(/Dana|Reyes|Pine Road|Pine Rd|12000000000000000001/);
+  await expect(retry(after.generation)).rejects.toThrow();
+  await expect(run(after)).rejects.toThrow();
+});
+
+test("a zero-sized lookup leaves no contact, paid work, or reserved records on either investor", async () => {
+  const { t, as, scope, run, request, report, finish, firm, respond, read } = await oceanFixture(false);
+  request.mockImplementation(async (url, options) =>
+    String(url).endsWith("people/search")
+      ? Response.json({ data: [], meta: { countOnly: true, total: 0 } })
+      : respond(url, options),
+  );
+  await run();
+  await finish();
+  const after = await report();
+  expect(after.stats).toMatchObject({ oceanCounts: 1, oceanEmpty: 1, oceanReuse: 1, oceanNoMatch: 2, oceanRows: 2 });
+  expect(after.stats?.oceanReserved).toBeUndefined();
+  expect(after.leadOcean?.available).toBe(false);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect((await as.query(api.freePass.fieldReview, { ...scope, contactId: firm }))?.stats.oceanNoMatch).toBe(1);
+  expect(await read()).toMatchObject({ phones: [], emails: [] });
+  for (const table of ["walletTransactions", "outreachDncBatches", "outreachQueue", "outreachFreeCandidates"] as const)
+    expect(await t.run((ctx) => ctx.db.query(table).first())).toBeNull();
 });
