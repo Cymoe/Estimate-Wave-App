@@ -48,7 +48,7 @@ function target(){
     const totals={count:members.length,phones:0,emails:0,verified:0,owners:0,held:0,previouslyFlagged:0,all:0,unverified:0,duplicates:0},outcomes={};
     let last=b._creationTime;
     const inc=k=>outcomes[k]=(outcomes[k]||0)+1;
-    const observed=[],prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
+    let withUnflagged=0;const observed=[],prev=new Set(),fresh=new Set(),candidates=new Set(),unflagged=new Set();
     for(const m of members){
       const c=await ctx.db.get(m.contactId);
       if(c.organizationId!==organizationId)throw Error("org");
@@ -73,6 +73,7 @@ function target(){
       const r=await ctx.db.query("outreachDncRetries").withIndex("by_contact",q=>q.eq("contactId",c._id)).first();
       if(r&&r._creationTime>=b._creationTime){
         last=Math.max(last,r._creationTime);observed.push(r._creationTime);
+        if(r.screen.phones.some(p=>!p.dnc&&!p.litigator))withUnflagged++;
         for(const p of r.screen.phones){
           totals.held++;candidates.add(p.number);
           if(p.dnc||p.litigator)totals.previouslyFlagged++;
@@ -81,7 +82,7 @@ function target(){
       }
     }
     totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
-    return {organizationId,observed,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
+    return {organizationId,observed,withUnflagged,candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
 const report={};
@@ -175,12 +176,14 @@ print(json.dumps([x for x in data if x]))
     const fmt=s=>s.trim().toLowerCase();
     const titles=header.map(fmt);
     const allowed=["phone","label","national_dnc","state_dnc","state_dnc_list","litigator","is_clean","phone_type","dma","clean","state_dnc_states","state_dnc_codes","tcpa_litigator","is_litigator","phone_number","number"];
-    const label=v=>["TRUE","FALSE","true","false","True","False","1","0","Y","N","y","n","yes","no","[]","none","None","null","-",""].includes(v)?v:"other";
+    const label=v=>["Clean","CLEAN","clean","Yes","No","YES","NO","Clean Number","DNC","PASS","OK","Not Clean","Not Listed","Clear","CLEAR","Passed","SAFE","TRUE","FALSE","true","false","True","False","1","0","Y","N","y","n","yes","no","[]","none","None","null","-",""].includes(v)?v:"other";
     report.header=titles.map(k=>allowed.includes(k)?k:"other");
     for(const cells of rows.slice(0,3)){
       const idx=cells.findIndex(x=>t.candidates.includes(digits(x)));
       if(idx>=0)t.candidates=t.candidates.filter(x=>x!==digits(cells[idx]));
-      report.files.push({matchIndex:idx,columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type","phone_number","number"].includes(k)?label(cells[i]?.trim()):"-")});
+      const flag=cells[titles.indexOf("is_clean")]?.trim()??"";
+      const statusText=/^[A-Za-z _-]{1,20}$/.test(flag)&&/^(?:clean|clear|pass|safe|allow|approved|yes|valid|not.?dnc)/i.test(flag)?flag:"unknown";
+      report.files.push({statusText,matchIndex:idx,columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type","phone_number","number"].includes(k)?label(cells[i]?.trim()):"-")});
     }
     report.unmatched=t.candidates.length;
   }
