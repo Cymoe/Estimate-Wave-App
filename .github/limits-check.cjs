@@ -81,7 +81,7 @@ function target(){
       }
     }
     totals.duplicates=[...fresh].filter(x=>prev.has(x)).length;
-    return {totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
+    return {candidates:[...unflagged],totals,outcomes,distinctHeld:candidates.size,unflagged:unflagged.size,from:b._creationTime,to:last};
   `);
 }
 const report={};
@@ -90,15 +90,55 @@ async function docs(){
   report.docsStatus=r.status;
   if(!r.ok)return;
   const md=await r.text();
-  report.docInfo=[md.length,md.slice(0,55)];
-  report.dncLines=md.split("\n").filter(s=>/\/dnc\/|national_dnc|state_dnc|dnc_queue|DNC scrub|DNC Queues|is_clean/.test(s)).map(s=>s.slice(0,138)).slice(0,32);
-  report.queues=md.split("\n").filter(s=>/GET.*\/queue/i.test(s)).map(s=>s.slice(0,120)).slice(0,14);
-  report.paths=Array.from(new Set(md.match(/GET \/v2\/api\/dnc\/[a-z_\-{}\/0-9]*/ig)||[])).slice(0,15);
-  report.jobFields=Array.from(new Set((md.split(/\n(?=## )/).filter(a=>a.includes("GET /v2/api/dnc/")).join("\n").match(/"[a-z_]{2,30}":/g)||[]).map(x=>x.slice(1,-2)))).slice(0,45);
+  const lines=md.split("\n");
+  report.queues=lines.filter(s=>/dnc\/(queue|jobs|history)|queues.*DNC|DNC.*queue/i.test(s)).map(s=>s.slice(0,195)).slice(-18);
+  report.endpoints=lines.filter(s=>/^\x60GET .*dnc/i.test(s)).slice(0,12);
+  const index=md.indexOf("## Fetch all DNC Queues");
+  if(index>=0)report.section=md.slice(index,index+600);
+  return md;
+}
+async function existing(md,t){
+  if(!md||t.totals.owners!==2||t.candidates.length!==2||t.outcomes["Incomplete or inconsistent"]!==2)return;
+  const path=["/v1/api/dnc/queues/","/v2/api/dnc/queues/","/v1/api/dnc/queue/","/v2/api/dnc/queue/","/v1/api/dnc/history/","/v2/api/dnc/history/"].find(s=>md.includes("GET "+s+"`")||md.includes("GET 'https://tracerfy.com"+s+"'"));
+  if(!path)return;
+  const token=(setting("Tracerfy")||setting("TRACERFY_API_KEY")).trim();
+  if(!token)return;
+  const r=await fetch("https://www.tracerfy.com"+path,{method:"GET",redirect:"manual",headers:{Authorization:"Bearer "+token,Accept:"application/json"},signal:AbortSignal.timeout(12000)});
+  report.jobList=r.status;
+  if(!r.ok)return;
+  const info=await r.json();
+  const rows=Array.isArray(info)?info:info.results??info.queues??info.dnc_queues??info.data;
+  if(!Array.isArray(rows))return;
+  const matches=rows.filter(j=>{
+    const time=Date.parse(j.created_at||j.created||j.submitted_at);
+    return time>=t.from-2000&&time<=t.to+2000&&j.pending===false&&Number(j.phones_checked)===1;
+  });
+  report.count=matches.length;
+  if(matches.length!==2)return;
+  report.files=[];
+  for(const j of matches){
+    const url=new URL(j.download_url);
+    if(url.protocol!=="https:"||url.username||url.password||!["tracerfy.com","www.tracerfy.com","tracerfy.nyc3.cdn.digitaloceanspaces.com","tracerfy.nyc3.digitaloceanspaces.com"].includes(url.host))continue;
+    const file=await fetch(url,{method:"GET",redirect:"error",signal:AbortSignal.timeout(12000)});
+    if(!file.ok)continue;
+    const text=(await file.text()).replace(/^\uFEFF/,"").trim();
+    const [header,row,...other]=text.split(/\r?\n/);
+    if(other.length||!row)continue;
+    const fmt=s=>s.replace(/^"|"$/g,"").trim().toLowerCase();
+    const titles=header.split(",").map(fmt), cells=row.split(",").map(fmt);
+    const number=cells[titles.indexOf("phone")]?.replace(/\D/g,"").slice(-10);
+    if(!number||!t.candidates.includes(number))continue;
+    t.candidates=t.candidates.filter(x=>x!==number);
+    const allowed=["phone","label","national_dnc","state_dnc","state_dnc_list","litigator","is_clean","phone_type","dma"];
+    const label=v=>["true","false","1","0","y","n","yes","no","[]","none","null","-",""].includes(v)?v:"other";
+    report.files.push({headers:titles.map(k=>allowed.includes(k)?k:"other"),columns:cells.length,flags:titles.map((k,i)=>allowed.includes(k)&&!["phone","label","phone_type"].includes(k)?label(cells[i]):"-"),clean:n(j.phones_clean)});
+  }
 }
 (async()=>{
-  try{report.scope=target()}catch{report.targetFailed=true}
-  try{await docs()}catch{report.docError=true}
+  let t,md;
+  try{t=target();const {candidates,...aggregate}=t;report.scope=aggregate}catch{report.targetFailed=true}
+  try{md=await docs()}catch{report.docError=true}
+  try{await existing(md,t)}catch{report.resultReadFailed=true}
   try{report.billing=await analytics()}catch{report.accountFailed=true}
   try{const r=JSON.parse(cli(["run","outreach:readiness"]));report.passes=r.passStatus;report.queue=r.lookupQueue}catch{report.checkFailed=true}
   const data=Buffer.from(JSON.stringify(report));
