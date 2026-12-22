@@ -865,6 +865,7 @@ describe("bulk DNC screening in Outreach", () => {
     vi.useFakeTimers();
     for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TRACERFY_DNC_API_BASE"]) vi.stubEnv(key, "");
     vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
     vi.stubEnv("TRACERFY_API_KEY", "tf-test");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
     const dnc = "https://mock.tracerfy.com/v2/api/dnc";
@@ -4026,6 +4027,7 @@ describe("a company's lists", () => {
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const [a, b] = (await read()).rows.filter((r) => !r.company);
     vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ tracerfy: 100_000, "tracerfy-dnc": 20_000 }));
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
     vi.stubEnv("TRACERFY_API_KEY", "tf-key");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
     const number = "4325550300";

@@ -1,5 +1,6 @@
 // Only newly requested lookups enter this queue. Each organization has one active batch,
 // so repeated numbers can reuse the preceding job's answer even across list pages.
+import { markReceiptSaved } from "./outreachReceipts";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -376,6 +377,7 @@ export const restoreCompleted = internalMutation({
       callable += phones.length;
       if (!apply) continue;
       // Correct the original yield without unlocking again or spending a free phone.
+      if (retry.screen.source) await markReceiptSaved(ctx, budgetId, c._id, retry.screen.source);
       await recordResults(ctx, budgetId, c, phones, [], 0);
       const tries = [...retry.screen.tries, { source: SOURCE, outcome: "hit" as const, note: "Recovered from the original bulk DNC report" }];
       await ctx.db.patch(c._id, {

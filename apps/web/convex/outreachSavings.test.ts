@@ -11,6 +11,7 @@ afterEach(() => {
 });
 
 async function fixture() {
+  vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
   vi.useFakeTimers({ now: Date.parse("2026-11-05T15:00:00Z"), toFake: ["Date"] });
   vi.stubGlobal("fetch", vi.fn());
   const t = setup();

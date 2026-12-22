@@ -2031,6 +2031,10 @@ export default defineSchema({
   // One authorization for all pages and fields of a single confirmed lookup.
   // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
   outreachBudgets: defineTable({
+    // Actual responses are independent of the conservative pre-call reservations.
+    receipts: v.optional(v.object({
+      responses: v.number(), billedHits: v.number(), credits: v.number(), saved: v.number(), review: v.number(),
+    })),
     organizationId: v.id("organizations"),
     listId: v.optional(v.id("outreachLists")),
     requestedBy: v.id("users"),
@@ -2047,6 +2051,20 @@ export default defineSchema({
   })
     .index("by_org_run", ["organizationId", "runKey"])
     .index("by_org_list", ["organizationId", "listId"]),
+  // Private provider replies. Only the encrypted file holds the response and inputs.
+  // Metadata survives expiry for reconciliation. No file URL is exposed to clients.
+  outreachReceipts: defineTable({
+    organizationId: v.id("organizations"), budgetId: v.id("outreachBudgets"),
+    listId: v.optional(v.id("outreachLists")), contactId: v.id("outreachContacts"),
+    queueId: v.id("outreachQueue"), source: v.string(), status: v.number(),
+    file: v.optional(v.id("_storage")), requestId: v.optional(v.string()),
+    billed: v.union(v.literal("hit"), v.literal("miss"), v.literal("unknown")), credits: v.optional(v.number()),
+    saved: v.boolean(), review: v.boolean(), reason: v.optional(v.string()),
+    candidatePhones: v.number(), candidateEmails: v.number(), reviewedAt: v.optional(v.number()),
+    recoveredBox: v.optional(v.string()),
+  })
+    .index("by_review", ["organizationId", "listId", "review"])
+    .index("by_result", ["budgetId", "contactId", "source"]),
   // Run-scoped fingerprints keep shared results from inflating the yield.
   outreachBudgetResults: defineTable({
     budgetId: v.id("outreachBudgets"),

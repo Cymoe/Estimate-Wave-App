@@ -7,6 +7,7 @@ import { internal } from "./_generated/api";
 import { setup, signUp } from "./test.setup";
 import { mailKey } from "./lib/outreach";
 import { openBudget } from "./outreachCosts";
+import * as receipts from "./outreachReceipts";
 import { contactWaterfall } from "./lib/contactWaterfall";
 
 // Fixtures deliberately include every paid adapter. Even a missing gate must
@@ -132,6 +133,7 @@ test("reaching the limit mid-check preserves completed verdicts and cannot resto
 });
 
 async function job(fields: Field[], capCents: number, company?: string) {
+  vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
   vi.useFakeTimers({ now: Date.parse("2026-12-07T12:00Z"), toFake: ["Date"] });
   const t = setup();
   const { userId, organizationId } = await signUp(t, "owner@example.com");
@@ -183,6 +185,32 @@ test("a queue item with zero budget cannot call a paid registry, phone source, o
   expect(budget.blocked).toBeGreaterThan(0);
   expect(owner.enrichment?.email.status).toBe("failed");
   expect(owner.enrichment?.phone.status).toBe("failed");
+});
+
+test("a failed archive retains the original answer and prevents a second provider charge", async () => {
+  vi.stubEnv("TRACERFY_API_KEY", "fixture");
+  vi.stubEnv("ZEROBOUNCE_API_KEY", "fixture");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ zerobounce: 1000 }));
+  const { t, run, read } = await job(["email"], 2000);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    hit: true, credits_deducted: 5, persons: [{ first_name: "Jo", last_name: "Example", emails: ["jo@example.com"] }],
+  })));
+  const original = receipts.receiptFetch;
+  const simulated = vi.spyOn(receipts, "receiptFetch").mockImplementation((ctx, ...args) =>
+    original({ ...ctx, storage: { ...ctx.storage, store: async () => { throw new Error("Storage unavailable"); } } }, ...args));
+  try {
+    await run();
+    const { owner, budget } = await read();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(budget.usedMicros).toBe(100000);
+    expect(owner.emails?.[0].email).toBe("jo@example.com");
+    expect(owner.emails?.[0].verified).not.toBe(true);
+    const row = await t.run(ctx => ctx.db.query("outreachReceipts").unique());
+    expect(row).toMatchObject({ billed: "hit", credits: 5, review: true, saved: true });
+    expect(row?.file).toBeUndefined();
+  } finally {
+    simulated.mockRestore();
+  }
 });
 
 test("a retry cannot spend past the last affordable lookup, even after a 429", async () => {

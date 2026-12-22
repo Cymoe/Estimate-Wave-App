@@ -22,6 +22,7 @@ async function fixture() {
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ "tracerfy-dnc": 10_000_000 }));
   vi.stubEnv("Tracerfy", "");
   vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
   vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
   const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
     if (url !== "https://mock.tracerfy.com/v2/api/dnc/scrub/" || init.method !== "POST") throw new Error("Unexpected request");
