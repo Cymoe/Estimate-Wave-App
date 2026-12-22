@@ -1518,6 +1518,7 @@ export type OutreachContact = {
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
 export type OutreachListSummary = {
+  researchCampaignId?: string;
   id: string;
   title: string;
   who: OutreachWho;
@@ -1694,7 +1695,7 @@ export type EmailCampaign = {
   id: string;
   status: 'drafting' | 'review' | 'sending' | 'done' | 'cancelled';
   followUps: number[];
-  owners: Array<{ contactId: string; name: string; company?: string; property?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
+  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
   writing: number;
   mailbox: { email: string; dailyCap: number } | null;
   postal: string | null;

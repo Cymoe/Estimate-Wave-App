@@ -96,6 +96,14 @@ afterEach(() => {
 });
 
 describe('emailing owners', () => {
+  it('opens the saved research campaign directly without starting or approving one', async () => {
+    mailbox = connected;
+    await show(<CampaignImport researchCampaignId="c1" organizationId="o1" onScheduled={jest.fn()} />);
+    await act(async () => button('Review research emails').click());
+    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.start).not.toHaveBeenCalled();
+  });
   it('previews a CSV and saves to review without approving', async () => {
     mailbox = connected;
     await show(<CampaignImport organizationId="o1" companyName="Demo" onScheduled={jest.fn()} />);

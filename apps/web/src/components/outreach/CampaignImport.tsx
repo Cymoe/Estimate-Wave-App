@@ -9,10 +9,12 @@ type Saved = Awaited<ReturnType<typeof emailAPI.savedImports>>;
 export function CampaignImport({
   organizationId,
   companyName,
+  researchCampaignId,
   onScheduled,
 }: {
   organizationId: string;
   companyName?: string;
+  researchCampaignId?: string;
   onScheduled: (text: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -57,6 +59,12 @@ export function CampaignImport({
       <button type="button" className="min-h-[44px] text-sm text-[#8dc2f7] hover:underline" onClick={start}>
         Import campaign
       </button>
+      {researchCampaignId && (
+        <div className="flex flex-wrap items-center gap-3 text-sm text-gray-300">
+          <button type="button" className={button} onClick={() => show(researchCampaignId)}>Review research emails</button>
+          <span>Fixed list · Check addresses and sources before approval.</span>
+        </div>
+      )}
       <SlideOutDrawer
         isOpen={open}
         onClose={() => {
