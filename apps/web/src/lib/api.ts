@@ -1713,6 +1713,9 @@ export type EmailTemplate = { land?: CampaignTemplate; subject: string; body: st
 
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
+  previewImport: (organizationId: string, csv: string): Promise<{ready: {name:string;to:string;subject:string;body:string;why:string}[];skipped:string[]}> => run('query', api.emailOutreach.previewImport, {organizationId,csv}),
+  saveImport: (organizationId: string, csv: string): Promise<{campaignId:string;skipped:string[]}> => run('mutation', api.emailOutreach.saveImport, {organizationId,csv}),
+  savedImports: (organizationId:string): Promise<{id:string;first:string;createdAt:string}[]> => run('query',api.emailOutreach.savedImports,{organizationId}),
   sendTest: (organizationId: string, to: string, expectedFrom: string): Promise<null> => run('action', api.emailOutreach.sendTest, { organizationId, to, expectedFrom }),
   mailbox: (organizationId: string): Promise<MailboxInfo> => run('query', api.emailOutreach.mailbox, { organizationId }),
   watchMailbox: (organizationId: string, onUpdate: (m: MailboxInfo) => void, onError?: (e: APIError) => void) => watchOn(api.emailOutreach.mailbox, { organizationId }, onUpdate, onError),

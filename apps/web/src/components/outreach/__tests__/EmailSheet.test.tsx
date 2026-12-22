@@ -37,6 +37,9 @@ jest.mock('../../../lib/api', () => ({
     push: (...a: unknown[]) => toolApi.push(...(a as [])),
   },
   emailAPI: {
+    savedImports: async () => [],
+    previewImport: async () => ({ ready: [{name:'Shop',to:'shop@office.biz',subject:'Repair bid',body:'Hello'}], skipped:['duplicate'] }),
+    saveImport: async () => ({campaignId:'c1',skipped:[]}),
     check: (...a: unknown[]) => api.check(...(a as [])),
     start: (...a: unknown[]) => api.start(...(a as [])),
     edit: (...a: unknown[]) => api.edit(...(a as [])),
@@ -61,6 +64,7 @@ jest.mock('../../../lib/api', () => ({
   },
 }));
 
+import { CampaignImport } from '../CampaignImport';
 import { EmailSheet } from '../EmailSheet';
 import { EmailSetting } from '../../settings/EmailSetting';
 
@@ -92,6 +96,33 @@ afterEach(() => {
 });
 
 describe('emailing owners', () => {
+  it('previews a CSV and saves to review without approving', async () => {
+    mailbox = connected;
+    await show(<CampaignImport organizationId="o1" companyName="Demo" onScheduled={jest.fn()} />);
+    await act(async () => button('Import campaign').click());
+    const input = document.body.querySelector('input[type=file]')!;
+    Object.defineProperty(input, 'files', {value:[{size:90,text:async ()=>'csv'}]});
+    await act(async () => {input.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(document.body.textContent).toContain('1 ready for review · 1 skipped');
+    expect(document.body.textContent).toContain('Repair bid');
+    await act(async () => button('Save drafts for review').click());
+    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.start).not.toHaveBeenCalled();
+  });
+  it('keeps imported Gmail drafts when closed, even with a sending tool connected', async () => {
+    mailbox = connected;
+    toolStatus.connected = true;
+    const close = jest.fn();
+    await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={close} onScheduled={jest.fn()} />);
+    await act(async () => pushCampaign!({ id: 'c1', status: 'review', followUps: [], owners: owners(), writing: 0, mailbox: { email: 'jo@gmail.com', dailyCap: 30 }, postal: 'x', footer: 'f', schedule: null }));
+    expect(document.body.textContent).toContain('Close to keep these drafts');
+    await act(async () => (document.body.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+    expect(close).toHaveBeenCalled();
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.discard).not.toHaveBeenCalled();
+  });
   it('says who was left out and why, a tap away under each reason', async () => {
     mailbox = connected;
     api.check.mockResolvedValueOnce({
