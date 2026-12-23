@@ -79,6 +79,8 @@ import type * as waterfallDiscovery from "../waterfallDiscovery.js";
 import type * as waterfallOcean from "../waterfallOcean.js";
 import type * as freePass from "../freePass.js";
 import type * as outreachReceipts from "../outreachReceipts.js";
+import type * as savedContactEvidence from "../savedContactEvidence.js";
+import type * as alternatePeople from "../alternatePeople.js";
 import type * as outreachCosts from "../outreachCosts.js";
 import type * as outreachDnc from "../outreachDnc.js";
 import type * as permits from "../permits.js";
@@ -193,6 +195,8 @@ declare const fullApi: ApiFromModules<{
   waterfallOcean: typeof waterfallOcean;
   freePass: typeof freePass;
   outreachReceipts: typeof outreachReceipts;
+  savedContactEvidence: typeof savedContactEvidence;
+  alternatePeople: typeof alternatePeople;
   outreachCosts: typeof outreachCosts;
   outreachDnc: typeof outreachDnc;
   permits: typeof permits;

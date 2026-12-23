@@ -3,7 +3,8 @@
 import { v, type Infer, type ObjectType, type PropertyValidators } from "convex/values";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
-import { reserveUsage, workAttempt } from "./outreachCosts";
+import { personalSource } from "./lib/fieldPlan";
+import { reserveUsage, workAttempt, personAttempt } from "./outreachCosts";
 import { isWorkFinder } from "./lib/workLookup";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
@@ -548,6 +549,37 @@ export const reserveWork: RegisteredMutation<"internal", ObjectType<typeof workA
       if (work.nameKey !== work.key && !await prior(work.nameKey))
         await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: work.nameKey });
     }
+    return result;
+  },
+});
+
+
+const personArgs = { queueId: v.id("outreachQueue"), budgetId: v.id("outreachBudgets"), source: v.string(),
+  units: v.number(), phone: v.boolean(), person: personAttempt };
+export const reservePerson: RegisteredMutation<"internal", ObjectType<typeof personArgs>, ReturnType<typeof reserveUsage>> = internalMutation({
+  args: personArgs,
+  handler: async (ctx, { queueId, budgetId, source, units, phone, person }) => {
+    const job = await ctx.db.get(queueId);
+    if (!job || job.state !== "active" || !job.fields.length || job.budgetId !== budgetId)
+      return { ok:false, error:"Provider approval expired." };
+
+    // The approval snapshot and active identity must still match. Dedup
+    // and the reservation commit in one transaction before external I/O.
+    const budget = await ctx.db.get(budgetId);
+    if (!person || !personalSource(source) || !/^[A-Za-z0-9_-]{43}$/.test(person.fingerprint) || !budget?.fieldPlan ||
+        !budget.lookupSources?.includes(source) || budget.listId !== job.listId ||
+        units !== 1 || (phone && !job.fields.includes("phone")))
+      return {ok:false, error:"Personal lookup not approved."};
+    const fields = job.fields.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
+    const live = await currentDiscovery(ctx, { job: { queueId, contactId: job.contactId, listId: job.listId }, fields, identity: person.identity });
+    if (!live || knownFor(live.contact, await knownOf(ctx, job.organizationId)))
+      return { ok: false, error: "The investor or approval changed." };
+    const fingerprint = "person:" + source + ":" + person.fingerprint;
+    const prior = await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
+      q.eq("organizationId", job.organizationId).eq("fingerprint", fingerprint)).first();
+    if (prior) return { ok:false, error: "This person and address were already checked" };
+    const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
+    if (result.ok) await ctx.db.insert("outreachWorkAttempts", {organizationId: job.organizationId, fingerprint});
     return result;
   },
 });

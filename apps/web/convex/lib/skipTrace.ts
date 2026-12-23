@@ -1,9 +1,11 @@
+import { texasOfficers } from "./personAlternatives";
 // Enrichment: a property owner in, the person behind the company, their
 // phones and emails out. Sources are tried in order (the waterfall) for
 // each field until one has it; each adapter is a plain function over fetch
 // so it can be tested without the vendor. Nothing here touches the
 // database or the wallet.
 
+import type { Id } from "../_generated/dataModel";
 import { validEmail } from "./individualProviders";
 
 export type Field = "phone" | "email" | "person" | "research";
@@ -11,6 +13,8 @@ export type PhoneType = "mobile" | "landline" | "voip" | "unknown";
 /** Whose line it is: the person's own (personal) or the business's (work). */
 export type PhoneLine = "personal" | "work";
 export type Phone = {
+  receiptId?: Id<"outreachReceipts">;
+  matchedOfficer?: string;
   number: string;
   type: PhoneType;
   /**
@@ -31,6 +35,8 @@ export type Phone = {
   grade?: string;
 };
 export type Email = {
+  receiptId?: Id<"outreachReceipts">;
+  matchedOfficer?: string;
   email: string;
   source: string;
   verified?: boolean;
@@ -53,6 +59,7 @@ export type Person = {
 };
 
 export type TraceInput = {
+  requestedFields?: Field[];
   /** Present only for a finder with independently confirmed employer evidence. */
   workEmail?: { first: string; last: string; domain: string; company: string; profileUrl?: string };
   name: string;
@@ -73,7 +80,7 @@ export type TraceInput = {
 /** Why an address-bound source can't take this owner, or nothing when it can. */
 export const needsProperty = (input: TraceInput): string | undefined => (input.property ? undefined : "No property address on file");
 
-export type Found = { phones?: Phone[]; emails?: Email[]; person?: Person };
+export type Found = { officers?: Person[]; phones?: Phone[]; emails?: Email[]; person?: Person };
 
 export type Vendor = {
   name: string;
@@ -843,6 +850,7 @@ export function comptrollerTexas(
       const best = [...officers].sort((a, b) => rankOf(a.title) - rankOf(b.title))[0];
       const address = [best.street, [best.city, best.state].filter(Boolean).join(", "), best.zip?.slice(0, 5)].filter(Boolean).join(", ");
       return {
+        officers: texasOfficers(input.company, entity.name, first.people),
         person: {
           name: titleCase(best.name),
           title: best.title ? fullTitle(best.title) : undefined,
@@ -1832,7 +1840,7 @@ export async function waterfall(
         // when a later reply was held for identity review.
         if (e instanceof ReceiptUnavailable && !e.review) throw e;
         const text = e instanceof Error ? e.message : String(e);
-        if (e instanceof BudgetDenied && text === WORK_ALREADY_CHECKED) {
+        if (e instanceof BudgetDenied && (text === WORK_ALREADY_CHECKED || text === "This person and address were already checked")) {
           tries.push({ source: vendor.name, outcome: "skipped", note: text });
           continue;
         }

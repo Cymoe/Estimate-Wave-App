@@ -71,7 +71,7 @@ const undoSend = jest.fn(async () => ({ removed: 120, kept: 5 }));
 const remove = jest.fn(async () => null);
 const removeUnlisted = jest.fn(async () => ({ removed: 2, kept: 0 }));
 const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, total: 2340, truncated: false }));
-const expectedBudget = (capCents = 2000) => ({ capCents, runKey: expect.stringMatching(/^[0-9a-f]{32}$/) });
+const expectedBudget = (capCents = 1980) => ({ capCents, runKey: expect.stringMatching(/^[0-9a-f]{32}$/) });
 const enrich = jest.fn<Promise<{queued: number; costCents: number; at: string}>, unknown[]>(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
 const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
@@ -537,7 +537,7 @@ describe('the Outreach page', () => {
     contacts = { ...twoContacts(), balanceCents: 500 };
     await render('/outreach/l1');
     await click('Find phones & emails');
-    expect(button('$20').getAttribute('aria-pressed')).toBe('true');
+    expect(button('$19.80').getAttribute('aria-pressed')).toBe('true');
     expect(document.body.textContent).toContain('Outreach wallet charges are separate');
     await click('Custom');
     const input = document.querySelector<HTMLInputElement>('[role="alertdialog"] input')!;
@@ -554,7 +554,7 @@ describe('the Outreach page', () => {
     await click('Cancel');
     expect(enrich).not.toHaveBeenCalled();
     await click('Find phones & emails');
-    expect(button('$20').getAttribute('aria-pressed')).toBe('true');
+    expect(button('$19.80').getAttribute('aria-pressed')).toBe('true');
     await click('Custom');
     await act(async () => type(document.querySelector<HTMLInputElement>('[role="alertdialog"] input')!, '0.29'));
     await click('Find them');
@@ -971,6 +971,25 @@ describe('the Outreach page', () => {
     expect(box.querySelectorAll('td.cell-filled')).toHaveLength(1);
     expect(box.querySelector('td.cell-filled')!.textContent).toContain('(432) 555-0100');
     await act(async () => root.unmount());
+  });
+
+  it.each([false, true])('labels the alternate officer without offering a primary email shortcut (mobile %s)', async mobile => {
+    narrowScreen = mobile;
+    lists = [list];
+    const alternate = { matchedOfficer: 'Pat Lane', source: 'tracerfy' };
+    const found = { status: 'found', source: 'tracerfy' };
+    contacts = { ...twoContacts(), rows: [contact('r1', {
+      person: { name: 'Dana Reyes', source: 'tx-comptroller' },
+      phones: [{ ...alternate, type: 'mobile', number: '4325550123' }],
+      emails: [{ ...alternate, email: 'pat@local.test', verified: true }],
+      enrichment: { phone: found, email: found, person: found, research: { status: 'locked' } },
+    })] };
+    await render('/outreach/l1');
+    const row = document.body.querySelector(mobile ? '[data-testid="contact-card"]' : '[data-testid="contact-row"]')!;
+    expect(row.textContent).toContain('Dana Reyes');
+    expect(Array.from(row.querySelectorAll('[data-testid="matched-officer"]')).map(n => n.textContent))
+      .toEqual([expect.stringContaining('Pat Lane'), expect.stringContaining('Pat Lane')]);
+    expect(row.querySelector('a[href^="mailto:"]')).toBeNull();
   });
 
   it('shows cards on a phone: the decision maker, the best number with Call and Text, the signal, what happened on the call; the table is a tap away and remembered', async () => {

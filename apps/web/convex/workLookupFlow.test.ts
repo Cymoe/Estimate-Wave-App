@@ -273,3 +273,98 @@ test.each([
   const finder = lookup.protect(leadMagic("fixture", async () => Response.json({ ...hit, ...overrides })));
   expect(await finder.trace({ name: company, company, person: officer, mailing: {} })).toEqual({});
 });
+
+test("an oversized Midland investor approval is refused without creating a job or spending", async () => {
+  const { t, target, enqueue } = await fixture();
+  await expect(enqueue(target, "too-much", 1981)).rejects.toThrow(/19\.80/);
+  await t.run(async ctx => {
+    expect(await ctx.db.query("outreachBudgets").first()).toBeNull();
+    expect(await ctx.db.query("outreachQueue").first()).toBeNull();
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+const usaJobs = "https://usaskips.com/api/public/v1/jobs";
+function enableSearch(rate = 20_000) {
+  vi.stubEnv("LEADMAGIC_API_KEY", "");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: rate }));
+  vi.stubEnv("USASKIPS_API_KEY", "usk_synthetic");
+  vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "true");
+}
+
+test.each(["approved", "no budget", "underpriced", "key added later", "free limit"])(
+  "an email-only personal lookup follows the original queue and approval, %s", async scenario => {
+    const person = { ...officer, name: "Reyes, Dana", address: "10 Test Street, Midland, TX 79701" };
+    const { t, target, enqueue, responses } = await fixture(person);
+    responses.pages = [];
+    if (scenario !== "key added later") enableSearch(scenario === "underpriced" ? 19_999 : 20_000);
+    const original = fetch;
+    const operations: string[] = [];
+    let ref: string | undefined;
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url) === exa) {
+        if (scenario === "free limit") return new Response("limited", { status: 429 });
+        return original(url, init);
+      }
+      operations.push(String(url));
+      if (url === usaJobs && init?.method === "POST") {
+        const submitted = JSON.parse(String(init.body));
+        ref = submitted.rows[0].id;
+        expect(submitted.rows).toMatchObject([{ first_name: "Dana", last_name: "Reyes", zip: "79701" }]);
+        return Response.json({ job_id: "fixture", credits_held: 1 });
+      }
+      if (url === usaJobs + "/fixture") return Response.json({ status: "completed" });
+      if (url === usaJobs + "/fixture/results?page=1&size=500") return Response.json({
+        results: [{ input: { id: ref }, result: { name: "Dana Reyes", current_address: person.address,
+          phones: ["4325550100"], emails: ["dana@fixture.example"] } }],
+      });
+      throw Error("Unexpected provider");
+    }));
+    await enqueue(target, "one-approval", scenario === "no budget" ? 0 : 2);
+    if (scenario === "key added later") enableSearch();
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+    const expected = scenario === "approved";
+    expect(operations).toEqual(expected ? [usaJobs, usaJobs + "/fixture", usaJobs + "/fixture/results?page=1&size=500"] : []);
+    await t.run(async ctx => {
+      const contact = await ctx.db.get(target.contactId);
+      expect(contact?.phones).toBeUndefined();
+      expect(contact?.person).toEqual(person);
+      expect(contact?.emails).toBeUndefined(); // no verifier, so it must stay private
+      expect(contact?.enrichment?.phone.status).toBe("locked");
+      const budget = await ctx.db.query("outreachBudgets").unique();
+      expect(budget).toMatchObject({ usedMicros: expected ? 20_000 : 0, walletCents: 0 });
+      const attempts = await ctx.db.query("outreachWorkAttempts").collect();
+      expect(attempts).toHaveLength(expected ? 1 : 0);
+      if (expected) expect((await ctx.db.query("outreachReceipts").collect()).filter(r => r.review)).toHaveLength(1);
+      for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses", "outreachQueue"] as const)
+        expect(await ctx.db.query(table).first()).toBeNull();
+    });
+  },
+);
+
+test("personal request deduplication is atomic across lists and requires a current email-only approval", async () => {
+  const { t, target, insert, enqueue } = await fixture();
+  enableSearch();
+  const second = await insert("independent-list");
+  await Promise.all([enqueue(target, "first", 2), enqueue(second, "second", 2)]);
+  const jobs = await t.run(async ctx => {
+    const rows = await ctx.db.query("outreachQueue").collect();
+    for (const row of rows) await ctx.db.patch(row._id, { state: "active" });
+    return rows;
+  });
+  const requests = await Promise.all(jobs.map(async ({ _id: queueId, contactId, listId, budgetId }) => {
+    const row = await t.query(internal.waterfallDiscovery.context, {
+      job: { queueId, contactId, listId }, person: officer, fields: ["email"],
+    });
+    if (!row?.identity) throw Error("Missing active lookup identity");
+    return { queueId, budgetId: budgetId!, source: "usaskips", units: 1, phone: false,
+      person: { identity: row.identity, fingerprint: "d".repeat(43) } };
+  }));
+  const reserve = internal.waterfallDiscovery.reservePerson;
+  expect(await t.mutation(reserve, { ...requests[0], phone: true })).toMatchObject({ ok: false });
+  expect(await t.mutation(reserve, { ...requests[0], source: "skipreach" })).toMatchObject({ ok: false });
+  const results = await Promise.all(requests.map(args => t.mutation(reserve, args)));
+  expect(results.filter(r => r.ok)).toHaveLength(1);
+  expect((await t.run(ctx => ctx.db.query("outreachBudgets").collect())).map(b => b.usedMicros).sort()).toEqual([0, 20_000]);
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -9,6 +9,7 @@ import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
@@ -90,6 +91,22 @@ const Coverage: React.FC<{ c: OutreachCoverage; of?: string }> = ({ c, of }) => 
     {c.sources > 0 ? ` · ${c.sources} ${c.sources === 1 ? 'source' : 'sources'}` : ''}
   </span>
 );
+
+/** A second officer's contact details stay labelled on the company. */
+const MatchedOfficer = ({ detail, row, field }: {
+  detail?: { matchedOfficer?: string };
+  row: OutreachContact;
+  field?: 'Phone' | 'Email' | 'Text';
+}) => detail?.matchedOfficer && !forOfficer(detail, row.person?.name) ? (
+  <span className="block truncate text-xs text-[#7fb0e0]" title={detail.matchedOfficer} data-testid="matched-officer">
+    {field ? field + ' · ' : ''}{detail.matchedOfficer}
+  </span>
+) : null;
+
+const primaryEmail = (row: OutreachContact) => {
+  const addresses = primaryChannels(row.emails, row.person?.name);
+  return addresses.find(e => e.nameMatch !== false) ?? addresses[0];
+};
 
 /** A phone's small print: its type, personal or work, whether the checker confirmed it, and the Do Not Call and litigator flags. */
 export const PhoneBadges: React.FC<{ p: OutreachPhone }> = ({ p }) => {
@@ -554,6 +571,7 @@ export const ContactsTable: React.FC<{
               )}
               <span className="block">
                 <PhoneBadges p={phone} />
+                <MatchedOfficer row={r} detail={phone} />
               </span>
               {more &&
                 r.phones.slice(1).map((p) => (
@@ -561,6 +579,7 @@ export const ContactsTable: React.FC<{
                     <span className={callOk(p) ? 'text-gray-200' : 'text-gray-400'}>{phoneText(p.number)}</span>
                     <span className="block">
                       <PhoneBadges p={p} />
+                      <MatchedOfficer row={r} detail={p} />
                     </span>
                   </span>
                 ))}
@@ -573,6 +592,7 @@ export const ContactsTable: React.FC<{
           {email ? (
             <>
               <span className="text-white">{email.email}</span>
+              <MatchedOfficer row={r} detail={email} />
               {email.verified ? <span className="block text-[11px] text-gray-500">verified</span> : null}
             </>
           ) : (
@@ -829,7 +849,8 @@ export const ContactCards: React.FC<{
   const ownerCard = (r: OutreachContact) => {
     const call = r.phones.find(callOk);
     const text = r.phones.find((p) => callOk(p) && p.type === 'mobile');
-    const email = r.emails.find((e) => e.nameMatch !== false) ?? r.emails[0];
+    const email = primaryEmail(r);
+    const shown = call ?? r.phones[0];
     const signal = r.signals[0];
     // Looked up, nobody to call or write to: one quiet line and where the mail goes, instead of a line per miss.
     const quiet = nobodyToReach(r);
@@ -914,6 +935,9 @@ export const ContactCards: React.FC<{
                   <span className="text-gray-500">Phone: {r.enrichment.phone.status === 'none' ? 'none found' : 'not looked up'}</span>
                 )}
               </span>
+              <MatchedOfficer row={r} detail={shown} field="Phone" />
+              {text && text !== shown && <MatchedOfficer row={r} detail={text} field="Text" />}
+              {!email && <MatchedOfficer row={r} detail={r.emails[0]} field="Email" />}
             </>
           )}
         </button>
@@ -1262,7 +1286,7 @@ export const ContactSheet: React.FC<{
   const callable = row.phones.find(callOk);
   const textable = row.phones.find((p) => callOk(p) && p.type === 'mobile');
   // The Email button goes to an address the contact check didn't say belongs to someone else.
-  const email0 = row.emails.find((e) => e.nameMatch !== false) ?? row.emails[0];
+  const email0 = primaryEmail(row);
   return (
     <SlideOutDrawer isOpen onClose={close} title={row.name} width="md">
       <div className="p-6 space-y-5">
@@ -1377,6 +1401,7 @@ export const ContactSheet: React.FC<{
                     )}
                     <span className="min-w-0 flex flex-wrap items-baseline gap-x-2">
                       <PhoneBadges p={p} />
+                      <MatchedOfficer row={row} detail={p} />
                       {p.name && <span className="text-xs text-gray-500">line in the name of {p.name}</span>}
                       {p.dnc && <span className="text-xs text-red-400">on the Do Not Call list</span>}
                       {p.litigator && <span className="text-xs text-red-400">known TCPA litigator</span>}
@@ -1390,8 +1415,9 @@ export const ContactSheet: React.FC<{
                       {e.email}
                     </a>
                     {e.verified && <span className="text-[11px] text-gray-500"> verified</span>}
-                    {e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
-                    {e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
+                    <MatchedOfficer row={row} detail={e} />
+                    {forOfficer(e, row.person?.name) && e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
+                    {forOfficer(e, row.person?.name) && e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
                   </li>
                 ))}
                 {row.phones.length === 0 && <li className="text-sm text-gray-500">No phone on file.</li>}
@@ -1404,12 +1430,12 @@ export const ContactSheet: React.FC<{
                   <li className="flex gap-2 pt-2" data-testid="reach">
                     {callable && (
                       <a href={`tel:${callable.number}`} className={`${primary} flex-1 justify-center`}>
-                        <Phone className="w-4 h-4" /> Call
+                        <Phone className="w-4 h-4" /> Call{!forOfficer(callable, row.person?.name) && ' ' + callable.matchedOfficer}
                       </a>
                     )}
                     {textable && (
                       <a href={`sms:${textable.number}`} className={`${quiet} flex-1 justify-center min-h-[44px]`}>
-                        <MessageSquare className="w-4 h-4" /> Text
+                        <MessageSquare className="w-4 h-4" /> Text{!forOfficer(textable, row.person?.name) && ' ' + textable.matchedOfficer}
                       </a>
                     )}
                     {email0 &&

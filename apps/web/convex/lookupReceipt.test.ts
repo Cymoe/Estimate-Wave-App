@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analyzeReceipt, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import type { TraceInput } from "./lib/skipTrace";
 
 const input: TraceInput = {
@@ -66,6 +66,41 @@ describe("offline lookup receipts", () => {
     for (const persons of [[relative], [other], [relative, person], [person, person], [{ ...person, deceased: true }]]) {
       expect(isAmbiguousTrace(input, JSON.stringify({ ...hit, persons }))).toBe(true);
     }
+  });
+
+  it("requires one consistent, living subject on Enformion enrichments", async () => {
+    const named = { ...person, emails: [{ email: "dana@example.test" }] };
+    const nested = { name: { firstName: "Dana", lastName: "Reyes" }, emails: named.emails };
+    expect(isAmbiguousEnformion(input, { person: nested })).toBe(false);
+    expect(isAmbiguousEnformion(input, { person: null })).toBe(false);
+    for (const body of [
+      { person: { phones: named.phones } },
+      { person: { ...named, name: { firstName: "Pat", lastName: "Reyes" } } },
+      { person: { ...named, isDeceased: true } }, { person: { ...named, first_name: "Pat" } },
+      { person: { ...named, suffix: "Sr." } }, { person: named, persons: [named] },
+      { person: named, isError: true }, { person: [named, named] }, {},
+    ]) {
+      expect(isAmbiguousEnformion(input, body)).toBe(true);
+      const answer = await analyzeReceipt("enformion", JSON.stringify(body), 200, input);
+      expect(answer).toMatchObject({ found: {}, reason: expect.any(String) });
+    }
+    const officer = { ...input, person: { ...input.person!, name: "Dana Marie Reyes" } };
+    expect(isAmbiguousEnformion(officer, { person: { ...named, middleName: "M." } })).toBe(false);
+    expect(isAmbiguousEnformion(officer, { person: { ...named, middleName: "Max" } })).toBe(true);
+  });
+
+  it("retains a duplicate Enformion DNC block without honoring positive provider claims", async () => {
+    const body = { person: {
+      name: { firstName: "Dana", lastName: "Reyes" },
+      phones: [{ number: "4325550100", isConnected: true }, { number: "(432) 555-0100", isDNC: true },
+        { number: "4325550101", isConnected: false }],
+      emails: [{ email: "dana@example.test", verified: true }, { email: "former@example.test", opted_out: true }],
+    } };
+    const answer = await analyzeReceipt("enformion", JSON.stringify(body), 200, input);
+    expect(answer.found).toEqual({
+      phones: [{ number: "4325550100", type: "unknown", line: "personal", source: "enformion", dnc: true }],
+      emails: [{ email: "dana@example.test", source: "enformion" }],
+    });
   });
 
   it("recovers supported alternate representations only for a matched person and never guesses the price", async () => {

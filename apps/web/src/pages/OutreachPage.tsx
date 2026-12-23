@@ -19,6 +19,7 @@ import { ListsOverview } from '../components/outreach/ListsOverview';
 import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
 import { SavedMatches } from '../components/outreach/SavedMatches';
 import { TregProviders } from '../components/outreach/TregProviders';
+import { LookupOrder } from '../components/outreach/LookupOrder';
 import { CampaignImport } from '../components/outreach/CampaignImport';
 import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
@@ -181,29 +182,33 @@ const TracerfyCredits = () => {
   );
 };
 
-/** Staff only: the stack in order, whether each source is connected, and how it has done for this company. */
+/** The lookup order and this organization's source results are staff only. */
 const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummary; rows: OutreachContact[] }> = ({ organizationId, list, rows }) => {
-  const [sources, setSources] = useState<OutreachSource[] | null>(null);
+  const [sources, setSources] = useState<OutreachSource[] | null>();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
+    let current = true;
+    setSources(undefined);
     outreachAPI
       .sources(organizationId)
-      .then(setSources)
-      .catch(() => setSources(null));
+      .then((rows) => { if (current) setSources(rows); })
+      .catch(() => { if (current) setSources(null); });
+    return () => { current = false; };
   }, [organizationId, open]);
   const FIELD: Record<OutreachField, string> = { person: 'decision maker', phone: 'phone', email: 'email', research: 'research' };
   return (
     <div className="contents" data-testid="sources-panel">
-      <button type="button" onClick={() => setOpen((o) => !o)} className="text-[#7fb0e0] hover:text-white">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="text-[#7fb0e0] hover:text-white">
         {open ? 'Hide data sources' : 'Data sources'}
       </button>
+      {open && sources && <LookupOrder sources={sources} />}
       {open && sources && (
-        <ol className="basis-full mt-1 bg-[#121212] border border-[#333333] divide-y divide-[#333333]">
-          {sources.map((s, i) => (
+        <ul aria-label="Connections and results" className="basis-full min-w-0 bg-[#121212] border border-t-0 border-[#333333] divide-y divide-[#333333]">
+          {sources.map((s) => (
             <li key={s.name} className="px-3 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className="text-gray-300">
-                {i + 1}. {sourceName(s.name)}
+                {sourceName(s.name)}
               </span>
               <span className={s.connected ? 'text-[#7fb0e0]' : 'text-amber-300'}>{s.connected ? (s.name === 'exa' ? 'Keyless' : 'Connected') : 'Not connected'}</span>
               {s.stats.map((st) => (
@@ -235,9 +240,10 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
               )}
             </li>
           ))}
-        </ol>
+        </ul>
       )}
-      {open && sources === null && <span className="basis-full">The sources couldn't be read.</span>}
+      {open && sources === undefined && <span className="basis-full text-gray-400" role="status">Loading data sources…</span>}
+      {open && sources === null && <span className="basis-full" role="alert">The sources couldn't be read.</span>}
       {open && list && (
         <>
           {list.definition.companyOwned && <SavedMatches organizationId={organizationId} listId={list.id} rows={rows} />}

@@ -20,8 +20,10 @@ import {
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
-import { markReceiptSaved } from "./outreachReceipts";
-import { openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
+import { contactChannel, markReceiptSaved } from "./outreachReceipts";
+import { contactSource } from "./lib/fieldPlan";
+import { personalSources } from "./lib/personalSources";
+import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
 import { listsState, onDoNotCall } from "./calls";
@@ -86,6 +88,7 @@ import {
 import { tidyCase } from "./lib/addressCase";
 import { MIDLAND_PARCELS, SELF_STORAGE_NAICS, addressKey, isLandUse, isStorageOutlet, outletBrand } from "./lib/parcels";
 import { hasDistrictPage } from "./lib/district";
+import { forOfficer, primaryChannels } from "./lib/emailOutreach";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { validBirthYear } from "./lib/ownerAge";
@@ -2240,7 +2243,10 @@ export const sources = query({
         { name: "treg-verify", connected: freeDiscoveryStatus(process.env).treg, fields: ["email"] });
     }
     const stack = withDiscovery<{ name: string; connected: boolean; fields: readonly Doc<"dataSourceStats">["field"][] }>(vendors(process.env), discovery);
-    return [...own, ...stack, ...checks].map((s) => ({
+    const extra = personalSources(process.env).map(s => ({
+      ...s, connected: s.connected && !!maxMicros(s.name),
+    }));
+    return [...own, ...stack, ...extra, ...checks].map((s) => ({
       name: s.name,
       fields: s.fields,
       connected: s.connected,
@@ -2353,8 +2359,8 @@ export function knownFor(c: Doc<"outreachContacts">, index: KnownIndex): Known |
   const cells = cellsOf(c);
   const real = (field: "phone" | "email") => !isSampleRun(c) && !cellFor(cells, field).simulated;
   const keys = [
-    ...(real("phone") ? (c.phones ?? []).map((p) => `p:${phoneKey(p.number)}`) : []),
-    ...(real("email") ? (c.emails ?? []).map((e) => `e:${emailKey(e.email)}`) : []),
+    ...(real("phone") ? primaryChannels(c.phones, c.person?.name).map((p) => `p:${phoneKey(p.number)}`) : []),
+    ...(real("email") ? primaryChannels(c.emails, c.person?.name).map((e) => `e:${emailKey(e.email)}`) : []),
     // The owner's own name, not the decision maker's: two men named Kai Moana are not one lead.
     `n:${nameKey(c.name)}`,
   ];
@@ -2387,9 +2393,9 @@ async function sendOne(
   // Sample and simulated results are made up: they show the layout here, but a lead is called for real.
   const cells = cellsOf(contact);
   const madeUp = (field: "phone" | "email" | "person") => isSampleRun(contact) || Boolean(cellFor(cells, field).simulated);
-  const phone = madeUp("phone") ? undefined : (contact.phones ?? []).find((p) => !p.dnc && !p.litigator);
-  const email = madeUp("email") ? undefined : (contact.emails ?? []).find((e) => e.nameMatch !== false);
   const person = madeUp("person") ? undefined : contact.person;
+  const phone = madeUp("phone") ? undefined : primaryChannels(contact.phones, person?.name).find(p => !p.dnc && !p.litigator);
+  const email = madeUp("email") ? undefined : primaryChannels(contact.emails, person?.name).find(e => e.nameMatch !== false);
   const leftOut = (madeUp("phone") && (contact.phones?.length ?? 0) > 0) || (madeUp("email") && (contact.emails?.length ?? 0) > 0) || (madeUp("person") && Boolean(contact.person));
   let lead = await have(contact.leadId);
   let made = false;
@@ -2408,8 +2414,8 @@ async function sendOne(
       // Joins the lead of the same operator: what this one owns, and anything the lead was missing.
       await ctx.db.patch(lead._id, {
         notes: [lead.notes, `Also owns as ${contact.name}: ${contact.why}.`].filter(Boolean).join("\n"),
-        ...(!lead.phone && phone ? { phone: phone.number } : {}),
-        ...(!lead.email && email ? { email: email.email } : {}),
+        ...(!lead.phone && phone && forOfficer(phone, lead.name) ? { phone: phone.number } : {}),
+        ...(!lead.email && email && forOfficer(email, lead.name) ? { email: email.email } : {}),
         updatedAt: now,
       });
     } else {
@@ -2493,8 +2499,8 @@ function asOperatorOwner(c: Doc<"outreachContacts">): OperatorOwner {
     name: c.name,
     company: isCompany(c),
     person: real("person") ? operatorName(c.person) : undefined,
-    phones: real("phone") ? (c.phones ?? []).map((p) => p.number) : [],
-    emails: real("email") ? (c.emails ?? []).filter((e) => e.nameMatch !== false).map((e) => e.email) : [],
+    phones: real("phone") ? primaryChannels(c.phones, c.person?.name).map((p) => p.number) : [],
+    emails: real("email") ? primaryChannels(c.emails, c.person?.name).filter((e) => e.nameMatch !== false).map((e) => e.email) : [],
     mailing: mailKey(c.mailing),
   };
 }
@@ -4498,7 +4504,7 @@ export const contactForTrace = internalQuery({
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
       // Addresses already on the contact: the mobile finder keys off one.
-      emails: (c.emails ?? []).map((e) => e.email),
+      emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,
       question: c.researchQuestion ?? DEFAULT_RESEARCH_QUESTION,
       properties: c.properties,
@@ -4577,9 +4583,12 @@ export const sharedLookup = internalQuery({
         (mail !== undefined && mailKey(c.mailing) === mail) ||
         (home !== undefined && c.person.address?.trim().toUpperCase() === home);
       if (!tied) continue;
-      if (field === "phone" && c.phones?.length) return { from: c.name, phones: c.phones };
+      if (field === "phone") {
+        const phones = primaryChannels(c.phones, c.person.name).filter(p => forOfficer(p, person.name));
+        if (phones.length) return { from: c.name, phones };
+      }
       if (field === "email") {
-        const emails = c.emails?.filter((e) => !FAKE_EMAIL(e.email));
+        const emails = primaryChannels(c.emails, c.person.name).filter(e => forOfficer(e, person.name) && !FAKE_EMAIL(e.email));
         if (emails?.length) return { from: c.name, emails };
       }
     }
@@ -4714,7 +4723,7 @@ const recordEnrichmentDef = mutationDef({
     }
     const kept = found && !unpaid;
     if (budgetId && kept && !shared && source && field !== "research")
-      await markReceiptSaved(ctx, budgetId, contactId, source, queueId);
+      await markReceiptSaved(ctx, budgetId, contactId, source, queueId, field === "phone" ? phones : field === "email" ? emails : []);
     if (budgetId && kept && !shared && field !== "person")
       await recordResults(ctx, budgetId, c, field === "phone" ? phones : [], field === "email" ? emails : [], chargedCents);
     cells[field] = unpaid
@@ -4726,8 +4735,8 @@ const recordEnrichmentDef = mutationDef({
           : { status: "none", at: now, requestedBy, source, tries, ...mark };
     await ctx.db.patch(contactId, {
       enrichment: cells,
-      ...(field === "phone" && kept ? { phones } : {}),
-      ...(field === "email" && kept ? { emails } : {}),
+      ...(field === "phone" && kept ? { phones: phones.map(contactChannel) } : {}),
+      ...(field === "email" && kept ? { emails: emails.map(contactChannel) } : {}),
       ...(field === "person" && kept ? { person, home: homeKey(person) } : {}),
       ...(field === "research" ? { research: kept ? research : c.research, researchQuestion: undefined } : {}),
       updatedAt: now,
@@ -4806,7 +4815,8 @@ export const recordCheck = internalMutation({
 
 /** "batchdata" → "BatchData", "tx-comptroller" → "Texas Comptroller". */
 export const sourceLabel = (s: string) =>
-  ({
+  contactSource(s)?.label ?? ({
+    "saved-contact": "Saved contact evidence",
     roll: "Appraisal roll",
     permits: "City permits",
     exa: "Exa",

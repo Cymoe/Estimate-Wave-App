@@ -1,5 +1,6 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
+import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
 import { dedupeEmails, rankPhones, sameCompany, splitName, vendors, type Found, type TraceInput } from "./skipTrace";
 
@@ -22,20 +23,55 @@ const safeId = (value: unknown) => typeof value === "string" &&
 const identity = "The response did not identify a single matching person.";
 const unparsed = "The saved response could not be read.";
 const missing = "No usable phone or email was returned for the matching person.";
+const doNotCall = (r: RecordValue) => Boolean(r.dnc || r.doNotCall || r.do_not_call || r.isDNC || r.litigator || r.tcpa);
 
 // Narrow a multi-person response *before* passing it to a source adapter.
 // A last name by itself could belong to someone else at the same address.
 const target = (input: TraceInput) => input.workEmail ? input.workEmail : input.person ? splitName(input.person.name, "person") : input.company ? {} : splitName(input.name);
-function matchPerson(input: TraceInput, records: RecordValue[]) {
+// A conflicting alias must not be hidden by the first spelling present.
+function nameFields(row: RecordValue, part: string) {
+  const nested = object(row.name) ? row.name : {};
+  return [row, nested].flatMap(n => [n[part + "_name"], n[part + "Name"], n[part]])
+    .filter(value => value != null && value !== "").map(word);
+}
+function matchPerson(input: TraceInput, records: RecordValue[], strict = false) {
   const who = target(input);
   const first = word(who.first), last = word(who.last);
-  if (!first || !last || first.length < 2) return;
-  const matches = records.filter(p => {
-    const nested = object(p.name) ? p.name : {};
-    return word(p.first_name ?? p.firstName ?? nested.first) === first &&
-      word(p.last_name ?? p.lastName ?? nested.last) === last;
-  });
-  if (matches.length === 1 && !matches[0].deceased) return matches[0];
+  if (first.length < 2 || last.length < 2) return;
+  const matches = records.filter(p => nameFields(p, "first").includes(first) && nameFields(p, "last").includes(last));
+  if (matches.length !== 1) return;
+  const person = matches[0];
+  if (person.deceased || person.isDeceased || person.is_deceased || person.opted_out || person.suppressed ||
+    nameFields(person, "first").some(v => v !== first) || nameFields(person, "last").some(v => v !== last))
+    return;
+  if (strict) {
+    if (input.workEmail) return;
+    const requested = officerName(input.person);
+    if (input.person && (!requested || word(requested.first) !== first || word(requested.last) !== last)) return;
+    const nested = object(person.name) ? person.name : {};
+    const suffixes = [person.suffix, nested.suffix, person.nameSuffix, nested.nameSuffix].filter(Boolean).map(word);
+    const generation = word(requested?.generation);
+    if ((generation && !suffixes.length) || suffixes.some(v => v.replace(/\.$/, "") !== generation)) return;
+    const middle = word(requested?.middle[0]).replace(/\.$/, "");
+    if (middle && nameFields(person, "middle").some(value => {
+      const observed = value.replace(/\.$/, "");
+      return middle.length === 1 || observed.length === 1 ? middle[0] !== observed[0] : middle !== observed;
+    })) return;
+  }
+  return person;
+}
+
+// Contact/Enrich returns its best suggestion. A name-free or conflicted
+// suggestion is not enough evidence to publish the contact on this owner.
+export function isAmbiguousEnformion(input: TraceInput, body: unknown): boolean {
+  try {
+    const response: unknown = typeof body === "string" ? JSON.parse(body) : body;
+    if (!object(response) || response.isError || response.persons != null || response.suppressed || response.opted_out)
+      return true;
+    return response.person !== null && !matchPerson(input, rows([response.person]), true);
+  } catch {
+    return true;
+  }
 }
 
 // The live adapter takes everyone with the requested surname, falling back
@@ -47,8 +83,8 @@ export function isAmbiguousTrace(input: TraceInput, body: unknown): boolean {
     const response: unknown = typeof body === "string" ? JSON.parse(body) : body;
     if (!object(response) || response.hit === false) return false;
     const people = rows(response.persons);
-    if (!people.some(p => p.first_name || p.last_name || p.firstName || p.lastName || p.full_name || p.name)) return false;
-    const match = matchPerson(input, people);
+    if (!people.some(p => p.first_name || p.last_name || p.firstName || p.lastName || p.full_name || p.name || p.first || p.last)) return !!input.requestedFields;
+    const match = matchPerson(input, people, true);
     if (!match) return true;
     const last = word(target(input).last);
     const same = people.filter(p => word(p.last_name) === last);
@@ -80,7 +116,8 @@ export async function analyzeReceipt(
   if (id) result.requestId = id;
   if (!(status >= 200 && status < 300)) return problem("The provider did not return a successful response.");
   try {
-    const response: unknown = JSON.parse(body);
+    const raw: unknown = JSON.parse(body);
+    const response = source === "usaskips" && Array.isArray(raw) ? { rows: raw } : raw;
     if (!object(response)) return problem(unparsed);
     const metaId = object(response.meta) && safeId(response.meta.request_id);
     if (metaId && !id) result.requestId = metaId;
@@ -105,16 +142,61 @@ export async function analyzeReceipt(
       if (!rows(persons).length) return problem("The source reported a hit without a person record.");
     }
 
+    // These contracts require request-specific checks in their adapters
+    // (USASkips row reference, signed route, precise identity). Never
+    // recover personal channels from the raw body alone. The transport
+    // flags all non-empty replies until an accepted field is saved.
+    if (source === "usaskips-search") {
+      if (response.total === 0 && Array.isArray(response.results) && !response.results.length &&
+          !response.has_more && !response.next_page) return result;
+      return problem(rows(response.results).length
+        ? "A name and locality alone cannot confirm identity. Verify the street before using these results."
+        : unparsed);
+    }
+    if (source === "usaskips") {
+      const entries = response.results ?? response.rows;
+      if (!Array.isArray(entries) || entries.length !== 1 || !object(entries[0]) ||
+          response.has_more || response.next_page || (response.total !== undefined && response.total !== 1))
+        return problem("USASkips has no confirmed final result. Check job status before retrying.");
+      const value = entries[0].result ?? entries[0];
+      if (!object(value) || value.error) return problem(unparsed);
+      return result;
+    }
+    if (source === "skipreach" || source === "fastappend" || source === "millionphones") {
+      if (response.found === false) return result;
+      if (response.error || response.candidates || response.results || response.persons ||
+          (source === "millionphones" ? !object(response.person) :
+            !Array.isArray(response.phones) && !Array.isArray(response.emails))) return problem(unparsed);
+      return result;
+    }
     let payload = response;
     let blocked = false;
+    const blockedNumbers = new Set<string>();
+    const unusableNumbers = new Set<string>();
+    const unusableEmails = new Set<string>();
     if (source === "tracerfy" || source === "batchdata" || source === "enformion") {
       const persons = source === "tracerfy" ? response.persons :
         source === "batchdata" && object(response.results) ? response.results.persons : [response.person];
       if (source === "batchdata" && Array.isArray(persons) && !persons.length) return result;
-      if (source === "enformion" && !response.isError && response.person === null) return result;
-      const person = matchPerson(input, rows(persons));
+      if (source === "enformion") {
+        if (isAmbiguousEnformion(input, response)) return problem(identity);
+        if (response.person === null) return result;
+      }
+      const person = matchPerson(input, rows(persons), source !== "batchdata");
       if (!person) return problem(identity);
-      blocked = Boolean(person.litigator || person.dnc || person.tcpa);
+      blocked = doNotCall(person) || doNotCall(response);
+      for (const phone of rows(person.phones)) {
+        const raw = phone.number ?? phone.phone;
+        const number = typeof raw === "string" ? validPhone(raw) : undefined;
+        if (number && doNotCall(phone)) blockedNumbers.add(number);
+        if (number && (phone.isConnected === false || phone.suppressed || phone.opted_out)) unusableNumbers.add(number);
+      }
+      for (const contact of rows(person.emails)) {
+        const raw = contact.email ?? contact.address;
+        const email = typeof raw === "string" ? validEmail(raw) : undefined;
+        if (email && (contact.suppressed || contact.opted_out || contact.invalid ||
+            /^(invalid|bounced|spam)$/i.test(word(contact.status)))) unusableEmails.add(email);
+      }
       payload = source === "tracerfy" ? { persons: [traceFields(person)] } :
         source === "batchdata" ? { results: { persons: [person] } } : response;
     } else if (source === "hunter" || source === "leadmagic" || source === "leadmagic-mobile") {
@@ -148,12 +230,12 @@ export async function analyzeReceipt(
 
     // Keep blocks and merge duplicates. Do not carry over any positive
     // verification, connected status, or clearance from the provider.
-    const phones = rankPhones((found.phones ?? []).filter(p => validPhone(p.number)).map(p => ({
+    const phones = rankPhones((found.phones ?? []).filter(p => validPhone(p.number) && !unusableNumbers.has(validPhone(p.number)!)).map(p => ({
       number: p.number, type: p.type, source, ...(p.line && { line: p.line }),
-      ...((blocked || p.dnc || p.litigator) && { dnc: true }),
+      ...((blocked || p.dnc || p.litigator || blockedNumbers.has(validPhone(p.number)!)) && { dnc: true }),
       ...(p.litigator && { litigator: true }),
     })));
-    const emails = dedupeEmails((found.emails ?? []).filter(e => validEmail(e.email)).map(e => ({ email: e.email, source })));
+    const emails = dedupeEmails((found.emails ?? []).filter(e => validEmail(e.email) && !unusableEmails.has(validEmail(e.email)!)).map(e => ({ email: e.email, source })));
     if (!phones.length && !emails.length) return problem(missing);
     return { ...result, found: { phones, emails } };
   } catch {

@@ -1,3 +1,4 @@
+import { DEFAULT_CAP_CENTS } from '../../../convex/lib/fieldPlan';
 import { useState } from 'react';
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog';
 import type { ProviderBudget } from '../../lib/api';
@@ -6,9 +7,9 @@ const runKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte
 
 type Choice = 'standard' | 'zero' | { custom: string };
 
-// Parse decimal dollars as whole cents. Never round up, accept exponents, or fall back to $20 on bad input.
+// Parse decimal dollars as whole cents. Never round up, accept exponents, or fall back to a funded cap on bad input.
 function cents(choice: Choice): number | null {
-  if (choice === 'standard') return 2000;
+  if (choice === 'standard') return DEFAULT_CAP_CENTS;
   if (choice === 'zero') return 0;
   if (!/^\d{1,5}(?:\.\d{1,2})?$/.test(choice.custom)) return null;
   const [whole, fraction = ''] = choice.custom.split('.');
@@ -28,7 +29,7 @@ export function useProviderBudget() {
           <button key={id} type="button" aria-pressed={preset === id}
             onClick={() => setChoice(id === 'custom' ? (typeof choice === 'object' ? choice : { custom: '' }) : id)}
             className={`min-h-10 px-3 border rounded ${preset === id ? 'border-[#7fb0e0] bg-[#336699]/40 text-white' : 'border-[#444] text-gray-300 hover:text-white'}`}>
-            {id === 'standard' ? '$20' : id === 'zero' ? '$0' : 'Custom'}
+            {id === 'standard' ? '$' + (DEFAULT_CAP_CENTS / 100).toFixed(2) : id === 'zero' ? '$0' : 'Custom'}
           </button>
         ))}
       </div>
@@ -43,7 +44,7 @@ export function useProviderBudget() {
         </label>
       )}
       <p className="mt-2 text-xs text-gray-400">
-        {capCents === 0 ? 'Only free provider calls.' : 'Calls with unknown prices or over the cap are skipped.'} Outreach wallet charges are separate.
+        {capCents === 0 ? 'Only free provider calls.' : 'Each paid lookup needs a confirmed rate and room in this cap. Screening counts too.'} Outreach wallet charges are separate.
       </p>
     </fieldset>
   );
