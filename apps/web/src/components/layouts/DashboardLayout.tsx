@@ -271,6 +271,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
     if (path.startsWith('/marketplace')) return 'Marketplace';
     if (path.startsWith('/vault')) return 'The Vault';
     if (path.startsWith('/outreach')) return 'Outreach';
+    if (path.startsWith('/scout')) return 'Scout';
     if (path.startsWith('/settings')) return 'Company settings';
     if (path.startsWith('/work')) return 'Estimates';
     if (path.startsWith('/estimates')) return 'Estimates';

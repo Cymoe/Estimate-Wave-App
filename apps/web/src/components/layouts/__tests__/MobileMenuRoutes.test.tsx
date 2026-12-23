@@ -72,6 +72,7 @@ describe('the phone menu', () => {
       ['The Vault', '/vault'],
       ['Webb Report', '/report'],
       ['Outreach', '/outreach'],
+      ['Scout', '/scout'],
       ['Estimates', '/work'],
       ['Projects', '/projects'],
       ['Price Book', '/price-book'],

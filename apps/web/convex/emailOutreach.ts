@@ -7,6 +7,7 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
+import { scoutBrief } from "./schema";
 import { toolsUnlocked } from "./lib/tools";
 import { parseCsv } from "./lib/ads";
 import { v } from "convex/values";
@@ -310,7 +311,7 @@ function validRecipient(recipient: string) {
   );
 }
 /** Only the four content columns can influence a draft. Never accept status, footer or timing from CSV. */
-function campaignRows(csv: string) {
+function campaignRows(csv: string, requireEvidence = false) {
   if (csv.length > 500000) fail("INVALID", "Choose a CSV under 500,000 characters.");
   // The shared ad importer tolerates unfinished quotes. Reject them here to avoid joining recipients.
   if (!/^(?:"(?:[^"]|"")*"|[^",\r\n]*)(?:[,\r\n](?:"(?:[^"]|"")*"|[^",\r\n]*))*$/.test(csv.replace(/^\uFEFF/, "")))
@@ -343,6 +344,9 @@ function campaignRows(csv: string) {
         "INVALID",
         `Check prospect ${i + 1}. Use one real email address, a name, a single-line subject up to 120 characters and a body up to 4,000 characters.`,
       );
+    if (requireEvidence && (!get("fit") || !/^https?:\/\/[^\s/]+/i.test(get("source")) ||
+        get("fit").length + get("source").length + 3 > 1000))
+      fail("INVALID", "Each Scout prospect needs a reason and a source link.");
     return { name, to, subject, body, why: [get("fit"), get("source")].filter(Boolean).join(" · ").slice(0, 1000) || "Imported campaign" };
   });
 }
@@ -409,7 +413,7 @@ export const saveImport = mutation({
 
 async function storeDrafts(ctx: MutationCtx, organizationId: Id<"organizations">, createdBy: Id<"users">,
   ready: Awaited<ReturnType<typeof checkImport>>["ready"],
-  research?: { title: string; county: string; digest: string }) {
+  research?: { title: string; county: string; digest: string; scout?: Scout }) {
     const now = nowIso();
     const campaignId = await ctx.db.insert("emailCampaigns", {
       organizationId,
@@ -422,7 +426,7 @@ async function storeDrafts(ctx: MutationCtx, organizationId: Id<"organizations">
     const listId = research && await ctx.db.insert("outreachLists", {
       organizationId, createdBy, createdAt: now, title: research.title,
       definition: { county: research.county, who: "custom" },
-      research: { campaignId, digest: research.digest },
+      research: { campaignId, digest: research.digest, scout: research.scout },
       rowCount: ready.length, total: ready.length, done: 0, truncated: false,
     });
     for (const row of ready) {
@@ -1467,10 +1471,25 @@ async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
   return { organizationId, userId, digest, existing, titleTaken: lists.some(l => l.title.trim().toLowerCase() === title.trim().toLowerCase()) };
 }
 
+type Scout = NonNullable<NonNullable<Doc<"outreachLists">["research"]>["scout"]>;
+function checkScout(scout: Scout, csv: string) {
+  if (Object.values(scout).some(value => !value.trim() || value.length > 2000))
+    fail("INVALID", "Provide a search, criteria and offer up to 2,000 characters each.");
+  campaignRows(csv, true);
+}
+function sameScout(a: Scout | undefined, b: Scout) {
+  return a?.prompt === b.prompt && a.criteria === b.criteria && a.offer === b.offer;
+}
+
 export const createResearchList = internalMutation({
-  args: researchArgs,
+  args: { ...researchArgs, scout: v.optional(scoutBrief) },
   handler: async (ctx, request) => {
     const { organizationId, userId, digest, existing, titleTaken } = await researchTarget(ctx, request);
+    if (request.scout) {
+      checkScout(request.scout, request.csv);
+      if (existing && !sameScout(existing.research?.scout, request.scout))
+        fail("INVALID", "Search differs from the saved list.");
+    }
     if (existing) return { state: "existing" };
     if (titleTaken) fail("INVALID", "A list already uses this title.");
     const { ready, skipped } = await checkImport(ctx, organizationId, request.csv);
@@ -1481,7 +1500,7 @@ export const createResearchList = internalMutation({
     for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
       if (c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
     }
-    await storeDrafts(ctx, organizationId, userId, ready, { title: request.title, county: request.county, digest });
+    await storeDrafts(ctx, organizationId, userId, ready, { title: request.title, county: request.county, digest, scout: request.scout });
     return { state: "created" };
   },
 });
@@ -1526,7 +1545,7 @@ async function researchReview(ctx: QueryCtx, request: ResearchRequest, editCsv?:
     patches.push({ id: email._id, subject: edit.subject, body: edit.body });
   }
   if (byRecipient.size) fail("INVALID", "Recipient outside the saved list.");
-  return { members: members.length, drafts: emails.length, scheduled: 0, patches };
+  return { members: members.length, drafts: emails.length, scheduled: 0, patches, list };
 }
 
 export const editResearchDrafts = internalMutation({
@@ -1538,11 +1557,29 @@ export const editResearchDrafts = internalMutation({
   },
 });
 
+// Attach only to the exact existing review. editCsv describes already saved text,
+// never edits to apply. A missing list or stale draft must not create a second campaign.
+export const attachScout = internalMutation({
+  args: { ...researchArgs, scout: scoutBrief, editCsv: v.optional(v.string()) },
+  handler: async (ctx, { scout, editCsv, ...request }) => {
+    checkScout(scout, request.csv);
+    const { patches, list } = await researchReview(ctx, request, editCsv);
+    if (patches.length || !list.research) fail("INVALID", "Check current drafts.");
+    if (list.research.scout) {
+      if (!sameScout(list.research.scout, scout)) fail("INVALID", "Search already saved.");
+      return { state: "existing" };
+    }
+    await ctx.db.patch(list._id, { research: { ...list.research, scout } });
+    return { state: "attached" };
+  },
+});
+
 // Separate read after commit. No recipient information in the runner log.
 export const verifyResearchList = internalQuery({
-  args: { ...researchArgs, editCsv: v.optional(v.string()) },
-  handler: async (ctx, { editCsv, ...request }) => {
-    const { patches, ...counts } = await researchReview(ctx, request, editCsv);
+  args: { ...researchArgs, editCsv: v.optional(v.string()), scout: v.optional(scoutBrief) },
+  handler: async (ctx, { editCsv, scout, ...request }) => {
+    const { patches, list, ...counts } = await researchReview(ctx, request, editCsv);
+    if (scout && !sameScout(list.research?.scout, scout)) fail("INVALID", "Search not confirmed.");
     if (patches.length) fail("INVALID", "Draft changes not confirmed.");
     return counts;
   },
