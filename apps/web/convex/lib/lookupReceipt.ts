@@ -25,7 +25,7 @@ const missing = "No usable phone or email was returned for the matching person."
 
 // Narrow a multi-person response *before* passing it to a source adapter.
 // A last name by itself could belong to someone else at the same address.
-const target = (input: TraceInput) => input.person ? splitName(input.person.name, "person") : input.company ? {} : splitName(input.name);
+const target = (input: TraceInput) => input.workEmail ? input.workEmail : input.person ? splitName(input.person.name, "person") : input.company ? {} : splitName(input.name);
 function matchPerson(input: TraceInput, records: RecordValue[]) {
   const who = target(input);
   const first = word(who.first), last = word(who.last);

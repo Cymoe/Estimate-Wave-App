@@ -6,6 +6,7 @@ import { fail, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
+import { isWorkFinder } from "./lib/workLookup";
 import { tracerfyKey, vendors } from "./lib/skipTrace";
 
 type BudgetId = Id<"outreachBudgets">;
@@ -112,12 +113,20 @@ export const jobBudget = internalQuery({
   },
 });
 
+export const workAttempt = v.object({ identity: v.string(), key: v.string(), nameKey: v.string() });
+
 export const reserve = internalMutation({
   args: { queueId: v.id("outreachQueue"), budgetId: v.id("outreachBudgets"), source: v.string(), units: v.number(), phone: v.optional(v.boolean()) },
   handler: async (ctx, { queueId, budgetId, source, units, phone }): Promise<Reservation> => {
     const job = await ctx.db.get(queueId);
     if (!job || job.state !== "active" || !job.fields.length || job.budgetId !== budgetId)
       return { ok: false, error: "Provider approval expired." };
+    // Investor work-email requests require the atomic evidence check,
+    // even from an older queued task that predates the new finder.
+    if (isWorkFinder(source)) {
+      const contact = await ctx.db.get(job.contactId);
+      if (!contact || contact.kinds.includes("investor")) return { ok: false, error: "A verified business is required." };
+    }
     return reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
   },
 });
@@ -127,8 +136,10 @@ export async function budgetForJob(ctx: ActionCtx, queueId: Id<"outreachQueue">)
     await ctx.runQuery(internal.outreachCosts.jobBudget, { queueId });
   if (!approval) return; // Pre-deployment jobs and separate research requests.
   const { budgetId, lookupSources } = approval;
-  const spend = async (source: string, units = 1, phone = false) => {
-    const result: Reservation = await ctx.runMutation(internal.outreachCosts.reserve, { queueId, budgetId, source, units, phone });
+  const spend = async (source: string, units = 1, phone = false, work?: Infer<typeof workAttempt>) => {
+    const result: Reservation = work
+      ? await ctx.runMutation(internal.waterfallDiscovery.reserveWork, { queueId, budgetId, source, work })
+      : await ctx.runMutation(internal.outreachCosts.reserve, { queueId, budgetId, source, units, phone });
     // Throw only after the mutation commits so the denial stays visible.
     if (!result.ok) throw new Error(result.error);
   };

@@ -10,7 +10,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function fixture() {
+async function fixture(investor = true) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   for (const key of [
     "LEADMAGIC_API_KEY", "HUNTER_API_KEY", "BATCHDATA_API_KEY", "Tracerfy", "TRACERFY_API_KEY",
@@ -37,14 +37,14 @@ async function fixture() {
   });
   const { listId, target } = await t.run(async ctx => {
     const listId = await ctx.db.insert("outreachLists", {
-      organizationId, title: "Fixture", definition: { county: "Midland", who: "investor" },
+      organizationId, title: "Fixture", definition: { county: "Midland", who: investor ? "investor" : "commercial" },
       createdAt: at, createdBy: userId, rowCount: 3, done: 0, truncated: false,
     });
     async function insert(key: string, org = organizationId, phone = false) {
       const company = "Fixture " + key + " LLC";
       const contactId = await ctx.db.insert("outreachContacts", {
         organizationId: org, key, name: company, company, mailing: {}, properties: 4, totalValueCents: 0,
-        why: "Fixture", kinds: ["investor"], listIds: org === organizationId ? [listId] : [],
+        why: "Fixture", kinds: [investor ? "investor" : "commercial"], listIds: org === organizationId ? [listId] : [],
         status: "new", createdAt: at, updatedAt: at, person: { name: "Dana Reyes", source: "roll" },
         enrichment: {
           person: { status: "found", source: "roll" }, email: missing("leadmagic", "hunter"),
@@ -110,7 +110,7 @@ test.each([
   { capCents: 2, priced: false, expected: 0 },
   { capCents: 2, priced: true, expected: 1 },
 ])("a staff retry uses only its approved list and rate ($capCents cents, priced=$priced)", async ({ capCents, priced, expected }) => {
-  const { t, staff, scope, target, snapshot, request } = await fixture();
+  const { t, staff, scope, target, snapshot, request } = await fixture(false);
   vi.stubEnv("LEADMAGIC_API_KEY", "fixture");
   if (!priced) vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", "{}");
   const before = await snapshot();
@@ -209,3 +209,17 @@ test.each(["delay", "later page", "pre-upgrade", "legacy"])(
       .toContainEqual({ source: "leadmagic", outcome: "skipped", note: "Not connected" });
   },
 );
+
+test("a staff retry with discovery disabled cannot use a bare investor LLC even with credits", async () => {
+  const { t, staff, scope, snapshot, request } = await fixture();
+  vi.stubEnv("LEADMAGIC_API_KEY", "fixture");
+  await staff.as.mutation(api.outreach.retryNewSources, {
+    ...scope, providerBudget: { capCents: 20, runKey: "reviewed" },
+  });
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  const after = await snapshot();
+  expect(request).not.toHaveBeenCalled();
+  expect(after.budgets).toMatchObject([{ usedMicros: 0, blocked: 0, walletCents: 0 }]);
+  expect(after.queue).toEqual([]);
+  expect(after.receipts).toEqual([]);
+});

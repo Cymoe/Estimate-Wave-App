@@ -21,8 +21,8 @@ type Payload = Job & { status: number; input: TraceInput; body: string };
 
 // Only the inputs used by the lookup adapters. No research or unrelated
 // contact fields, even when the caller passed a richer contact document.
-function traceInput({ name, company, person, property, mailing, seller, emails }: TraceInput): TraceInput {
-  return { name, company, person, property, mailing, seller, emails };
+function traceInput({ name, company, person, property, mailing, seller, emails, workEmail }: TraceInput): TraceInput {
+  return { name, company, person, property, mailing, seller, emails, workEmail };
 }
 
 // Inside the retry boundary. Reserve only after the key works. A denial
