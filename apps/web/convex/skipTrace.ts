@@ -34,6 +34,7 @@ import { freeCompany } from "./lib/freeCompany";
 import { starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
 import { liteSearch, exaSearch } from "./lib/exa";
+import { reviewScout, businessEvidence, type Review } from "./lib/scoutReview";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
@@ -977,7 +978,7 @@ export const searchOwner = internalAction({
 
 // All free-only callers share this sequence. No generic vendor stack.
 // The per-pass Treg transport enforces its own blocked routes and cost headers.
-async function verifyFree(ctx: ActionCtx, address: string, current: () => Promise<boolean>, send = fetch, excludeZeroBounce=false): Promise<Check> {
+async function verifyFree(ctx: ActionCtx, address: string, current: () => Promise<boolean>, send = fetch, excludeZeroBounce=false, scout=false): Promise<Check> {
   const email = address.trim().toLowerCase();
   const pause: Check = {verdict:"pause",reason:"Verification unavailable"};
   if (process.env.OUTREACH_FREE_DISCOVERY === "off") return pause;
@@ -994,16 +995,18 @@ async function verifyFree(ctx: ActionCtx, address: string, current: () => Promis
       const b = await balance(id,key);
       if (!b || !await ctx.runMutation(internal.freePass.reserveCheck,{id,lease,...b})) continue;
       if (!await current()) return pause;
-      const verdict = await checkAddress(id,key,email);
+      const risk = { blocked: false };
+      const verdict = await checkAddress(id,key,email, scout ? () => { risk.blocked = true; } : undefined);
       ok = !!verdict;
       // Never shop around for a more favorable answer to a risky or bad address.
+      if (risk.blocked) return {verdict:"invalid",provider:id,suppressBusiness:true};
       if (verdict) return {verdict,provider:id};
     } finally {
       await ctx.runMutation(internal.freePass.releaseVerifier,{id,lease,ok});
     }
   }
   if (!await current()) return pause;
-  return checkTreg(email,tregToken(process.env),send);
+  return checkTreg(email,tregToken(process.env),send,scout);
 }
 
 export const verifySaved = internalAction({
@@ -1194,5 +1197,34 @@ export const searchOfficers = internalAction({
       if (onlyOcean && oceanIssue) break;
     }
     await ctx.runMutation(internal.freePass.saveOfficers, { ...job, results, verifyPaused, searchPaused, oceanIssue });
+  },
+});
+
+// A bounded, free-only path for fixed business research. No owner trace,
+// phone providers, wallet, messaging API or automatic recipient changes.
+export const scoutContact = internalAction({
+  args: { campaignId: v.id("emailCampaigns"), digest: v.string() },
+  handler: async (ctx, args): Promise<void> => {
+    const job = await ctx.runQuery(internal.emailOutreach.nextScout, args);
+    if (!job) return;
+    const row = { ...args, id: job.id };
+    const eligible = (email: string): Promise<boolean> =>
+      ctx.runQuery(internal.emailOutreach.scoutEligible, { ...row, email });
+    let result: Review;
+    try {
+      result = await reviewScout(job.input, job.hints, {
+        eligible, now: Date.now,
+        verify: address => verifyFree(ctx, address, () => eligible(address), fetch, false, true),
+        discover: async () => {
+          if (process.env.OUTREACH_FREE_DISCOVERY === "off" || !await eligible(job.input.email)) return {};
+          const { name, county } = job.input;
+          const { pages } = await exaSearch(JSON.stringify(name) + " " + county + " business office leasing operations contact", fetch, true);
+          return businessEvidence(job.input, pages);
+        },
+      });
+    } catch {
+      result = { status: "unavailable", score: 0, reason: "Could not check this recipient. Hold for review." };
+    }
+    await ctx.runMutation(internal.emailOutreach.recordScout, { ...row, result });
   },
 });

@@ -668,6 +668,21 @@ export const outreachPerson = v.object({
   /** Where the person was filed, when not on the owner itself: a sister company of the same family. */
   via: v.optional(v.string()),
 });
+export const scoutPhone = v.object({
+  number: v.string(), source: v.string(), kind: v.union(v.literal("office"), v.literal("leasing"), v.literal("work")),
+});
+export const scoutEvidence = {
+  phone: v.optional(scoutPhone),
+  alternate: v.optional(v.object({ email: v.string(), source: v.string() })),
+  hold: v.optional(v.union(v.literal("risk"), v.literal("unsure"), v.literal("invalid"), v.literal("blocked"))),
+};
+export const scoutResult = v.object({
+  status: v.union(v.literal("pending"), v.literal("valid"), v.literal("invalid"), v.literal("unsure"),
+    v.literal("blocked"), v.literal("unavailable")),
+  score: v.number(), reason: v.string(), provider: v.optional(v.string()), checkedAt: v.optional(v.number()),
+  phone: v.optional(scoutPhone),
+  alternate: v.optional(v.object({ email: v.string(), source: v.string(), provider: v.string() })),
+});
 export const scoutBrief = v.object({ prompt: v.string(), criteria: v.string(), offer: v.string() });
 export const scoutSearch = v.object({ prompt: v.string(), criteria: v.string(), requestId: v.string() });
 /** What a contact can be enriched with. */
@@ -1857,6 +1872,10 @@ export default defineSchema({
 
   // One batch of emails written together: the owners picked, the follow-up days, and how far it's got.
   emailCampaigns: defineTable({
+    scoutRun: v.optional(v.object({
+      listId: v.id("outreachLists"), digest: v.string(), job: v.id("_scheduled_functions"),
+      mailboxId: v.id("mailboxes"), userId: v.id("users"), sender: v.string(),
+    })),
     imported: v.optional(v.boolean()),
     organizationId: v.id("organizations"),
     createdBy: v.id("users"),
@@ -1883,6 +1902,11 @@ export default defineSchema({
   // One email to one owner: the first (step 0) or a follow-up. A draft until
   // approved; a follow-up waits for the first to go, then is scheduled.
   outreachEmails: defineTable({
+    // Private review only. Never feed unapproved replacements or unscreened
+    // business numbers to the sender, dialler or contact export.
+    scout: v.optional(v.object({
+      recipient: v.string(), hints: v.optional(v.object(scoutEvidence)), result: scoutResult,
+    })),
     organizationId: v.id("organizations"),
     campaignId: v.id("emailCampaigns"),
     contactId: v.id("outreachContacts"),
@@ -1909,6 +1933,7 @@ export default defineSchema({
     replyToken: v.string(),
   })
     .index("by_org_to", ["organizationId", "to"])
+    .index("by_org_suggestion", ["organizationId", "scout.result.alternate.email"])
     .index("by_campaign", ["campaignId"])
     .index("by_contact", ["contactId"])
     .index("by_org_sent", ["organizationId", "sentAt"])

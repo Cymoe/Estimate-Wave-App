@@ -7,7 +7,9 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
-import { scoutBrief } from "./schema";
+import { scoutBrief, scoutEvidence, scoutResult } from "./schema";
+import { businessPhone, publicSource, type Evidence, type Review } from "./lib/scoutReview";
+import { listsState, onDoNotCall } from "./calls";
 import { completeRun, currentRun, priorBusinesses, registerPlan, weeklyDuplicates, weeklyKey, weeklyPlan } from "./scoutWeekly";
 import { toolsUnlocked } from "./lib/tools";
 import { parseCsv } from "./lib/ads";
@@ -749,10 +751,23 @@ export const campaign = query({
     const byContact = new Map<Id<"outreachContacts">, Doc<"outreachEmails">[]>();
     for (const e of emails) byContact.set(e.contactId, [...(byContact.get(e.contactId) ?? []), e]);
     const owners = [];
+    const dnc = campaign.scoutRun && await listsState(ctx);
     for (const [contactId, list] of byContact) {
       const c = await ctx.db.get(contactId);
       if (!c) continue;
-      const context = list.find((e) => e.step === 0)?.listContext;
+      const first = list.find((e) => e.step === 0);
+      const context = first?.listContext;
+      let scout = first?.scout?.result;
+      if (campaign.scoutRun && first && (!scout || first.scout?.recipient !== first.to ||
+          c.organizationId !== organizationId || c.email?.state === "opted_out" ||
+          !scoutMatches(c, first.to, scout.status === "valid") || await optedOut(ctx, organizationId, first.to)))
+        scout = { status: "blocked", score: 0, reason: "Recipient changed or suppressed." };
+      if (scout?.phone && dnc && (await onDoNotCall(ctx, scout.phone.number.slice(2), dnc) ||
+          c.phones?.some(p => (p.dnc || p.litigator) && businessPhone(p.number) === scout?.phone?.number)))
+        scout = { ...scout, phone: undefined };
+      if (scout?.alternate && (await optedOut(ctx, organizationId, scout.alternate.email) ||
+          await reservedAddress(ctx, organizationId, scout.alternate.email, first?._id)))
+        scout = { ...scout, alternate: undefined, score: 0, reason: "Alternative no longer eligible." };
       owners.push({
         contactId,
         name: recipientStillMatches(c, list[0].to) ? c.person?.name ?? c.name : c.name,
@@ -760,12 +775,14 @@ export const campaign = query({
         property: tidyCase(context ? context.property?.address : c.property?.address),
         to: list[0].to,
         researchNote: campaign.imported ? c.why : undefined,
+        scout,
         sample: Boolean(list[0].sample),
         replied: c.email?.state === "replied",
         emails: list.sort((a, b) => a.step - b.step).map((e) => ({ id: e._id, step: e.step, subject: e.subject, body: e.body, status: e.status, writing: Boolean(e.writing), sendAt: e.sendAt, sentAt: e.sentAt, error: e.error })),
       });
     }
     const mailbox = await liveMailbox(ctx, organizationId);
+    if (campaign.scoutRun) owners.sort((a, b) => (b.scout?.score ?? 0) - (a.scout?.score ?? 0));
     const firsts = owners.filter((o) => o.emails[0]?.status === "draft").length;
     let schedule: { first: number; last: number; days: number } | null = null;
     if (mailbox && firsts > 0) {
@@ -859,6 +876,9 @@ export const approve = mutation({
     const firsts = emails.filter((e) => e.step === 0);
     if (firsts.length === 0) fail("INVALID", "No emails left in this batch");
     for (const e of firsts) {
+      if (campaign.scoutRun && (e.scout?.recipient !== e.to || e.scout.result.status !== "valid" ||
+          !e.scout.result.checkedAt || !e.scout.result.provider))
+        fail("INVALID", "Scout needs a verified address for every remaining draft.");
       const contact = await ctx.db.get(e.contactId);
       if (!contact || contact.organizationId !== organizationId || !recipientStillMatches(contact, e.to))
         fail("INVALID", "A recipient changed. Remove that recipient before approval.");
@@ -1458,15 +1478,18 @@ async function researchAccount(ctx: QueryCtx, { sender, company }: { sender: str
   if (!mailbox) fail("FORBIDDEN", "Missing mailbox.");
   const { organizationId, userId } = mailbox;
   const org = await ctx.db.get(organizationId);
+  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !await mailboxAdmin(ctx, mailbox) ||
+      (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
+  return { organizationId, userId, mailboxId: mailbox._id };
+}
+
+async function mailboxAdmin(ctx: QueryCtx, { organizationId, userId }: Doc<"mailboxes">) {
   const member = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
     q.eq("organizationId", organizationId).eq("userId", userId)).unique();
   // Same admin rule as requireMember(ctx, organizationId, "admin") for
   // the verified mailbox connector. Never accept a caller-supplied user.
   const connector = await ctx.db.get(userId);
-  const admin = connector && (isSuperAdmin(connector) || member?.role === "owner" || member?.role === "admin");
-  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !admin ||
-      (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
-  return { organizationId, userId, mailboxId: mailbox._id };
+  return !!connector && (isSuperAdmin(connector) || member?.role === "owner" || member?.role === "admin");
 }
 async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
   const { sender, company, title, county, csv } = request;
@@ -1503,9 +1526,13 @@ async function saveNewResearch(ctx: MutationCtx, request: ResearchRequest & { sc
   for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
     if (duplicate?.(c) || c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
   }
-  const { listId } = await storeDrafts(ctx, organizationId, userId, ready,
+  const { listId, campaignId } = await storeDrafts(ctx, organizationId, userId, ready,
     { title: request.title, county: request.county, digest, scout: request.scout });
   if (!listId) fail("INVALID", "Research list missing.");
+  if (request.scout) {
+    const emails = await campaignDrafts(ctx, campaignId);
+    await startReview(ctx, campaignId, listId, digest, emails, new Map(), target, request.sender);
+  }
   return { listId, count: ready.length };
 }
 
@@ -1677,5 +1704,207 @@ export const verifyWeeklyResearchList = internalQuery({
     if (receipt?.listId !== list._id || receipt.count !== drafts || !sameScout(list.research?.scout, input.scout))
       fail("INVALID", "Weekly save could not be verified.");
     return { members, drafts, scheduled };
+  },
+});
+
+// Scout contact checks are isolated from message scheduling, paid lookups
+// and the owner/parcel workflow. One draft per action bounds retries.
+const reviewArgs = {
+  sender: v.string(), company: v.string(), title: v.string(),
+  rows: v.array(v.object({ name: v.string(), email: v.string(), ...scoutEvidence })),
+};
+type ReviewRequest = { sender: string; company: string; title: string; rows: (Evidence & { name: string; email: string })[] };
+const campaignDrafts = (ctx: QueryCtx, campaignId: Id<"emailCampaigns">) =>
+  ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).take(101);
+
+async function startReview(ctx: MutationCtx, campaignId: Id<"emailCampaigns">, listId: Id<"outreachLists">,
+  digest: string, emails: Doc<"outreachEmails">[], evidence: Map<string, Evidence>,
+  { mailboxId, userId }: Awaited<ReturnType<typeof researchAccount>>, sender: string) {
+  const job = await ctx.scheduler.runAfter(0, internal.skipTrace.scoutContact, { campaignId, digest });
+  await ctx.db.patch(campaignId, { scoutRun: { listId, digest, job, mailboxId, userId, sender: sender.toLowerCase() } });
+  for (const e of emails) {
+    await ctx.db.patch(e._id, { scout: { recipient: e.to, hints: evidence.get(e.to),
+      result: { status: "pending", score: 0, reason: "Checking the saved recipient." } } });
+  }
+}
+
+async function reviewTarget(ctx: QueryCtx, input: ReviewRequest) {
+  const account = await researchAccount(ctx, input);
+  const { organizationId } = account;
+  const lists = (await ctx.db.query("outreachLists").withIndex("by_organization",
+    q => q.eq("organizationId", organizationId)).collect()).filter(l => l.title === input.title);
+  const list = lists[0];
+  if (lists.length !== 1 || !list?.research || list.removing || list.archivedAt ||
+      !input.rows.length || input.rows.length > 100 || list.rowCount !== input.rows.length)
+    fail("INVALID", "Check the saved research list.");
+  const { campaignId } = list.research;
+  const batch = await campaignOf(ctx, organizationId, campaignId);
+  const emails = await campaignDrafts(ctx, campaignId);
+  const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", list._id)).take(101);
+  if (!batch.imported || batch.status !== "review" || batch.followUps.length || batch.approvedAt ||
+      emails.length !== input.rows.length || members.length !== emails.length ||
+      new Set(emails.map(e => e.contactId)).size !== emails.length) fail("INVALID", "Check the draft count.");
+  const evidence = new Map<string, Evidence>();
+  const used = new Set(emails.map(e => e.to));
+  for (const row of input.rows) {
+    const { name, phone, hold } = row;
+    const email = row.email.toLowerCase();
+    const alternate = row.alternate && { email: row.alternate.email.toLowerCase(), source: row.alternate.source };
+    const e = emails.find(row => row.to === email);
+    if (!e || e.organizationId !== organizationId || e.step !== 0 || e.status !== "draft" || e.sendAt != null ||
+        e.sentAt != null || e.writing || e.sample || evidence.has(email) ||
+        !members.some(m => m.contactId === e.contactId && m.organizationId === organizationId))
+      fail("INVALID", "Drafts changed.");
+    const c = await ctx.db.get(e.contactId);
+    if (!c || c.name !== name || c.organizationId !== organizationId || !c.listIds.includes(list._id))
+      fail("INVALID", "Prospect changed.");
+    if (phone && (businessPhone(phone.number) !== phone.number || !publicSource(phone.source)))
+      fail("INVALID", "Check the public business number.");
+    if (alternate) {
+      if (used.has(alternate.email) || !validRecipient(alternate.email) || !publicSource(alternate.source))
+        fail("INVALID", "Check the alternative.");
+      used.add(alternate.email);
+    }
+    evidence.set(email, { phone, alternate, hold });
+  }
+  // An automatic review has no supplied evidence. The same rows in any
+  // order can resume it, without changing a hold or starting a second worker.
+  const digest = input.rows.some(r => r.phone || r.alternate || r.hold)
+    ? await sha256(JSON.stringify([list.research.digest, emails.map(e => [e.to, evidence.get(e.to)])]))
+    : list.research.digest;
+  const run = batch.scoutRun;
+  if (run && (run.digest !== digest || run.listId !== list._id || run.mailboxId !== account.mailboxId ||
+      run.userId !== account.userId || run.sender !== input.sender.toLowerCase()))
+    fail("INVALID", "This review already has a different request.");
+  return { batch, digest, list, emails, evidence, account };
+}
+
+export const requestScoutReview = internalMutation({
+  args: reviewArgs,
+  handler: async (ctx, input) => {
+    const { batch, list, digest, emails, evidence, account } = await reviewTarget(ctx, input);
+    if (batch.scoutRun) {
+      const job = await ctx.db.system.get(batch.scoutRun.job);
+      if (job?.state.kind === "pending" || job?.state.kind === "inProgress") return { state: "existing" };
+      const unfinished = emails.filter(e => e.scout && ["pending", "unavailable"].includes(e.scout.result.status));
+      if (!unfinished.length) return { state: "existing" };
+      await startReview(ctx, batch._id, list._id, digest, unfinished, evidence, account, input.sender);
+      return { state: "existing" };
+    }
+    await startReview(ctx, batch._id, list._id, digest, emails, evidence, account, input.sender);
+    return { state: "started" };
+  },
+});
+
+export const verifyScoutReview = internalQuery({
+  args: reviewArgs,
+  handler: async (ctx, input) => {
+    const { batch, emails } = await reviewTarget(ctx, input);
+    if (!batch.scoutRun || emails.some(e => e.scout?.recipient !== e.to)) fail("INVALID", "Review missing.");
+    return { members: emails.length, drafts: emails.length, scheduled: 0 };
+  },
+});
+
+const runArgs = { campaignId: v.id("emailCampaigns"), digest: v.string() };
+type Run = { campaignId: Id<"emailCampaigns">; digest: string };
+function scoutMatches(c: Doc<"outreachContacts">, to: string, requireEligible: boolean) {
+  return recipientStillMatches(c, to) && !!c.emails?.some(a => a.email.trim().toLowerCase() === to &&
+    a.nameMatch !== false && a.grade !== "F" && (!requireEligible || a.verified !== false)) &&
+    (!requireEligible || addressFor(c.emails, c.person?.name) === to);
+}
+async function pendingScout(ctx: QueryCtx, { campaignId, digest }: Run) {
+  const batch = await ctx.db.get(campaignId);
+  if (!batch?.imported || batch.status !== "review" || batch.approvedAt || batch.scoutRun?.digest !== digest) return;
+  const list = await ctx.db.get(batch.scoutRun.listId);
+  if (!list || list.archivedAt || list.removing || list.organizationId !== batch.organizationId ||
+      list.research?.campaignId !== campaignId) return;
+  const org = await ctx.db.get(batch.organizationId);
+  const mailbox = await liveMailbox(ctx, batch.organizationId);
+  const run = batch.scoutRun;
+  if (!org?.isActive || !toolsUnlocked(org) || !mailbox || mailbox._id !== run.mailboxId ||
+      mailbox.email !== run.sender || mailbox.userId !== run.userId || !await mailboxAdmin(ctx, mailbox)) return;
+  const emails = await campaignDrafts(ctx, campaignId);
+  const e = emails.find(d => d.scout?.result.status === "pending" && d.status === "draft");
+  if (!e?.scout || e.sentAt != null || e.sendAt != null || e.step !== 0 || e.organizationId !== list.organizationId) return;
+  const c = await ctx.db.get(e.contactId);
+  const allowed = c && c.organizationId === list.organizationId && c.listIds.includes(list._id) &&
+    c.status === "new" && c.email?.state === "drafted" && e.scout.recipient === e.to &&
+    scoutMatches(c, e.to, true) && !await optedOut(ctx, list.organizationId, e.to);
+  return { e, emails, c: allowed ? c : null, list, run };
+}
+
+type Pending = NonNullable<Awaited<ReturnType<typeof pendingScout>>>;
+async function reservedAddress(ctx: QueryCtx, org: Id<"organizations">, email: string, own?: Id<"outreachEmails">) {
+  if (await ctx.db.query("outreachEmails").withIndex("by_org_to", q =>
+    q.eq("organizationId", org).eq("to", email)).first()) return true;
+  const match = await ctx.db.query("outreachEmails").withIndex("by_org_suggestion", q =>
+    q.eq("organizationId", org).eq("scout.result.alternate.email", email)).first();
+  return !!match && match._id !== own;
+}
+async function eligibleAlternative(ctx: QueryCtx, { e, emails }: Pending, email: string) {
+  if (!validRecipient(email) || emails.some(d => d.to === email || d.scout?.result.alternate?.email === email) ||
+      await optedOut(ctx, e.organizationId, email) || await reservedAddress(ctx, e.organizationId, email)) return false;
+  for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization",
+      q => q.eq("organizationId", e.organizationId))) {
+    if (c.emails?.some(a => a.email.trim().toLowerCase() === email)) return false;
+  }
+  return true;
+}
+
+export const nextScout = internalQuery({
+  args: runArgs,
+  handler: async (ctx, args) => {
+    const job = await pendingScout(ctx, args);
+    if (!job) return null;
+    const { e, c, list } = job;
+    return { id: e._id, hints: c ? e.scout?.hints ?? {} : { hold: "blocked" as const },
+      input: { email: e.to, name: c?.name ?? "", why: c?.why ?? "", county: list.definition.county } };
+  },
+});
+
+const rowArgs = { ...runArgs, id: v.id("outreachEmails") };
+export const scoutEligible = internalQuery({
+  args: { ...rowArgs, email: v.string() },
+  handler: async (ctx, args) => {
+    const job = await pendingScout(ctx, args);
+    return !!job?.c && job.e._id === args.id && (args.email === job.e.to || await eligibleAlternative(ctx, job, args.email));
+  },
+});
+
+export const recordScout = internalMutation({
+  args: { ...rowArgs, result: scoutResult },
+  handler: async (ctx, args) => {
+    const { campaignId, digest } = args;
+    const job = await pendingScout(ctx, args);
+    if (!job) return;
+    const { e, c } = job;
+    if (e._id === args.id && e.scout) {
+      let result: Review = args.result;
+      if (!c || result.status === "pending" || e.scout.hints?.hold === "blocked" ||
+          (result.status === "valid" && (e.scout.hints?.hold || !result.provider || !result.checkedAt)))
+        result = { status: "blocked", score: 0, reason: "Recipient changed or suppressed." };
+      if (result.alternate && !await eligibleAlternative(ctx, job, result.alternate.email))
+        result = { ...result, alternate: undefined, score: 0, reason: "Alternative already used or suppressed." };
+      if (result.phone && (await onDoNotCall(ctx, result.phone.number.slice(2), await listsState(ctx)) ||
+          c?.phones?.some(p => (p.dnc || p.litigator) && businessPhone(p.number) === result.phone?.number)))
+        result = { ...result, phone: undefined };
+      // Record the same mailbox check on the matching saved contact only.
+      // Never revive a rejected identity or overwrite an unrelated waterfall hit.
+      if (c?.emails && result.status !== "unavailable" &&
+          (result.status !== "blocked" || e.scout.hints?.hold === "blocked" || result.provider)) {
+        const emails = c.emails.map(a => {
+          if (a.email.trim().toLowerCase() !== e.to || a.nameMatch === false || a.grade === "F" || a.verified === false) return a;
+          if (result.status === "valid") return { ...a, verified: true, checked: undefined };
+          if (result.status === "unsure" && e.scout?.hints?.hold !== "risk")
+            return { ...a, checked: "unknown", verified: undefined };
+          return { ...a, verified: false, checked: undefined };
+        });
+        await ctx.db.patch(c._id, { emails, updatedAt: nowIso() });
+      }
+      await ctx.db.patch(e._id, { scout: { recipient: e.scout.recipient, result } });
+    }
+    // If the current draft was removed mid-check, continue at its successor.
+    const next = await ctx.scheduler.runAfter(0, internal.skipTrace.scoutContact, { campaignId, digest });
+    await ctx.db.patch(campaignId, { scoutRun: { ...job.run, job: next } });
   },
 });

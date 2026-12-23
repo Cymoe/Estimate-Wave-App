@@ -3,8 +3,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
+import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ScoutReview, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
 import { connectGmail } from '../../lib/gmailConnect';
+import { phoneText } from './format';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
 /** "Tue 2:10 PM" in Central time, as the sender plans it. */
@@ -151,8 +152,12 @@ export const EmailSheet: React.FC<{
 
   const connected = mailbox?.connected;
   const reviewing = Boolean(campaign);
-  const firsts = campaign?.owners.filter((o) => o.emails[0]?.status === 'draft').length ?? 0;
-  const blocker = !connected ? 'Connect Gmail to send' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
+  const drafts = campaign?.owners.filter((o) => o.emails[0]?.status === 'draft') ?? [];
+  const firsts = drafts.length;
+  const ranked = campaign?.owners.some((o) => o.scout);
+  // A verified suggestion never clears a hold on the actual draft recipient.
+  const held = ranked ? drafts.filter((o) => o.scout?.status !== 'valid').length : 0;
+  const blocker = held ? 'Approval paused' : !connected ? 'Connect Gmail to send' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
 
   // With the sending tool connected, owners go to one of its campaigns instead of out from the company's Gmail.
   if (tool === undefined || tool?.connected) {
@@ -280,12 +285,12 @@ export const EmailSheet: React.FC<{
         ) : (
           <div className="space-y-3 flex-1" data-testid="email-drafts">
             <p className="text-sm text-gray-400">
-              {campaign!.writing > 0 ? `Writing ${campaign!.writing} of ${campaign!.owners.length}…` : `${campaign!.owners.length} ${campaign!.owners.length === 1 ? 'email' : 'emails'} to read over. Edit anything, or take an owner out.`}
+              {ranked ? `Ranked by Scout · ${firsts - held} of ${firsts} draft addresses verified` : campaign!.writing > 0 ? `Writing ${campaign!.writing} of ${campaign!.owners.length}…` : `${campaign!.owners.length} ${campaign!.owners.length === 1 ? 'email' : 'emails'} to read over. Edit anything, or take an owner out.`}
             </p>
             {importedId && <p className="text-sm text-amber-200">Close to keep these drafts. Confirm the mailing address and recipient list before approving. No automatic follow-ups.</p>}
             <ul className="space-y-3">
-              {campaign!.owners.map((o) => (
-                <OwnerDraft key={o.contactId} owner={o} footer={campaign!.footer} onEdit={(id, change) => emailAPI.edit(organizationId, id, change)} onRemove={() => void act(() => emailAPI.removeOwner(organizationId, campaignId!, o.contactId))} />
+              {campaign!.owners.map((o, index) => (
+                <OwnerDraft key={o.contactId} owner={o} rank={ranked ? index + 1 : undefined} footer={campaign!.footer} onEdit={(id, change) => emailAPI.edit(organizationId, id, change)} onRemove={() => void act(() => emailAPI.removeOwner(organizationId, campaignId!, o.contactId))} />
               ))}
             </ul>
           </div>
@@ -293,7 +298,7 @@ export const EmailSheet: React.FC<{
         {reviewing && (
           <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] space-y-2" data-testid="email-approve">
             <p className="text-xs text-gray-400" data-testid="email-schedule">
-              {connected && campaign!.schedule
+              {held ? `${held} ${held === 1 ? 'draft needs a verified recipient' : 'drafts need verified recipients'}. Resolve or remove these drafts before approving.` : connected && campaign!.schedule
                 ? `Sends up to ${campaign!.mailbox?.dailyCap ?? connected.warmup?.limit ?? connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
                 : blocker}
             </p>
@@ -497,13 +502,53 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
   );
 };
 
+const scoutStatus: Record<ScoutReview['status'], string> = {
+  valid: 'Verified', pending: 'Check pending', invalid: 'Invalid address',
+  unsure: 'Unconfirmed', blocked: 'Do not email', unavailable: 'Check unavailable',
+};
+
+function EvidenceLink({ source, label }: { source: string; label: string }) {
+  try {
+    const url = new URL(source);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+    return <> · <a className="inline-block py-1 text-[#7fb0e0] underline" target="_blank" rel="noopener noreferrer" href={url.href}>{label}</a></>;
+  } catch {
+    return null;
+  }
+}
+
+function ScoutDetails({ review }: { review: ScoutReview }) {
+  const { status, provider, checkedAt, score, reason, alternate, phone } = review;
+  const date = checkedAt && new Date(checkedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/Chicago' });
+  return (
+    <div className="mx-4 mt-3 border-t border-[#333333] pt-3 text-xs leading-5 text-gray-300 space-y-1 break-words">
+      <p>
+        <strong className={status === 'valid' ? 'text-emerald-300' : 'text-amber-200'}>{scoutStatus[status]}</strong>
+        {[provider, date].filter(Boolean).map((value) => ` · ${value}`)}
+      </p>
+      <p>Score {score} · {reason}</p>
+      {alternate && (
+        <p>Suggested replacement · <strong>{alternate.email}</strong> · Verified by {alternate.provider}<EvidenceLink source={alternate.source} label="Email source" />
+          <span className="block text-gray-400">The draft still uses the original address.</span>
+        </p>
+      )}
+      {phone && (
+        <p>{{ office: 'Office', leasing: 'Leasing', work: 'Work line' }[phone.kind]} · {phoneText(phone.number.replace(/^\+1/, ''))}<EvidenceLink source={phone.source} label="Phone source" />
+          <span className="block text-gray-400">Screen this public business number before calling.</span>
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** One owner's first email (subject and body editable) and its follow-ups, folded until opened. */
 const OwnerDraft: React.FC<{
   owner: EmailCampaign['owners'][number];
+  rank?: number;
   footer: string;
   onEdit: (emailId: string, change: { subject?: string; body?: string }) => Promise<unknown>;
   onRemove: () => void;
-}> = ({ owner, footer, onEdit, onRemove }) => {
+}> = ({ owner, rank, footer, onEdit, onRemove }) => {
   const [first, ...rest] = owner.emails;
   const [more, setMore] = useState(false);
   if (!first) return null;
@@ -511,11 +556,12 @@ const OwnerDraft: React.FC<{
     <li className="border border-[#333333] bg-[#1A1A1A]" data-testid="email-draft">
       <div className="flex items-start gap-2 px-4 pt-3">
         <div className="flex-1 min-w-0">
-          <p className="text-sm text-white truncate">
+          <p className={rank ? 'text-sm font-medium text-white break-words' : 'text-sm text-white truncate'}>
+            {rank && <span className="text-[#7fb0e0]">#{rank} · </span>}
             {owner.name}
             {owner.company && owner.company !== owner.name ? <span className="text-gray-500"> · {owner.company}</span> : null}
           </p>
-          <p className="text-xs text-gray-500 truncate">
+          <p className={rank ? 'text-sm text-gray-300 break-all' : 'text-xs text-gray-500 truncate'}>
             {owner.to}
             {owner.property ? ` · ${owner.property}` : ''}
             {owner.sample ? ' · sample address, not really sent' : ''}
@@ -528,6 +574,7 @@ const OwnerDraft: React.FC<{
           </button>
         )}
       </div>
+      {owner.scout ? <ScoutDetails review={owner.scout} /> : rank && <p className="mx-4 mt-2 text-xs text-amber-200">Address unchecked</p>}
       {first.writing ? (
         <div className="px-4 py-3 space-y-2 animate-pulse" aria-busy="true">
           <div className="h-3.5 w-1/2 bg-[#2A2A2A]" />

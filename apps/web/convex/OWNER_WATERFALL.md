@@ -31,6 +31,24 @@ viewing **Data sources** or deploying code never starts a new contact search.
   paused while queued restores its failed fields before contacting a source.
   The hourly check still targets newly connected standard vendors only.
 
+### Scout business contact review
+
+Saving a new `--scout` or `--weekly-save` list starts a background review of the
+actual draft recipients. For older research lists use the owner-only
+[sealed review procedure](../../../.agents/skills/webb-leads-scout/SKILL.md#business-contact-review).
+The receipt confirms the saved drafts. Check **Review research emails** for results.
+
+`skipTrace.scoutContact` shares the free mailbox checks with the contact
+waterfall. It can use published business evidence to find a work number or
+check a replacement address. It never falls back to paid tracing, a wallet
+charge or a personal phone search. Free provider limits still apply.
+
+Scout ranks verified recipients by business fit and shows the reason.
+Unresolved addresses keep approval on hold. Even a verified alternative
+leaves the draft recipient unchanged. A listed business phone is a research
+lead only. Known blocked numbers are hidden. Scout neither clears a number
+for dialing nor initiates calls, messages or email scheduling.
+
 ### Provider spending cap
 
 **Find phones & emails** defaults to **$19.80** per confirmation. Choose **$0**

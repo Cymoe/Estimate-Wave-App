@@ -125,11 +125,64 @@ describe('emailing owners', () => {
     await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={close} onScheduled={jest.fn()} />);
     await act(async () => pushCampaign!({ id: 'c1', status: 'review', followUps: [], owners: owners(), writing: 0, mailbox: { email: 'jo@gmail.com', dailyCap: 30 }, postal: 'x', footer: 'f', schedule: null }));
     expect(document.body.textContent).toContain('Close to keep these drafts');
+    expect(document.body.textContent).not.toContain('Ranked by Scout');
+    expect(button('Approve and send 2').disabled).toBe(false);
     await act(async () => (document.body.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
     expect(close).toHaveBeenCalled();
     expect(api.approve).not.toHaveBeenCalled();
     expect(api.discard).not.toHaveBeenCalled();
+  });
+  it('shows ranked Scout evidence without changing a draft or enabling a call or send', async () => {
+    mailbox = connected;
+    const [first, second] = owners();
+    campaign = {
+      id: 'c1', status: 'review', followUps: [], writing: 0, mailbox: connected.connected, postal: 'x', footer: 'f',
+      schedule: { first: Date.now(), last: Date.now(), days: 1 },
+      owners: [
+        { ...second, scout: { status: 'valid', provider: 'Checker', checkedAt: Date.UTC(2026, 11, 23, 16), score: 93, reason: 'Manages rentals' } },
+        { ...first, scout: {
+          status: 'blocked', score: 18, reason: 'Role inbox',
+          alternate: { email: 'other@example.com', provider: 'Verifier', source: 'https://example.com/team' },
+          phone: { number: '+14325550101', kind: 'leasing', source: 'https://example.com/rent' },
+        } },
+      ],
+    };
+    await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const cards = document.querySelectorAll('[data-testid="email-draft"]');
+    expect(document.body.textContent).toContain('1 of 2 draft addresses verified');
+    expect(cards[0].textContent).toContain('#1 · Dana Reyes');
+    expect(cards[0].textContent).toContain('Verified · Checker · Dec 23, 2026');
+    expect(cards[0].textContent).toContain('Score 93 · Manages rentals');
+    expect(cards[1].textContent).toContain(first.to);
+    expect(cards[1].textContent).toContain('Do not email');
+    expect(cards[1].textContent).toContain('other@example.com · Verified by Verifier');
+    expect(cards[1].textContent).toContain('Leasing · (432) 555-0101');
+    expect(cards[1].textContent).toContain('Screen this public business number before calling');
+    expect(Array.from(cards[1].querySelectorAll('a'), a => a.href)).toEqual(['https://example.com/team', 'https://example.com/rent']);
+    expect(document.querySelector('[data-testid="email-schedule"]')?.textContent).toContain('1 draft needs a verified recipient');
+    expect(button('Approval paused').disabled).toBe(true);
+    await act(async () => button('Approval paused').click());
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.edit).not.toHaveBeenCalled();
+  });
+  it('waits for all Scout checks, ignores unsafe evidence links and never auto-approves', async () => {
+    mailbox = connected;
+    await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const [first, second] = owners();
+    const valid = { status: 'valid', score: 90, reason: 'Good fit' } as const;
+    for (const status of [undefined, 'pending', 'invalid', 'unsure', 'unavailable', 'valid'] as const) {
+      await act(async () => pushCampaign!({
+        id: 'c1', status: 'review', followUps: [], writing: 0, mailbox: connected.connected, postal: 'x', footer: 'f', schedule: null,
+        owners: [
+          { ...first, scout: valid },
+          { ...second, scout: status && { ...valid, status, phone: { kind: 'office', number: '4325550102', source: 'javascript:alert(1)' } } },
+        ],
+      }));
+      expect((document.querySelector('[data-testid="approve-emails"]') as HTMLButtonElement).disabled).toBe(status !== 'valid');
+      expect(document.querySelector('[data-testid="email-drafts"] a')).toBeNull();
+    }
+    expect(api.approve).not.toHaveBeenCalled();
   });
   it('says who was left out and why, a tap away under each reason', async () => {
     mailbox = connected;

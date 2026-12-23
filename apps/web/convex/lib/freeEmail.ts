@@ -38,7 +38,7 @@ const row = (r: unknown): r is Row => !!r && typeof r === "object" && !Array.isA
 const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : -1);
 const normalize = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "");
 export type Decision = "valid" | "invalid" | "unsure";
-export type Check = { verdict: Decision | "pause"; provider?: Provider | "treg"; reason?: string };
+export type Check = { verdict: Decision | "pause"; provider?: Provider | "treg"; reason?: string; suppressBusiness?: boolean };
 export type Balance = { remaining: number; instant?: number; claimedGrant?: boolean };
 const ev = "https://api.email-validation.org/v1/";
 const bl = "https://api.bouncelayer.com/api/v1/";
@@ -109,7 +109,7 @@ export async function balance(id: Provider, key: string): Promise<Balance | unde
   }
 }
 
-export async function checkAddress(id: Provider, key: string, email: string): Promise<Decision | undefined> {
+export async function checkAddress(id: Provider, key: string, email: string, suppressBusiness?: () => void): Promise<Decision | undefined> {
   const params = new URLSearchParams({ email });
   const body = JSON.stringify({ email });
   switch (id) {
@@ -120,6 +120,7 @@ export async function checkAddress(id: Provider, key: string, email: string): Pr
         headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
       });
       if (!r || normalize(r.email) !== email) return;
+      if (/spam.?trap|abuse|toxic/i.test(String(r.reason) + " " + r.status)) suppressBusiness?.();
       if (r.status === "invalid" || r.status === "disposable") return "invalid";
       if (
         r.status === "valid" &&
@@ -142,6 +143,7 @@ export async function checkAddress(id: Provider, key: string, email: string): Pr
       if (data?.success !== true || !row(data.result)) return;
       const r = data.result;
       if (normalize(r.email) !== email) return;
+      if (r.is_spamtrap === true || /spam.?trap|abuse|toxic/i.test(String(r.status))) suppressBusiness?.();
       if (["invalid", "disposable", "do_not_mail"].includes(String(r.status))) return "invalid";
       if (
         r.status === "valid" &&
@@ -159,6 +161,7 @@ export async function checkAddress(id: Provider, key: string, email: string): Pr
       params.set("timeout", "8");
       const r = await request(zb + "validate?" + params);
       if (!r || normalize(r.address) !== email) return;
+      if (["spamtrap", "abuse"].includes(String(r.status)) || /abuse|spamtrap|toxic/i.test(String(r.sub_status))) suppressBusiness?.();
       if (["invalid", "spamtrap", "abuse", "do_not_mail"].includes(String(r.status))) return "invalid";
       if (r.status === "valid" && !/catch.all|disposable|toxic|abuse|spamtrap|accept.all/i.test(String(r.sub_status)))
         return "valid";
@@ -170,6 +173,7 @@ export async function checkAddress(id: Provider, key: string, email: string): Pr
       params.set("mode", "power");
       const r = await request(re + "verify?" + params);
       if (!r || normalize(r.email) !== email || r.verification_mode !== "power") return;
+      if (r.is_spamtrap === true || r.status === "spamtrap") suppressBusiness?.();
       if (["invalid", "disabled", "spamtrap", "disposable"].includes(String(r.status))) return "invalid";
       if (
         r.status === "safe" &&
@@ -186,7 +190,7 @@ export async function checkAddress(id: Provider, key: string, email: string): Pr
   }
 }
 
-export async function checkTreg(email: string, token?: string, send = fetch): Promise<Check> {
+export async function checkTreg(email: string, token?: string, send = fetch, scout = false): Promise<Check> {
   if (!token) return { verdict: "pause", reason: "No free verifier available" };
   let code = 0;
   const r = await free(token, "people.email.verify", { email }, async (url, options) => {
@@ -196,6 +200,8 @@ export async function checkTreg(email: string, token?: string, send = fetch): Pr
   });
   const status = normalize(r?.status);
   if (r?.email && normalize(r.email) !== email) return { verdict: "pause", reason: "Address mismatch" };
+  if (scout && (r?.is_spamtrap === true || /spam.?trap|abuse|toxic/i.test(status + " " + r?.sub_status)))
+    return { verdict: "invalid", provider: "treg", suppressBusiness: true };
   if (r?.valid === true && /^(valid|deliverable)$/.test(status)) return { verdict: "valid", provider: "treg" };
   if (r?.valid === false && /^(invalid|undeliverable)$/.test(status)) return { verdict: "invalid", provider: "treg" };
   if (r && /^(unknown|catch.all|risky|accept.all)$/.test(status)) return { verdict: "unsure", provider: "treg" };

@@ -12,6 +12,7 @@ import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
 import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
 import type { LandMap } from '../../convex/lib/landMap';
+import type { Review as ScoutReview } from '../../convex/lib/scoutReview';
 import type { FunctionReference } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
@@ -1706,11 +1707,12 @@ export type MailboxInfo = {
 };
 export type EmailStatus = 'draft' | 'waiting' | 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'paused';
 export type CampaignEmail = { id: string; step: number; subject: string; body: string; status: EmailStatus; writing: boolean; sendAt?: number; sentAt?: string; error?: string };
+export type { ScoutReview };
 export type EmailCampaign = {
   id: string;
   status: 'drafting' | 'review' | 'sending' | 'done' | 'cancelled';
   followUps: number[];
-  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
+  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; scout?: ScoutReview; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
   writing: number;
   mailbox: { email: string; dailyCap: number } | null;
   postal: string | null;

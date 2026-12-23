@@ -11,6 +11,18 @@ Use the agent in this conversation for interpretation and research. Follow CLAUD
 4. To label existing research only, use --attach-scout with the exact original request, scout object and any already saved edits as edits. Never reconstruct missing originals or use this mode to apply changes. Conflicts require review.
 5. Require verified readback before reporting the count. Open Outreach, select the saved list and expand Webb Leads Scout. Copy search for chat starts no work by itself. On a new run, exclude prior matches using authorized history. Never bypass duplicate or suppression checks.
 
+## Business contact review
+
+New `--scout` and `--weekly-save` lists start checks automatically. Attaching a search label does not start checks. Read the results under **Review research emails** in Outreach. A suggested replacement stays separate from the original recipient. Confirm the business, recipient and greeting before any separately authorized change.
+
+For an expressly authorized prior research list, use the released runner and backend, the owner's authenticated CLI and a clean checkout matching current main. Set `umask 077` and prepare a private regular file outside Git. From the repository root run `node apps/web/scripts/research-list.mjs --scout-review < "$private/review.json"`. Never pass records in arguments, a pipe, logs or raw workflow inputs.
+
+- Supply only `sender` (connected Gmail), `company` (exact name), `title` (unique saved title) and `rows`. Include every first draft exactly once, 1–100 rows. The serialized request including its mode must fit 44,000 bytes.
+- Each row requires the exact saved `name` and lowercase draft `email`. Omit unknown fields. Optional `phone` contains `number` (+1 followed by ten digits), `kind` (`office`, `leasing` or `work`) and `source`. Optional `alternate` contains a different lowercase `email` and `source`. Use unique addresses across both fields.
+- Cite a public HTTP(S) page directly tying each candidate to the business or property. Prefer its office or leasing desk. Use a named work line only when published for business inquiries. Exclude personal numbers, emergency lines, guessed emails and unrelated inboxes.
+- Use optional `hold` only for documented concerns. Use `blocked` for suppression or complaint risk, `invalid` for a failed address, `risk` for a risky mailbox or `unsure` for an inconclusive check. Never supply a positive verdict or rank.
+- The sealed receipt confirms the request, draft count and zero scheduled messages. Mailbox checks finish separately. Check Outreach before retrying identical input. Stop on conflicts or an unconfirmed result. Never reimport to bypass a hold.
+
 ## Weekly research
 
 - The private owner task checks on Monday morning around 8 Central. It uses the same authenticated CLI and sealed workflow as a one-time search. Use a clean checkout at current main. Keep all input and output in fresh owner-only regular files outside Git. Set `umask 077` and use a new private temporary directory. Do not pipe, print the private response, put data on the command line or log it.

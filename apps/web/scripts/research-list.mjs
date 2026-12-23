@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
+import { validateScoutReview } from "./research-runner.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
 const workflow = "actions/workflows/research-list.yml";
@@ -114,9 +115,12 @@ function readPacket(notice, prefix) {
 
 export async function researchRequest(raw, mode, send) {
   const weekly = mode?.startsWith("--weekly-");
+  const review = mode === "--scout-review";
+  if (review) validateScoutReview(raw);
+  else if (Object.hasOwn(raw, "rows") || Object.hasOwn(raw, "reviewMode")) throw Error();
   if (weekly) validateWeekly(mode, raw, true);
   const reply = mode === "--weekly-due" ? await replyKey() : null;
-  const input = weekly ? {
+  const input = review ? { ...raw, reviewMode: mode } : weekly ? {
     ...(mode === "--weekly-save" ? listInput(raw, mode) : raw),
     weeklyMode: mode,
     ...(reply && { replyTo: reply.recipient }),
@@ -125,6 +129,10 @@ export async function researchRequest(raw, mode, send) {
   const note = await send();
   const key = JSON.parse(readPacket(note, "Research key "));
   const result = await send(await seal(key, input));
+  if (review) {
+    if (result !== `Research review requested for ${raw.rows.length} drafts, zero scheduled`) throw Error();
+    return result;
+  }
   if (reply) {
     const due = await reply.open(readPacket(result, "Research sealed "));
     validateDue(due);
@@ -156,7 +164,7 @@ function privateFile(fd) {
 }
 
 // Only use an unmodified client matching the owner workflow on main.
-function weeklyDispatch() {
+function trustedDispatch() {
   const git = (...args) => execFileSync("git", args, {
     cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: "pipe",
   }).trim();
@@ -169,10 +177,10 @@ function weeklyDispatch() {
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
-  const weekly = mode?.startsWith("--weekly-");
-  if (weekly) privateFile(0);
+  const trusted = mode?.startsWith("--weekly-") || mode === "--scout-review";
+  if (trusted) privateFile(0);
   if (mode === "--weekly-due") privateFile(1);
-  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, weekly ? weeklyDispatch() : dispatch);
+  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, trusted ? trustedDispatch() : dispatch);
   if (mode === "--weekly-due") privateFile(1);
   writeFileSync(1, result + "\n");
 }
