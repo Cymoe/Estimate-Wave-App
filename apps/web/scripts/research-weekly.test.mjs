@@ -39,7 +39,8 @@ test("a due or paused response crosses both public hops encrypted", async () => 
     assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
     assert.equal(notes.length, 2);
     assert.ok(notes[1].startsWith("Research sealed "));
-    const receipt = JSON.parse(notes[1].slice("Research sealed ".length));
+    assert.match(notes[1], /^Research sealed [A-Za-z0-9_-]+$/);
+    const receipt = JSON.parse(Buffer.from(notes[1].slice("Research sealed ".length), "base64url").toString("utf8"));
     assert.deepEqual(Object.keys(receipt).sort(), ["ciphertext", "iv", "protected", "tag"]);
     assert.doesNotMatch(notes[1], /[.\r\n]/);
     assert.doesNotMatch(notes.join(" "), /Private|example\.test|Rental homes/);
@@ -63,7 +64,7 @@ test("a large history uses one bounded encrypted status receipt without a file d
   const notes = [];
   const send = offline(() => value, notes);
   assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
-  assert.ok(notes[1].length < 32000);
+  assert.ok(notes[1].length < 43000);
   assert.doesNotMatch(notes[1], /Private operator|example|Rental homes|[.\r\n]/);
 });
 
@@ -75,6 +76,21 @@ test("missing, partial or unexpected reply fields cannot confirm a run", async (
   for (const invalid of ["***", "", receipt.slice(0, -2), JSON.stringify(value),
     JSON.stringify({ ...JSON.parse(receipt), other: "field" })]) {
     await assert.rejects(pair.open(invalid));
+  }
+});
+
+test("key and reply use the same notice framing, and a redacted field cannot confirm a check", async () => {
+  const result = { due: false, reason: "outside window" };
+  const send = offline(() => result);
+  const channel = async envelope => {
+    const notice = await send(envelope);
+    assert.match(notice, /^Research (key|sealed) [A-Za-z0-9_-]+$/);
+    return notice;
+  };
+  assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", channel)), result);
+  for (const broken of ["***", '{"protected":"***"}', "x".repeat(43001)]) {
+    await assert.rejects(researchRequest(owner, "--weekly-due",
+      env => env ? "Research sealed " + broken : channel(env)));
   }
 });
 

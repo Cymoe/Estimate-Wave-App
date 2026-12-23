@@ -101,6 +101,17 @@ function listInput(raw, mode) {
   return input;
 }
 
+// Match the runner's single-line packet format. Reject incomplete notices
+// before attempting to parse or authenticate a response.
+function readPacket(notice, prefix) {
+  if (!notice.startsWith(prefix)) throw Error();
+  const packet = notice.slice(prefix.length);
+  if (packet.length > 43000 || !/^[A-Za-z0-9_-]+$/.test(packet)) throw Error();
+  const bytes = Buffer.from(packet, "base64url");
+  if (bytes.toString("base64url") !== packet) throw Error();
+  return bytes.toString("utf8");
+}
+
 export async function researchRequest(raw, mode, send) {
   const weekly = mode?.startsWith("--weekly-");
   if (weekly) validateWeekly(mode, raw, true);
@@ -112,13 +123,10 @@ export async function researchRequest(raw, mode, send) {
   } : listInput(raw, mode);
   if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
   const note = await send();
-  if (!note.startsWith("Research key ")) throw Error();
-  const key = JSON.parse(Buffer.from(note.slice(13), "base64url").toString());
+  const key = JSON.parse(readPacket(note, "Research key "));
   const result = await send(await seal(key, input));
   if (reply) {
-    const prefix = "Research sealed ";
-    if (!result.startsWith(prefix)) throw Error();
-    const due = await reply.open(result.slice(prefix.length));
+    const due = await reply.open(readPacket(result, "Research sealed "));
     validateDue(due);
     return JSON.stringify(due);
   }

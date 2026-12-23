@@ -3,12 +3,14 @@ import { pathToFileURL } from "node:url";
 import { issue, sealReply, unseal } from "./research-envelope.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
+// Both public notices carry one opaque packet. Only pass an issued public
+// challenge (with its wrapped key) or an already encrypted reply here.
+function packet(sealed) {
+  return Buffer.from(sealed, "utf8").toString("base64url");
+}
+
 export async function runResearch(key, envelope, invoke) {
-  if (!envelope)
-    return (
-      "key " +
-      Buffer.from(JSON.stringify(await issue(key))).toString("base64url")
-    );
+  if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
   if (weeklyMode !== undefined) {
@@ -18,7 +20,7 @@ export async function runResearch(key, envelope, invoke) {
     if (weeklyMode === "--weekly-due") {
       const due = convex("weeklyDue");
       validateDue(due);
-      return "sealed " + await sealReply(replyTo, due);
+      return "sealed " + packet(await sealReply(replyTo, due));
     }
     if (weeklyMode === "--weekly-register") {
       if (convex("registerWeekly")?.registered !== true) throw Error();
