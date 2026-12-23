@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
+import { openBudget } from "./outreachCosts";
 import { hunter, leadMagic } from "./lib/skipTrace";
 import { workLookup } from "./lib/workLookup";
 import type { Id } from "./_generated/dataModel";
@@ -117,7 +118,7 @@ async function fixture(person: typeof officer & { via?: string } = officer, owne
     });
   };
   const replay = (id: Id<"outreachReceipts">) => as.action(api.outreachReceipts.reprocess, { organizationId, listId: target.listId, id });
-  return { run, requests, responses, search, replay, t, target, insert, enqueue };
+  return { run, requests, responses, search, replay, t, target, insert, enqueue, as, organizationId, userId };
 }
 
 test.each([
@@ -286,7 +287,7 @@ test("an oversized Midland investor approval is refused without creating a job o
   expect(fetch).not.toHaveBeenCalled();
 });
 
-const usaJobs = "https://usaskips.com/api/public/v1/jobs";
+const usaTrace = "https://usaskips.com/api/public/v1/trace";
 function enableSearch(rate = 20_000) {
   vi.stubEnv("LEADMAGIC_API_KEY", "");
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: rate }));
@@ -302,31 +303,28 @@ test.each(["approved", "no budget", "underpriced", "key added later", "free limi
     if (scenario !== "key added later") enableSearch(scenario === "underpriced" ? 19_999 : 20_000);
     const original = fetch;
     const operations: string[] = [];
-    let ref: string | undefined;
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
       if (String(url) === exa) {
         if (scenario === "free limit") return new Response("limited", { status: 429 });
         return original(url, init);
       }
       operations.push(String(url));
-      if (url === usaJobs && init?.method === "POST") {
+      if (url === usaTrace && init?.method === "POST") {
         const submitted = JSON.parse(String(init.body));
-        ref = submitted.rows[0].id;
-        expect(submitted.rows).toMatchObject([{ first_name: "Dana", last_name: "Reyes", zip: "79701" }]);
-        return Response.json({ job_id: "fixture", credits_held: 1 });
+        expect(submitted).toMatchObject({ first_name: "Dana", last_name: "Reyes", zip: "79701" });
+        expect(new Headers(init.headers).has("Idempotency-Key")).toBe(true);
+        return Response.json({
+          found: true, credits_charged: 1, name: "Dana Reyes", current_address: person.address,
+          phones: [{ number: "4325550100", line_type: "Mobile" }], emails: ["dana@fixture.example"],
+        });
       }
-      if (url === usaJobs + "/fixture") return Response.json({ status: "completed" });
-      if (url === usaJobs + "/fixture/results?page=1&size=500") return Response.json({
-        results: [{ input: { id: ref }, result: { name: "Dana Reyes", current_address: person.address,
-          phones: ["4325550100"], emails: ["dana@fixture.example"] } }],
-      });
       throw Error("Unexpected provider");
     }));
     await enqueue(target, "one-approval", scenario === "no budget" ? 0 : 2);
     if (scenario === "key added later") enableSearch();
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
     const expected = scenario === "approved";
-    expect(operations).toEqual(expected ? [usaJobs, usaJobs + "/fixture", usaJobs + "/fixture/results?page=1&size=500"] : []);
+    expect(operations).toEqual(expected ? [usaTrace] : []);
     await t.run(async ctx => {
       const contact = await ctx.db.get(target.contactId);
       expect(contact?.phones).toBeUndefined();
@@ -337,7 +335,9 @@ test.each(["approved", "no budget", "underpriced", "key added later", "free limi
       expect(budget).toMatchObject({ usedMicros: expected ? 20_000 : 0, walletCents: 0 });
       const attempts = await ctx.db.query("outreachWorkAttempts").collect();
       expect(attempts).toHaveLength(expected ? 1 : 0);
-      if (expected) expect((await ctx.db.query("outreachReceipts").collect()).filter(r => r.review)).toHaveLength(1);
+      if (expected) expect(await ctx.db.query("outreachReceipts").unique()).toMatchObject({
+        review: true, billed: "hit", credits: 1, candidatePhones: 1, candidateEmails: 1,
+      });
       for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses", "outreachQueue"] as const)
         expect(await ctx.db.query(table).first()).toBeNull();
     });
@@ -370,3 +370,95 @@ test("personal request deduplication is atomic across lists and requires a curre
   expect((await t.run(ctx => ctx.db.query("outreachBudgets").collect())).map(b => b.usedMicros).sort()).toEqual([0, 20_000]);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+test.each(["both", "email only", "phone only", "miss"] as const)(
+  "Find with a legacy phone miss and a newer email snapshot, %s", async mode => {
+    const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+    const { t, target, responses, as, organizationId, userId } = await fixture(person);
+    responses.pages = [];
+    const { listId, contactId } = target;
+    vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+    vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
+    vi.stubEnv("OUTREACH_FREE_EMAIL_ACCOUNTS", "reoon");
+    vi.stubEnv("REOON_FREE_API_KEY", "fixture");
+    const at = new Date(Date.now() - 86_400_000).toISOString();
+    await t.run(async ctx => {
+      await ctx.db.patch(organizationId, { walletBalanceCents: 1000, outreachFreeUsed: 5 });
+      const old = await openBudget(ctx, organizationId, userId, listId, { runKey: "legacy", capCents: 1980 });
+      await ctx.db.patch(old, { lookupSources: undefined });
+      const newer = await openBudget(ctx, organizationId, userId, listId, { runKey: "email", capCents: 1980 });
+      await ctx.db.patch(contactId, { enrichment: {
+        person: { status: "found", source: person.source },
+        phone: { status: "none", at, budgetId: old, tries: [{ source: "tracerfy", outcome: "miss" }] },
+        email: { status: "none", at, budgetId: newer, tries: [{ source: "leadmagic", outcome: "miss" }] },
+      } });
+    });
+    const read = async () => (await as.query(api.outreach.contactsPage, { organizationId })).rows.find(r => r.id === contactId)!;
+    expect((await read()).enrichment.phone.retrySources).toBeUndefined();
+    enableSearch();
+    const preview = (await read()).enrichment;
+    expect(preview.phone.retrySources).toEqual(["usaskips"]);
+    expect(preview.email.retrySources).toEqual(["usaskips"]);
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+    expect(fetch).not.toHaveBeenCalled();
+    const original = fetch;
+    const operations: string[] = [];
+    const number = "4325550100";
+    const mailbox = "dana@fixture.example";
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+      if (url === exa) return original(url, init);
+      const path = new URL(String(url)).pathname;
+      operations.push(path);
+      if (url === usaTrace) return Response.json(mode === "miss" ? { found: false, credits_charged: 0 } : {
+        found: true, credits_charged: 1, name: person.name, current_address: person.address,
+        phones: [{ number, line_type: "Mobile" }], emails: [mailbox],
+      });
+      if (path === "/api/v1/check-account-balance/") return Response.json({
+        status: "success", api_status: "active", remaining_daily_credits: 5, remaining_instant_credits: 0,
+      });
+      if (path === "/api/v1/verify") return Response.json({
+        email: mailbox, verification_mode: "power", status: "safe", is_safe_to_send: true, is_deliverable: true,
+        is_catch_all: false, is_spamtrap: false, is_disposable: false,
+      });
+      if (path === "/v2/api/dnc/scrub/") return Response.json({ dnc_queue_id: 1 });
+      throw Error("Unexpected provider");
+    }));
+    const phone = mode !== "email only", email = mode !== "phone only";
+    const result = await as.mutation(api.outreach.enrich, {
+      organizationId, contactIds: [contactId], listId, bulk: true,
+      fields: phone && email ? ["phone", "email"] : [phone ? "phone" : "email"],
+      sourceRetries: [{ contactId, ...(email && { email: preview.email.retrySources }), ...(phone && { phone: preview.phone.retrySources }) }],
+      providerBudget: { runKey: "new-search", capCents: 4 },
+    });
+    expect(result).toMatchObject({ queued: 1, costCents: phone ? 200 : 0 });
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+    const saved = () => t.run(ctx => ctx.db.get(contactId));
+    expect((await saved())?.phones).toBeUndefined();
+    const foundEmail = email && mode !== "miss";
+    if (foundEmail) expect((await saved())?.emails).toMatchObject([{ email: mailbox, verified: true, source: "usaskips" }]);
+    else expect((await saved())?.emails).toBeUndefined();
+    const receipt = await t.run(ctx => ctx.db.query("outreachReceipts").unique());
+    expect(receipt).toMatchObject(mode === "miss"
+      ? { review: false, billed: "miss", credits: 0, candidatePhones: 0, candidateEmails: 0 }
+      : { billed: "hit", credits: 1, candidatePhones: 1, candidateEmails: 1 });
+    const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+    const screening = phone && mode !== "miss";
+    if (screening) {
+      const batchId = batch!._id;
+      await t.action(internal.outreachDnc.submit, { batchId });
+      await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number, dnc: false, litigator: false }] });
+      await t.mutation(internal.outreachDnc.settle, { batchId });
+      expect((await saved())?.phones).toMatchObject([{ number, source: "usaskips", type: "mobile" }]);
+    } else expect(batch).toBeNull();
+    expect(operations).toEqual(["/api/public/v1/trace",
+      ...(foundEmail ? ["/api/v1/check-account-balance/", "/api/v1/verify"] : []),
+      ...(screening ? ["/v2/api/dnc/scrub/"] : []),
+    ]);
+    expect(await t.run(ctx => ctx.db.get(receipt!.budgetId))).toMatchObject({
+      usedMicros: screening ? 40_000 : 20_000, walletCents: screening ? 200 : 0,
+      receipts: { responses: 1, saved: mode === "miss" ? 0 : 1, review: 0 },
+    });
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+    expect(await t.run(ctx => ctx.db.query("outreachFreePasses").collect())).toEqual([]);
+  },
+);

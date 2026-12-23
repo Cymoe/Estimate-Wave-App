@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { personalSources, isUsaSkipsRead, personalRequest } from "./lib/personalSources";
-import { ReceiptUnavailable, waterfall, type TraceInput } from "./lib/skipTrace";
+import { personalSources, USA_TRACE_TIMEOUT_MS, personalRequest } from "./lib/personalSources";
+import { ReceiptUnavailable, timedFetch, waterfall, type TraceInput } from "./lib/skipTrace";
 
 const company: TraceInput = {
   company: "Example LLC",
@@ -325,126 +325,118 @@ describe("Operator-confirmed personal address contracts", () => {
   });
 });
 
-describe("Single-row USASkips jobs", () => {
-  const jobs = "https://usaskips.com/api/public/v1/jobs";
-  const status = jobs + "/fixture_1";
-  const results = status + "/results?page=1&size=500";
-  function fixture(
-    options: {
-      ack?: object;
-      stage?: string;
-      result?: object;
-      wrongRef?: boolean;
-      count?: number;
-      failure?: string;
-    } = {},
-  ) {
-    let ref = "";
-    const send = vi.fn<typeof fetch>(async (url, init) => {
-      if (url === options.failure) throw Error("Timeout");
-      if (url === jobs && init?.method === "POST") {
-        ref = JSON.parse(String(init.body)).rows[0].id;
-        return Response.json({ job_id: "fixture_1", credits_held: 1, ...options.ack });
-      }
-      if (url === status) return Response.json({ status: options.stage ?? "completed" });
-      if (url === results)
-        return Response.json({
-          results: Array.from({ length: options.count ?? 1 }, () => ({
-            input: { id: options.wrongRef ? "wrong" : ref },
-            result: options.result ?? addressHit,
-          })),
-        });
-      throw Error("Unexpected URL");
-    });
-    const paid = vi.fn(() => send);
-    const vendor = personalSources(usa, paid).find((v) => v.name === "usaskips")!;
-    return { send, paid, vendor };
-  }
-  it("uses one paid submission and only fixed GETs for job status and results", async () => {
-    const { vendor, send, paid } = fixture();
-    const out = await waterfall(company, [vendor], ["phone", "email"]);
+describe("USASkips single-person traces", () => {
+  const trace = "https://usaskips.com/api/public/v1/trace";
+  const hit = {
+    found: true,
+    name: addressHit.name,
+    current_address: addressHit.current_address,
+    phones: [{ number: "+14325550100", line_type: "Mobile", carrier: null }],
+    emails: ["Dana@example.com"],
+    credits_charged: 1,
+    credits_remaining: 99,
+    seconds: 6.4,
+  };
+  const expected = {
+    phones: [{ source: "usaskips", line: "personal", type: "mobile", number: "4325550100" }],
+    emails: [{ source: "usaskips", email: "dana@example.com" }],
+  };
+  it("meters a single idempotent request for both channels, with no job or poll", async () => {
+    const { get, send, paid } = fake(usa, hit);
+    const out = await waterfall(company, [get("usaskips")], ["phone", "email"]);
+    expect(out).toHaveLength(2);
     expect(out.every((result) => result.source === "usaskips")).toBe(true);
+    expect(out.find(o => o.field === "phone")?.found.phones).toEqual(expected.phones);
+    expect(out.find(o => o.field === "email")?.found.emails).toEqual(expected.emails);
     expect(paid).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls.map(([url]) => url)).toEqual([jobs, status, results]);
-    expect(send.mock.calls.map(([url, init]) => isUsaSkipsRead(url, init))).toEqual([false, true, true]);
-    const init = send.mock.calls[0][1]!;
-    const ref = new Headers(init.headers).get("Idempotency-Key");
-    expect(ref).toMatch(/^[a-f\d-]{36}$/);
-    expect(JSON.parse(String(init.body)).rows).toEqual([
-      {
-        id: ref,
-        first_name: "Dana",
-        last_name: "Reyes",
-        street: "10 Test Street Apt 1",
-        city: "Midland",
-        state: "TX",
-        zip: "79701",
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(trace, {
+      method: "POST",
+      redirect: "error",
+      credentials: "omit",
+      headers: {
+        Authorization: "Bearer usk_fixture",
+        "Content-Type": "application/json",
+        "Idempotency-Key": expect.stringMatching(/^[a-f\d-]{36}$/),
       },
-    ]);
-    for (const [, options] of send.mock.calls) {
-      expect(options).toMatchObject({
-        redirect: "error",
-        credentials: "omit",
-        headers: { Authorization: "Bearer usk_fixture" },
-      });
-    }
+      body: expect.any(String),
+    });
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({
+      first_name: "Dana",
+      last_name: "Reyes",
+      street: "10 Test Street Apt 1",
+      city: "Midland",
+      state: "TX",
+      zip: "79701",
+    });
   });
+
   it.each([
-    { ack: { job_id: "bad?target" } },
-    { ack: { job_id: "../billing" } },
-    { ack: { credits_held: 2 } },
-    { stage: "failed" },
-    { failure: status },
-    { failure: results },
-    { wrongRef: true },
-    { count: 2 },
-    { result: { ...addressHit, current_address: "Other" } },
-  ])("keeps unsafe or uncertain jobs in review, no new submission, case %#", async (options) => {
-    const { vendor, send } = fixture(options);
-    await expect(vendor.trace(company, "email")).rejects.toMatchObject({ review: true });
-    expect(send.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
-    expect(send.mock.calls.every(([url]) => [jobs, status, results].includes(String(url)))).toBe(true);
+    { found: false },
+    { credits_charged: 0 },
+    { credits_charged: 2 },
+    { credits_charged: undefined },
+    { name: "Dana Reyes Jr" },
+    { first_name: "Other" },
+    { current_address: "10 Test St Apt 2, Midland, TX 79701" },
+    { current_address: undefined },
+    { job_id: "unexpected" },
+    { candidates: [hit] },
+    { persons: [hit] },
+    { results: [hit] },
+    { deceased: true },
+    { phones: { number: "4325550101" } },
+    { phones: [], emails: [] },
+    { phones: Array(6).fill(hit.phones[0]) },
+    { emails: Array(5).fill(hit.emails[0]) },
+    { error: "private@example.test" },
+  ])("keeps unsafe or uncertain responses in review without resubmission, case %#", async (overrides) => {
+    const { get, send } = fake(usa, { ...hit, ...overrides });
+    await expect(get("usaskips").trace(company, "email")).rejects.toMatchObject({ review: true });
+    expect(send).toHaveBeenCalledTimes(1);
   });
-  it("does not resubmit on delayed results", async () => {
+
+  it("requires a final reply, even if the partial response has contact data", async () => {
+    const { get, send } = fake(usa, hit, {}, 202);
+    await expect(get("usaskips").trace(company, "email")).rejects.toMatchObject({ review: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts a confirmed miss without revealing or requesting anything else", async () => {
+    const { get, send } = fake(usa, { found: false, credits_charged: 0 });
+    expect(await get("usaskips").trace(company, "email")).toEqual({});
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([120_000, 150_000])("accepts a two-minute answer and never reissues an expired request (%d ms)", async delay => {
     vi.useFakeTimers();
     try {
-      const { vendor, send } = fixture({ stage: "processing" });
-      const expected = expect(vendor.trace(company, "email")).rejects.toBeInstanceOf(ReceiptUnavailable);
+      const send = vi.fn<typeof fetch>((_, init) => new Promise<Response>((resolve, reject) => {
+        init!.signal!.addEventListener("abort", () => reject(Error("Timeout")));
+        setTimeout(() => resolve(Response.json(hit)), delay);
+      }));
+      const vendor = personalSources(usa, () => timedFetch(send, USA_TRACE_TIMEOUT_MS)).find(v => v.name === "usaskips")!;
+      const answer = waterfall(company, [vendor], ["phone", "email"]);
       await vi.runAllTimersAsync();
-      await expected;
-      expect(send.mock.calls.map(([url]) => url)).toEqual([jobs, status, status, status]);
+      const out = await answer;
+      expect(send).toHaveBeenCalledTimes(1);
+      if (delay === 120_000) expect(out.every(r => r.source === "usaskips")).toBe(true);
+      else expect(out.every(r => !r.source && r.errors.some(e => e.includes("No answer")))).toBe(true);
     } finally {
       vi.useRealTimers();
     }
   });
-  it("a timeout on submission does not cause another paid attempt", async () => {
-    const { vendor, send } = fixture({ failure: jobs });
-    const out = await waterfall(company, [vendor], ["phone", "email"]);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(out.every((r) => !r.source)).toBe(true);
-  });
-  it("exempts no POST, extra query, body, alternate host or malformed job ID", () => {
-    expect(isUsaSkipsRead(status, { method: "POST" })).toBe(false);
-    expect(isUsaSkipsRead(status, { method: "GET", body: "{}" })).toBe(false);
-    for (const bad of [
-      status + "/",
-      status + "/other",
-      results + "&buy=true",
-      status.replace("usaskips.com", "unauthorized.invalid"),
-      jobs + "/../purchase",
-      jobs + "/" + "x".repeat(81),
-      jobs,
-    ]) {
-      expect(isUsaSkipsRead(bad, { method: "GET" })).toBe(false);
-    }
-  });
-  it("returns just requested channels, and no collateral names, relatives, addresses, or age", async () => {
-    const { vendor } = fixture({
-      result: { ...addressHit, age: 60, relatives: [{ name: "Other", phones: ["4325550199"] }] },
+
+  it("omits blocked numbers and unrequested fields, relatives, other addresses and age", async () => {
+    const { get } = fake(usa, {
+      ...hit,
+      age: 60,
+      phones: [...hit.phones, { number: "4325550101", line_type: "Fax" }, { number: "4325550102", dnc: true }],
+      relatives: [{ name: "Other", phones: ["4325550199"] }],
     });
-    expect(await vendor.trace({ ...company, requestedFields: ["phone"] }, "phone")).toEqual({
-      phones: [{ source: "usaskips", line: "personal", type: "mobile", number: "4325550100" }],
-    });
+    const vendor = get("usaskips");
+    expect(await vendor.trace({ ...company, requestedFields: ["phone"] }, "phone")).toEqual({ phones: expected.phones });
+    expect(await vendor.trace({ ...company, requestedFields: ["email"] }, "email")).toEqual({ emails: expected.emails });
   });
   it("describes the transmitted identity for deduplication without including collateral fields", () => {
     const person = { first: "Dana", last: "Reyes" };

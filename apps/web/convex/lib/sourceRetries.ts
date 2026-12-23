@@ -1,5 +1,5 @@
 import type { Doc } from "../_generated/dataModel";
-import { contactSource, extraSource } from "./fieldPlan";
+import { bundledSources, contactSource, extraSource } from "./fieldPlan";
 import { MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
 
 type Cell = NonNullable<Doc<"outreachContacts">["enrichment"]>["phone"];
@@ -37,6 +37,25 @@ export function eligibleSources(
         (!history.length && previous && !previous.includes(name))) eligible.push(name);
   }
   return eligible;
+}
+
+// One recent cell can predate provider snapshots. Only borrow proof from
+// a real offer on the other cell for the very same bundled request. Do
+// this before the quote, never inside the worker after approval.
+export function pairBundledOffers(
+  offer: SourceRetries,
+  cells: { phone: Cell; email: Cell },
+  legacy: Set<keyof SourceRetries>,
+) {
+  if (!recentMiss(cells.phone) || !recentMiss(cells.email) || cells.phone.simulated || cells.email.simulated) return;
+  for (const field of legacy) {
+    const other = field === "phone" ? "email" : "phone";
+    for (const name of offer[other] ?? []) {
+      if (!bundledSources.includes(name) || cells[field].source === name ||
+          cells[field].tries?.some(t => t.source === name) || offer[field]?.includes(name)) continue;
+      (offer[field] ??= []).push(name);
+    }
+  }
 }
 
 // Retain earlier evidence for future source changes without recording those

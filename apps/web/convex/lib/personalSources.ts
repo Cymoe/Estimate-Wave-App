@@ -181,11 +181,10 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
   return { ...(phones.length ? { phones } : {}), ...(emails.length ? { emails } : {}) };
 }
 
-async function read(res: Response, acceptRows = false): Promise<Row> {
+async function read(res: Response): Promise<Row> {
   if (!res.ok || res.redirected) throw Error("Contact source HTTP " + res.status);
   if (Number(res.headers.get("Content-Length")) > 1_000_000) throw Error("Contact source reply too large");
   const data: unknown = await res.json().catch(() => undefined);
-  if (acceptRows && Array.isArray(data)) return { rows: data };
   if (!row(data) || data.error || data.success === false || list(data.errors).length)
     throw Error("Contact source did not return a usable reply");
   return data;
@@ -287,16 +286,47 @@ function millionPhones(env: Env, paid?: Paid) {
   );
 }
 
-const usaJob = /^[a-zA-Z0-9_-]{1,80}$/;
-// The only calls exempt from another reservation are reads of an existing
-// USASkips job. Require a literal request URL, never an arbitrary Request.
-export function isUsaSkipsRead(url: Parameters<typeof fetch>[0], init?: RequestInit) {
-  return (
-    typeof url === "string" &&
-    init?.method === "GET" &&
-    !init.body &&
-    /^https:\/\/usaskips\.com\/api\/public\/v1\/jobs\/[a-zA-Z0-9_-]{1,80}(?:\/results\?page=1&size=500)?$/.test(url)
-  );
+// USASkips documents up to 120 seconds for one synchronous trace.
+// Leave the transport enough time to receive and archive the response.
+export const USA_TRACE_TIMEOUT_MS = 135_000;
+
+type Bundled = "usaskips" | "skipreach" | "fastappend";
+const both = { phone: true, email: true };
+
+// The same attribution rules apply to a live lookup and a private replay.
+// No current identity or conflicting evidence means review, never a guess.
+// Only the live caller limits channels to those authorized in this request.
+function addressReply(name: Bundled, id: Identity, body: Row, wanted: Wanted): Found | undefined {
+  if (
+    body.error || body.success === false || list(body.errors).length ||
+    body.candidates || body.results || body.persons || body.person || body.rows || body.job_id ||
+    body.has_more || body.next_page ||
+    (body.total_matches !== undefined && body.total_matches !== (body.found === false ? 0 : 1)) ||
+    (body.found !== undefined && typeof body.found !== "boolean") ||
+    (body.phones !== undefined && !Array.isArray(body.phones)) ||
+    (body.emails !== undefined && !Array.isArray(body.emails))
+  ) return;
+  const phones = list(body.phones), emails = list(body.emails);
+  if (name === "usaskips") {
+    // Only POST /trace returns a single final result with an explicit charge.
+    if (typeof body.found !== "boolean" || body.credits_charged !== (body.found ? 1 : 0) ||
+        phones.length > 5 || emails.length > 4) return;
+  }
+  if (body.found === false) return phones.length || emails.length ? undefined : {};
+  if ((!phones.length && !emails.length) || excluded(body) || !sameIdentity(id, body)) return;
+  const numbers = phones.map(p => row(p) && p.line_type
+    ? { ...p, type: p.line_type, dnc: p.dnc || /fax/i.test(text(p.type)) } : p);
+  const found = candidates(name, both, numbers, emails);
+  if (!found.phones?.length && !found.emails?.length) return;
+  return {
+    ...(wanted.phone && found.phones && { phones: found.phones }),
+    ...(wanted.email && found.emails && { emails: found.emails }),
+  };
+}
+
+export function parseAddressLookup(name: Bundled, input: TraceInput, body: Row) {
+  const id = personalIdentity(input);
+  return id && addressReply(name, id, body, both);
 }
 
 function usaKey(env: Env) {
@@ -304,8 +334,8 @@ function usaKey(env: Env) {
   return key && /^usk_[\w-]+$/.test(key) && key !== env.OUTREACH_USASKIPS_TRIAL_KEY?.trim() ? key : undefined;
 }
 
-// Same job API as the age importer, separately enabled, with exactly one
-// name/address and a reference unconnected to the contact's database ID.
+// Use the single-person endpoint. It returns the answer inline, so there
+// is no background job to lose, poll or accidentally pay to submit twice.
 function usaSkips(env: Env, submitted: Set<string>, paid?: Paid) {
   const key = usaKey(env);
   return source(
@@ -314,72 +344,25 @@ function usaSkips(env: Env, submitted: Set<string>, paid?: Paid) {
     paid,
     personalIdentity,
     "Requires a named individual with a supported street and ZIP",
-    async ({ who, address }, wanted, send) => {
+    async (id, wanted, send) => {
+      const { who, address } = id;
       submitted.add(norm(who.short));
-      const ref = crypto.randomUUID();
-      const headers = { Authorization: "Bearer " + key };
-      const jobs = usaBase + "/jobs";
-      const response = await send(jobs, {
+      const response = await send(usaBase + "/trace", {
         method: "POST",
         credentials: "omit",
         redirect: "error",
-        headers: { ...headers, "Content-Type": "application/json", "Idempotency-Key": ref },
-        body: JSON.stringify({
-          name: "Individual contact lookup",
-          rows: [{ id: ref, first_name: who.first, last_name: who.last, ...address }],
-        }),
+        headers: {
+          Authorization: "Bearer " + key,
+          "Content-Type": "application/json",
+          "Idempotency-Key": crypto.randomUUID(),
+        },
+        body: JSON.stringify({ first_name: who.first, last_name: who.last, ...address }),
       });
-      // The metered transport archives the acknowledgement before this point.
-      // An uncertain or delayed job must stay in review, never resubmit.
       if (!response.ok) throw Error("USASkips HTTP " + response.status);
-      const review = () => new ReceiptUnavailable("review");
-      const ack = await read(response).catch(() => {
-        throw review();
-      });
-      if (typeof ack.job_id !== "string" || !usaJob.test(ack.job_id) || ack.credits_held !== 1) throw review();
-      const path = jobs + "/" + ack.job_id;
-      const get = async (url: string) => {
-        const init = { method: "GET", credentials: "omit", redirect: "error", headers } as const;
-        if (!isUsaSkipsRead(url, init)) throw review();
-        let res: Response;
-        try {
-          res = await send(url, init);
-        } catch (error) {
-          if (error instanceof ReceiptUnavailable) throw error;
-          throw review();
-        }
-        return read(res, url !== path).catch(() => {
-          throw review();
-        });
-      };
-      for (const delay of [0, 1000, 2000]) {
-        if (delay) await new Promise<void>((resolve) => setTimeout(resolve, delay));
-        const state = await get(path);
-        if (state.job_id !== undefined && state.job_id !== ack.job_id) throw review();
-        if (state.status === "pending" || state.status === "processing") continue;
-        if (state.status !== "completed") throw review();
-        const reply = await get(path + "/results?page=1&size=500");
-        const results = reply.results ?? reply.rows;
-        if (
-          (reply.job_id !== undefined && reply.job_id !== ack.job_id) ||
-          (reply.total !== undefined && reply.total !== 1) ||
-          reply.has_more ||
-          reply.next_page ||
-          !Array.isArray(results) ||
-          results.length !== 1 ||
-          !row(results[0])
-        )
-          throw review();
-        const result = results[0];
-        const refIn = row(result.input) ? result.input.id : undefined;
-        if ((result.id ?? refIn) !== ref || (refIn !== undefined && refIn !== ref)) throw review();
-        const v = result.result ?? result;
-        if (!row(v) || v.error) throw review();
-        if (v.found === false || excluded(v) || excluded(result)) return {};
-        if (!sameIdentity({ who, address }, v)) throw review();
-        return candidates("usaskips", wanted, list(v.phones), list(v.emails));
-      }
-      throw review();
+      const body = response.status === 200 ? await read(response).catch(() => undefined) : undefined;
+      const answer = body && addressReply("usaskips", id, body, wanted);
+      if (!answer) throw new ReceiptUnavailable("review");
+      return answer;
     },
   );
 }
@@ -502,8 +485,7 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
       // A name and city are only candidate evidence, never authority to
       // attribute a phone or email. Stop here for review of the receipt.
       if (!("who" in id)) throw new ReceiptUnavailable("review");
-      if (!sameIdentity(id, body) || body.candidates || body.results || body.persons) return {};
-      return candidates(name, wanted, list(body.phones), list(body.emails));
+      return addressReply(name, id, body, wanted) ?? {};
     },
   );
 }

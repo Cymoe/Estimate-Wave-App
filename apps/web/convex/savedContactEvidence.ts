@@ -8,16 +8,17 @@ import { internalQuery, type ActionCtx } from "./_generated/server";
 import { listsState, onDoNotCall } from "./calls";
 import { suppressed } from "./freePass";
 import { isSampleAddress } from "./lib/emailOutreach";
+import { bundledSources as sources } from "./lib/fieldPlan";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { knownFor, knownOf } from "./outreach";
 import { analyzeReceipt } from "./lib/lookupReceipt";
 import { officerName, personAttemptKey } from "./lib/personAlternatives";
+import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
 import { dedupeEmails, rankPhones, type Field, type Found, type TraceInput, type Vendor } from "./lib/skipTrace";
 import { lifetime } from "./outreachReceipts";
 import { currentDiscovery } from "./waterfallDiscovery";
 
-const sources = ["tracerfy", "enformion"];
 const jobArgs = v.object({
   contactId: v.id("outreachContacts"), queueId: v.id("outreachQueue"), listId: v.optional(v.id("outreachLists")),
 });
@@ -96,7 +97,12 @@ function subject(input: TraceInput) {
   return JSON.stringify([word(input.name), word(input.company), word(who?.name), word(input.person?.via)]);
 }
 
-type Evidence = { source: string; key?: string; review: boolean; found?: Found; owner?: string; expires?: number };
+type Evidence = { source: string; key?: string; review: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
+// The purchase key intentionally ignores ZIP corrections. A conflicting ZIP
+// still invalidates personal evidence, even when a new purchase is blocked.
+function sameZip(row: Evidence, input: TraceInput) {
+  return !row.zip || row.zip === personalRequest(row.source, input)?.zip;
+}
 type Archive = { identity: string; rows: Evidence[] };
 /** Keep local to one action. Never store, serialize or log this cache. */
 export type SavedEvidenceCache = Map<string, Promise<Archive | null>>;
@@ -124,7 +130,8 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): 
       phones: answer.found.phones?.map(p => ({ ...p, receiptId: row._id })),
       emails: answer.found.emails?.map(e => ({ ...e, receiptId: row._id })),
     };
-    return { source, key: prior, review: false, found, owner, expires: row._creationTime + lifetime };
+    return { source, key: prior, review: false, found, owner, expires: row._creationTime + lifetime,
+      zip: personalRequest(source, saved.input)?.zip };
   } catch {
     // Corrupt, expired and undecryptable payloads never reach the ledger.
     return hold;
@@ -151,7 +158,7 @@ export async function savedContactEvidence(
   if (!current.rows.length) return empty;
   const who = subject(input);
   const keys = new Map(await Promise.all(sources.map(async s => [s, await personAttemptKey(s, input)] as const)));
-  const rows = current.rows.map(r => r.key === keys.get(r.source) && (!who || r.owner !== who || !r.expires || r.expires <= Date.now())
+  const rows = current.rows.map(r => r.key === keys.get(r.source) && (!who || r.owner !== who || !sameZip(r, input) || !r.expires || r.expires <= Date.now())
     ? { ...r, review: true } : r);
   const relevant = rows.filter(r => !r.key || r.key === keys.get(r.source));
   const unique = (values: string[]) => [...new Set(values)];
@@ -170,7 +177,7 @@ export async function savedContactEvidence(
     async trace(now, field) {
       if (!who || subject(now) !== who || (field && !requested.some(f => f === field))) return {};
       const matched = await Promise.all(usable.map(async row =>
-        row.expires && row.expires > Date.now() && row.key === await personAttemptKey(row.source, now) ? row.found! : {}));
+        row.expires && row.expires > Date.now() && sameZip(row, now) && row.key === await personAttemptKey(row.source, now) ? row.found! : {}));
       const phones = requested.includes("phone") ? rankPhones(matched.flatMap(f => f.phones ?? []))
         .filter(p => !p.dnc && !p.litigator).slice(0, 16) : [];
       const emails = requested.includes("email") ? dedupeEmails(matched.flatMap(f => f.emails ?? [])).slice(0, 16) : [];

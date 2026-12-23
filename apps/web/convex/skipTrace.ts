@@ -14,7 +14,8 @@ import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
 import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
-import { personalSources, isUsaSkipsRead } from "./lib/personalSources";
+import { personalSources } from "./lib/personalSources";
+import { gateUsaTrace } from "./usaTraceGate";
 import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
@@ -136,6 +137,7 @@ export const trace = internalAction({
 });
 
 async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk, discovery, unified, listId }: TraceArgs) {
+  const startedAt = Date.now();
   const job = queueId && { contactId, queueId, listId };
   const current = async (): Promise<boolean> => !!job && ctx.runQuery(internal.outreach.lookupCurrent, job);
   if ((listId || unified) && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
@@ -175,16 +177,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
         throw error;
       }
     });
-    // Only read back the status and result of this submitted single-row job.
-    // GETs on arbitrary URLs, redirects and a second submit never bypass spend.
-    const send: typeof fetch = async (url, init) => {
-      if (source === "usaskips" && plan && isUsaSkipsRead(url, init)) {
-        if (!await current()) throw new ReceiptUnavailable("review");
-        return fetch(url, {...init, redirect: "error"});
-      }
-      return metered(url, init);
-    };
-    const archived = receiptFetch(ctx, queueId, contactId, source, who, send, storageState);
+    const archived = receiptFetch(ctx, queueId, contactId, source, who, metered, storageState);
+    // A single synchronous trace may take up to two minutes. Keep its
+    // transport single-shot even when the response is slow or incomplete.
+    if (source === "usaskips") return gateUsaTrace(ctx, archived, startedAt, current);
     // A restricted retry must never repeat a potentially billed request
     // in the transport, even on the older path without discovery enabled.
     if (retrySources || (work && isWorkFinder(source)) || (plan && personalSource(source)))
@@ -427,7 +423,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       phones,
       emails,
       person: field === "person" ? o.found.person : undefined,
-      error: !o.source && retrySources && isBusy(o.errors)
+      error: !o.source && (retrySources || (plan && !finderFailed)) && isBusy(o.errors)
         ? "A source did not answer. No automatic retry was scheduled."
         : !o.source && finderFailed && isBusy(o.errors)
         ? "The email finder did not answer. No automatic retry was scheduled." : errorOf(o, field),

@@ -6,6 +6,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { forOfficer } from "./lib/emailOutreach";
+import { bundledSources } from "./lib/fieldPlan";
 import { analyzeReceipt, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
 import { ReceiptUnavailable, type TraceInput } from "./lib/skipTrace";
@@ -91,7 +92,7 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
       }
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
-      let needsCheck = source === "usaskips" || source === "millionphones";
+      let needsCheck = (source === "usaskips" && billed !== "miss") || source === "millionphones";
       if (response.ok && !reason && (source === "fastappend" || source === "skipreach"))
         needsCheck = JSON.parse(body).found !== false;
       const review = needsCheck || !file || billed === "hit" || !!reason || !!(found.person || candidatePhones || candidateEmails);
@@ -188,7 +189,7 @@ export async function markReceiptSaved(ctx: MutationCtx, budgetId: Receipt["budg
         row.organizationId !== current.organizationId || row.listId !== current.listId ||
         (exact.size && exact.get(row._id) !== row.source)) continue;
     if (replay) {
-      if (!["tracerfy", "enformion"].includes(row.source) || !row.file || row._creationTime + lifetime <= Date.now()) continue;
+      if (!bundledSources.includes(row.source) || !row.file || row._creationTime + lifetime <= Date.now()) continue;
     } else if (row.budgetId !== budgetId || row.source !== source || (queueId && row.queueId !== queueId)) continue;
     const budget = await ctx.db.get(row.budgetId);
     if (!budget?.receipts || row.organizationId !== budget.organizationId || row.listId !== budget.listId) continue;
