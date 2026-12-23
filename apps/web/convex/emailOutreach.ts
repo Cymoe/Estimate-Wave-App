@@ -26,6 +26,7 @@ import {
   MAX_DAILY_CAP,
   NOT_EMAILED_TEXT,
   addressFor,
+  recipientStillMatches,
   centralDay,
   footerOf,
   isAutoReply,
@@ -375,7 +376,7 @@ async function checkImport(ctx: QueryCtx, organizationId: Id<"organizations">, c
       .query("outreachContacts")
       .withIndex("by_organization_and_key", (q) => q.eq("organizationId", organizationId).eq("key", key))
       .first();
-    if (contact && (contact.email || contact.status !== "new" || contact.name !== row.name || addressFor(contact.emails) !== to)) {
+    if (contact && (contact.email || contact.status !== "new" || contact.name !== row.name || addressFor(contact.emails, contact.person?.name) !== to)) {
       skipped.push(to + " — check existing contact");
       continue;
     }
@@ -502,7 +503,7 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
   for (const id of new Set(contactIds)) {
     const contact = await ctx.db.get(id);
     if (!contact || contact.organizationId !== organizationId) continue;
-    const to = addressFor(contact.emails);
+    const to = addressFor(contact.emails, contact.person?.name);
     const state = contact.email?.state;
     if (state === "opted_out") skip("opted_out", contact);
     else if (state === "emailed" || state === "replied") skip("emailed", contact, state === "replied" ? "replied" : undefined);
@@ -510,6 +511,7 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
     else if (!to) {
       const emails = contact.emails ?? [];
       if (emails.length === 0) skip("no_email", contact);
+      else if (emails.some(e => !recipientStillMatches(contact, e.email))) skip("other_officer", contact);
       else skip("bad_email", contact, emails.map((e) => `${e.email}: ${e.nameMatch === false ? "belongs to someone else" : "failed the check"}`).join(", "));
     } else if (await optedOut(ctx, organizationId, to)) skip("opted_out", contact);
     else picks.push({ contact, to, sample: isSampleRun(contact) || Boolean(cellFor(cellsOf(contact), "email").simulated) || isSampleAddress(to) });
@@ -653,7 +655,7 @@ export const draftJobs = internalQuery({
     const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = [];
     for (const e of emails) {
       const c = await ctx.db.get(e.contactId);
-      if (!c) continue;
+      if (!c || !recipientStillMatches(c, e.to)) continue;
       jobs.push({
         emailId: e._id,
         to: e.to,
@@ -714,7 +716,15 @@ export const doneDrafting = internalMutation({
   args: { campaignId: v.id("emailCampaigns") },
   handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
-    if (c?.status === "drafting") await ctx.db.patch(campaignId, { status: "review" });
+    if (c?.status !== "drafting") return;
+    // A new lookup may have changed the recipient while drafts were written.
+    const drafts = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
+    for (const e of drafts) {
+      if (e.step || e.status !== "draft") continue;
+      const contact = await ctx.db.get(e.contactId);
+      if (!contact || !recipientStillMatches(contact, e.to)) await dropFromCampaign(ctx, campaignId, e.contactId);
+    }
+    await ctx.db.patch(campaignId, { status: "review" });
   },
 });
 
@@ -740,7 +750,7 @@ export const campaign = query({
       const context = list.find((e) => e.step === 0)?.listContext;
       owners.push({
         contactId,
-        name: c.person?.name ?? c.name,
+        name: recipientStillMatches(c, list[0].to) ? c.person?.name ?? c.name : c.name,
         company: c.company,
         property: tidyCase(context ? context.property?.address : c.property?.address),
         to: list[0].to,
@@ -844,10 +854,12 @@ export const approve = mutation({
     const firsts = emails.filter((e) => e.step === 0);
     if (firsts.length === 0) fail("INVALID", "No emails left in this batch");
     for (const e of firsts) {
+      const contact = await ctx.db.get(e.contactId);
+      if (!contact || contact.organizationId !== organizationId || !recipientStillMatches(contact, e.to))
+        fail("INVALID", "A recipient changed. Remove that recipient before approval.");
       if (campaign.imported) {
-        const contact = await ctx.db.get(e.contactId);
-        if (!contact || contact.organizationId !== organizationId || contact.email?.state !== "drafted" ||
-            contact.status !== "new" || addressFor(contact.emails) !== e.to || await optedOut(ctx, organizationId, e.to)) {
+        if (contact.email?.state !== "drafted" ||
+            contact.status !== "new" || addressFor(contact.emails, contact.person?.name) !== e.to || await optedOut(ctx, organizationId, e.to)) {
           fail("INVALID", "A recipient changed or opted out. Remove that recipient before approval.");
         }
       }
@@ -891,7 +903,7 @@ export const claim = internalMutation({
       return null;
     }
     const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
-    if (!(await stillLand(ctx, first ?? e, contact))) {
+    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact))) {
       await dropFromCampaign(ctx, e.campaignId, e.contactId);
       return null;
     }
@@ -1159,7 +1171,7 @@ export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreach
   if (tell) {
     await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
       to: tell,
-      owner: contact.person?.name ?? contact.name,
+      owner: recipientStillMatches(contact, a.to) ? contact.person?.name ?? contact.name : contact.name,
       company: contact.company,
       from: a.from,
       subject: a.subject,
@@ -1253,7 +1265,7 @@ export const readinessPage = internalQuery({
         continue;
       }
       add("withEmail");
-      const to = addressFor(c.emails);
+      const to = addressFor(c.emails, c.person?.name);
       const state = c.email?.state;
       if (state === "opted_out") add("opted_out");
       else if (state === "emailed" || state === "replied") add("emailed");
@@ -1507,7 +1519,7 @@ async function researchReview(ctx: QueryCtx, request: ResearchRequest, editCsv?:
     }
     byRecipient.delete(row.to);
     if (!batch.imported || batch.createdBy !== userId || row.name !== edit.name ||
-        contact.status !== "new" || contact.email?.state !== "drafted" || addressFor(contact.emails) !== row.to ||
+        contact.status !== "new" || contact.email?.state !== "drafted" || addressFor(contact.emails, contact.person?.name) !== row.to ||
         await optedOut(ctx, organizationId, row.to)) fail("INVALID", "Check draft recipient.");
     if (email.subject === edit.subject && email.body === edit.body) continue;
     if (!original) fail("INVALID", "A draft changed since import.");

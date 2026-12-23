@@ -142,7 +142,7 @@ test.each([false, true])("a previously scheduled automatic retry restores the ol
   await t.run(async ctx => {
     const at = new Date().toISOString();
     const budgetId = hasBudget ? await openBudget(ctx, scope.organizationId, owner.userId, scope.listId,
-      { runKey: "old-budget", capCents: 2000 }) : undefined;
+      { runKey: "old-budget", capCents: 1980 }) : undefined;
     await ctx.db.patch(target, {
       enrichment: { ...prior, email: { status: "running", at, budgetId } },
     });

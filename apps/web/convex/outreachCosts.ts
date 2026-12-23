@@ -6,6 +6,8 @@ import { fail, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
+import { contactSource, DEFAULT_CAP_CENTS, extraSource } from "./lib/fieldPlan";
+import { personalSources } from "./lib/personalSources";
 import { isWorkFinder } from "./lib/workLookup";
 import { tracerfyKey, vendors } from "./lib/skipTrace";
 
@@ -19,7 +21,7 @@ export const providerBudget = v.object({ runKey: v.string(), capCents: v.number(
 export async function openBudget(
   ctx: MutationCtx, organizationId: Id<"organizations">, requestedBy: Id<"users">,
   listId: Id<"outreachLists"> | undefined,
-  { runKey, capCents }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID(), capCents: 2000 },
+  { runKey, capCents }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID(), capCents: DEFAULT_CAP_CENTS },
 ): Promise<BudgetId> {
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(runKey) || !Number.isSafeInteger(capCents) || capCents < 0 || capCents > 1_000_000)
     fail("INVALID", "Use a valid lookup key and a spending cap between $0 and $10,000.");
@@ -30,9 +32,16 @@ export async function openBudget(
       fail("INVALID", "This lookup already has a different approval.");
     return prior._id;
   }
+  if (listId && capCents > DEFAULT_CAP_CENTS) {
+    const list = await ctx.db.get(listId);
+    if (list?.definition.who === "investor" && list.definition.county === "Midland")
+      fail("INVALID", "Midland investor lookups are limited to $19.80. Choose that cap or less.");
+  }
   return ctx.db.insert("outreachBudgets", {
     organizationId, requestedBy, listId, runKey, capCents, usedMicros: 0, blocked: 0,
-    lookupSources: vendors(process.env).filter(v => v.connected).map(v => v.name),
+    fieldPlan: true,
+    lookupSources: [...vendors(process.env), ...personalSources(process.env)]
+      .filter(v => v.connected && (!extraSource(v.name) || !!maxMicros(v.name))).map(v => v.name),
     verifiedEmails: 0, callablePhones: 0, walletCents: 0, providers: [],
   });
 }
@@ -46,7 +55,7 @@ const defaults: Record<string, number> = {
   tracerfy: 100_000,
   "tracerfy-dnc": BULK_DNC_MICROS,
 };
-function maxMicros(source: string): number | undefined {
+export function maxMicros(source: string): number | undefined {
   if (source === "claude") return;
   const setting = process.env.OUTREACH_PROVIDER_MAX_MICROS;
   let rate = Object.hasOwn(defaults, source) ? defaults[source] : undefined;
@@ -60,6 +69,7 @@ function maxMicros(source: string): number | undefined {
   if (!Number.isSafeInteger(rate) || !rate || rate <= 0) return;
   // An outdated lower override would let the actual bill exceed the cap.
   if (source === "tracerfy-dnc" && rate < BULK_DNC_MICROS) return;
+  if (extraSource(source) && rate < contactSource(source)!.micros) return;
   return rate;
 }
 
@@ -75,7 +85,8 @@ export async function reserveUsage(
   const budget = await ctx.db.get(budgetId);
   if (!budget || budget.organizationId !== organizationId || !Number.isSafeInteger(units) || units <= 0 ||
       !/^[a-z0-9-]{1,64}$/.test(source)) return { ok: false, error: "Provider authorization unavailable." };
-  const rate = maxMicros(source);
+  const price = maxMicros(source);
+  const rate = budget.fieldPlan && price && price < (contactSource(source)?.micros ?? 0) ? undefined : price;
   // Don't pay solely for a phone if we already know that even one new
   // number couldn't be screened. The bulk submit still reserves separately
   // after deduplication, once the exact number of uncached lines is known.
@@ -102,19 +113,20 @@ export async function reserveUsage(
 
 export const jobBudget = internalQuery({
   args: { queueId: v.id("outreachQueue") },
-  handler: async (ctx, { queueId }): Promise<{ budgetId: BudgetId; lookupSources?: string[] } | null> => {
+  handler: async (ctx, { queueId }): Promise<{ budgetId: BudgetId; lookupSources?: string[]; fieldPlan?: boolean } | null> => {
     const job = await ctx.db.get(queueId);
     if (!job || job.state !== "active") throw new Error("Lookup is no longer active.");
     if (!job.budgetId) return null;
     const budget = await ctx.db.get(job.budgetId);
     if (!budget || budget.organizationId !== job.organizationId || budget.listId !== job.listId)
       throw new Error("Lookup approval is no longer valid.");
-    return { budgetId: job.budgetId, lookupSources: budget.lookupSources };
+    return { budgetId: job.budgetId, lookupSources: budget.lookupSources, fieldPlan: budget.fieldPlan };
   },
 });
 
 export const workAttempt = v.object({ identity: v.string(), key: v.string(), nameKey: v.string() });
 
+export const personAttempt = v.object({ identity: v.string(), fingerprint: v.string() });
 export const reserve = internalMutation({
   args: { queueId: v.id("outreachQueue"), budgetId: v.id("outreachBudgets"), source: v.string(), units: v.number(), phone: v.optional(v.boolean()) },
   handler: async (ctx, { queueId, budgetId, source, units, phone }): Promise<Reservation> => {
@@ -127,23 +139,25 @@ export const reserve = internalMutation({
       const contact = await ctx.db.get(job.contactId);
       if (!contact || contact.kinds.includes("investor")) return { ok: false, error: "A verified business is required." };
     }
+    if (extraSource(source)) return { ok:false, error:"Personal lookup not approved." };
     return reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
   },
 });
 
 export async function budgetForJob(ctx: ActionCtx, queueId: Id<"outreachQueue">) {
-  const approval: { budgetId: BudgetId; lookupSources?: string[] } | null =
+  const approval: { budgetId: BudgetId; lookupSources?: string[]; fieldPlan?: boolean } | null =
     await ctx.runQuery(internal.outreachCosts.jobBudget, { queueId });
   if (!approval) return; // Pre-deployment jobs and separate research requests.
   const { budgetId, lookupSources } = approval;
-  const spend = async (source: string, units = 1, phone = false, work?: Infer<typeof workAttempt>) => {
+  const spend = async (source: string, units = 1, phone = false, work?: Infer<typeof workAttempt>, person?: Infer<typeof personAttempt>) => {
     const result: Reservation = work
       ? await ctx.runMutation(internal.waterfallDiscovery.reserveWork, { queueId, budgetId, source, work })
+      : person ? await ctx.runMutation(internal.waterfallDiscovery.reservePerson, { queueId, budgetId, source, units, phone, person })
       : await ctx.runMutation(internal.outreachCosts.reserve, { queueId, budgetId, source, units, phone });
     // Throw only after the mutation commits so the denial stays visible.
     if (!result.ok) throw new Error(result.error);
   };
-  return { spend, lookupSources };
+  return { spend, lookupSources, fieldPlan: approval.fieldPlan };
 }
 
 type Contact = Doc<"outreachContacts">;

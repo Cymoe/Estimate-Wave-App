@@ -33,8 +33,8 @@ viewing **Data sources** or deploying code never starts a new contact search.
 
 ### Provider spending cap
 
-**Find phones & emails** defaults to **$20** per confirmation. Choose **$0**
-for free provider calls only or enter a custom cap up to $10,000. All pages,
+**Find phones & emails** defaults to **$19.80** per confirmation. Choose **$0**
+for free provider calls only or enter a custom cap. The maximum for new Midland investor list approvals is $19.80. All pages,
 field groups, immediate and delayed retries, verification and screening share
 the same approval. A staff retry requires a new confirmation. Opening a preview
 does not create a budget. Standalone **Research with AI** remains a separate
@@ -52,6 +52,52 @@ A timeout or miss can still cost money, so reservations remain in the estimate.
 The provider invoice may be lower. The cap covers provider usage at configured
 rates. The separate Outreach wallet still follows its phone unlock terms.
 No provider balances are topped up by this feature.
+
+#### Investor lookups
+
+Under **Data sources → How phone and email lookups work**, staff can compare
+the live connection flags with the order in `lib/fieldPlan.ts`. The reference
+never makes a provider request. A connection alone does not authorize a lookup.
+
+For newly approved investor searches with free discovery enabled, check the
+filing roster and supported personal addresses. Ignore unrelated entities,
+agents and ambiguous names. Recheck matching Tracerfy and EnformionGO receipts
+for the current organization, list and contact while the encrypted copies
+remain available (14 days). Existing results and public searches come first.
+A free search cooldown holds paid discovery. Keep each field with the officer
+who matched. Check opt-outs and deliverability before saving a mailbox.
+Never release a new phone before DNC clearance. A company phone unlock may
+cost $2 from the separately approved wallet even if a number is blocked.
+
+Try one eligible source at a time and reconsider both missing fields after
+each reply. A positive check ends that field. An unverified mailbox stays on
+hold, a conflicting identity needs review and missing values remain blank.
+Do not start a second budget to continue an existing campaign. Use the
+remaining allowance across prior approvals. Enhanced searches need new approval.
+
+| Source in order | Minimum reservation in millionths of a dollar | Requirement |
+|---|---:|---|
+| LeadMagic | 19,800 | Work email only, confirmed business site |
+| USASkips | 20,000 | Named person and supported street |
+| USASkips candidate search | 5,000 | Optional missing-street review only |
+| Skipreach | 50,000 | Named person and supported street |
+| MillionPhones via Treg | 75,000 | Named officer and company |
+| Tracerfy | 100,000 | Name and address |
+| FastAppend | 100,000 | Optional, separately confirmed bulk terms |
+| EnformionGO | 250,000 | Name and corroborated address |
+
+The new routes are disabled by default. Enable only after confirming maximum
+per-request cost, plan terms, payload and identity fields against the vendor.
+Set the rate under the exact source ID in `lib/fieldPlan.ts`. A separate
+`OUTREACH_<SOURCE>_ENABLED=true` switch is required for each new route. Use
+uppercase and replace hyphens with underscores. The paid USASkips key must
+differ from the trial key. MillionPhones requires a Treg token, Skipreach its
+own key, and FastAppend a Tracerfy key. Skipreach, USASkips candidate search
+and FastAppend additionally require an explicit per-route
+`OUTREACH_<SOURCE>_CONTRACT` matching the allowlisted URL, authentication
+and response shape in `lib/personalSources.ts`. These are disabled adapter
+contracts until confirmed. Do not assume the vendor supports the shape or
+set a URL by guessing. There is no automatic batch purchase or refill.
 
 #### Deployment rates
 

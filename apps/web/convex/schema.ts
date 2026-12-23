@@ -627,6 +627,8 @@ export const outreachTouch = v.object({
 });
 /** A phone a skip trace found, ranked by the vendor's score then by type; DNC numbers are kept but never dialled from the app. */
 export const outreachPhone = v.object({
+  receiptId: v.optional(v.id("outreachReceipts")),
+  matchedOfficer: v.optional(v.string()),
   number: v.string(),
   type: v.union(v.literal("mobile"), v.literal("landline"), v.literal("voip"), v.literal("unknown")),
   /** Whose line: the person's own, or the business's. From the source, then the carrier's word. */
@@ -643,6 +645,8 @@ export const outreachPhone = v.object({
   grade: v.optional(v.string()),
 });
 export const outreachEmail = v.object({
+  receiptId: v.optional(v.id("outreachReceipts")),
+  matchedOfficer: v.optional(v.string()),
   email: v.string(),
   source: v.string(),
   verified: v.optional(v.boolean()),
@@ -2041,6 +2045,7 @@ export default defineSchema({
   // One authorization for all pages and fields of a single confirmed lookup.
   // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
   outreachBudgets: defineTable({
+    fieldPlan: v.optional(v.boolean()),
     // Search adapters connected when the run was approved. No keys or credentials.
     lookupSources: v.optional(v.array(v.string())),
     // Actual responses are independent of the conservative pre-call reservations.
@@ -2076,6 +2081,7 @@ export default defineSchema({
     recoveredBox: v.optional(v.string()),
   })
     .index("by_review", ["organizationId", "listId", "review"])
+    .index("by_org_list_contact_source", ["organizationId", "listId", "contactId", "source"])
     .index("by_result", ["budgetId", "contactId", "source"]),
   // Scoped to the organization so two lists cannot buy the same work
   // email search. No profile, domain, address or provider reply lives here.

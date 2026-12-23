@@ -9,13 +9,14 @@
 // One Smartlead account serves the deployment (SMARTLEAD_API_KEY), so this is
 // for Webb Leads staff until each company can connect its own.
 
-import { v } from "convex/values";
+import { v, type ObjectType } from "convex/values";
+import type { RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isStaff, nowIso, requireMember } from "./lib/access";
 import { openingLine } from "./lib/emailDraft";
-import { isAutoReply, isSampleAddress, replyText } from "./lib/emailOutreach";
+import { isAutoReply, isSampleAddress, recipientStillMatches, replyText } from "./lib/emailOutreach";
 import { apiOrigin } from "./lib/oauth";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open, seal } from "./lib/secretBox";
@@ -220,6 +221,23 @@ export const pushPlan = internalQuery({
   },
 });
 
+// Opening lines can take time. Revalidate both the recipient and the
+// greeting from the plan immediately before handing off the batch.
+const officerArgs = { organizationId: v.id("organizations"), picks: v.array(v.object({
+  contactId: v.id("outreachContacts"), to: v.string(), name: v.optional(v.string()),
+})) };
+export const checkOfficers: RegisteredQuery<"internal", ObjectType<typeof officerArgs>, Promise<boolean>> = internalQuery({
+  args: officerArgs,
+  handler: async (ctx, { organizationId, picks }): Promise<boolean> => {
+    for (const { contactId, to, name } of picks) {
+      const c = await ctx.db.get(contactId);
+      if (!c || c.organizationId !== organizationId || !recipientStillMatches(c, to) ||
+          !recipientStillMatches({ emails: c.emails, person: name ? { name } : undefined }, to)) return false;
+    }
+    return true;
+  },
+});
+
 /** The owners the tool took: each kept against the campaign (its events are matched here) and marked as on its way. */
 export const pushed = internalMutation({
   args: { organizationId: v.id("organizations"), campaignId: v.number(), owners: v.array(v.object({ contactId: v.id("outreachContacts"), email: v.string(), listContext: v.optional(outreachListContext) })) },
@@ -275,6 +293,9 @@ export const push = action({
     let sent = 0;
     for (let i = 0; i < plan.owners.length; i += LEADS_PER_CALL) {
       const batch = plan.owners.slice(i, i + LEADS_PER_CALL);
+      const picks = batch.map(p => ({ contactId: p.contactId, to: p.owner.email, name: p.owner.person }));
+      if (!await ctx.runQuery(internal.sendingTool.checkOfficers, { organizationId, picks }))
+        fail("INVALID", "A recipient changed. Refresh the list before sending.");
       const r = await tool.addLeads(campaignId, batch.map((p) => leadFor(p.owner)));
       for (const k of ["uploaded", "already", "invalid", "blocked", "unsubscribed", "bounced"] as const) added[k] += r[k];
       added.limit ||= r.limit;

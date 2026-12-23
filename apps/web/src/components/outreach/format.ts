@@ -1,6 +1,7 @@
 import type { OutreachContact, OutreachField } from '../../lib/api';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { acresText } from '../../../convex/lib/outreach';
+import { contactSource } from '../../../convex/lib/fieldPlan';
 
 type ParcelSize = { acres?: number; tractAcres?: number };
 export const sharedTract = (p: ParcelSize): p is ParcelSize & { tractAcres: number } =>
@@ -32,14 +33,13 @@ export const phoneKind = (p: { type: string; line?: string }) => [PHONE_TYPE[p.t
 
 /** "batchdata" → "BatchData", "tx-comptroller" → "Texas Comptroller". */
 export const sourceName = (s: string) =>
-  ({
+  contactSource(s)?.label ?? ({
     roll: 'the appraisal roll',
     district: 'the appraisal district',
     permits: 'city permits',
     leadpost: 'LeadPost',
     spur: 'Spur',
     propwire: 'PropWire',
-    usaskips: 'USASkips',
     leadsbyalex: 'Leads by Alex',
     exa: 'Exa',
     treg: 'Treg',
@@ -53,10 +53,7 @@ export const sourceName = (s: string) =>
     reoon: 'Reoon',
     'zerobounce-free': 'ZeroBounce (free allowance)',
     batchdata: 'BatchData',
-    tracerfy: 'Tracerfy',
-    enformion: 'EnformionGO',
     hunter: 'Hunter',
-    leadmagic: 'LeadMagic',
     'leadmagic-mobile': 'the LeadMagic mobile finder',
     'tx-comptroller': 'Texas Comptroller',
     cobalt: 'State registry (Cobalt)',
@@ -66,6 +63,8 @@ export const sourceName = (s: string) =>
     'tracerfy-dnc': 'the Do Not Call scrub (Tracerfy)',
     claude: 'the web',
     shared: 'a related owner (no charge)',
+    'saved-contact': 'Saved contact results',
+    'officer-records': 'Related officer records',
   })[s] ?? s;
 
 /** A number worth calling: not on the Do Not Call list and not a known litigator. */
@@ -138,6 +137,8 @@ export const askingText = (s?: string, since?: string) =>
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
         linked: 'Checking related owner records',
+        'saved-contact': 'Checking saved contact results',
+        'officer-records': 'Checking related officer records',
         leadocean: 'Searching with LeadOcean',
         exa: 'Searching with Exa',
         treg: 'Searching with Treg',

@@ -3,6 +3,7 @@ import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
 import { warmupFor, recordHealth, type Warmup, addressFor, centralDay, isAutoReply, isOpen, plan, replyText, svixOk, tokenFrom } from "./lib/emailOutreach";
+import { mailKey } from "./lib/outreach";
 import { rawMessage } from "./lib/gmail";
 import { open, seal } from "./lib/secretBox";
 import { templateDraft, writeDraft } from "./lib/emailDraft";
@@ -831,5 +832,77 @@ describe("CSV campaign review", () => {
       ).rejects.toThrow();
     }
     expect(await t.run((ctx) => ctx.db.query("emailCampaigns").collect())).toEqual([]);
+  });
+});
+
+describe("contacts found under another officer", () => {
+  const alternate = { matchedOfficer: "Pat Lane", email: "pat@oakplaza.test", source: "enformion", verified: true };
+  const primary = { matchedOfficer: "Robert Vance", email: "rob@oakplaza.test", source: "enformion", verified: true };
+  const phone = { matchedOfficer: "Pat Lane", number: "4325550156", type: "mobile" as const, source: "tracerfy" };
+
+  test("an unlabelled duplicate cannot turn an alternate into a primary recipient", () => {
+    expect(addressFor([alternate], primary.matchedOfficer)).toBeUndefined();
+    expect(addressFor([alternate, { email: " PAT@OAKPLAZA.TEST " }], primary.matchedOfficer)).toBeUndefined();
+    expect(addressFor([alternate, primary], " Robert   VANCE ")).toBe(primary.email);
+    expect(addressFor([primary], "Robert Vance Jr.")).toBeUndefined();
+    expect(addressFor([{ ...primary, matchedOfficer: "Dana Reyes" }], "Reyes, Dana")).toBe(primary.email);
+    const junior = { ...primary, matchedOfficer: "Dana L Reyes Jr" };
+    expect(addressFor([junior], "Reyes, Dana L., Jr.")).toBe(primary.email);
+    expect(addressFor([junior], "Reyes, Dana L. Sr.")).toBeUndefined();
+    expect(addressFor([junior], "Reyes, Dana")).toBeUndefined();
+    expect(addressFor([primary])).toBeUndefined();
+  });
+
+  test("no alternate greeting, Smartlead handoff, shared lookup, or primary lead attribution", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    const mail = mailKey({ address: "1 MAIN ST", zip: "75201" });
+    const stamp = { status: "found", source: "tracerfy", at: new Date(NOW).toISOString() };
+    const contactId = await owner(t, organizationId, "alternate", { emails: [alternate], phones: [phone], mail,
+      enrichment: { person: stamp, phone: stamp, email: stamp } });
+    const other = await owner(t, organizationId, "sister", { mail, emails: [] });
+    const args = { organizationId, contactIds: [contactId] };
+    expect(await as.query(api.emailOutreach.check, args)).toMatchObject({ count: 0, skipped: [expect.stringMatching(/different decision maker/)] });
+    expect(await as.mutation(api.emailOutreach.start, args)).toMatchObject({ count: 0, campaignId: null });
+    expect(await t.query(internal.sendingTool.pushPlan, { ...args, includeUnsure: true })).toMatchObject({ owners: [] });
+    const person = { name: "Robert Vance", source: "comptroller" };
+    for (const field of ["phone", "email"] as const)
+      expect(await t.query(internal.outreach.sharedLookup, { contactId: other, person, field })).toBeNull();
+    const leadId = await as.mutation(api.outreach.sendToLeads, { organizationId, contactId });
+    const lead = await t.run(ctx => ctx.db.get(leadId));
+    expect(lead?.name).toBe("Robert Vance");
+    expect(lead?.phone).toBeUndefined();
+    expect(lead?.email).toBeUndefined();
+    await t.run(ctx => ctx.db.patch(contactId, { emails: [alternate, primary] }));
+    const shared = await t.query(internal.outreach.sharedLookup, { contactId: other, person, field: "email" });
+    expect(shared?.emails).toEqual([primary]);
+  });
+
+  test("an existing draft or follow-up cannot go out after the officer attribution changes", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const t = setup();
+    const { as, organizationId, userId } = await company(t);
+    const contactId = await owner(t, organizationId, "change", { emails: [alternate, primary] });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, { organizationId, contactIds: [contactId] });
+    const args = { campaignId: campaignId! };
+    const jobs = await t.query(internal.emailOutreach.draftJobs, args);
+    expect(jobs).toMatchObject([{ to: primary.email, input: { owner: { person: { name: "Robert Vance" } } } }]);
+    const emailId = jobs[0].emailId;
+    await t.mutation(internal.emailOutreach.fillDraft, { emailId, subject: "Hello", body: "Hi Robert", followUps: ["Hi Robert again"], by: "template" });
+    await t.mutation(internal.emailOutreach.doneDrafting, args);
+    const picks = [{ contactId, to: primary.email, name: primary.matchedOfficer }];
+    expect(await t.query(internal.sendingTool.checkOfficers, { organizationId, picks })).toBe(true);
+    await t.run(async ctx => {
+      await ctx.db.patch(organizationId, { address: "1 Example St", city: "Midland", state: "TX", zip: "79701" });
+      await ctx.db.insert("mailboxes", { organizationId, userId, dailyCap: 5, email: "test@mock.test",
+        refreshTokenEnc: "inert", connectedAt: new Date(NOW).toISOString() });
+      await ctx.db.patch(contactId, { emails: [{ ...primary, matchedOfficer: alternate.matchedOfficer }] });
+    });
+    expect(await t.query(internal.sendingTool.checkOfficers, { organizationId, picks })).toBe(false);
+    await expect(as.mutation(api.emailOutreach.approve, { ...args, organizationId })).rejects.toThrow(/recipient changed/i);
+    await t.run(ctx => ctx.db.patch(emailId, { status: "scheduled", sendAt: NOW }));
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId })).toBeNull();
+    expect((await t.run(ctx => ctx.db.query("outreachEmails").collect())).map(e => e.status)).toEqual(["cancelled", "cancelled"]);
+    vi.clearAllTimers();
   });
 });

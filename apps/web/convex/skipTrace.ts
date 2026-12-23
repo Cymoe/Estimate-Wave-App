@@ -13,6 +13,9 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
 import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { buildPersonPlan } from "./lib/personPlan";
+import { personalSources, isUsaSkipsRead } from "./lib/personalSources";
+import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
@@ -142,29 +145,51 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // that no longer carries the original discovery flags.
   const approval = queueId ? await budgetForJob(ctx, queueId) : undefined;
   const spend = approval?.spend;
+  const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
+  const wanted = fields.filter((f): f is Field => input.fields.includes(f));
+  const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
+  const plan = explicit && direct && input.investor
+    ? buildPersonPlan(ctx, direct, wanted) : undefined;
+  let hold: string | undefined;
+  const limited = () => { if (plan) hold = "Free source rate limit. Wait before retrying. Paid lookup paused."; };
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
   const storageState = { failed: false, review: false };
   const work = input.investor ? workLookup(async (identity, address) => !!job &&
     ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
-    const send = budgetedFetch(source, async id => {
+    const metered = budgetedFetch(source, async id => {
       // A metadata-only receipt can still yield fields from this reply.
       // Deny further reservations across every adapter in the same job.
       if (storageState.review) throw new ReceiptUnavailable("review");
       if (storageState.failed) throw new ReceiptUnavailable();
-      return spend(id, 1, phone, await work?.attempt(id, who));
+      if (hold) throw new Error(hold);
+      try {
+        return await spend(id, 1, phone, await work?.attempt(id, who), await plan?.attempt(id, who));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Provider authorization unavailable";
+        if (plan && !message.includes("already checked") && !message.startsWith("Already checked")) hold = message;
+        throw error;
+      }
     });
+    // Only read back the status and result of this submitted single-row job.
+    // GETs on arbitrary URLs, redirects and a second submit never bypass spend.
+    const send: typeof fetch = async (url, init) => {
+      if (source === "usaskips" && plan && isUsaSkipsRead(url, init)) {
+        if (!await current()) throw new ReceiptUnavailable("review");
+        return fetch(url, {...init, redirect: "error"});
+      }
+      return metered(url, init);
+    };
     const archived = receiptFetch(ctx, queueId, contactId, source, who, send, storageState);
     // Never issue a second finder request after a timeout or rate limit.
-    if (work && isWorkFinder(source)) return paced(timedFetch(archived), reserveSlot(ctx), process.env);
+    if ((work && isWorkFinder(source)) || (plan && personalSource(source))) return paced(timedFetch(archived), reserveSlot(ctx), process.env);
     return sourceFetch(
       reserveSlot(ctx), process.env, archived,
       source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
     );
   } : undefined;
   const scope = spend ? { queueId } : {};
-  const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   // First, and free: does this owner still own the property? The district's roll is posted twice a year, so a sale
   // since may not be on it yet. A sold one stops here, saying who owns it now, before anything is paid for. Where the
   // owner is the same, the lookup goes out with where the district sends their bill today.
@@ -193,12 +218,14 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // The trace itself still has to be reached in the waterfall and pass its normal spend checks.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
-  for (const vendor of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
+  const candidates = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid);
+  if (plan) candidates.push(...personalSources(process.env, paid));
+  for (const vendor of candidates) {
     const s = work?.protect(vendor) ?? vendor;
     // New keys must not enlarge an in-flight run, even after a timeout or
     // on a later page. Older jobs predate approval of either LeadMagic tool.
     const wasConnected = approval?.lookupSources?.includes(s.name) ??
-      (s.name !== "leadmagic" && s.name !== "leadmagic-mobile");
+      (!extraSource(s.name) && s.name !== "leadmagic" && s.name !== "leadmagic-mobile");
     if (!wasConnected) external.push({ ...s, connected: false });
     else if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
@@ -214,14 +241,19 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
-  const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
-  const search = lookupSearch(ctx, direct);
+  const search = lookupSearch(ctx, direct, limited);
   const { calls, observed } = observeTreg();
-  const send = memoTreg(current, observed);
+  const send = memoTreg(current, async (url, init) => {
+    const response = await observed(url, init);
+    if (response.status === 429) limited();
+    return response;
+  });
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson(spend)] : [])];
+  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson(spend)] : [])]
+    .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
+      ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
   // Our own records always get their turn; "not connected" is about the outside sources.
   const none = (field: Field) => !external.some((s) => standsAlone(s, field));
   // A sister entity may already have either field for the same decision maker.
@@ -229,7 +261,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     const hit = who.person ? await ctx.runQuery(internal.outreach.sharedLookup, { contactId, person: who.person, field }) : null;
     if (!hit) return undefined;
     const note = `Same decision maker as ${hit.from}; copied, no charge`;
-    return field === "phone" ? { found: { phones: hit.phones as Found["phones"] }, note } : { found: { emails: hit.emails as Found["emails"] }, note };
+    const found: Found = field === "phone" ? { phones: hit.phones as Found["phones"] } : { emails: hit.emails as Found["emails"] };
+    if (!plan) return {found, note};
+    const safe = await plan.guard(found);
+    // An old shared inbox without a positive check is not a verified hit.
+    if (safe.emails) safe.emails = safe.emails.filter(e => e.verified);
+    return {found: safe, note};
   };
   // Each source's turn as it happens, so the page can say what the lookup is doing.
   const progress: Progress = async (field, tries, asking) => {
@@ -246,6 +283,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
     ? work?.record : undefined;
   const execute = () => direct ? contactWaterfall({
+    prepare: plan?.prepare, hold: () => hold,
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
     linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send, resolveBusiness),
     ocean: listId && oceanKey(listId)
@@ -298,7 +336,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     // A throttled or interrupted work search may already have been
     // billed. A delayed job also lacks its original evidence.
     const finderFailed = work && o.field === "email" && o.tries.some(t => isWorkFinder(t.source) && t.outcome === "error");
-    const queued = storageState.failed || finderFailed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
+    const queued = plan || storageState.failed || finderFailed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
     if (queued.length) {
       for (const f of queued) retrying.add(f);
       continue;
@@ -322,7 +360,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       const person = outcomes.find((x) => x.field === "person")?.found.person ?? input.person;
       const who = { ...input, person };
       await say("phone", tries, checkers.find((c) => c.connected)?.name ?? "trestle");
-      const checked = await checkPhonesWith(phones, checkers, expectedNames(who), lineOwner(who), firstEmail);
+      const attributed = phones[0].matchedOfficer;
+      const owner = attributed ? {...who,person:{name:attributed,source:phones[0].source}} : who;
+      const pair = (attributed ?? who.person?.name) === (emailsKept[0]?.matchedOfficer ?? who.person?.name);
+      const checked = await checkPhonesWith(phones, checkers, expectedNames(owner), lineOwner(owner), pair ? firstEmail : undefined);
       phones = checked.phones;
       emailCheck = checked.email;
       phonesChecked = checked.tries.some((t) => t.outcome === "hit" || t.outcome === "miss");
@@ -682,14 +723,18 @@ async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void,
 
 // Cache only for the lifetime of one contact. Distinct queries still use the
 // same deployment-wide pacing, Starter cap and verifier leases as older runs.
-function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">) {
+function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">, cooldown?: () => void) {
   const requests = new Map<string, ReturnType<typeof publicSearch>>();
   async function search(query: string) {
     let limited = false;
     const results = await publicSearch(ctx, query, () => { limited = true; });
     const key = job && limited && starterKey(process.env);
-    if (!key || !job || !await ctx.runMutation(internal.outreach.reserveLookupLite, job)) return results;
+    if (!key || !job || !await ctx.runMutation(internal.outreach.reserveLookupLite, job)) {
+      if (limited) cooldown?.();
+      return results;
+    }
     const lite = await liteSearch(query, key).catch(() => undefined);
+    if (!Array.isArray(lite)) cooldown?.();
     return Array.isArray(lite) ? lite : results;
   }
   return (query: string) => {

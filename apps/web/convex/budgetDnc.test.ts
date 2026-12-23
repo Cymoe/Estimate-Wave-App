@@ -217,7 +217,7 @@ test.each(["disabled rate", "underpriced rate", "missing key", "lost response"])
   expect(await t.run((ctx) => ctx.db.query("walletTransactions").collect())).toEqual([]);
 });
 
-test("the default $20 admits exactly 1,000 bulk DNC checks, even with competing workers", async () => {
+test("the default $19.80 admits exactly 990 bulk DNC checks, even with competing workers", async () => {
   const { t, organizationId, read, fetchMock } = await fixture();
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
   const { userId } = (await t.run(ctx => ctx.db.query("memberships").unique()))!;
@@ -226,14 +226,14 @@ test("the default $20 admits exactly 1,000 bulk DNC checks, even with competing 
   expect((await t.query(internal.outreach.readiness, {})).bulkDnc).toMatchObject({
     priced: true, perNumberMicros: 20_000, screening: 0,
   });
-  expect(await reserve(999)).toEqual({ ok: true, units: 999 });
-  expect(await read(id)).toMatchObject({ capCents: 2000, usedMicros: 19_980_000 });
+  expect(await reserve(989)).toEqual({ ok: true, units: 989 });
+  expect(await read(id)).toMatchObject({ capCents: 1980, usedMicros: 19_780_000 });
   const last = await Promise.all([reserve(1), reserve(1)]);
   expect(last.filter(r => r.ok)).toHaveLength(1);
   expect(await reserve(1)).toMatchObject({ ok: false, error: expect.stringContaining("cap") });
   expect(await read(id)).toMatchObject({
-    usedMicros: 20_000_000, blocked: 2, walletCents: 0,
-    providers: [{ source: "tracerfy-dnc", usedMicros: 20_000_000, units: 1000, blocked: 2 }],
+    usedMicros: 19_800_000, blocked: 2, walletCents: 0,
+    providers: [{ source: "tracerfy-dnc", usedMicros: 19_800_000, units: 990, blocked: 2 }],
   });
   expect(fetchMock).not.toHaveBeenCalled();
 });

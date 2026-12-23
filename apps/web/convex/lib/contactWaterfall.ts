@@ -2,6 +2,7 @@
 // bundled paid trace cannot race a still-unchecked free phone or mailbox.
 import {
   CHECK_AT_MOST,
+  CREDIT_WAIT,
   ReceiptUnavailable,
   dedupeEmails,
   waterfall,
@@ -10,12 +11,15 @@ import {
   type Found,
   type Outcome,
   type Progress,
+  type Person,
   type Reuse,
   type TraceInput,
   type Try,
   type Vendor,
   type Verifier,
 } from "./skipTrace";
+import type { ContactPlan } from "./personPlan";
+import { orderedContacts } from "./fieldPlan";
 import type { Check } from "./freeEmail";
 
 type Needs = { person: boolean; phone: boolean; email: boolean };
@@ -24,6 +28,8 @@ type Options = {
   input: TraceInput;
   fields: Field[];
   vendors: Vendor[];
+  prepare?: (who: TraceInput, roster: Person[]) => Promise<ContactPlan>;
+  hold?: () => string | undefined;
   reuse?: Reuse;
   progress?: Progress;
   bulkDnc: boolean;
@@ -59,6 +65,7 @@ export function mailboxChecks(free: Options["freeCheck"], paid: Verifier, curren
     }
     return prior;
   }
+  const deferred = new Set<string>();
   const paidCache = new Map<string, Promise<Check>>();
   async function checkPaid(address: string): Promise<Check> {
     const key = address.trim().toLowerCase();
@@ -93,13 +100,14 @@ export function mailboxChecks(free: Options["freeCheck"], paid: Verifier, curren
       }
       let answer = await verify(e.email);
       if (answer.verdict === "pause" && allowPaid) answer = await checkPaid(e.email);
+      if (allowPaid && answer.verdict === "pause") deferred.add(e.email.trim().toLowerCase());
       if (answer.verdict === "valid") kept.push({ ...e, verified: true });
       else if (!requireValid && answer.verdict !== "invalid") kept.push(e);
       if (requireValid && kept.length) break;
     }
     return kept;
   }
-  return { verify, check, tries };
+  return { verify, check, tries, deferred };
 }
 
 export async function contactWaterfall(
@@ -108,8 +116,12 @@ export async function contactWaterfall(
 ) {
   const { fields, vendors, progress, reuse, current, bulkDnc } = options;
   let who = options.input;
+  let plan: ContactPlan | undefined;
+  let roster: Person[] = [];
+  const hold = () => options.hold?.();
+  const held = new Set<Field>();
   const outcomes = new Map<Field, Outcome>();
-  const need = (f: Field) => fields.includes(f) && !outcomes.get(f)?.source;
+  const need = (f: Field) => fields.includes(f) && !held.has(f) && !outcomes.get(f)?.source;
   const gaps = (): Needs => ({ person: need("person"), phone: need("phone"), email: need("email") });
   const pending = new Map<string, { email: Email; source: string }>();
   function remember(o: Outcome) {
@@ -119,6 +131,7 @@ export async function contactWaterfall(
       o.errors = [...prior.errors, ...o.errors];
     }
     outcomes.set(o.field, o);
+    if (o.field === "person" && o.found.officers?.length) roster = o.found.officers;
     if (o.found.person && o.field === "person") who = { ...who, person: o.found.person };
     if (o.field === "email" && o.found.emails?.length)
       who = { ...who, emails: [...new Set([...(who.emails ?? []), ...o.found.emails.map((e) => e.email)])] };
@@ -134,15 +147,18 @@ export async function contactWaterfall(
     }
     return valid;
   }
-  const stage = async (stack: Vendor[], wanted: Field[]) => {
+  const stage = async (stack: Vendor[], wanted: Field[], target?: TraceInput) => {
     const open = wanted.filter(need);
     if (!open.length) return;
     if (!(await current())) throw new Error("Lookup is no longer active.");
     // A permit can answer the phone field while its mailbox still needs
     // verification. Only a confirmed mailbox closes email discovery.
-    const answers = await waterfall(who, stack, open, reuse, progress, bulkDnc, (emails, vendor) =>
-      vendor.free ? confirmed(emails, vendor.name) : checks.check(emails, false, true),
-    );
+    const answers = await waterfall(target ?? who, stack, open, target ? undefined : reuse, progress, bulkDnc, async (emails, vendor) => {
+      if (vendor.free) return confirmed(emails, vendor.name);
+      const valid = await checks.check(emails, !!plan, true);
+      if (plan && !valid.length && checks.deferred.size) held.add("email");
+      return valid;
+    });
     for (const o of answers) remember(o);
   };
   async function extend(source: string, search: Discovery) {
@@ -175,6 +191,34 @@ export async function contactWaterfall(
   const publicSources = vendors.filter((v) => v.free && v.discovery);
   const paid = vendors.filter((v) => !v.free);
   await stage(local, fields);
+  // A saved primary officer must not hide other officers on the same filing.
+  // Keep this read separate so it cannot replace the saved decision maker.
+  if (options.prepare && who.company && !fields.includes("person") && (need("phone") || need("email"))) {
+    const registry = local.find(v => v.name === "tx-comptroller" && v.connected && !v.skipNote && !v.applies?.(who));
+    if (registry && await current()) {
+      try {
+        roster = (await registry.trace(who, "person")).officers ?? [];
+      } catch (error) {
+        if (/429|rate limit/i.test(String(error))) {
+          for (const f of ["phone", "email"] as const) if (need(f)) {
+            held.add(f);
+            outcomes.get(f)?.errors.push("Registry rate limit. Retry later.");
+          }
+        }
+      }
+    }
+  }
+  // Load historical answers before any new discovery or paid purchase.
+  const replay = async () => {
+    if (!options.prepare || !(need("email") || need("phone"))) return;
+    plan = await options.prepare(who, roster);
+    for (const previous of plan.reuse) {
+      if (!need("email") && !need("phone")) break;
+      await stage([previous], ["email", "phone"], who);
+    }
+  };
+  await replay();
+  const initialPerson = who.person;
   // When we know the officer, try the person directly before domain-based fallbacks.
   const personFirst = Boolean(who.person || !who.company);
   if (personFirst) await extend("linked", options.linked);
@@ -187,13 +231,15 @@ export async function contactWaterfall(
 
   // A registry can identify a previously unknown officer. That creates a
   // fresh opportunity for shared records and person searches before paid tracing.
-  await stage(paid, ["person"]);
+  if (!plan && !hold()) await stage(paid, ["person"]);
+  if (plan && who.person !== initialPerson) await replay();
   if (!officer && who.person && (need("phone") || need("email"))) {
     await stage([], ["email", "phone"]);
     await extend("linked", options.linked);
     if (options.ocean) await extend("leadocean", options.ocean);
   }
   for (const { email, source } of pending.values()) {
+    if (hold()) break;
     if (!need("email")) break;
     const emails = await checks.check([email], true, true);
     if (emails.length)
@@ -205,7 +251,49 @@ export async function contactWaterfall(
         tries: [{ source, outcome: "hit", note: "Confirmed by email check" }],
       });
   }
-  await stage(paid, ["email", "phone"]);
+  if (plan && need("email") && checks.deferred.size) held.add("email");
+  if (!plan && !hold()) await stage(paid, ["email", "phone"]);
+  if (plan) {
+    const active = plan;
+    // Finish evaluating BOTH fields of a bundled response before choosing
+    // the next source. Retain the successful field through a later hold.
+    let stop: string | undefined;
+    for (const vendor of orderedContacts(paid)) {
+      const open = () => (["email","phone"] as const).filter(f => need(f) && vendor.fields.includes(f));
+      if (!open().length || hold() || stop) continue;
+      const choices = active.targets(vendor);
+      if (!vendor.connected || vendor.skipNote || !choices.length) {
+        await stage([!choices.length && vendor.connected && !vendor.skipNote
+          ? { ...vendor, skipNote: "No eligible identity for this source" } : vendor], open(), who);
+        if (vendor.skipNote === CREDIT_WAIT) stop = CREDIT_WAIT;
+        continue;
+      }
+      for (const target of choices) {
+        const missing = open();
+        if (!missing.length || hold() || stop) break;
+        const input = {...target.input, requestedFields: missing};
+        const step: Vendor = { ...vendor, skipNote: target.note, trace: async (query, field) => {
+          const reply = await vendor.trace(query, field);
+          return active.accept(query, reply, missing);
+        }};
+        await stage([step], missing, input);
+        for (const field of missing) {
+          const last = outcomes.get(field)?.tries.at(-1);
+          if (last?.outcome === "error" || last?.note === CREDIT_WAIT) {
+            stop = last.note ?? "Review this lookup before continuing.";
+          }
+        }
+      }
+    }
+    for (const f of ["email","phone"] as const) {
+      const outcome = outcomes.get(f);
+      const reason = held.has(f) ? (outcome?.errors[0] ?? "Check the saved mailbox before continuing.") : (hold() ?? stop);
+      if (outcome && !outcome.source && reason && !outcome.errors.length) {
+        outcome.errors.push(reason);
+        outcome.tries.push({source:"lookup", outcome:"skipped", note:reason});
+      }
+    }
+  }
   const results = [...outcomes.values()];
   // Keep a complete field history even when paid sources were bypassed.
   for (const o of results)

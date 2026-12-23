@@ -5,11 +5,12 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
-import { analyzeReceipt, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { forOfficer } from "./lib/emailOutreach";
+import { analyzeReceipt, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
 import { ReceiptUnavailable, type TraceInput } from "./lib/skipTrace";
 
-const lifetime = 14 * 86400000;
+export const lifetime = 14 * 86400000;
 const noArchive = "The private copy could not be saved. Check with the provider before any retry.";
 const notSaved = "The reply did not lead to a saved contact field.";
 const scope = { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")) };
@@ -18,6 +19,20 @@ type Receipt = Doc<"outreachReceipts">;
 type Job = Pick<Receipt, "contactId" | "queueId" | "source">;
 type Summary = Pick<Receipt, "candidatePhones" | "candidateEmails"> & { reason: string };
 type Payload = Job & { status: number; input: TraceInput; body: string };
+
+// Bind the server-generated receipt to the exact request object. A later
+// attempt for a different officer or street cannot claim this receipt.
+type ReceiptId = Id<"outreachReceipts">;
+const issued = new WeakMap<TraceInput, Map<string, ReceiptId>>();
+export function receiptFor(input: TraceInput, source: string): { receiptId?: ReceiptId } {
+  const receiptId = issued.get(input)?.get(source);
+  return receiptId ? { receiptId } : {};
+}
+export function contactChannel<T extends { receiptId?: ReceiptId }>(channel: T) {
+  const visible = { ...channel };
+  delete visible.receiptId;
+  return visible;
+}
 
 // Only the inputs used by the lookup adapters. No research or unrelated
 // contact fields, even when the caller passed a richer contact document.
@@ -30,6 +45,9 @@ function traceInput({ name, company, person, property, mailing, seller, emails, 
 // contact fields consume it. There is deliberately no provider retry here.
 export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId: Job["contactId"],
   source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean } = {}): typeof fetch {
+  // One USASkips submission per transport. A new poll supersedes the
+  // previous provisional status only within that exact submission.
+  let pending: ReceiptId | undefined;
   return async (url, init) => {
     try {
       if (await open(await seal("lookup")) !== "lookup") throw new Error();
@@ -41,9 +59,11 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
     const job = { queueId, contactId, source, status };
     let file: Id<"_storage"> | undefined;
     let ambiguous = false;
+    let attributed: Response | undefined;
     try {
       const body = await response.clone().text();
-      ambiguous = source === "tracerfy" && response.ok && isAmbiguousTrace(input, body);
+      ambiguous = response.ok && ((source === "tracerfy" && isAmbiguousTrace(input, body)) ||
+        (source === "enformion" && isAmbiguousEnformion(input, body)));
       const payload: Payload = { ...job, body, input: traceInput(input) };
       const box = await seal(JSON.stringify(payload));
       try {
@@ -56,15 +76,35 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
       const { billed, credits, requestId, found, reason } = await analyzeReceipt(
         source, body, status, input, response.headers.get("x-request-id") ?? undefined,
       );
+      // Only the adjudicated person's channels may reach a named investor
+      // lookup. In particular the legacy Enformion adapter drops DNC flags
+      // and treats a connected line as verified. Preserve neither shortcut.
+      if (response.ok && (source === "enformion" || (source === "tracerfy" && (input.requestedFields || (input.company && input.person))))) {
+        if (reason) ambiguous = true;
+        if (!ambiguous) {
+          const person = {
+            phones: found.phones?.filter(p => !p.dnc && !p.litigator) ?? [],
+            emails: found.emails ?? [],
+          };
+          attributed = Response.json(source === "enformion" ? { person } : { hit: billed === "hit", persons: [person] });
+        }
+      }
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
-      const review = !file || billed === "hit" || !!reason || !!(found.person || candidatePhones || candidateEmails);
-      const stored: boolean = await ctx.runMutation(internal.outreachReceipts.record, {
-        ...job, billed, credits, requestId, file, candidatePhones, candidateEmails,
-        review: review || ambiguous, reason: !file ? noArchive : ambiguous
-          ? "The reply may include another person. Check the saved match before using it." : reason,
+      let needsCheck = source === "usaskips" || source === "millionphones";
+      if (response.ok && !reason && (source === "fastappend" || source === "skipreach"))
+        needsCheck = JSON.parse(body).found !== false;
+      const review = needsCheck || !file || billed === "hit" || !!reason || !!(found.person || candidatePhones || candidateEmails);
+      const stored: ReceiptId | false = await ctx.runMutation(internal.outreachReceipts.record, {
+        ...job, pending, billed, credits, requestId, file, candidatePhones, candidateEmails,
+        review: review || ambiguous, reason: !file ? noArchive : reason ?? (ambiguous
+          ? "The reply may include another person. Check the saved match before using it." : undefined),
       });
       if (!stored) throw new Error();
+      if (source === "usaskips") pending = file ? stored : undefined;
+      const receipts = issued.get(input) ?? new Map<string, ReceiptId>();
+      receipts.set(source, stored);
+      issued.set(input, receipts);
     } catch {
       if (file) await ctx.storage.delete(file).catch(() => {});
       throw new ReceiptUnavailable();
@@ -75,7 +115,7 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
       storageState.review = true;
       throw new ReceiptUnavailable("review");
     }
-    return response;
+    return attributed ?? response;
   };
 }
 
@@ -85,9 +125,9 @@ export const record = internalMutation({
     status: v.number(), file: v.optional(v.id("_storage")), requestId: v.optional(v.string()),
     billed: v.union(v.literal("hit"), v.literal("miss"), v.literal("unknown")),
     credits: v.optional(v.number()), review: v.boolean(), reason: v.optional(v.string()),
-    candidatePhones: v.number(), candidateEmails: v.number(),
+    candidatePhones: v.number(), candidateEmails: v.number(), pending: v.optional(v.id("outreachReceipts")),
   },
-  handler: async (ctx, args): Promise<boolean> => {
+  handler: async (ctx, { pending, ...args }): Promise<ReceiptId | false> => {
     const job = await ctx.db.get(args.queueId);
     if (!job?.budgetId || job.contactId !== args.contactId) return false;
     const budget = await ctx.db.get(job.budgetId);
@@ -100,9 +140,17 @@ export const record = internalMutation({
     if (args.billed === "hit") receipts.billedHits++;
     if (args.source === "tracerfy") receipts.credits += args.credits ?? 0;
     if (args.review) receipts.review++;
+    if (pending && args.source === "usaskips" && args.file) {
+      const previous = await ctx.db.get(pending);
+      if (previous?.review && previous.queueId === args.queueId && previous.contactId === args.contactId &&
+          previous.source === args.source && previous.budgetId === budget._id && previous.file && !previous.saved) {
+        await ctx.db.patch(pending, { review: false });
+        receipts.review--;
+      }
+    }
     await ctx.db.patch(budget._id, { receipts });
     if (args.file) await ctx.scheduler.runAfter(lifetime, internal.outreachReceipts.expire, { id });
-    return true;
+    return id;
   },
 });
 
@@ -124,18 +172,33 @@ export const expire = internalMutation({
 // Called in the same transaction as an actual contact write, including
 // delayed DNC settlement. A rejected or unpaid field cannot count as saved.
 export async function markReceiptSaved(ctx: MutationCtx, budgetId: Receipt["budgetId"], contactId: Job["contactId"],
-  source: string, queueId?: Job["queueId"]) {
-  const row = await ctx.db.query("outreachReceipts").withIndex("by_result", q =>
-    q.eq("budgetId", budgetId).eq("contactId", contactId).eq("source", source)).order("desc").first();
-  if (!row || row.saved || row.status < 200 || row.status >= 300 || (queueId && row.queueId !== queueId)) return;
-  const budget = await ctx.db.get(budgetId);
-  if (!budget?.receipts || row.organizationId !== budget.organizationId) return;
-  const receipts = budget.receipts;
-  const review = !!row.reason;
-  if (row.review && !review) receipts.review--;
-  receipts.saved++;
-  await ctx.db.patch(row._id, { saved: true, review });
-  await ctx.db.patch(budgetId, { receipts });
+  source: string, queueId?: Job["queueId"], channels: { source: string; receiptId?: ReceiptId }[] = []) {
+  const exact = new Map(channels.flatMap(c => c.receiptId ? [[c.receiptId, c.source] as const] : []));
+  const replay = source === "saved-contact";
+  const rows = exact.size ? await Promise.all([...exact.keys()].map(id => ctx.db.get(id))) :
+    await ctx.db.query("outreachReceipts").withIndex("by_result", q =>
+      q.eq("budgetId", budgetId).eq("contactId", contactId).eq("source", source)).order("desc").take(2);
+  // Old jobs lack a receipt ID. Never guess when several replies could fit.
+  if (!exact.size && (rows.length !== 1 || replay)) return;
+  if (!rows.length) return;
+  const current = await ctx.db.get(budgetId);
+  if (!current) return;
+  for (const row of rows) {
+    if (!row || row.contactId !== contactId || row.saved || row.status < 200 || row.status >= 300 ||
+        row.organizationId !== current.organizationId || row.listId !== current.listId ||
+        (exact.size && exact.get(row._id) !== row.source)) continue;
+    if (replay) {
+      if (!["tracerfy", "enformion"].includes(row.source) || !row.file || row._creationTime + lifetime <= Date.now()) continue;
+    } else if (row.budgetId !== budgetId || row.source !== source || (queueId && row.queueId !== queueId)) continue;
+    const budget = await ctx.db.get(row.budgetId);
+    if (!budget?.receipts || row.organizationId !== budget.organizationId || row.listId !== budget.listId) continue;
+    const receipts = budget.receipts;
+    const review = !!row.reason;
+    if (row.review && !review) receipts.review--;
+    receipts.saved++;
+    await ctx.db.patch(row._id, { saved: true, review });
+    await ctx.db.patch(row.budgetId, { receipts });
+  }
 }
 
 const flagged = (ctx: QueryCtx, organizationId: Receipt["organizationId"], listId?: Receipt["listId"]) =>
@@ -230,7 +293,7 @@ export const reprocess = action({
       payload = JSON.parse(await open(await file.text()));
       if (payload.contactId !== r.contactId || payload.source !== r.source || payload.queueId !== r.queueId ||
           payload.status !== r.status || payload.input.name !== r.name || payload.input.company !== r.company ||
-          (payload.input.person && payload.input.person.name !== r.person)) throw new Error();
+          (payload.input.person && !forOfficer({ matchedOfficer: payload.input.person.name }, r.person))) throw new Error();
     } catch {
       fail("INVALID", "The saved reply no longer matches this contact or could not be opened.");
     }

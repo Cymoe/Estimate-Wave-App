@@ -2436,6 +2436,8 @@ describe("a company's lists", () => {
       ["leadmagic-mobile", false, [["phone", 0, 0, 0]]],
       ["hunter", false, [["email", 0, 0, 0]]],
       ["leadmagic", false, [["email", 0, 0, 0]]],
+      ...["usaskips", "usaskips-search", "skipreach", "millionphones", "fastappend"].map(name =>
+        [name, false, [["phone", 0, 0, 0], ["email", 0, 0, 0]]]),
       ["trestle", true, [["phone", 1, 1, 0], ["email", 1, 1, 0]]],
       ["twilio", false, [["phone", 0, 0, 0]]],
       ["tracerfy-dnc", false, [["phone", 0, 0, 0]]],
