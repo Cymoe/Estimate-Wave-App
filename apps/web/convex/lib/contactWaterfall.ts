@@ -221,9 +221,9 @@ export async function contactWaterfall(
   const initialPerson = who.person;
   // When we know the officer, try the person directly before domain-based fallbacks.
   const personFirst = Boolean(who.person || !who.company);
-  if (personFirst && !hold()) await extend("linked", options.linked);
-  if (who.company && !hold()) await stage(publicSources, fields);
-  if (!personFirst && !hold()) await extend("linked", options.linked);
+  if (personFirst && !plan?.review) await extend("linked", options.linked);
+  if (who.company && !plan?.review) await stage(publicSources, fields);
+  if (!personFirst && !plan?.review) await extend("linked", options.linked);
   // A manager first found by the extended search can also unlock shared records.
   if (!personFirst && who.person && (need("phone") || need("email"))) await stage([], ["email", "phone"]);
   const officer = who.person;
