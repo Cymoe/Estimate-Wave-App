@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { issue, seal, replyKey, sealReply } from "./research-envelope.mjs";
-import { researchRequest } from "./research-list.mjs";
-import { runResearch } from "./research-runner.mjs";
+import { downloadReply, researchRequest } from "./research-list.mjs";
+import { publishResult, runResearch } from "./research-runner.mjs";
 
 const owner = { company: "Private company", sender: "owner@example.test" };
 const weekly = { date: "2026-12-28", revision: 1 };
@@ -40,6 +43,64 @@ test("a due or paused response crosses both public hops encrypted", async () => 
     assert.equal(notes.length, 2);
     assert.match(notes[1], /^Research sealed [a-zA-Z0-9._-]+$/);
     assert.doesNotMatch(notes.join(" "), /Private|example\.test|Rental homes/);
+  }
+});
+
+test("Actions returns only a status notice and a single encrypted file for the exact run", async t => {
+  for (const value of [
+    { due: false, reason: "outside window" },
+    { due: true, ...brief, target: 25, exclude: Array.from({ length: 250 }, (_, i) => "Private operator " + i + "a".repeat(56)), truncated: true },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), "research-test-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const env = { RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output") };
+    const path = join(dir, "research-reply.jwe");
+    const send = async envelope => {
+      const result = await runResearch("mock", envelope, () => value);
+      const notice = publishResult(result, env);
+      if (!envelope) {
+        assert.equal(notice, result);
+        assert.ok(!existsSync(path));
+        return "Research " + notice;
+      }
+      assert.equal(notice, "reply ready");
+      assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), "reply=true\n");
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.doesNotMatch(readFileSync(path, "utf8"), /Private|outside window|Rental homes/);
+      assert.throws(() => publishResult(result, env));
+      let destination;
+      const token = downloadReply(93, (cmd, args) => {
+        assert.equal(cmd, "gh");
+        assert.deepEqual(args.slice(0, -1), ["run", "download", "93", "--repo", "Cymoe/Estimate-Wave-App", "--name", "research-reply", "--dir"]);
+        destination = args.at(-1);
+        assert.equal(statSync(destination).mode & 0o077, 0);
+        copyFileSync(path, join(destination, "research-reply.jwe"));
+      });
+      assert.ok(!existsSync(destination));
+      return "Research sealed " + token;
+    };
+    assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
+  }
+});
+
+test("missing, malformed, oversized and ambiguous artifacts fail closed", () => {
+  assert.equal(publishResult("weekly registered", {}), "weekly registered");
+  assert.throws(() => publishResult("sealed ***", {}));
+  assert.throws(() => downloadReply(null, () => assert.fail()));
+  for (const write of [
+    () => {},
+    path => writeFileSync(path, "***"),
+    path => writeFileSync(path, "a".repeat(32001)),
+    path => symlinkSync(import.meta.filename, path),
+    path => { writeFileSync(path, "a..b.c.d"); writeFileSync(path + ".extra", "x"); },
+    () => { throw Error(); },
+  ]) {
+    let dir;
+    assert.throws(() => downloadReply(1, (_, args) => {
+      dir = args.at(-1);
+      write(join(dir, "research-reply.jwe"));
+    }));
+    assert.ok(dir && !existsSync(dir));
   }
 });
 
