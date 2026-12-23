@@ -1,13 +1,11 @@
 // Run locally as the authenticated repository owner. Read private input from
 // stdin only. Never place plaintext in git, a dispatch field, or a log.
-import { fstatSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { fstatSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { replyKey, seal, validateReplyFile } from "./research-envelope.mjs";
+import { replyKey, seal } from "./research-envelope.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -24,24 +22,7 @@ function api(path, body) {
   );
   return result.trim() ? JSON.parse(result) : null;
 }
-export function downloadReply(runId, execute = execFileSync) {
-  if (!Number.isSafeInteger(runId) || runId < 1) throw Error();
-  const dir = mkdtempSync(join(tmpdir(), "scout-reply-"));
-  try {
-    execute("gh", ["run", "download", String(runId), "--repo", repo, "--name", "research-reply", "--dir", dir],
-      { stdio: "pipe", timeout: 60000 });
-    const files = readdirSync(dir);
-    if (files.length !== 1 || files[0] !== "research-reply.jwe") throw Error();
-    const path = join(dir, files[0]);
-    const file = lstatSync(path);
-    if (!file.isFile() || file.nlink !== 1 || file.size > 32000) throw Error();
-    return validateReplyFile(readFileSync(path, "utf8"));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function dispatch(envelope = "", expectedSha, mode) {
+async function dispatch(envelope = "", expectedSha) {
   if (expectedSha && api("git/ref/heads/main").object.sha !== expectedSha)
     throw Error();
   const request = randomUUID();
@@ -67,10 +48,6 @@ async function dispatch(envelope = "", expectedSha, mode) {
         a.annotation_level === "notice" && a.message.startsWith("Research "),
     );
     if (notes.length !== 1) throw Error();
-    if (envelope && mode === "--weekly-due") {
-      if (!expectedSha || notes[0].message !== "Research reply ready") throw Error();
-      return "Research sealed " + downloadReply(run.id);
-    }
     return notes[0].message;
   }
   throw Error();
@@ -171,14 +148,14 @@ function privateFile(fd) {
 }
 
 // Only use an unmodified client matching the owner workflow on main.
-function weeklyDispatch(mode) {
+function weeklyDispatch() {
   const git = (...args) => execFileSync("git", args, {
     cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: "pipe",
   }).trim();
   if (git("status", "--porcelain", "--", "research*.mjs")) throw Error();
   const head = git("rev-parse", "HEAD");
   if (!/^[0-9a-f]{40}$/.test(head)) throw Error();
-  return envelope => dispatch(envelope, head, mode);
+  return envelope => dispatch(envelope, head);
 }
 
 async function main() {
@@ -187,7 +164,7 @@ async function main() {
   const weekly = mode?.startsWith("--weekly-");
   if (weekly) privateFile(0);
   if (mode === "--weekly-due") privateFile(1);
-  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, weekly ? weeklyDispatch(mode) : dispatch);
+  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, weekly ? weeklyDispatch() : dispatch);
   if (mode === "--weekly-due") privateFile(1);
   writeFileSync(1, result + "\n");
 }
