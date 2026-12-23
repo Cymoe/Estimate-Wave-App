@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { issue, sealReply, unseal } from "./research-envelope.mjs";
+import { issue, sealReply, unseal, validateReplyFile } from "./research-envelope.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 export async function runResearch(key, envelope, invoke) {
@@ -45,6 +47,16 @@ export async function runResearch(key, envelope, invoke) {
   return state + " " + members + " drafts verified, zero scheduled";
 }
 
+// Actions notices are for status only. The caller retrieves the encrypted
+// reply from the same verified workflow run, never from a public log.
+export function publishResult(message, env = process.env) {
+  if (!message.startsWith("sealed ")) return message;
+  const token = validateReplyFile(message.slice("sealed ".length));
+  writeFileSync(join(env.RUNNER_TEMP, "research-reply.jwe"), token, { flag: "wx", mode: 0o600 });
+  appendFileSync(env.GITHUB_OUTPUT, "reply=true\n");
+  return "reply ready";
+}
+
 async function run() {
   const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
   if (!/^(dev|prod):basic-owl-573\|.+$/.test(key)) throw Error();
@@ -64,7 +76,7 @@ async function run() {
   });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) run()
-  .then((message) => console.log("::notice::Research " + message))
+  .then((message) => console.log("::notice::Research " + publishResult(message)))
   .catch(() => {
     console.error(
       "Research request failed. Check scope, duplicates and saved drafts before retrying.",

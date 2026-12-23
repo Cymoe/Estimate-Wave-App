@@ -58,14 +58,21 @@ export async function unseal(secret, envelope) {
 }
 
 // Only the local caller holds the return key. Its public half travels inside
-// the sealed request. A public Actions annotation contains only a compact JWE.
+// the sealed request. The short-lived reply artifact holds only a compact JWE.
+export function validateReplyFile(token) {
+  // Compact ECDH-ES has an empty second segment. Never publish a raw value.
+  if (typeof token !== "string" || token.length > 32000 ||
+      !/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
+    throw Error();
+  return token;
+}
+
 export async function replyKey() {
   const { publicKey, privateKey } = await generateKeyPair(alg, { crv: "P-256" });
   return {
     recipient: await exportJWK(publicKey),
     async open(token) {
-      if (typeof token !== "string" || token.length > 32000) throw Error();
-      const { plaintext } = await compactDecrypt(token, privateKey, {
+      const { plaintext } = await compactDecrypt(validateReplyFile(token), privateKey, {
         keyManagementAlgorithms: [alg],
         contentEncryptionAlgorithms: [enc],
       });
