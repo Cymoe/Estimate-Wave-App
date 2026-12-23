@@ -118,7 +118,7 @@ export async function contactWaterfall(
   let who = options.input;
   let plan: ContactPlan | undefined;
   let roster: Person[] = [];
-  const hold = () => options.hold?.();
+  const hold = () => options.hold?.() ?? (plan?.review ? "Check the saved reply before buying another lookup." : undefined);
   const held = new Set<Field>();
   const outcomes = new Map<Field, Outcome>();
   const need = (f: Field) => fields.includes(f) && !held.has(f) && !outcomes.get(f)?.source;
@@ -221,13 +221,13 @@ export async function contactWaterfall(
   const initialPerson = who.person;
   // When we know the officer, try the person directly before domain-based fallbacks.
   const personFirst = Boolean(who.person || !who.company);
-  if (personFirst) await extend("linked", options.linked);
-  if (who.company) await stage(publicSources, fields);
-  if (!personFirst) await extend("linked", options.linked);
+  if (personFirst && !hold()) await extend("linked", options.linked);
+  if (who.company && !hold()) await stage(publicSources, fields);
+  if (!personFirst && !hold()) await extend("linked", options.linked);
   // A manager first found by the extended search can also unlock shared records.
   if (!personFirst && who.person && (need("phone") || need("email"))) await stage([], ["email", "phone"]);
   const officer = who.person;
-  if (officer && options.ocean) await extend("leadocean", options.ocean);
+  if (officer && options.ocean && !hold()) await extend("leadocean", options.ocean);
 
   // A registry can identify a previously unknown officer. That creates a
   // fresh opportunity for shared records and person searches before paid tracing.

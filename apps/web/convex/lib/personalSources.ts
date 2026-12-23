@@ -113,7 +113,7 @@ export function personalRequest(
     if (target) return { first: target.who.first, last: target.who.last, company: target.company };
     return;
   }
-  if (name === "usaskips-search") return localCandidate(input);
+  if (name === "usaskips-search" || (name === "fastappend" && !personalIdentity(input))) return localCandidate(input);
   if (!["usaskips", "skipreach", "fastappend"].includes(name)) return;
   const target = personalIdentity(input);
   if (!target) return;
@@ -480,16 +480,13 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
     name,
     enabled,
     paid,
-    personalIdentity,
-    "Requires a named individual with a supported street and ZIP",
+    (input) => personalIdentity(input) ?? (name === "fastappend" ? localCandidate(input) : undefined),
+    name === "fastappend" ? "Needs an officer with a known city" : "Requires a named individual with a supported street and ZIP",
     async (id, wanted, send) => {
       if (!config || !key) return {};
-      const { who, address } = id;
-      const query = {
-        first_name: who.first,
-        last_name: who.last,
-        ...address,
-      };
+      const query = "who" in id
+        ? { first_name: id.who.first, last_name: id.who.last, ...id.address }
+        : { first_name: id.first, last_name: id.last, city: id.city, state: id.state };
       const res = await send(config.url, {
         method: "POST",
         credentials: "omit",
@@ -502,6 +499,9 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
       });
       const body = await read(res);
       if (body.found === false || excluded(body)) return {};
+      // A name and city are only candidate evidence, never authority to
+      // attribute a phone or email. Stop here for review of the receipt.
+      if (!("who" in id)) throw new ReceiptUnavailable("review");
       if (!sameIdentity(id, body) || body.candidates || body.results || body.persons) return {};
       return candidates(name, wanted, list(body.phones), list(body.emails));
     },

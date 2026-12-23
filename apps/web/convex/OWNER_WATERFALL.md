@@ -83,7 +83,7 @@ remaining allowance across prior approvals. Enhanced searches need new approval.
 | Skipreach | 50,000 | Named person and supported street |
 | MillionPhones via Treg | 75,000 | Named officer and company |
 | Tracerfy | 100,000 | Name and address |
-| FastAppend | 100,000 | Optional, separately confirmed bulk terms |
+| FastAppend | 100,000 | Optional bulk terms, name and city require review |
 | EnformionGO | 250,000 | Name and corroborated address |
 
 The new routes are disabled by default. Enable only after confirming maximum

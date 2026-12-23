@@ -254,3 +254,14 @@ test("an invalid first mailbox cannot let a later unverified answer trigger more
   expect(result.find((r) => r.field === "phone")?.source).toBe("skipreach");
   expect(result.find((r) => r.field === "email")?.source).toBeUndefined();
 });
+
+test("an ambiguous saved identity holds the unresolved fields before a purchase", async () => {
+  const later = vendor("tracerfy", both);
+  const options = setup([later], {review: true});
+  const results = await contactWaterfall(options);
+  expect(later.trace).not.toHaveBeenCalled();
+  for (const result of results) {
+    expect(result.source).toBeUndefined();
+    expect(result.errors.join(" ")).toContain("saved reply");
+  }
+});

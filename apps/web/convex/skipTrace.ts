@@ -241,9 +241,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
-  const search = lookupSearch(ctx, direct, limited);
+  const lookup = lookupSearch(ctx, direct, limited);
+  const search: typeof lookup = query => hold ? Promise.resolve([]) : lookup(query);
   const { calls, observed } = observeTreg();
   const send = memoTreg(current, async (url, init) => {
+    if (hold) return new Response(null, { status: 429 });
     const response = await observed(url, init);
     if (response.status === 429) limited();
     return response;

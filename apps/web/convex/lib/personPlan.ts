@@ -14,6 +14,7 @@ type Job = { contactId: Id<"outreachContacts">; queueId: Id<"outreachQueue">; li
 type Target = { input: TraceInput; note?: string };
 export type ContactPlan = {
   reuse: Vendor[];
+  review?: boolean;
   targets: (vendor: Vendor) => Target[];
   accept: (input: TraceInput, result: Found, fields: Field[]) => Promise<Found>;
 };
@@ -70,6 +71,9 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
     const reuse: Vendor[] = [];
     const targets: {input: TraceInput; covered: string[]; review: string[]}[] = [];
     // The archived reply cache is local to this one org, list and queue row.
+    // Even a missing or outdated address must not prevent the earlier
+    // receipt from being inspected. Never import based on a city alone.
+    const historical = !streets.length ? await savedContactEvidence(ctx, job, input, fields, cache) : undefined;
     for (const who of streets) {
       const saved = await savedContactEvidence(ctx, job, who, fields, cache);
       if (saved.vendor) {
@@ -80,17 +84,19 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
     }
     return {
       reuse,
+      review: !!historical?.review.length || targets.some(t => t.review.length > 0),
       targets(v) {
         if (!personalSource(v.name)) return [{input}];
         if (v.name === "millionphones") return people.map(input => ({input}));
-        if (v.name === "usaskips-search") {
+        if (v.name === "usaskips-search" || v.name === "fastappend") {
           if (!input.company) return [{input}];
           const key = (x: TraceInput) => {
             const p = officerName(x.person);
             return p && JSON.stringify([p.first.toLowerCase(), p.last.toLowerCase()]);
           };
           const withStreet = new Set(streets.map(key));
-          return people.filter(x => !withStreet.has(key(x))).map(input => ({input}));
+          const cityOnly = people.filter(x => !withStreet.has(key(x)));
+          return [...(v.name === "fastappend" ? streets : []), ...cityOnly].map(input => ({input}));
         }
         return targets.map(({input, covered, review}) => ({ input,
           note: review.includes(v.name) ? "Earlier reply needs identity review" :

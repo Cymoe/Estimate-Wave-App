@@ -458,3 +458,14 @@ describe("Single-row USASkips jobs", () => {
     expect(personalRequest("other", company)).toBeUndefined();
   });
 });
+
+it("a FastAppend name and city reply stays private and cannot release the first match", async () => {
+  const { get, send } = fake(fast, addressHit);
+  await expect(get("fastappend").trace(noStreet, "email")).rejects.toThrow(ReceiptUnavailable);
+  expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({
+    first_name: "Dana", last_name: "Reyes", city: "Midland", state: "TX",
+  });
+  expect(personalRequest("fastappend", noStreet)).toEqual({
+    first: "Dana", last: "Reyes", city: "Midland", state: "TX",
+  });
+});
