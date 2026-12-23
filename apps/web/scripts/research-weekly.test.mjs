@@ -1,13 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { issue, seal, replyKey, sealReply } from "./research-envelope.mjs";
-import { downloadReply, researchRequest } from "./research-list.mjs";
-import { publishResult, runResearch } from "./research-runner.mjs";
+import { researchRequest } from "./research-list.mjs";
+import { runResearch } from "./research-runner.mjs";
 
 const owner = { company: "Private company", sender: "owner@example.test" };
 const weekly = { date: "2026-12-28", revision: 1 };
@@ -41,66 +38,11 @@ test("a due or paused response crosses both public hops encrypted", async () => 
     }, notes);
     assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
     assert.equal(notes.length, 2);
-    assert.match(notes[1], /^Research sealed [a-zA-Z0-9._-]+$/);
+    assert.ok(notes[1].startsWith("Research sealed "));
+    const receipt = JSON.parse(notes[1].slice("Research sealed ".length));
+    assert.deepEqual(Object.keys(receipt).sort(), ["ciphertext", "iv", "protected", "tag"]);
+    assert.doesNotMatch(notes[1], /[.\r\n]/);
     assert.doesNotMatch(notes.join(" "), /Private|example\.test|Rental homes/);
-  }
-});
-
-test("Actions returns only a status notice and a single encrypted file for the exact run", async t => {
-  for (const value of [
-    { due: false, reason: "outside window" },
-    { due: true, ...brief, target: 25, exclude: Array.from({ length: 250 }, (_, i) => "Private operator " + i + "a".repeat(56)), truncated: true },
-  ]) {
-    const dir = mkdtempSync(join(tmpdir(), "research-test-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const env = { RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output") };
-    const path = join(dir, "research-reply.jwe");
-    const send = async envelope => {
-      const result = await runResearch("mock", envelope, () => value);
-      const notice = publishResult(result, env);
-      if (!envelope) {
-        assert.equal(notice, result);
-        assert.ok(!existsSync(path));
-        return "Research " + notice;
-      }
-      assert.equal(notice, "reply ready");
-      assert.equal(readFileSync(env.GITHUB_OUTPUT, "utf8"), "reply=true\n");
-      assert.equal(statSync(path).mode & 0o777, 0o600);
-      assert.doesNotMatch(readFileSync(path, "utf8"), /Private|outside window|Rental homes/);
-      assert.throws(() => publishResult(result, env));
-      let destination;
-      const token = downloadReply(93, (cmd, args) => {
-        assert.equal(cmd, "gh");
-        assert.deepEqual(args.slice(0, -1), ["run", "download", "93", "--repo", "Cymoe/Estimate-Wave-App", "--name", "research-reply", "--dir"]);
-        destination = args.at(-1);
-        assert.equal(statSync(destination).mode & 0o077, 0);
-        copyFileSync(path, join(destination, "research-reply.jwe"));
-      });
-      assert.ok(!existsSync(destination));
-      return "Research sealed " + token;
-    };
-    assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
-  }
-});
-
-test("missing, malformed, oversized and ambiguous artifacts fail closed", () => {
-  assert.equal(publishResult("weekly registered", {}), "weekly registered");
-  assert.throws(() => publishResult("sealed ***", {}));
-  assert.throws(() => downloadReply(null, () => assert.fail()));
-  for (const write of [
-    () => {},
-    path => writeFileSync(path, "***"),
-    path => writeFileSync(path, "a".repeat(32001)),
-    path => symlinkSync(import.meta.filename, path),
-    path => { writeFileSync(path, "a..b.c.d"); writeFileSync(path + ".extra", "x"); },
-    () => { throw Error(); },
-  ]) {
-    let dir;
-    assert.throws(() => downloadReply(1, (_, args) => {
-      dir = args.at(-1);
-      write(join(dir, "research-reply.jwe"));
-    }));
-    assert.ok(dir && !existsSync(dir));
   }
 });
 
@@ -113,6 +55,27 @@ test("only the requesting client can open the bounded due result", async () => {
   await assert.rejects(sealReply(caller.recipient, { long: "x".repeat(22528) }));
   await assert.rejects(researchRequest(owner, "--weekly-due",
     offline(() => ({ due: false, reason: "paused", privateField: "forbidden" }))));
+});
+
+test("a large history uses one bounded encrypted status receipt without a file download", async () => {
+  const value = { due: true, ...brief, target: 25,
+    exclude: Array.from({ length: 250 }, (_, i) => "Private operator " + i + "a".repeat(56)), truncated: true };
+  const notes = [];
+  const send = offline(() => value, notes);
+  assert.deepEqual(JSON.parse(await researchRequest(owner, "--weekly-due", send)), value);
+  assert.ok(notes[1].length < 32000);
+  assert.doesNotMatch(notes[1], /Private operator|example|Rental homes|[.\r\n]/);
+});
+
+test("missing, partial or unexpected reply fields cannot confirm a run", async () => {
+  const pair = await replyKey();
+  const value = { due: false, reason: "outside window" };
+  const receipt = await sealReply(pair.recipient, value);
+  assert.deepEqual(await pair.open(receipt), value);
+  for (const invalid of ["***", "", receipt.slice(0, -2), JSON.stringify(value),
+    JSON.stringify({ ...JSON.parse(receipt), other: "field" })]) {
+    await assert.rejects(pair.open(invalid));
+  }
 });
 
 test("registration and no-results acknowledgments are checked", async () => {

@@ -3,6 +3,8 @@
 import { hkdfSync } from "node:crypto";
 import {
   CompactEncrypt,
+  FlattenedEncrypt,
+  flattenedDecrypt,
   compactDecrypt,
   generateKeyPair,
   exportJWK,
@@ -57,22 +59,20 @@ export async function unseal(secret, envelope) {
   );
 }
 
-// Only the local caller holds the return key. Its public half travels inside
-// the sealed request. The short-lived reply artifact holds only a compact JWE.
-export function validateReplyFile(token) {
-  // Compact ECDH-ES has an empty second segment. Never publish a raw value.
-  if (typeof token !== "string" || token.length > 32000 ||
-      !/^[A-Za-z0-9_-]+\.\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
-    throw Error();
-  return token;
-}
-
+// Deliver a bounded JSON receipt over the same Actions channel as issue().
+// Only the requesting process holds the private return key. The only public
+// fields are the protected JOSE header, ciphertext, IV and authentication tag.
+// No credentials, private key material or unencrypted result leave the runner.
 export async function replyKey() {
   const { publicKey, privateKey } = await generateKeyPair(alg, { crv: "P-256" });
   return {
     recipient: await exportJWK(publicKey),
     async open(token) {
-      const { plaintext } = await compactDecrypt(validateReplyFile(token), privateKey, {
+      if (typeof token !== "string" || token.length > 32000) throw Error();
+      const receipt = JSON.parse(token);
+      if (!receipt || Object.keys(receipt).sort().join() !== "ciphertext,iv,protected,tag" ||
+          Object.values(receipt).some(v => typeof v !== "string" || !/^[A-Za-z0-9_-]+$/.test(v))) throw Error();
+      const { plaintext } = await flattenedDecrypt(receipt, privateKey, {
         keyManagementAlgorithms: [alg],
         contentEncryptionAlgorithms: [enc],
       });
@@ -87,7 +87,10 @@ export async function sealReply(recipient, result) {
   const plain = encode(result);
   if (kty !== "EC" || crv !== "P-256" || !x || !y || plain.length > 22 * 1024)
     throw Error();
-  return new CompactEncrypt(plain)
+  const receipt = await new FlattenedEncrypt(plain)
     .setProtectedHeader({ alg, enc })
     .encrypt(await importJWK({ kty, crv, x, y }, alg));
+  const { ciphertext, iv, protected: header, tag } = receipt;
+  if (!ciphertext || !iv || !header || !tag) throw Error();
+  return JSON.stringify({ ciphertext, iv, protected: header, tag });
 }
