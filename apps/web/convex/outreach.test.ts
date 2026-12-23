@@ -3558,7 +3558,7 @@ describe("a company's lists", () => {
     expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false, sources: ["enformion"] });
     expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
     expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org })).toMatchObject({ asked: 1, dryRun: false });
-    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone", "email"], true, ["tracerfy"]]]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.retrySources]))).toEqual([[["phone", "email"], true, { phone: ["enformion"], email: ["enformion"] }]]);
     const asked = (await read()).rows.find((r) => r.id === madeUp.id)!;
     expect([asked.enrichment.phone.status, asked.enrichment.email.status]).toEqual(["running", "running"]);
     // Once asked, not counted again; an owner already asked by EnformionGO was never counted.

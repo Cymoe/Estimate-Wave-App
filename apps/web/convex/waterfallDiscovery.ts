@@ -543,7 +543,7 @@ export const reserveWork: RegisteredMutation<"internal", ObjectType<typeof workA
     const prior = (fingerprint: string) => ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
       q.eq("organizationId", organizationId).eq("fingerprint", fingerprint)).first();
     if (await prior(work.key)) return { ok: false, error: WORK_ALREADY_CHECKED };
-    const result = await reserveUsage(ctx, budgetId, organizationId, source, 1);
+    const result = await reserveUsage(ctx, budgetId, organizationId, source, 1, false, false, job.contactId);
     if (result.ok) {
       await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: work.key });
       if (work.nameKey !== work.key && !await prior(work.nameKey))
@@ -578,7 +578,7 @@ export const reservePerson: RegisteredMutation<"internal", ObjectType<typeof per
     const prior = await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
       q.eq("organizationId", job.organizationId).eq("fingerprint", fingerprint)).first();
     if (prior) return { ok:false, error: "This person and address were already checked" };
-    const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
+    const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone, job.contactId);
     if (result.ok) await ctx.db.insert("outreachWorkAttempts", {organizationId: job.organizationId, fingerprint});
     return result;
   },

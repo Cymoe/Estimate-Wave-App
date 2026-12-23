@@ -223,3 +223,92 @@ test("a staff retry with discovery disabled cannot use a bare investor LLC even 
   expect(after.queue).toEqual([]);
   expect(after.receipts).toEqual([]);
 });
+
+test("a recent miss is visible on both Find paths, scoped to the reviewed source, and consumed once", async () => {
+  const { t, owner, scope, target, snapshot, request } = await fixture(false);
+  const { organizationId } = scope;
+  await t.run(ctx => ctx.db.patch(organizationId, { toolsUnlockedAt: new Date().toISOString(), walletBalanceCents: 1000 }));
+  const read = async () => (await owner.as.query(api.outreach.contacts, { organizationId })).rows.find(r => r.id === target)!;
+  expect((await read()).enrichment.email).not.toHaveProperty("retrySources");
+  vi.stubEnv("LEADMAGIC_API_KEY", "fixture");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", "{}");
+  expect((await read()).enrichment.email).not.toHaveProperty("retrySources");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"leadmagic":20000,"hunter":20000}');
+  expect((await read()).enrichment.email).toMatchObject({ retrySources: ["leadmagic"] });
+  const page = await owner.as.query(api.outreach.contactsPage, { organizationId });
+  expect(page.rows.find(r => r.id === target)?.enrichment.email).toMatchObject({ retrySources: ["leadmagic"] });
+  const before = await snapshot();
+  const args = {
+    ...scope, contactIds: [target], fields: ["email" as const], sourceRetries: [{ contactId: target, email: ["leadmagic"] }],
+    providerBudget: { runKey: "single-find", capCents: 2 },
+  };
+  vi.stubEnv("LEADMAGIC_API_KEY", "");
+  vi.stubEnv("HUNTER_API_KEY", "fixture");
+  expect(await owner.as.mutation(api.outreach.enrich, args)).toMatchObject({ queued: 0 });
+  expect(await snapshot()).toEqual(before);
+  vi.stubEnv("LEADMAGIC_API_KEY", "fixture");
+  expect(await owner.as.mutation(api.outreach.enrich, args)).toMatchObject({ queued: 1 });
+  expect(await owner.as.mutation(api.outreach.enrich, args)).toMatchObject({ queued: 0 });
+  expect((await snapshot()).queue).toMatchObject([{ retrySources: { email: ["leadmagic"] } }]);
+  request.mockImplementation(async () => Response.json({ status: "not_found" }));
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(String(request.mock.calls[0][0])).toContain("api.leadmagic.io");
+  const after = await snapshot();
+  expect(after.passes).toEqual(before.passes);
+  expect(after.charges).toEqual([]);
+  expect(after.budgets).toMatchObject([{ usedMicros: 20000 }]);
+  expect((await read()).enrichment.email).toMatchObject({ status: "none", retrySources: ["hunter"] });
+  expect(await owner.as.mutation(api.outreach.enrich, args)).toMatchObject({ queued: 0 });
+  expect((await snapshot()).queue).toEqual([]);
+});
+
+test("an older investor approval can discover a new personal source without rebuying a bundled miss", async () => {
+  const { t, owner, scope, target, snapshot, request } = await fixture();
+  const { organizationId } = scope;
+  vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
+  vi.stubEnv("TRACERFY_API_KEY", "fixture");
+  const prior = await t.run(ctx => openBudget(ctx, organizationId, owner.userId, scope.listId, { runKey: "previous", capCents: 1980 }));
+  const at = new Date(Date.now() - 2 * 86400000).toISOString();
+  await t.run(async ctx => {
+    await ctx.db.patch(organizationId, { toolsUnlockedAt: at, walletBalanceCents: 1000 });
+    await ctx.db.patch(target, { enrichment: {
+      person: { status: "found" },
+      phone: { status: "none", at, budgetId: prior, tries: [{ source: "tracerfy", outcome: "miss" }] },
+      email: { status: "none", at, budgetId: prior, tries: [{ source: "tracerfy", outcome: "skipped", note: "Not connected" }] },
+    } });
+  });
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"usaskips":20000}');
+  vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "true");
+  vi.stubEnv("USASKIPS_API_KEY", "usk_fixture");
+  const view = await owner.as.query(api.outreach.contacts, { organizationId });
+  const cells = view.rows.find(r => r.id === target)!.enrichment;
+  expect(cells.phone).toMatchObject({ retrySources: ["usaskips"] });
+  expect(cells.email).toMatchObject({ retrySources: ["usaskips"] });
+  const before = await snapshot();
+  const result = await owner.as.mutation(api.outreach.enrich, {
+    ...scope, bulk: true, contactIds: [target], fields: ["phone", "email"],
+    sourceRetries: [{ contactId: target, phone: ["usaskips", "tracerfy"], email: ["tracerfy"] }],
+  });
+  expect(result.queued).toBe(1);
+  const after = await snapshot();
+  expect(after.queue).toMatchObject([{ fields: ["phone"], retrySources: { phone: ["usaskips"] }, discovery: true, unified: true }]);
+  expect(after.passes).toEqual(before.passes);
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("a fresh approval cannot silently repeat a recent miss without the explicit single-owner override", async () => {
+  const { t, owner, scope, target, snapshot, request } = await fixture(false);
+  await t.run(ctx => ctx.db.patch(scope.organizationId, { toolsUnlockedAt: new Date().toISOString(), walletBalanceCents: 1000 }));
+  const args = {
+    ...scope, contactIds: [target], fields: ["email" as const],
+    providerBudget: { runKey: "manual-repeat", capCents: 1980 },
+  };
+  expect(await owner.as.mutation(api.outreach.enrich, args)).toMatchObject({ queued: 0 });
+  const manual = { ...args, sourceRetries: [{ contactId: target, repeatRecent: true }] };
+  expect(await owner.as.mutation(api.outreach.enrich, { ...manual, bulk: true })).toMatchObject({ queued: 0 });
+  expect((await snapshot()).budgets).toEqual([]);
+  expect(await owner.as.mutation(api.outreach.enrich, manual)).toMatchObject({ queued: 1 });
+  expect((await snapshot()).queue).toHaveLength(1);
+  expect(request).not.toHaveBeenCalled();
+});

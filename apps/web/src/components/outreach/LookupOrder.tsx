@@ -19,7 +19,11 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
         </p>
         <p>
           <strong className="text-white">Paid sources in order.</strong>{' '}
-          Only approved lookups can use credits, within the provider cap. The Midland investor limit is $19.80. Wallet fees need separate approval. Only missing fields continue to the next eligible source.
+          Only approved lookups can use credits, within the provider cap. Midland 5+ company investors share one $19.80 limit across lookups, retries and screening. Wallet fees need separate approval. Only missing fields continue to the next eligible source.
+        </p>
+        <p>
+          <strong className="text-white">Recent misses.</strong>{' '}
+          For 30 days, Find retries a missing phone or email only with newly available sources. To repeat an earlier search, open the owner and choose Try again.
         </p>
         <dl aria-label="Paid source order" className="divide-y divide-[#333333] border-y border-[#333333]">
           {contactOrder.map(({ id, needs }, i) => {

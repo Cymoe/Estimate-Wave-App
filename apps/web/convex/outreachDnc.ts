@@ -53,7 +53,13 @@ const waiting = (ctx: MutationCtx, organizationId: Id<"organizations">) =>
 // without a budget) stay queued and may reuse the resulting cached answers.
 async function nextGroup(ctx: MutationCtx, organizationId: Id<"organizations">) {
   const rows = await waiting(ctx, organizationId).take(OWNERS_PER_JOB);
-  return rows.filter((row) => row.budgetId === rows[0].budgetId);
+  const first = rows[0];
+  if (!first) return [];
+  // A mixed approval has two spending scopes. Group them separately so an
+  // unrelated number never consumes the investor campaign's remaining limit.
+  const members = first.budgetId ? (await ctx.db.get(first.budgetId))?.midlandMembers : undefined;
+  return rows.filter(row => row.budgetId === first.budgetId &&
+    members?.includes(row.contactId) === members?.includes(first.contactId));
 }
 
 async function closeBatch(ctx: MutationCtx, batch: Batch) {
@@ -128,7 +134,7 @@ export const claim = internalMutation({
         await startSettlement(ctx, batch, "Tracerfy is not connected.");
         return null;
       }
-      const reservation = await reserveUsage(ctx, budgetId, organizationId, SOURCE, numbers.length, true);
+      const reservation = await reserveUsage(ctx, budgetId, organizationId, SOURCE, numbers.length, true, false, rows[0].contactId);
       if (!reservation.ok) {
         await startSettlement(ctx, batch, reservation.error);
         return null;

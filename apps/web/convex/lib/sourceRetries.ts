@@ -1,0 +1,48 @@
+import type { Doc } from "../_generated/dataModel";
+import { contactSource, extraSource } from "./fieldPlan";
+import { MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
+
+type Cell = NonNullable<Doc<"outreachContacts">["enrichment"]>["phone"];
+type Tries = NonNullable<Cell["tries"]>;
+type Attempt = Tries[number];
+export type SourceRetries = NonNullable<Doc<"outreachQueue">["retrySources"]>;
+export const retryFields = ["phone", "email"] as const;
+export const recentMiss = (cell: Cell) =>
+  cell.status === "none" && !!cell.at && Date.now() < Date.parse(cell.at) + 30 * 86_400_000;
+
+const attempted = (t: Attempt) => t.outcome !== "skipped" || t.note === MISSED_BEFORE;
+
+// A disconnected step is evidence. An empty cell by itself is not. Older
+// approvals can predate an adapter and therefore have no skipped step for it.
+export function eligibleSources(
+  field: keyof SourceRetries,
+  cell: Cell,
+  sibling: Cell,
+  sources: Vendor[],
+  investorPlan: boolean,
+  previous?: string[],
+) {
+  if (cell.status !== "none" || cell.simulated) return [];
+  const eligible: string[] = [];
+  for (const { name, fields, connected, free } of sources) {
+    if (free || !connected || !fields.includes(field)) continue;
+    if (investorPlan ? !contactSource(name) : extraSource(name)) continue;
+    const history = cell.tries?.filter(t => t.source === name) ?? [];
+    if (history.some(attempted) || cell.source === name) continue;
+    // One request can buy both channels. A bundled miss on the other
+    // field must not be paid for again just because this field was skipped.
+    if (fields.includes("phone") && fields.includes("email") &&
+        (sibling.source === name || sibling.tries?.some(t => t.source === name && attempted(t)))) continue;
+    if (history.some(t => t.note === NOT_CONNECTED) ||
+        (!history.length && previous && !previous.includes(name))) eligible.push(name);
+  }
+  return eligible;
+}
+
+// Retain earlier evidence for future source changes without recording those
+// attempts in this run's provider statistics a second time.
+export function retainHistory(prior: Tries | undefined, current: Tries | undefined) {
+  if (!prior?.length) return current;
+  const replaced = new Set(current?.map(t => t.source));
+  return [...prior.filter(t => !replaced.has(t.source)), ...(current ?? [])];
+}

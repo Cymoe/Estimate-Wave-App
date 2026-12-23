@@ -16,7 +16,7 @@ import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas,
 import { buildPersonPlan } from "./lib/personPlan";
 import { personalSources, isUsaSkipsRead } from "./lib/personalSources";
 import { extraSource, personalSource } from "./lib/fieldPlan";
-import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
+import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
 import { receiptFetch } from "./outreachReceipts";
@@ -145,6 +145,9 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // that no longer carries the original discovery flags.
   const approval = queueId ? await budgetForJob(ctx, queueId) : undefined;
   const spend = approval?.spend;
+  const retrySources = approval?.retrySources;
+  if (retrySources && !approval?.lookupSources)
+    throw new Error("New-source lookup is missing its approved provider list.");
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
@@ -182,8 +185,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       return metered(url, init);
     };
     const archived = receiptFetch(ctx, queueId, contactId, source, who, send, storageState);
-    // Never issue a second finder request after a timeout or rate limit.
-    if ((work && isWorkFinder(source)) || (plan && personalSource(source))) return paced(timedFetch(archived), reserveSlot(ctx), process.env);
+    // A restricted retry must never repeat a potentially billed request
+    // in the transport, even on the older path without discovery enabled.
+    if (retrySources || (work && isWorkFinder(source)) || (plan && personalSource(source)))
+      return paced(timedFetch(archived, source === "opensosdata" ? SLOW_CALL_TIMEOUT_MS : undefined), reserveSlot(ctx), process.env);
     return sourceFetch(
       reserveSlot(ctx), process.env, archived,
       source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
@@ -213,14 +218,14 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const simulate = process.env.OUTREACH_SIMULATE !== "off" && !vendors(process.env).some((s) => standsAlone(s, "phone"));
   if (input.sample) return await runSample(ctx, contactId, input, wanted, false);
   const own = await ownRecords(ctx, input, wanted);
-  if (simulate && !unified) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own, paid);
+  if (simulate && !unified && !retrySources) return await runPractice(ctx, { contactId, attempt, queueId, bulk, skip }, input, wanted, own, paid);
   // In an approved lookup, check held Tracerfy using only its free account endpoint.
   // The trace itself still has to be reached in the waterfall and pass its normal spend checks.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
   const candidates = vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid);
   if (plan) candidates.push(...personalSources(process.env, paid));
-  for (const vendor of candidates) {
+  for (const vendor of scopeRetryVendors(candidates, retrySources)) {
     const s = work?.protect(vendor) ?? vendor;
     // New keys must not enlarge an in-flight run, even after a timeout or
     // on a later page. Older jobs predate approval of either LeadMagic tool.
@@ -344,12 +349,15 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     // A throttled or interrupted work search may already have been
     // billed. A delayed job also lacks its original evidence.
     const finderFailed = work && o.field === "email" && o.tries.some(t => isWorkFinder(t.source) && t.outcome === "error");
-    const queued = plan || storageState.failed || finderFailed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
+    const queued = retrySources || plan || storageState.failed || finderFailed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
     if (queued.length) {
       for (const f of queued) retrying.add(f);
       continue;
     }
-    if (!o.source && none(field)) {
+    // A scoped lookup can legitimately have only a follow-up source left.
+    // Keep a miss as a miss instead of turning it into an unrestricted failure.
+    const restricted = (field === "phone" || field === "email") && retrySources?.[field] !== undefined;
+    if (!o.source && !restricted && none(field)) {
       await ctx.runMutation(internal.outreach.recordEnrichment, {
         contactId,
         field,
@@ -419,7 +427,9 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       phones,
       emails,
       person: field === "person" ? o.found.person : undefined,
-      error: !o.source && finderFailed && isBusy(o.errors)
+      error: !o.source && retrySources && isBusy(o.errors)
+        ? "A source did not answer. No automatic retry was scheduled."
+        : !o.source && finderFailed && isBusy(o.errors)
         ? "The email finder did not answer. No automatic retry was scheduled." : errorOf(o, field),
       tries,
     });

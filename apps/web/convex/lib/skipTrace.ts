@@ -1736,14 +1736,6 @@ export const creditWaitError = (source: string) => source === "tracerfy"
 export const waitingOnCredit = (tries: Array<{ source: string; outcome: string; note?: string }>) =>
   tries.find((t) => (t.outcome === "skipped" && (t.note === CREDIT_WAIT || t.note === OLD_CREDIT_WAIT)) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
 
-/**
- * The sources a lookup passed over as not connected that are connected now: an owner who came back empty then may
- * have an answer from them. `tries` are the lines of one field's last lookup.
- */
-export function newlyConnected(tries: Array<{ source: string; outcome: string; note?: string }>, connected: ReadonlySet<string>): string[] {
-  return tries.filter((t) => t.outcome === "skipped" && t.note === NOT_CONNECTED && connected.has(t.source)).map((t) => t.source);
-}
-
 export async function waterfall(
   input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false,
   acceptEmails?: (emails: Email[], vendor: Vendor) => Promise<Email[]>,

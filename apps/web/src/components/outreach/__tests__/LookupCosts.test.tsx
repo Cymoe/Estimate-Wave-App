@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { LookupCosts } from '../LookupCosts';
+import { LookupCosts, type ProviderCampaign } from '../LookupCosts';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mockReview = jest.fn();
@@ -14,7 +14,7 @@ const row = {
   id: 'sample', created: 1234, requestId: 'req_demo', source: 'tracerfy', label: 'Sample LLC',
   billed: 'hit', credits: 5, saved: false, reason: 'No contact saved.', candidatePhones: 0, candidateEmails: 0, replayable: true,
 };
-let mockReport: typeof base & { receipts?: typeof receipts; hasReceiptReview?: boolean };
+let mockReport: typeof base & { receipts?: typeof receipts; hasReceiptReview?: boolean; campaign?: ProviderCampaign };
 jest.mock('../../../lib/api', () => ({ outreachAPI: {
   watchCosts: (_org: string, _list: string, report: (r: unknown) => void) => {
     report(mockReport);
@@ -59,6 +59,17 @@ it('leaves old reports unchanged and never offers review without permission', as
   await show('next-list');
   expect(el.querySelector('button')).toBeNull();
   expect(mockReview).not.toHaveBeenCalled();
+});
+
+it('separates the cumulative campaign balance down to a microdollar from the run and wallet', async () => {
+  mockReport = { ...base, campaign: { capMicros: 19_800_000, usedMicros: 19_799_999, remainingMicros: 1 } };
+  await show();
+  const summary = el.querySelector('summary')?.textContent;
+  expect(summary).toContain('Midland 5+ investors · $0.000001 left of $19.80 · $19.799999 reserved across runs');
+  expect(summary).toContain('Latest lookup · Provider estimate $3.80 of $19.46 · Outreach wallet $2.00');
+  mockReport = base;
+  await show('unrelated');
+  expect(el.querySelector('summary')?.textContent).not.toContain('Midland 5+ investors');
 });
 
 it('pages earlier replies, keeps expired rows read-only, and rechecks only the selected item', async () => {
