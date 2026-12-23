@@ -864,6 +864,7 @@ const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = 
   id: l._id,
   title: l.title,
   researchCampaignId: l.research?.campaignId,
+  scout: l.research?.scout,
   who: l.definition.who,
   definition: l.definition,
   rowCount: l.rowCount,

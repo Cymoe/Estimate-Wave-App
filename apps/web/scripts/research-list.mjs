@@ -53,11 +53,19 @@ async function main() {
   );
   const { sender, company, title, county, prospects, csv, edits } = raw;
   const editing = process.argv[2] === "--edit-drafts";
-  if (process.argv.length !== (editing ? 3 : 2) || editing !== Object.hasOwn(raw, "edits")) throw Error();
+  const attach = process.argv[2] === "--attach-scout";
+  const scout = attach || process.argv[2] === "--scout";
+  if (process.argv.length !== (editing || scout ? 3 : 2) ||
+      scout !== Object.hasOwn(raw, "scout") ||
+      (!attach && editing !== Object.hasOwn(raw, "edits"))) throw Error();
+  if (scout && ["prompt", "criteria", "offer"].some(k =>
+    !raw.scout[k]?.trim() || raw.scout[k].length > 2000)) throw Error();
   const columns = ["Prospect", "Email", "Subject", "Body", "Fit", "Source"];
   const quote = (value) =>
     '"' + String(value ?? "").replaceAll('"', '""') + '"';
   const input = {
+    ...(scout ? { scout: raw.scout } : {}),
+    ...(attach ? { attach: true } : {}),
     sender,
     company,
     title,
@@ -72,7 +80,7 @@ async function main() {
       : csv,
   };
 
-  if (editing) {
+  if (editing || (attach && Object.hasOwn(raw, "edits"))) {
     if (!Array.isArray(edits) || !edits.length || edits.length > 100) throw Error();
     const fields = columns.slice(0, 4);
     input.editCsv = [
@@ -91,7 +99,7 @@ async function main() {
   const key = JSON.parse(Buffer.from(note.slice(13), "base64url").toString());
   const result = await dispatch(await seal(key, input));
   if (
-    !/^Research (created|edited|existing) \d+ drafts verified, zero scheduled$/.test(
+    !/^Research (created|edited|attached|existing) \d+ drafts verified, zero scheduled$/.test(
       result,
     )
   )

@@ -307,6 +307,20 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('lets a touch user reuse Scout criteria without approving a campaign', async () => {
+    touchScreen = true;
+    const scout = { prompt: 'Find rental teams', criteria: 'Local managers', offer: 'Backup repairs' };
+    lists = [{ ...list, who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1', scout }];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    const panel = document.querySelector('details')!;
+    await act(async () => panel.querySelector('summary')!.click());
+    expect(panel.textContent).toContain(scout.criteria);
+    await act(async () => button('Copy search for chat').click());
+    expect(panel.querySelector('textarea')?.value).toContain('without scheduling or sending');
+    expect(button('Review research emails')).toBeTruthy();
+  });
+
   it('opens a fixed research list without property codes and offers draft review', async () => {
     lists = [{ ...list, who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1' }];
     contacts = twoContacts();

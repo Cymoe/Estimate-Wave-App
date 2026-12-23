@@ -20,6 +20,7 @@ import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
 import { SavedMatches } from '../components/outreach/SavedMatches';
 import { TregProviders } from '../components/outreach/TregProviders';
 import { CampaignImport } from '../components/outreach/CampaignImport';
+import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
@@ -1750,6 +1751,7 @@ const OutreachLists: React.FC = () => {
           </div>
         )}
       </header>
+      {organizationId && list?.scout && <ScoutSearch key={list.id} scout={list.scout} />}
       {organizationId && <CampaignImport researchCampaignId={list?.researchCampaignId} key={organizationId} organizationId={organizationId} companyName={selectedOrg?.name} onScheduled={(text) => setEmailNote({ text, good: true })} />}
       {data && <LookupCosts key={viewKey} organizationId={organizationId} listId={savedListId} />}
       {showAges && data && (

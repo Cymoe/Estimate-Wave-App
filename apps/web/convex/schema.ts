@@ -664,6 +664,7 @@ export const outreachPerson = v.object({
   /** Where the person was filed, when not on the owner itself: a sister company of the same family. */
   via: v.optional(v.string()),
 });
+export const scoutBrief = v.object({ prompt: v.string(), criteria: v.string(), offer: v.string() });
 /** What a contact can be enriched with. */
 export const outreachField = v.union(v.literal("phone"), v.literal("email"), v.literal("person"), v.literal("research"));
 /** One enrichment cell: locked until asked for; running through the stack; found (phone: charged), none (free) or failed (free). */
@@ -1558,7 +1559,7 @@ export default defineSchema({
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
     research: v.optional(v.object({
-      campaignId: v.id("emailCampaigns"), digest: v.string(),
+      campaignId: v.id("emailCampaigns"), digest: v.string(), scout: v.optional(scoutBrief),
     })),
     organizationId: v.id("organizations"),
     title: v.string(),

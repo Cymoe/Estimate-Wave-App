@@ -1520,6 +1520,7 @@ export type OutreachOwnerOfLead = { id: string; name: string; why: string; prope
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
 export type OutreachListSummary = {
   researchCampaignId?: string;
+  scout?: { prompt: string; criteria: string; offer: string };
   id: string;
   title: string;
   who: OutreachWho;
