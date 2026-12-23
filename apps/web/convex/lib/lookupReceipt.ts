@@ -1,5 +1,6 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
+import { parseAddressLookup } from "./personalSources";
 import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
 import { dedupeEmails, rankPhones, sameCompany, splitName, vendors, type Found, type TraceInput } from "./skipTrace";
@@ -122,7 +123,7 @@ export async function analyzeReceipt(
     const metaId = object(response.meta) && safeId(response.meta.request_id);
     if (metaId && !id) result.requestId = metaId;
 
-    // Only the instant trace documents this per-hit billing contract. A
+    // The instant trace documents this per-hit billing contract. A
     // DNC hit, HTTP 200, or a usable field is never evidence of a charge.
     if (source === "tracerfy") {
       const { credits_deducted: credits, hit, persons, persons_count: count } = response;
@@ -142,10 +143,9 @@ export async function analyzeReceipt(
       if (!rows(persons).length) return problem("The source reported a hit without a person record.");
     }
 
-    // These contracts require request-specific checks in their adapters
-    // (USASkips row reference, signed route, precise identity). Never
-    // recover personal channels from the raw body alone. The transport
-    // flags all non-empty replies until an accepted field is saved.
+    // A candidate list and the old batch responses do not establish
+    // identity. Direct address lookups below must pass the live adapter's
+    // attribution rules before either field can be considered for reuse.
     if (source === "usaskips-search") {
       if (response.total === 0 && Array.isArray(response.results) && !response.results.length &&
           !response.has_more && !response.next_page) return result;
@@ -153,7 +153,23 @@ export async function analyzeReceipt(
         ? "A name and locality alone cannot confirm identity. Verify the street before using these results."
         : unparsed);
     }
+    if (source === "usaskips" && ("found" in response || "credits_charged" in response) && !response.job_id) {
+      if (status !== 200) return problem(unparsed);
+      // A reported charge can be genuine even for a wrong person. Keep
+      // the evidence separate from permission to reuse either channel.
+      if (response.credits_charged === 1) {
+        result.credits = 1;
+        result.billed = "hit";
+      }
+      const found = parseAddressLookup(source, input, response);
+      if (!found) return problem(identity);
+      return response.found === false
+        ? { ...result, billed: "miss", credits: 0 }
+        : { ...result, found };
+    }
     if (source === "usaskips") {
+      // Legacy job receipts lack the live row reference used for validation.
+      // Keep them for review. They must never supply replay candidates.
       const entries = response.results ?? response.rows;
       if (!Array.isArray(entries) || entries.length !== 1 || !object(entries[0]) ||
           response.has_more || response.next_page || (response.total !== undefined && response.total !== 1))
@@ -162,11 +178,14 @@ export async function analyzeReceipt(
       if (!object(value) || value.error) return problem(unparsed);
       return result;
     }
-    if (source === "skipreach" || source === "fastappend" || source === "millionphones") {
+    if (source === "skipreach" || source === "fastappend") {
+      const found = status === 200 && parseAddressLookup(source, input, response);
+      return found ? { ...result, found } : problem(identity);
+    }
+    if (source === "millionphones") {
       if (response.found === false) return result;
       if (response.error || response.candidates || response.results || response.persons ||
-          (source === "millionphones" ? !object(response.person) :
-            !Array.isArray(response.phones) && !Array.isArray(response.emails))) return problem(unparsed);
+          !object(response.person)) return problem(unparsed);
       return result;
     }
     let payload = response;

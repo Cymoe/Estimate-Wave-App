@@ -61,7 +61,8 @@ never makes a provider request. A connection alone does not authorize a lookup.
 
 For newly approved investor searches with free discovery enabled, check the
 filing roster and supported personal addresses. Ignore unrelated entities,
-agents and ambiguous names. Recheck matching Tracerfy and EnformionGO receipts
+agents and ambiguous names. Recheck matching Tracerfy, EnformionGO, USASkips,
+Skipreach and FastAppend receipts
 for the current organization, list and contact while the encrypted copies
 remain available (14 days). Existing results and public searches come first.
 A free search cooldown holds paid discovery. Keep each field with the officer
@@ -98,6 +99,30 @@ and FastAppend additionally require an explicit per-route
 and response shape in `lib/personalSources.ts`. These are disabled adapter
 contracts until confirmed. Do not assume the vendor supports the shape or
 set a URL by guessing. There is no automatic batch purchase or refill.
+
+#### Connect USASkips for investor lookups
+
+1. Keep `OUTREACH_USASKIPS_ENABLED=false` in production Convex settings while
+   staging the connection. Generate a dedicated `usk_` key on the
+   [API page](https://usaskips.com/developers) and store it as
+   `USASKIPS_API_KEY`. Keep the separate age trial and candidate search off.
+2. Merge `"usaskips":20000` into the existing `OUTREACH_PROVIDER_MAX_MICROS`
+   JSON object. Preserve every other rate. Each request reserves two cents
+   against the existing cap even if USASkips reports zero credits on a miss.
+3. When ready, set `OUTREACH_USASKIPS_ENABLED=true` and check **Data sources →
+   How phone and email lookups work**. This checks local configuration only.
+   Each new investor lookup still needs a reviewed approval.
+
+For two recent misses, a new bundled source can appear on both fields in
+the quote even if one field predates saved provider lists. Previously tried
+sources are excluded. The queue only uses approved fields. A private reply
+can supply the other field during a later approved lookup for the same
+person and address. Recheck suppression, email validity and phone screening.
+
+Use the [single-person API](https://usaskips.com/skip-tracing-api/) for one
+named individual and supported street per request. One trace at a time across
+workers, up to 135 seconds for a documented 120-second response. A timeout or
+ambiguous reply does not trigger another paid submission. No webhook required.
 
 #### Deployment rates
 

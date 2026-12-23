@@ -17,6 +17,11 @@ export const extraSource = (name: string) =>
   !!contactSource(name) && !["leadmagic", "tracerfy", "enformion"].includes(name);
 export const personalSource = (name: string) => name !== "leadmagic" && !!contactSource(name);
 
+// Each of these buys one reply for a person and address, independent of
+// the requested fields. MillionPhones bills by field. A candidate search
+// cannot prove who owns a number or mailbox.
+export const bundledSources = ["tracerfy", "enformion", "usaskips", "skipreach", "fastappend"];
+
 export function orderedContacts<T extends { name: string }>(vendors: T[]): T[] {
   return contactOrder.flatMap(({ id }) => vendors.filter(v => v.name === id));
 }

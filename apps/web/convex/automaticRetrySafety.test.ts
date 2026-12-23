@@ -312,3 +312,45 @@ test("a fresh approval cannot silently repeat a recent miss without the explicit
   expect((await snapshot()).queue).toHaveLength(1);
   expect(request).not.toHaveBeenCalled();
 });
+
+test.each(["legacy email", "connected snapshot", "tried", "simulated", "already found", "no proof", "stale quote"] as const)(
+  "a bundled offer only bridges absent history before confirmation, %s", async scenario => {
+    const { t, owner, target, scope, snapshot, request } = await fixture();
+    const { organizationId, listId } = scope;
+    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"usaskips":20000,"leadmagic":20000}');
+    const at = new Date().toISOString();
+    const prior = await t.run(ctx => openBudget(ctx, organizationId, owner.userId, listId));
+    vi.stubEnv("USASKIPS_API_KEY", "usk_fixture");
+    vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "true");
+    vi.stubEnv("LEADMAGIC_API_KEY", "fixture");
+    await t.run(async ctx => {
+      const newer = await openBudget(ctx, organizationId, owner.userId, listId);
+      await ctx.db.patch(organizationId, { toolsUnlockedAt: at, walletBalanceCents: 1000, outreachFreeUsed: 5 });
+      await ctx.db.patch(target, { enrichment: {
+        person: { status: "found" },
+        phone: { status: "none", at, budgetId: scenario === "no proof" ? undefined : prior },
+        email: {
+          status: scenario === "already found" ? "found" : "none", at,
+          simulated: scenario === "simulated", budgetId: scenario === "connected snapshot" ? newer : undefined,
+          tries: scenario === "tried" ? [{ source: "usaskips", outcome: "miss" }] : [],
+        },
+      } });
+    });
+    const before = await snapshot();
+    const row = (await owner.as.query(api.outreach.contacts, { organizationId })).rows.find(r => r.id === target)!;
+    const paired = scenario === "legacy email" || scenario === "stale quote";
+    expect(row.enrichment.email.retrySources).toEqual(paired ? ["usaskips"] : undefined);
+    expect(row.enrichment.phone.retrySources).toEqual(["tried", "no proof"].includes(scenario) ? undefined : ["usaskips"]);
+    if (scenario === "stale quote") {
+      vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "false");
+      expect(await owner.as.mutation(api.outreach.enrich, {
+        ...scope, contactIds: [target], bulk: true, fields: ["phone", "email"],
+        sourceRetries: [{ contactId: target, phone: ["usaskips"], email: ["usaskips"] }],
+        providerBudget: { runKey: "stale-bundle", capCents: 4 },
+      })).toMatchObject({ queued: 0, costCents: 0 });
+    }
+    expect(await snapshot()).toEqual(before);
+    expect(request).not.toHaveBeenCalled();
+  },
+);

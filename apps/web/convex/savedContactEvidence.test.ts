@@ -295,3 +295,51 @@ test("USASkips submission, status and final array only credit the accepted recei
     expect(all.filter(row => row.saved).map(r => r._id)).toEqual([receipt]);
   });
 });
+
+test.each(["usaskips", "skipreach", "fastappend"])(
+  "%s keeps both fields privately and can supply the other one only under a later approval", async source => {
+    const { ctx, job, run, t, network } = await fixture();
+    const earlier = await t.run(async ctx => {
+      const live = (await ctx.db.get(job.queueId))!;
+      const { contactId, listId, organizationId } = live;
+      const userId = (await ctx.db.get(live.budgetId!))!.requestedBy;
+      const budgetId = await openBudget(ctx, organizationId, userId, listId);
+      return ctx.db.insert("outreachQueue", { organizationId, listId, contactId, at, budgetId,
+        notBefore: 0, state: "active", fields: ["email"] });
+    });
+    const trace: TraceInput = { ...input, requestedFields: ["email"] };
+    const send = vi.fn(async () => Response.json({
+      found: true, name: person.name, current_address: person.address, credits_charged: 1,
+      phones: [{ number: phone, line_type: "Mobile" }], emails: [email],
+    }));
+    await receiptFetch(ctx, earlier, job.contactId, source, trace, send)("https://fixture.invalid");
+    const id = receiptFor(trace, source).receiptId!;
+    expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ candidateEmails: 1, candidatePhones: 1, review: true });
+    expect((await run()).vendor).toBeUndefined(); // earlier job is still open
+    await t.run(async ctx => {
+      const original = (await ctx.db.get(earlier))!;
+      await markReceiptSaved(ctx, original.budgetId!, job.contactId, source, earlier, [{ source, receiptId: id }]);
+      await ctx.db.delete(earlier);
+    });
+    const before = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
+    const result = await run(["phone"]);
+    expect(result.covered).toEqual([source]);
+    expect(result.review).toEqual([]);
+    const candidate = await result.vendor?.trace(input);
+    expect(candidate).toEqual({ phones: [{ number: phone, line: "personal", type: "mobile", source,
+      matchedOfficer: person.name, receiptId: id }] });
+    expect(await result.vendor?.trace(input, "email")).toEqual({});
+    expect(await result.vendor?.trace(alternative)).toEqual({});
+    const wrongZip = { ...input, person: { ...person, address: person.address.replace("79701", "79702") } };
+    expect(await result.vendor?.trace(wrongZip)).toEqual({});
+    expect(await run(["phone"], wrongZip)).toMatchObject({ review: [source], vendor: undefined });
+    const recovered = await (await run(["email"])).vendor?.trace(input);
+    expect(recovered).toEqual({ emails: [{ email, source, matchedOfficer: person.name, receiptId: id }] });
+    expect((await t.run(ctx => ctx.db.get(job.contactId)))?.phones).toBeUndefined();
+    expect(await t.run(ctx => ctx.db.query("outreachBudgets").collect())).toEqual(before);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(network).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(lifetime + 1);
+    expect(await result.vendor?.trace(input)).toEqual({});
+  },
+);

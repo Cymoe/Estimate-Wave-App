@@ -23,7 +23,7 @@ import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
 import { contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
-import { eligibleSources, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
+import { eligibleSources, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { bindCampaign, maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
@@ -1504,6 +1504,8 @@ function sourceOffers(ctx: QueryCtx, staff = false) {
     const cells = cellsOf(c);
     const offer: SourceRetries = {};
     if (isSampleRun(c)) return offer;
+    const investor = discovery && c.kinds.includes("investor");
+    const legacy = new Set<keyof SourceRetries>();
     for (const field of retryFields) {
       const cell = cells[field];
       if (cell.status !== "none" || (!staff && !recentMiss(cell))) continue;
@@ -1511,12 +1513,14 @@ function sourceOffers(ctx: QueryCtx, staff = false) {
       const id = cell.budgetId;
       if (id && !snapshots.has(id)) snapshots.set(id, await ctx.db.get(id));
       const budget = id && snapshots.get(id);
+      if (!id || (budget && budget.organizationId === c.organizationId && !budget.lookupSources)) legacy.add(field);
       const allowed = eligibleSources(field, cell, cells[field === "phone" ? "email" : "phone"], sources,
-        discovery && c.kinds.includes("investor"),
+        investor,
         budget && budget.organizationId === c.organizationId ? budget.lookupSources : undefined)
         .filter(name => !holds!.has(name));
       if (allowed.length) offer[field] = allowed;
     }
+    if (investor && !staff && legacy.size) pairBundledOffers(offer, cells, legacy);
     return offer;
   };
 }

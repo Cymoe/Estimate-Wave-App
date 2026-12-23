@@ -18,6 +18,49 @@ describe("offline lookup receipts", () => {
     expect(network).not.toHaveBeenCalled();
   });
 
+  const address = "10 Test St Apt 1, Midland, TX 79701";
+  const lookup: TraceInput = {
+    ...input, person: { ...input.person!, address }, requestedFields: ["email"],
+  };
+  const direct = {
+    name: "Dana Reyes", current_address: address, found: true, credits_charged: 1,
+    phones: [{ number: "4325550100", line_type: "Mobile" }, { number: "4325550101", dnc: true }],
+    emails: ["dana@example.test"], relatives: [person],
+  };
+  it.each(["usaskips", "skipreach", "fastappend"])("retains both private candidates from %s for later approved checks", async source => {
+    const reply = await analyzeReceipt(source, JSON.stringify(direct), 200, lookup);
+    expect(reply).toEqual({
+      ...(source === "usaskips" ? { billed: "hit", credits: 1 } : { billed: "unknown" }),
+      found: {
+        phones: [{ number: "4325550100", type: "mobile", line: "personal", source }],
+        emails: [{ email: "dana@example.test", source }],
+      },
+    });
+    for (const changed of [
+      { ...direct, name: "Pat Reyes" }, { ...direct, current_address: address.replace("Apt 1", "Apt 2") },
+      { ...direct, candidates: [person] }, { ...direct, total_matches: 2 }, { ...direct, suppressed: true },
+    ]) {
+      const rejected = await analyzeReceipt(source, JSON.stringify(changed), 200, lookup);
+      expect(rejected).toMatchObject({ found: {}, reason: expect.any(String) });
+      if (source === "usaskips") expect(rejected).toMatchObject({ billed: "hit", credits: 1 });
+    }
+    expect((await analyzeReceipt(source, JSON.stringify(direct), 200, input)).found).toEqual({});
+  });
+
+  it("only accepts a zero-credit USASkips miss and ignores legacy job fields", async () => {
+    const miss = { found: false, credits_charged: 0 };
+    expect(await analyzeReceipt("usaskips", JSON.stringify(miss), 200, lookup))
+      .toEqual({ found: {}, billed: "miss", credits: 0 });
+    for (const data of [{ ...miss, credits_charged: 1 }, { ...miss, phones: direct.phones }, { ...direct, credits_charged: 0 }]) {
+      expect(await analyzeReceipt("usaskips", JSON.stringify(data), 200, lookup))
+        .toMatchObject({ found: {}, reason: expect.any(String) });
+    }
+    for (const data of [{ results: [direct] }, { rows: [direct] }, [direct]]) {
+      expect((await analyzeReceipt("usaskips", JSON.stringify(data), 200, lookup)).found).toEqual({});
+    }
+    expect((await analyzeReceipt("usaskips", JSON.stringify(direct), 202, lookup)).found).toEqual({});
+  });
+
   it("retains the billed hit when a matching person's fields are empty, invalid or not recognized", async () => {
     for (const details of [{}, { phones: [{ number: "123" }], emails: ["email@"] }, { mobile: "4325550123" }]) {
       const result = await trace({ ...hit, persons: [{ first_name: "Dana", last_name: "Reyes", ...details }] });
