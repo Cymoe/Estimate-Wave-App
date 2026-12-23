@@ -24,10 +24,11 @@ async function run() {
     if (result.status !== 0) throw Error();
     return JSON.parse(result.stdout);
   }
-  const { state } = convex("createResearchList");
+  const editing = Object.hasOwn(input, "editCsv");
+  const { state } = convex(editing ? "editResearchDrafts" : "createResearchList");
   const { members, drafts, scheduled } = convex("verifyResearchList");
   if (
-    !["created", "existing"].includes(state) ||
+    ![editing ? "edited" : "created", "existing"].includes(state) ||
     !Number.isSafeInteger(members) ||
     members < 1 ||
     members !== drafts ||

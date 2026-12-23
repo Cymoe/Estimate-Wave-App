@@ -1474,29 +1474,64 @@ export const createResearchList = internalMutation({
   },
 });
 
-// A separate read after commit. No recipient information in the runner log.
-export const verifyResearchList = internalQuery({
-  args: researchArgs,
-  handler: async (ctx, request) => {
-    const { existing: list, organizationId } = await researchTarget(ctx, request);
-    if (!list?.research || list.removing || list.archivedAt) fail("NOT_FOUND", "Missing research list.");
-    const { campaignId } = list.research;
-    const batch = await ctx.db.get(campaignId);
-    const rows = campaignRows(request.csv);
-    const emails = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
-    const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", list._id)).collect();
-    if (batch?.status !== "review" || batch.organizationId !== organizationId || batch.followUps.length || batch.approvedAt ||
-        members.length !== rows.length || list.rowCount !== rows.length || emails.length !== rows.length ||
-        new Set(emails.map(e => e.contactId)).size !== rows.length) fail("INVALID", "Check saved campaign.");
-    for (const row of rows) {
-      const email = emails.find(e => e.to === row.to);
-      if (!email || email.organizationId !== organizationId || email.status !== "draft" || email.sendAt != null || email.sentAt != null ||
-          email.subject !== row.subject || email.body !== row.body || email.step !== 0 ||
-          !members.some(m => m.contactId === email.contactId && m.organizationId === organizationId)) fail("INVALID", "Check saved drafts.");
-      const contact = await ctx.db.get(email.contactId);
-      if (!contact || contact.organizationId !== organizationId || !contact.listIds.includes(list._id) ||
-          contact.name !== row.name || contact.why !== row.why) fail("INVALID", "Check saved contact.");
+// The exact original input identifies the list and guards against overwriting manual edits.
+// Validate every row before patching any of them, including on a retry.
+async function researchReview(ctx: QueryCtx, request: ResearchRequest, editCsv?: string) {
+  const { existing: list, organizationId, userId } = await researchTarget(ctx, request);
+  if (!list?.research || list.removing || list.archivedAt) fail("NOT_FOUND", "Missing research list.");
+  const { campaignId } = list.research;
+  const batch = await ctx.db.get(campaignId);
+  const rows = campaignRows(request.csv);
+  const emails = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
+  const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", list._id)).collect();
+  if (batch?.status !== "review" || batch.organizationId !== organizationId || batch.followUps.length || batch.approvedAt ||
+      members.length !== rows.length || list.rowCount !== rows.length || emails.length !== rows.length ||
+      new Set(emails.map(e => e.contactId)).size !== rows.length) fail("INVALID", "Check saved campaign.");
+  const patches = [];
+  const edits = editCsv === undefined ? [] : campaignRows(editCsv);
+  const byRecipient = new Map(edits.map(e => [e.to, e]));
+  if (byRecipient.size !== edits.length) fail("INVALID", "Duplicate draft edit.");
+  for (const row of rows) {
+    const email = emails.find(e => e.to === row.to);
+    if (!email || email.organizationId !== organizationId || email.status !== "draft" || email.sendAt != null || email.sentAt != null ||
+        email.step !== 0 ||
+        !members.some(m => m.contactId === email.contactId && m.organizationId === organizationId)) fail("INVALID", "Check saved drafts.");
+    const contact = await ctx.db.get(email.contactId);
+    if (!contact || contact.organizationId !== organizationId || !contact.listIds.includes(list._id) ||
+        contact.name !== row.name || contact.why !== row.why) fail("INVALID", "Check saved contact.");
+    const edit = byRecipient.get(row.to);
+    const original = email.subject === row.subject && email.body === row.body;
+    if (!edit) {
+      if (!original) fail("INVALID", "An unselected draft changed.");
+      continue;
     }
-    return { members: members.length, drafts: emails.length, scheduled: 0 };
+    byRecipient.delete(row.to);
+    if (!batch.imported || batch.createdBy !== userId || row.name !== edit.name ||
+        contact.status !== "new" || contact.email?.state !== "drafted" || addressFor(contact.emails) !== row.to ||
+        await optedOut(ctx, organizationId, row.to)) fail("INVALID", "Check draft recipient.");
+    if (email.subject === edit.subject && email.body === edit.body) continue;
+    if (!original) fail("INVALID", "A draft changed since import.");
+    patches.push({ id: email._id, subject: edit.subject, body: edit.body });
+  }
+  if (byRecipient.size) fail("INVALID", "Recipient outside the saved list.");
+  return { members: members.length, drafts: emails.length, scheduled: 0, patches };
+}
+
+export const editResearchDrafts = internalMutation({
+  args: { ...researchArgs, editCsv: v.string() },
+  handler: async (ctx, { editCsv, ...request }) => {
+    const { patches } = await researchReview(ctx, request, editCsv);
+    for (const { id, subject, body } of patches) await ctx.db.patch(id, { subject, body });
+    return { state: patches.length ? "edited" : "existing" };
+  },
+});
+
+// Separate read after commit. No recipient information in the runner log.
+export const verifyResearchList = internalQuery({
+  args: { ...researchArgs, editCsv: v.optional(v.string()) },
+  handler: async (ctx, { editCsv, ...request }) => {
+    const { patches, ...counts } = await researchReview(ctx, request, editCsv);
+    if (patches.length) fail("INVALID", "Draft changes not confirmed.");
+    return counts;
   },
 });

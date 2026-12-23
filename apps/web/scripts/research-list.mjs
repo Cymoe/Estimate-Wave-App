@@ -48,9 +48,12 @@ async function dispatch(envelope = "") {
   throw Error();
 }
 async function main() {
-  const { sender, company, title, county, prospects, csv } = JSON.parse(
+  const raw = JSON.parse(
     readFileSync(0, "utf8"),
   );
+  const { sender, company, title, county, prospects, csv, edits } = raw;
+  const editing = process.argv[2] === "--edit-drafts";
+  if (process.argv.length !== (editing ? 3 : 2) || editing !== Object.hasOwn(raw, "edits")) throw Error();
   const columns = ["Prospect", "Email", "Subject", "Body", "Fit", "Source"];
   const quote = (value) =>
     '"' + String(value ?? "").replaceAll('"', '""') + '"';
@@ -69,6 +72,17 @@ async function main() {
       : csv,
   };
 
+  if (editing) {
+    if (!Array.isArray(edits) || !edits.length || edits.length > 100) throw Error();
+    const fields = columns.slice(0, 4);
+    input.editCsv = [
+      fields.join(","),
+      ...edits.map(row => {
+        if (Object.keys(row).length !== fields.length || fields.some(k => !row[k]?.trim())) throw Error();
+        return fields.map(k => quote(row[k])).join(",");
+      }),
+    ].join("\n");
+  }
   for (const field of ["title", "sender", "company", "county", "csv"])
     if (!input[field]?.trim()) throw Error();
   if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
@@ -77,7 +91,7 @@ async function main() {
   const key = JSON.parse(Buffer.from(note.slice(13), "base64url").toString());
   const result = await dispatch(await seal(key, input));
   if (
-    !/^Research (created|existing) \d+ drafts verified, zero scheduled$/.test(
+    !/^Research (created|edited|existing) \d+ drafts verified, zero scheduled$/.test(
       result,
     )
   )
@@ -86,7 +100,7 @@ async function main() {
 }
 main().catch(() => {
   console.error(
-    "Import unconfirmed. Check the owner workflow and Outreach before retrying the identical request.",
+    "Research request unconfirmed. Check the owner workflow and Outreach before retrying the identical request.",
   );
   process.exitCode = 1;
 });

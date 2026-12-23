@@ -73,3 +73,48 @@ test("the connected platform admin can save without a company membership, ordina
   expect((await t.mutation(create, request)).state).toBe("created");
   expect(await t.query(internal.emailOutreach.verifyResearchList, request)).toEqual({ members: 1, drafts: 1, scheduled: 0 });
 });
+
+test("sealed edits change only five of 25 drafts and never approve or queue", async () => {
+  const { t } = await fixture();
+  const header = "Prospect,Email,Subject,Body\n";
+  const rows = Array.from({length: 25}, (_, i) => `Rental ${i},office${i}@houses.net,Repairs,Hello`);
+  const original = { ...request, csv: header + rows.join("\n") };
+  await t.mutation(internal.emailOutreach.createResearchList, original);
+  const selected = [1, 2, 3, 5, 9];
+  const changes = selected.map(i => rows[i].replace("Repairs,Hello", 'Estimate,"Hi,\nthere"'));
+  const input = { ...original, editCsv: header + changes.join("\n") };
+  const edit = internal.emailOutreach.editResearchDrafts;
+  const verify = internal.emailOutreach.verifyResearchList;
+  const read = () => t.run(ctx => ctx.db.query("outreachEmails").collect());
+  const before = await read();
+  await expect(t.query(verify, input)).rejects.toThrow();
+  for (const patch of [{ company: "Other" }, { sender: "user@houses.net" }, { editCsv: "" },
+      { editCsv: input.editCsv + "\n" + changes[0] }, { editCsv: input.editCsv + "\nExtra,new@houses.net,X,Y" },
+      { editCsv: input.editCsv.replace("Rental 9", "Changed") }]) {
+    await expect(t.mutation(edit, { ...input, ...patch })).rejects.toThrow();
+  }
+  expect(await read()).toEqual(before);
+  expect((await t.mutation(edit, input)).state).toBe("edited");
+  expect(await t.query(verify, input)).toEqual({ members: 25, drafts: 25, scheduled: 0 });
+  expect((await t.mutation(edit, input)).state).toBe("existing");
+  expect(await read()).toEqual(before.map(e => selected.some(i => e.to === `office${i}@houses.net`)
+    ? { ...e, subject: "Estimate", body: "Hi,\nthere" } : e));
+});
+
+test("reject stale draft edits, scheduled messages and opt-outs", async () => {
+  const { t, organizationId } = await fixture();
+  await t.mutation(internal.emailOutreach.createResearchList, request);
+  const edit = () => t.mutation(internal.emailOutreach.editResearchDrafts, {
+    ...request, editCsv: request.csv.replace("Hello", "Updated"),
+  });
+  const e = await t.run(ctx => ctx.db.query("outreachEmails").unique());
+  await t.run(ctx => ctx.db.patch(e!._id, { body: "Manual change" }));
+  await expect(edit()).rejects.toThrow();
+  await t.run(ctx => ctx.db.patch(e!._id, { body: "Hello", sendAt: Date.now() }));
+  await expect(edit()).rejects.toThrow();
+  await t.run(async ctx => {
+    await ctx.db.patch(e!._id, { sendAt: undefined });
+    await ctx.db.insert("emailOptOuts", { organizationId, email: e!.to, at: new Date().toISOString(), how: "reply" });
+  });
+  await expect(edit()).rejects.toThrow();
+});
