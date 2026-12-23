@@ -39,6 +39,7 @@ import MarketplacePage from './pages/MarketplacePage';
 import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
+import ScoutPage from './pages/ScoutPage';
 import ConnectionsPage from './pages/ConnectionsPage';
 import { ToolsGate } from './components/market/tools';
 import FundAccountPage from './pages/FundAccountPage';
@@ -294,6 +295,16 @@ function AppRoutes() {
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
               <ReportPage />
+            </DashboardLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/scout"
+        element={
+          <ProtectedRoute>
+            <DashboardLayout fullWidth={true}>
+              <ToolsGate><ScoutPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }

@@ -1519,6 +1519,7 @@ export type OutreachContact = {
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
 export type OutreachListSummary = {
+  scoutSearch?: { prompt: string; criteria: string };
   researchCampaignId?: string;
   scout?: { prompt: string; criteria: string; offer: string };
   id: string;
@@ -1861,8 +1862,10 @@ export const outreachAPI = {
   setCounty: (organizationId: string, county: string) => run('mutation', api.outreach.setCounty, { organizationId, county }),
   preview: (organizationId: string, definition: OutreachDefinition): Promise<OutreachPreview> =>
     run('query', api.outreach.preview, { organizationId, definition }),
-  create: (organizationId: string, definition: OutreachDefinition, title?: string): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
-    run('mutation', api.outreach.create, defined({ organizationId, definition, title })),
+  scoutCounties: (organizationId: string): Promise<{ county: string; readyCounties: string[] }> =>
+    run('query', api.outreach.scoutCounties, { organizationId }),
+  create: (organizationId: string, definition: OutreachDefinition, title?: string, scoutSearch?: { prompt: string; criteria: string; requestId: string }): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
+    run('mutation', api.outreach.create, defined({ organizationId, definition, title, scoutSearch })),
   setBirthYear: (organizationId:string,contactId:string,key:string,year:number|null): Promise<OutreachContact['ownerAge']|null> =>
     run('mutation', api.outreach.setBirthYear, {organizationId, contactId, key, year}),
   /** Skip or un-skip, and the note; no note sent keeps the one there. */

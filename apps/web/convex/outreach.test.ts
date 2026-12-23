@@ -1857,6 +1857,70 @@ describe("land lists for an owner who also holds buildings", () => {
   });
 });
 
+describe("Scout county searches", () => {
+  const search = {
+    prompt: "Find commercial owners in Midland.",
+    criteria: "Commercial property owners in Midland County",
+    requestId: "d18ebc63-aea5-47f0-a4c7-3562cc20e589",
+  };
+  const definition = { county: "Midland", who: "commercial" } as const;
+
+  test("a retry after renaming returns the original list without recreating contacts or email campaigns", async () => {
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const args = { organizationId, definition, scoutSearch: search, title: "Find shops" };
+    const { listId } = await as.mutation(api.outreach.create, args);
+    await as.mutation(api.outreach.organizeList, { organizationId, listId, title: "Shops" });
+    const retry = await as.mutation(api.outreach.create, args);
+    expect(retry).toMatchObject({ listId, rowCount: 2, added: 0 });
+    await expect(as.mutation(api.outreach.create, { ...args, definition: { ...definition, limit: 1 } })).rejects.toThrow(/already used/);
+    const lists = await as.query(api.outreach.lists, { organizationId });
+    expect(lists).toHaveLength(1);
+    expect(lists[0].title).toBe("Shops");
+    expect(lists[0].scoutSearch).toEqual({ prompt: search.prompt, criteria: search.criteria });
+    expect(lists[0].scout).toBeUndefined();
+    expect(lists[0].researchCampaignId).toBeUndefined();
+    await t.run(async ctx => {
+      expect(await ctx.db.query("outreachContacts").collect()).toHaveLength(2);
+      expect(await ctx.db.query("emailCampaigns").collect()).toHaveLength(0);
+    });
+    const plain = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect((await as.query(api.outreach.lists, { organizationId })).find(l => l.id === plain.listId)).not.toHaveProperty("scoutSearch");
+  });
+
+  test("request IDs belong to a user and company, with access checks even on retries", async () => {
+    const t = setup();
+    const a = await proCompany(t);
+    const b = await proCompany(t, "other@example.org");
+    const locked = await signUp(t, "locked@example.org");
+    const args = { organizationId: a.organizationId, definition, scoutSearch: search };
+    const created = await a.as.mutation(api.outreach.create, args);
+    await expect(b.as.mutation(api.outreach.create, args)).rejects.toThrow();
+    await expect(b.as.query(api.outreach.scoutCounties, { organizationId: a.organizationId })).rejects.toThrow();
+    await expect(locked.as.query(api.outreach.scoutCounties, { organizationId: locked.organizationId })).rejects.toThrow(/funded/);
+    await expect(locked.as.mutation(api.outreach.create, { ...args, organizationId: locked.organizationId })).rejects.toThrow(/funded/);
+    await a.as.mutation(api.outreach.setCounty, { organizationId: a.organizationId, county: "Ector" });
+    expect(await a.as.query(api.outreach.scoutCounties, { organizationId: a.organizationId })).toEqual({ county: "Ector", readyCounties: [] });
+    const otherCompany = await b.as.mutation(api.outreach.create, { ...args, organizationId: b.organizationId });
+    expect(otherCompany.listId).not.toBe(created.listId);
+    await t.run(ctx => ctx.db.insert("memberships", { organizationId: a.organizationId, userId: b.userId, role: "member", createdAt: new Date().toISOString() }));
+    const otherUser = await b.as.mutation(api.outreach.create, args);
+    expect(otherUser.listId).not.toBe(created.listId);
+    expect(otherUser.listId).not.toBe(otherCompany.listId);
+  });
+
+  test("malformed Scout searches fail before creating a list", async () => {
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    for (const invalid of [{ prompt: " " }, { prompt: "x".repeat(501) }, { criteria: "" }, { criteria: "x".repeat(2001) }, { requestId: "oops" }]) {
+      await expect(as.mutation(api.outreach.create, { organizationId, definition, scoutSearch: { ...search, ...invalid } })).rejects.toThrow(/Scout/);
+    }
+    expect(await as.query(api.outreach.lists, { organizationId })).toEqual([]);
+  });
+});
+
 describe("a company's lists", () => {
   test("previews, saves a snapshot, works the rows, and removes it; Pro only; its own only", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });

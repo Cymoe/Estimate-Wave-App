@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { OutreachListSummary } from '../../lib/api';
 
 export function ScoutSearch({ scout }: { scout: NonNullable<OutreachListSummary['scout']> }) {

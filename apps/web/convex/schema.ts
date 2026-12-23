@@ -665,6 +665,7 @@ export const outreachPerson = v.object({
   via: v.optional(v.string()),
 });
 export const scoutBrief = v.object({ prompt: v.string(), criteria: v.string(), offer: v.string() });
+export const scoutSearch = v.object({ prompt: v.string(), criteria: v.string(), requestId: v.string() });
 /** What a contact can be enriched with. */
 export const outreachField = v.union(v.literal("phone"), v.literal("email"), v.literal("person"), v.literal("research"));
 /** One enrichment cell: locked until asked for; running through the stack; found (phone: charged), none (free) or failed (free). */
@@ -1558,6 +1559,8 @@ export default defineSchema({
 
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
+    // County searches keep their original filters and normal list refresh behavior.
+    scoutSearch: v.optional(scoutSearch),
     research: v.optional(v.object({
       campaignId: v.id("emailCampaigns"), digest: v.string(), scout: v.optional(scoutBrief),
     })),
@@ -1601,7 +1604,8 @@ export default defineSchema({
      * gone from the lists already. `alsoWorked` is how the delete was asked for.
      */
     removing: v.optional(v.object({ alsoWorked: v.boolean() })),
-  }).index("by_organization", ["organizationId"]),
+  }).index("by_organization", ["organizationId"])
+    .index("by_scout_request", ["organizationId", "createdBy", "scoutSearch.requestId"]),
 
   // The lists' rows before contacts (outreach:migrateRows moves them over on deploy; drop the table once it has run clean).
   outreachRows: defineTable({
