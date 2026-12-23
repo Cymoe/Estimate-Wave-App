@@ -1,0 +1,30 @@
+name: Inspect email eligibility and remaining allowance
+on:
+  push:
+    branches: [ops/investor-email-status-b8e2]
+permissions:
+  contents: read
+concurrency: scoped-provider-ops
+jobs:
+  check:
+    if: >-
+      github.repository == 'Cymoe/Estimate-Wave-App' &&
+      github.actor == 'Cymoe' && github.event.created &&
+      github.ref == 'refs/heads/ops/investor-email-status-b8e2' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check receipts, active roles and balance without lookups
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: node ../../.github/eligibility.cjs
