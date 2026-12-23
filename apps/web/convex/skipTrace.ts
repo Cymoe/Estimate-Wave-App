@@ -11,7 +11,8 @@ import { oceanReviewArgs } from "./lib/oceanEvidence";
 import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
-import { ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { isWorkFinder, workLookup } from "./lib/workLookup";
+import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { contactWaterfall, mailboxChecks } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
@@ -144,16 +145,21 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
   const storageState = { failed: false, review: false };
+  const work = input.investor ? workLookup(async (identity, address) => !!job &&
+    ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
-    const send = budgetedFetch(source, id => {
+    const send = budgetedFetch(source, async id => {
       // A metadata-only receipt can still yield fields from this reply.
       // Deny further reservations across every adapter in the same job.
       if (storageState.review) throw new ReceiptUnavailable("review");
       if (storageState.failed) throw new ReceiptUnavailable();
-      return spend(id, 1, phone);
+      return spend(id, 1, phone, await work?.attempt(id, who));
     });
+    const archived = receiptFetch(ctx, queueId, contactId, source, who, send, storageState);
+    // Never issue a second finder request after a timeout or rate limit.
+    if (work && isWorkFinder(source)) return paced(timedFetch(archived), reserveSlot(ctx), process.env);
     return sourceFetch(
-      reserveSlot(ctx), process.env, receiptFetch(ctx, queueId, contactId, source, who, send, storageState),
+      reserveSlot(ctx), process.env, archived,
       source === "opensosdata" ? { timeoutMs: SLOW_CALL_TIMEOUT_MS } : {},
     );
   } : undefined;
@@ -187,7 +193,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // The trace itself still has to be reached in the waterfall and pass its normal spend checks.
   const held = new Set<string>((await ctx.runQuery(internal.outreach.creditHolds, {})) as string[]);
   const external: Vendor[] = [];
-  for (const s of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
+  for (const vendor of vendors(process.env, sourcesFetch(ctx), slowSourcesFetch(ctx), paid)) {
+    const s = work?.protect(vendor) ?? vendor;
     // New keys must not enlarge an in-flight run, even after a timeout or
     // on a later page. Older jobs predate approval of either LeadMagic tool.
     const wasConnected = approval?.lookupSources?.includes(s.name) ??
@@ -236,9 +243,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
   const checker = verifier(process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
+  const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
+    ? work?.record : undefined;
   const execute = () => direct ? contactWaterfall({
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
-    linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send),
+    linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send, resolveBusiness),
     ocean: listId && oceanKey(listId)
       ? (who, needs) => waterfallOcean(ctx, { contactId, queueId: direct.queueId, listId }, who, { phone: needs.phone, email: needs.email })
       : undefined,
@@ -286,7 +295,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       continue;
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
-    const queued = storageState.failed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
+    // A throttled or interrupted work search may already have been
+    // billed. A delayed job also lacks its original evidence.
+    const finderFailed = work && o.field === "email" && o.tries.some(t => isWorkFinder(t.source) && t.outcome === "error");
+    const queued = storageState.failed || finderFailed ? [] : await retryWhenBusy(ctx, { contactId, attempt, queueId, bulk, skip }, o, emailOutcome);
     if (queued.length) {
       for (const f of queued) retrying.add(f);
       continue;
@@ -358,7 +370,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       phones,
       emails,
       person: field === "person" ? o.found.person : undefined,
-      error: errorOf(o, field),
+      error: !o.source && finderFailed && isBusy(o.errors)
+        ? "The email finder did not answer. No automatic retry was scheduled." : errorOf(o, field),
       tries,
     });
   }

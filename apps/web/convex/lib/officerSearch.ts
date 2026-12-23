@@ -10,9 +10,8 @@ const suffix = /(?:^|[ ,]+)(jr|sr|ii|iii|iv)\.?$/i;
 const cityPattern = /^[\p{L} .'-]{2,55}$/u;
 const has = (text: string, term: string) => !!term && (" " + text + " ").includes(" " + term + " ");
 
-function identity(input: TraceInput) {
-  const p = input.person;
-  if (!p || !input.company || /^\s*agent\s*$|\b(?:registered agent|agent for service|attorney|counsel)\b/i.test(p.title ?? ""))
+export function officerIdentity(p: TraceInput["person"]) {
+  if (!p || /^\s*agent\s*$|\b(?:registered agent|agent for service|attorney|counsel)\b/i.test(p.title ?? ""))
     return;
   const raw = p.name.trim().replace(/\s+/g, " ");
   if (
@@ -58,7 +57,7 @@ function affiliations(input: TraceInput, portfolio: Portfolio) {
 }
 
 export function officerPlan(input: TraceInput, portfolio: Portfolio) {
-  const who = identity(input);
+  const who = input.company ? officerIdentity(input.person) : undefined;
   if (!who) return;
   const places = towns(input, portfolio, who.place);
   const local = places[0];
@@ -86,11 +85,11 @@ const ignored =
 const number = /(?<!\d)(?:\+?1[ .-]?)?\(?[2-9]\d{2}\)?[ .-]?[2-9]\d{2}[ .-]?\d{4}(?!\d)/g;
 const role =
   "(?:owner|managing member|member|managing partner|partner|founder|principal|broker|president|manager|director|ceo)";
-type Officer = NonNullable<ReturnType<typeof identity>>;
+type Officer = NonNullable<ReturnType<typeof officerIdentity>>;
 
 // Never combine unrelated snippets. An initial that contradicts a filing,
 // or a different suffix, disqualifies a name even at the same address.
-function sameName(who: Officer, words: string) {
+export function sameOfficerName(who: Officer, words: string) {
   const first = norm(who.first),
     last = norm(who.last);
   const variants = new Set([first + " " + last, last + " " + first]);
@@ -110,8 +109,14 @@ function sameName(who: Officer, words: string) {
   }
 }
 
+export function mentionsPlace(words: string, places: { city: string; state: string }[]) {
+  return places.some(
+    (p) => has(words, norm(p.city + " " + p.state)) || has(words, norm(p.city + " " + STATE_NAMES[p.state])),
+  );
+}
+
 export function officerEvidence(input: TraceInput, portfolio: Portfolio, pages: Page[], stats: Report) {
-  const who = identity(input);
+  const who = input.company ? officerIdentity(input.person) : undefined;
   const phones = new Map<string, Phone>(),
     emails = new Map<string, Email>();
   if (!who) return { phones: [], emails: [] };
@@ -138,14 +143,12 @@ export function officerEvidence(input: TraceInput, portfolio: Portfolio, pages: 
       if (text.length > 850 || ignored.test(text)) continue;
       const stripped = text.replace(/https?:\/\/\S+|\S+@\S+/gi, " ");
       const words = norm(stripped);
-      const name = sameName(who, words);
+      const name = sameOfficerName(who, words);
       if (!name) continue;
       const found = who.location && ownerMatch(who.location, [{ ...page, text }]);
       const linked =
         businesses.some((b) => has(plainName(stripped), b)) &&
-        places.some(
-          (p) => has(words, norm(p.city + " " + p.state)) || has(words, norm(p.city + " " + STATE_NAMES[p.state])),
-        ) &&
+        mentionsPlace(words, places) &&
         new RegExp("\\b(?:" + name + " (?:is (?:the )?)?" + role + "|" + role + " " + name + ")\\b").test(words);
       if (!linked && !found?.email && !found?.phone) continue;
       const source = linked ? "officer-affiliation" : "officer-address";

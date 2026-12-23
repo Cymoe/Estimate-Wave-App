@@ -2077,6 +2077,12 @@ export default defineSchema({
   })
     .index("by_review", ["organizationId", "listId", "review"])
     .index("by_result", ["budgetId", "contactId", "source"]),
+  // Scoped to the organization so two lists cannot buy the same work
+  // email search. No profile, domain, address or provider reply lives here.
+  outreachWorkAttempts: defineTable({
+    organizationId: v.id("organizations"), fingerprint: v.string(),
+  }).index("by_request", ["organizationId", "fingerprint"]),
+
   // Run-scoped fingerprints keep shared results from inflating the yield.
   outreachBudgetResults: defineTable({
     budgetId: v.id("outreachBudgets"),

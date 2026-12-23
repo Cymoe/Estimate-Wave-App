@@ -4,6 +4,8 @@
 // so it can be tested without the vendor. Nothing here touches the
 // database or the wallet.
 
+import { validEmail } from "./individualProviders";
+
 export type Field = "phone" | "email" | "person" | "research";
 export type PhoneType = "mobile" | "landline" | "voip" | "unknown";
 /** Whose line it is: the person's own (personal) or the business's (work). */
@@ -51,6 +53,8 @@ export type Person = {
 };
 
 export type TraceInput = {
+  /** Present only for a finder with independently confirmed employer evidence. */
+  workEmail?: { first: string; last: string; domain: string; company: string; profileUrl?: string };
   name: string;
   /** For research: what to find out. */
   question?: string;
@@ -100,6 +104,7 @@ type Fetch = typeof fetch;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 type PaidTransport = (source: string, phone?: boolean, input?: TraceInput) => Fetch;
+export const WORK_ALREADY_CHECKED = "Already checked this person at this business";
 class BudgetDenied extends Error {}
 
 // Losing the receipt for a possibly billed reply is terminal for this job.
@@ -1032,72 +1037,91 @@ export function enformion(apName: string | undefined, apPassword: string | undef
   };
 }
 
-/**
- * Hunter's email finder: a work address for the person behind a company,
- * from the company's name alone (Hunter finds the domain). Last in the
- * email chain, so it runs when the skip traces found nothing; nothing is
- * charged when it finds nothing.
- */
+// A deliverable mailbox alone does not show that the person works there.
+// Preserve interpretation of legacy receipts captured without a domain.
+type WorkReply = {
+  first_name?: unknown; last_name?: unknown; domain?: unknown; company_name?: unknown;
+  domain_mismatch?: unknown; employment_verified?: unknown; has_mx?: unknown; profile_url?: unknown;
+};
+function fitsWorkTarget(target: TraceInput["workEmail"], email: string, body: WorkReply) {
+  if (!target) return true;
+  const address = validEmail(email);
+  if (!address || !address.endsWith("@" + target.domain) || body.employment_verified === false ||
+      body.domain_mismatch === true || body.has_mx === false) return false;
+  if (/^(admin|contact|help|hello|info|office|support|sales|leasing|rentals|inquiries|management|team|noreply)@/i.test(address)) return false;
+  const agrees = (reported: unknown, expected: string) =>
+    reported == null || str(reported)?.toLowerCase() === expected.toLowerCase();
+  if (target.profileUrl) {
+    // With a profile-only request, require corroboration in the reply.
+    // Ignore harmless tracking parameters, never a different profile.
+    const profile = str(body.profile_url)?.split(/[?#]/, 1)[0].replace(/\/$/, "").toLowerCase()
+      .replace("https://linkedin.com/", "https://www.linkedin.com/");
+    if (body.profile_url != null && profile !== target.profileUrl) return false;
+    if (!profile && (!str(body.first_name) || !str(body.last_name))) return false;
+  }
+  return agrees(body.domain, target.domain) && agrees(body.first_name, target.first) && agrees(body.last_name, target.last) &&
+    (body.company_name == null || !!str(body.company_name) && sameCompany(target.company, str(body.company_name)!) >= 2);
+}
+
+/** Use the confirmed domain for work email. Name-only parsing is retained for archived replies. */
 export function hunter(key: string | undefined, fetchFn: Fetch = fetch, base = "https://api.hunter.io/v2"): Vendor {
   return {
     name: "hunter",
     fields: ["email"],
     connected: Boolean(key),
     applies: (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       return input.company && who.first && who.last ? undefined : "Needs a named person at a company";
     },
     trace: async (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       if (!input.company || !who.first || !who.last) return {};
-      const params = `company=${encodeURIComponent(input.company)}&first_name=${encodeURIComponent(who.first)}&last_name=${encodeURIComponent(who.last)}&api_key=${encodeURIComponent(key ?? "")}`;
+      const business = input.workEmail ? "domain=" + encodeURIComponent(input.workEmail.domain) : "company=" + encodeURIComponent(input.company);
+      const params = `${business}&first_name=${encodeURIComponent(who.first)}&last_name=${encodeURIComponent(who.last)}&api_key=${encodeURIComponent(key ?? "")}`;
       const response = await fetchFn(`${base}/email-finder?${params}`, { headers: { Accept: "application/json" } });
       if (response.status === 404 || response.status === 451) return {};
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { errors?: Array<{ details?: string }> };
         throw new Error(`Hunter: HTTP ${response.status}${body.errors?.[0]?.details ? ` (${body.errors[0].details})` : ""}`);
       }
-      const body = (await response.json()) as { data?: { email?: string | null; verification?: { status?: string } } };
+      const body = (await response.json()) as { data?: WorkReply & { email?: string | null; verification?: { status?: string } } };
       const email = str(body.data?.email);
-      if (!email) return {};
+      if (!email || !fitsWorkTarget(input.workEmail, email, body.data!)) return {};
       return { emails: [{ email, source: "hunter", verified: body.data?.verification?.status === "valid" ? true : undefined }] };
     },
   };
 }
 
-/**
- * LeadMagic's email finder: POST /v1/people/email-finder with X-API-Key,
- * the person's name and the company's name (it finds the domain). The
- * same job as Hunter at a fraction of the price, and the provider that
- * wins most business-data waterfalls; a miss costs nothing. Last in the
- * email chain, after Hunter.
- */
+/** A confirmed profile can replace the name, never the business domain. */
 export function leadMagic(key: string | undefined, fetchFn: Fetch = fetch, base = "https://api.leadmagic.io/v1"): Vendor {
   return {
     name: "leadmagic",
     fields: ["email"],
     connected: Boolean(key),
     applies: (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       return input.company && who.first && who.last ? undefined : "Needs a named person at a company";
     },
     trace: async (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       if (!input.company || !who.first || !who.last) return {};
       const response = await fetchFn(`${base}/people/email-finder`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", "X-API-Key": key ?? "" },
-        body: JSON.stringify({ first_name: titleCase(who.first), last_name: titleCase(who.last), company_name: input.company }),
+        body: JSON.stringify(input.workEmail?.profileUrl
+          ? { profile_url: input.workEmail.profileUrl, domain: input.workEmail.domain }
+          : { first_name: titleCase(who.first), last_name: titleCase(who.last),
+              ...(input.workEmail ? { domain: input.workEmail.domain } : { company_name: input.company }) }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { message?: unknown; error?: unknown };
         const detail = str(body.message) ?? str(body.error);
         throw new Error(`LeadMagic: HTTP ${response.status}${detail ? ` (${detail})` : ""}`);
       }
-      const body = (await response.json()) as { email?: string | null; status?: string | null; domain_mismatch?: boolean };
+      const body = (await response.json()) as WorkReply & { email?: string | null; status?: string | null };
       const email = str(body.email ?? undefined);
       // Nothing found, or only an address on some other company's domain: no email.
-      if (!email || body.status !== "valid" || body.domain_mismatch === true) return {};
+      if (!email || body.status !== "valid" || body.domain_mismatch === true || !fitsWorkTarget(input.workEmail, email, body)) return {};
       return { emails: [{ email, source: "leadmagic", verified: true }] };
     },
   };
@@ -1808,6 +1832,10 @@ export async function waterfall(
         // when a later reply was held for identity review.
         if (e instanceof ReceiptUnavailable && !e.review) throw e;
         const text = e instanceof Error ? e.message : String(e);
+        if (e instanceof BudgetDenied && text === WORK_ALREADY_CHECKED) {
+          tries.push({ source: vendor.name, outcome: "skipped", note: text });
+          continue;
+        }
         const message = `${vendor.name}: ${text}`;
         if (!errors.includes(message)) errors.push(message);
         tries.push({ source: vendor.name, outcome: "error", note: text });

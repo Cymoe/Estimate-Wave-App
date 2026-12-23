@@ -3,23 +3,28 @@
 import { v, type Infer, type ObjectType, type PropertyValidators } from "convex/values";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
+import { reserveUsage, workAttempt } from "./outreachCosts";
+import { isWorkFinder } from "./lib/workLookup";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server";
 import { listsState, onDoNotCall } from "./calls";
 import { isStaff } from "./lib/access";
-import { allowedToRun, eligible, snapshot, suppressed } from "./freePass";
+import { allowedToRun, eligible, evidenceFor, listActive, snapshot, suppressed } from "./freePass";
 import { cellFor, cellsOf, freeIdentity, isCompany, knownFor, knownOf, savedFreeCandidate } from "./outreach";
 import { outreachEmail, outreachPerson } from "./schema";
 import { isSampleAddress } from "./lib/emailOutreach";
 import { freeCompany } from "./lib/freeCompany";
 import type { Check } from "./lib/freeEmail";
 import { validEmail, validPhone } from "./lib/individualProviders";
-import { businessDomain, type Page, type Portfolio } from "./lib/investorDiscovery";
+import { businessDomain, mailbox, type Page, type Portfolio } from "./lib/investorDiscovery";
+import { oceanScope } from "./lib/leadOcean";
+import { savedEmployerClues, workQueries } from "./lib/workClues";
+import { qualifiedOfficer, resolveWorkIdentity, type WorkIdentity } from "./lib/workIdentity";
 import { officerRecords } from "./lib/officerRecords";
 import { officerEvidence, officerPlan } from "./lib/officerSearch";
 import { cityOf, companyKey, COUNTY_PLACES } from "./lib/outreach";
 import { individual, ownerMatch, searchIdentity } from "./lib/ownerSearch";
-import { plainName, tregToken, type Email, type Found, type Phone, type TraceInput } from "./lib/skipTrace";
+import { WORK_ALREADY_CHECKED, plainName, tregToken, type Email, type Found, type Phone, type TraceInput } from "./lib/skipTrace";
 
 const jobArgs = v.object({
   contactId: v.id("outreachContacts"),
@@ -87,7 +92,7 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
     return;
   if (list && list.organizationId !== row.organizationId) return;
   const county = list?.definition.county ?? (await ctx.db.get(c.organizationId))?.outreachCounty ?? "";
-  const stamp = JSON.stringify([freeIdentity(c), c.person, county, c.kinds]);
+  const stamp = JSON.stringify([freeIdentity(c), c.person, county, c.kinds, ...(c.brand ? [c.brand] : [])]);
   if (identity !== undefined && stamp !== identity) return;
   return { contact, county, identity: stamp, findingOfficer: row.fields.includes("person") };
 }
@@ -105,6 +110,7 @@ type Context = {
   person?: TraceInput["person"];
   peers: string[];
   domains: string[];
+  work?: { alias?: string; aliases: string[]; employers: string[]; officerPlaces: Portfolio["officerPlaces"] };
   phones: Phone[];
   emails: Email[];
   pending?: Email;
@@ -113,7 +119,7 @@ type Context = {
 type Site = { id: Id<"parcels">; address: string; key: string };
 type Sites = { next: string | null; sites: Site[] };
 type Permits = { next: string | null; entries: { phone?: string; email?: string }[] };
-const contextArgs = { ...scopeArgs, person: v.optional(outreachPerson) };
+const contextArgs = { ...scopeArgs, person: v.optional(outreachPerson), resolveWork: v.optional(v.boolean()) };
 export const context: Read<typeof contextArgs, Context | null> = internalQuery({
   args: contextArgs,
   handler: async (ctx, args) => {
@@ -127,9 +133,10 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
     if (c.person && args.person && snapshot(c) !== snapshot({ ...c, person: args.person })) return null;
     if (!c.person && args.person && !live.findingOfficer) return null;
     const person = c.person ?? args.person;
+    const work = args.resolveWork && args.fields.includes("email") && company && !!args.person && qualifiedOfficer(person);
     const linked =
       company && person && args.fields.some((f) => f !== "person")
-        ? await officerRecords(ctx, { ...c, person }, county)
+        ? await officerRecords(ctx, { ...c, person }, county, work)
         : undefined;
     const domains = (c.emails ?? []).flatMap((e) => {
       const domain = validEmail(e.email)?.split("@")[1];
@@ -137,7 +144,28 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
         ? [domain]
         : [];
     });
+    let clues: Context["work"];
+    if (work && linked) {
+      const listId = args.job.listId;
+      const portfolio: Portfolio = {
+        county, city: COUNTY_PLACES[county] ? cityOf(county) : "", streets: [], domains,
+        peers: linked.peers, aliases: linked.aliases, officerPlaces: linked.officerPlaces,
+      };
+      clues = { alias: c.brand, aliases: linked.aliases, officerPlaces: linked.officerPlaces, employers: [] };
+      if (listId && c.person && oceanScope(listId) &&
+          await listActive(ctx, { organizationId: c.organizationId, companyListId: listId })) {
+        const member = await ctx.db.query("outreachMembers")
+          .withIndex("by_list_contact", (q) => q.eq("listId", listId).eq("contactId", c._id)).unique();
+        const evidence = member?.organizationId === c.organizationId && (await evidenceFor(ctx, c, listId));
+        if (evidence) {
+          const scope = { listId, contactId: c._id, identity: snapshot(c) };
+          const input = { name: c.name, company: c.company, mailing: c.mailing, person: c.person };
+          clues.employers = await savedEmployerClues(input, portfolio, scope, evidence.box);
+        }
+      }
+    }
     return {
+      work: clues,
       identity,
       county,
       name: c.name,
@@ -324,18 +352,22 @@ export async function discoverContacts(
   search: (query: string) => Promise<Page[]>,
   verify: (address: string) => Promise<Check>,
   send: typeof fetch = fetch,
+  recordWorkIdentity?: (value: WorkIdentity, identity: string) => void,
 ): Promise<Found> {
   const fields = (["phone", "email", "person"] as const).filter((key) => needs[key]);
   if (!fields.length || process.env.OUTREACH_FREE_DISCOVERY === "off") return {};
-  const row = await ctx.runQuery(internal.waterfallDiscovery.context, { job, fields, person: input.person });
+  const row = await ctx.runQuery(internal.waterfallDiscovery.context, {
+    job, fields, person: input.person, resolveWork: !!recordWorkIdentity && needs.email,
+  });
   if (!row || row.name !== input.name || row.company !== input.company) return {};
   const live = { job, fields, identity: row.identity };
   const allowed = (number?: string, address?: string) =>
     ctx.runQuery(internal.waterfallDiscovery.allowed, { ...live, number, address });
+  const workPages: Page[] = [];
   const guardedSearch = async (query: string) => {
     if (!(await allowed())) return [];
     try {
-      return (await search(query)).filter((page) => {
+      const pages = (await search(query)).filter((page) => {
         try {
           const url = new URL(page.url);
           return url.protocol === "https:" && !url.username && !url.password && !url.port;
@@ -343,6 +375,8 @@ export async function discoverContacts(
           return false;
         }
       });
+      if (row.work) workPages.push(...pages);
+      return pages;
     } catch {
       return [];
     }
@@ -447,6 +481,31 @@ export async function discoverContacts(
       if (paused && result.pending) email ??= { email: result.pending.email, source: result.pending.source };
       if (needs.person && !row.person) person = result.person;
     }
+    if (recordWorkIdentity && row.work && plan && wantEmail() && !report.officerAmbiguousEmail) {
+      // Keep secondary businesses out of the older free contact matcher.
+      // Prefer any independently confirmed free address before opening a paid request.
+      const { employers, ...linked } = row.work;
+      const businesses = { ...portfolio, ...linked };
+      const resolve = () => resolveWorkIdentity(who, businesses, workPages, employers);
+      let candidate = resolve();
+      if (!candidate?.profileUrl) {
+        for (const query of workQueries(who, businesses)) await guardedSearch(query);
+        candidate = resolve();
+      }
+      if (candidate) {
+        // A named address on the confirmed site's own officer bio gets the
+        // same free check as any other direct hit. Never forward a conflicted
+        // or suppressed lead into a paid search for that mailbox.
+        const { domain } = candidate;
+        const site = workPages.filter((p) => new URL(p.url).hostname.replace(/^www\./, "") === domain);
+        const evidence = officerEvidence(who, { ...portfolio, alias: candidate.company }, site, report);
+        const address = evidence.emails.find((e) =>
+          e.source === "officer-affiliation" && e.email.endsWith("@" + domain) && mailbox(e.email, plan.short) === "named"
+        );
+        if (address) await keep({ phones: [], emails: [address] });
+        else if (!report.officerAmbiguousEmail && await allowed()) recordWorkIdentity(candidate, row.identity);
+      }
+    }
   }
   if (phone && !(await allowed(phone.number))) phone = undefined;
   if (email && !(await allowed(undefined, email.email))) email = undefined;
@@ -457,3 +516,38 @@ export async function discoverContacts(
     ...(person ? { person } : {}),
   };
 }
+
+// Only an active, authorized email job may claim a finder request.
+// Do this in one transaction so concurrent lists cannot both pay.
+const workArgs = { queueId: v.id("outreachQueue"), budgetId: v.id("outreachBudgets"), source: v.string(), work: workAttempt };
+export const reserveWork: RegisteredMutation<"internal", ObjectType<typeof workArgs>, ReturnType<typeof reserveUsage>> = internalMutation({
+  args: workArgs,
+  handler: async (ctx, { queueId, budgetId, source, work }) => {
+    const job = await ctx.db.get(queueId);
+    if (!job || job.budgetId !== budgetId || !isWorkFinder(source))
+      return { ok: false, error: "Provider approval expired." };
+    // Validate the same officer, company and authorization again after pacing.
+    const budget = await ctx.db.get(budgetId);
+    const organizationId = job.organizationId;
+    if (!budget?.lookupSources?.includes(source) ||
+        budget.listId !== job.listId || budget.organizationId !== organizationId ||
+        ![work.key, work.nameKey].every(key => /^[A-Za-z0-9_-]{43}$/.test(key)))
+      return { ok: false, error: "Work email approval or identity changed." };
+    const live = await currentDiscovery(ctx, {
+      job: { queueId, contactId: job.contactId, listId: job.listId }, fields: ["email"], identity: work.identity,
+    });
+    if (!live?.contact.kinds.includes("investor") || !isCompany(live.contact) ||
+        knownFor(live.contact, await knownOf(ctx, organizationId)))
+      return { ok: false, error: "Work email approval or identity changed." };
+    const prior = (fingerprint: string) => ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
+      q.eq("organizationId", organizationId).eq("fingerprint", fingerprint)).first();
+    if (await prior(work.key)) return { ok: false, error: WORK_ALREADY_CHECKED };
+    const result = await reserveUsage(ctx, budgetId, organizationId, source, 1);
+    if (result.ok) {
+      await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: work.key });
+      if (work.nameKey !== work.key && !await prior(work.nameKey))
+        await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: work.nameKey });
+    }
+    return result;
+  },
+});

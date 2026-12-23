@@ -4464,6 +4464,8 @@ export const contactForTrace = internalQuery({
       ...(c.property ? { property: { address: c.property.address, city: cityOf(await countyOfOwner(ctx, c)), state: "TX", zip: undefined as string | undefined } } : {}),
       mailing: c.mailing,
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
+      // Investor entities can own property under a different business name.
+      investor: c.kinds.includes("investor"),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: (c.emails ?? []).map((e) => e.email),
       fields,
