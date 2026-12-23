@@ -1,5 +1,6 @@
 import { test, expect } from "vitest";
 import { api, internal } from "./_generated/api";
+import { facetFor, listOrder } from "./lib/outreach";
 import { setup, signUp } from "./test.setup";
 
 const request = {
@@ -37,6 +38,9 @@ test("research is fixed, review only, isolated and retry safe", async () => {
   const [list] = await as.query(api.outreach.lists, { organizationId });
   const page = await as.query(api.outreach.contactsPage, { organizationId, listId: list.id });
   expect(page.rows).toHaveLength(1);
+  expect(listOrder(page.facts!.definition!).label).toBe("name A to Z");
+  expect(() => facetFor(list.definition)).toThrow("needs a use code");
+  expect((await as.query(api.outreach.contacts, { organizationId, listId: list.id })).rows).toHaveLength(1);
   expect(list.title).toBe(request.title);
   expect(list.researchCampaignId).toBeTruthy();
   await t.mutation(internal.outreach.refreshList, { listId: list.id });

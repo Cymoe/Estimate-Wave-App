@@ -307,6 +307,14 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('opens a fixed research list without property codes and offers draft review', async () => {
+    lists = [{ ...list, who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1' }];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    expect(button('Review research emails')).toBeTruthy();
+    expect(document.querySelectorAll('[data-testid="contact-row"]')).toHaveLength(2);
+  });
+
   it('highlights Baby Boomers by birth year, leaves unknowns out and updates the filter after corrections',async()=>{
     lists=[{...list,who:'land',definition:{who:'land',county:'Midland'}}];
     const person={company:undefined,kinds:['land']};

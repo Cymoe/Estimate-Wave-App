@@ -1956,6 +1956,9 @@ export function matches(row: OwnerRow, def: Definition, facet: Facet, now: numbe
  * newest deed first. `key` ranks a saved row; higher comes first.
  */
 export function listOrder(def: Definition): { label: string; key: (row: { properties: number; totalValueCents: number; property?: { valueCents?: number } }) => number } {
+  // Fixed research lists have no parcel filter. Equal keys use the existing name tie-breaker.
+  // Keep facetFor strict when building a property search.
+  if (def.who === "custom" && !def.useCodes?.length) return { label: "name A to Z", key: () => 0 };
   const facet = facetFor(def);
   if (facet === "investor" || facet === "builder") return { label: "most properties first", key: (r) => r.properties * 1e9 + Math.min(r.totalValueCents, 1e9 - 1) };
   if (facet === "contractor" || facet === "designer") return { label: "most permits first", key: (r) => r.properties * 1e9 + Math.min(r.totalValueCents, 1e9 - 1) };
