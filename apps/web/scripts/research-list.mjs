@@ -1,10 +1,12 @@
 // Run locally as the authenticated repository owner. Read private input from
 // stdin only. Never place plaintext in git, a dispatch field, or a log.
-import { readFileSync } from "node:fs";
+import { fstatSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
-import { seal } from "./research-envelope.mjs";
+import { replyKey, seal } from "./research-envelope.mjs";
+import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
 const workflow = "actions/workflows/research-list.yml";
@@ -20,7 +22,9 @@ function api(path, body) {
   );
   return result.trim() ? JSON.parse(result) : null;
 }
-async function dispatch(envelope = "") {
+async function dispatch(envelope = "", expectedSha) {
+  if (expectedSha && api("git/ref/heads/main").object.sha !== expectedSha)
+    throw Error();
   const request = randomUUID();
   api(workflow + "/dispatches", { ref: "main", inputs: { request, envelope } });
   for (let i = 0; i < 110; i++) {
@@ -33,7 +37,8 @@ async function dispatch(envelope = "") {
         r.actor.login === "Cymoe",
     );
     if (!run || run.status !== "completed") continue;
-    if (run.conclusion !== "success" || run.run_attempt !== 1) throw Error();
+    if (run.conclusion !== "success" || run.run_attempt !== 1 ||
+        (expectedSha && run.head_sha !== expectedSha)) throw Error();
     const job = api("actions/runs/" + run.id + "/jobs").jobs.find(
       (j) => j.name === "research" && j.conclusion === "success",
     );
@@ -47,15 +52,14 @@ async function dispatch(envelope = "") {
   }
   throw Error();
 }
-async function main() {
-  const raw = JSON.parse(
-    readFileSync(0, "utf8"),
-  );
+function listInput(raw, mode) {
   const { sender, company, title, county, prospects, csv, edits } = raw;
-  const editing = process.argv[2] === "--edit-drafts";
-  const attach = process.argv[2] === "--attach-scout";
-  const scout = attach || process.argv[2] === "--scout";
-  if (process.argv.length !== (editing || scout ? 3 : 2) ||
+  const editing = mode === "--edit-drafts";
+  const attach = mode === "--attach-scout";
+  const weekly = mode === "--weekly-save";
+  const scout = attach || mode === "--scout" || weekly;
+  if ((mode !== undefined && !editing && !scout) ||
+      weekly !== Object.hasOwn(raw, "weekly") ||
       scout !== Object.hasOwn(raw, "scout") ||
       (!attach && editing !== Object.hasOwn(raw, "edits"))) throw Error();
   if (scout && ["prompt", "criteria", "offer"].some(k =>
@@ -66,6 +70,7 @@ async function main() {
   const input = {
     ...(scout ? { scout: raw.scout } : {}),
     ...(attach ? { attach: true } : {}),
+    ...(weekly ? { weekly: raw.weekly } : {}),
     sender,
     company,
     title,
@@ -93,20 +98,77 @@ async function main() {
   }
   for (const field of ["title", "sender", "company", "county", "csv"])
     if (!input[field]?.trim()) throw Error();
+  return input;
+}
+
+export async function researchRequest(raw, mode, send) {
+  const weekly = mode?.startsWith("--weekly-");
+  if (weekly) validateWeekly(mode, raw, true);
+  const reply = mode === "--weekly-due" ? await replyKey() : null;
+  const input = weekly ? {
+    ...(mode === "--weekly-save" ? listInput(raw, mode) : raw),
+    weeklyMode: mode,
+    ...(reply && { replyTo: reply.recipient }),
+  } : listInput(raw, mode);
   if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
-  const note = await dispatch();
+  const note = await send();
   if (!note.startsWith("Research key ")) throw Error();
   const key = JSON.parse(Buffer.from(note.slice(13), "base64url").toString());
-  const result = await dispatch(await seal(key, input));
+  const result = await send(await seal(key, input));
+  if (reply) {
+    const prefix = "Research sealed ";
+    if (!result.startsWith(prefix)) throw Error();
+    const due = await reply.open(result.slice(prefix.length));
+    validateDue(due);
+    return JSON.stringify(due);
+  }
+  if (mode === "--weekly-register") {
+    if (result !== "Research weekly registered") throw Error();
+    return result;
+  }
+  if (mode === "--weekly-empty") {
+    if (result !== "Research weekly empty verified, zero scheduled") throw Error();
+    return result;
+  }
+  if (weekly && !/^Research (created|existing) ([1-9]|1\d|2[0-5]) drafts verified, zero scheduled$/.test(result))
+    throw Error();
   if (
     !/^Research (created|edited|attached|existing) \d+ drafts verified, zero scheduled$/.test(
       result,
     )
   )
     throw Error();
-  console.log(result);
+  return result;
 }
-main().catch(() => {
+
+function privateFile(fd) {
+  const file = fstatSync(fd);
+  if (!file.isFile() || (file.mode & 0o077) || file.uid !== process.getuid() ||
+      file.nlink !== 1 || (fd === 1 && file.size !== 0)) throw Error();
+}
+
+// Only use an unmodified client matching the owner workflow on main.
+function weeklyDispatch() {
+  const git = (...args) => execFileSync("git", args, {
+    cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: "pipe",
+  }).trim();
+  if (git("status", "--porcelain", "--", "research*.mjs")) throw Error();
+  const head = git("rev-parse", "HEAD");
+  if (!/^[0-9a-f]{40}$/.test(head)) throw Error();
+  return envelope => dispatch(envelope, head);
+}
+
+async function main() {
+  const mode = process.argv[2];
+  if (process.argv.length > 3) throw Error();
+  const weekly = mode?.startsWith("--weekly-");
+  if (weekly) privateFile(0);
+  if (mode === "--weekly-due") privateFile(1);
+  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, weekly ? weeklyDispatch() : dispatch);
+  if (mode === "--weekly-due") privateFile(1);
+  writeFileSync(1, result + "\n");
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(() => {
   console.error(
     "Research request unconfirmed. Check the owner workflow and Outreach before retrying the identical request.",
   );

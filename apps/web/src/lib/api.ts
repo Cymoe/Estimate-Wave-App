@@ -1518,6 +1518,17 @@ export type OutreachContact = {
 /** An Outreach owner behind a lead, for the lead's drawer. */
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
+export type ScoutWeeklyConfig = {
+  sourceId?: string;
+  target: number;
+  active: boolean;
+  revision: number;
+};
+export type ScoutWeeklyStatus = ScoutWeeklyConfig & {
+  nextDate?: string;
+  issue?: string;
+  runs: { date: string; count: number; listId?: string; title: string }[];
+};
 export type OutreachListSummary = {
   scoutSearch?: { prompt: string; criteria: string };
   researchCampaignId?: string;
@@ -1867,6 +1878,10 @@ export const outreachAPI = {
     run('query', api.outreach.preview, { organizationId, definition }),
   scoutCounties: (organizationId: string): Promise<{ county: string; readyCounties: string[] }> =>
     run('query', api.outreach.scoutCounties, { organizationId }),
+  watchScoutWeekly: (organizationId: string, onUpdate: (s: ScoutWeeklyStatus | null) => void, onError: (e: APIError) => void): (() => void) =>
+    watchOn(api.scoutWeekly.status, { organizationId }, onUpdate, onError),
+  configureScoutWeekly: (organizationId: string, settings: ScoutWeeklyConfig): Promise<null> =>
+    run('mutation', api.scoutWeekly.configure, defined({ organizationId, ...settings })),
   create: (organizationId: string, definition: OutreachDefinition, title?: string, scoutSearch?: { prompt: string; criteria: string; requestId: string }): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
     run('mutation', api.outreach.create, defined({ organizationId, definition, title, scoutSearch })),
   setBirthYear: (organizationId:string,contactId:string,key:string,year:number|null): Promise<OutreachContact['ownerAge']|null> =>

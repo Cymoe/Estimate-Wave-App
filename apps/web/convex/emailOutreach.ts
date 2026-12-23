@@ -8,6 +8,7 @@
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
 import { scoutBrief } from "./schema";
+import { completeRun, currentRun, priorBusinesses, registerPlan, weeklyDuplicates, weeklyKey, weeklyPlan } from "./scoutWeekly";
 import { toolsUnlocked } from "./lib/tools";
 import { parseCsv } from "./lib/ads";
 import { v } from "convex/values";
@@ -406,7 +407,7 @@ export const saveImport = mutation({
     await requireMember(ctx, organizationId, "admin");
     const { ready, skipped } = await checkImport(ctx, organizationId, csv);
     if (!ready.length) fail("INVALID", "No new recipients left. Check saved drafts and email history.");
-    const campaignId = await storeDrafts(ctx, organizationId, user._id, ready);
+    const { campaignId } = await storeDrafts(ctx, organizationId, user._id, ready);
     return { campaignId, skipped };
   },
 });
@@ -464,7 +465,7 @@ async function storeDrafts(ctx: MutationCtx, organizationId: Id<"organizations">
       });
       await ctx.db.patch(contactId, { email: { state: "drafted", at: now }, updatedAt: now });
     }
-    return campaignId;
+    return { campaignId, listId };
 }
 
 export const savedImports = query({
@@ -1288,9 +1289,7 @@ export const readinessPage = internalQuery({
 });
 
 /** The company's mailbox and the server's email setup: what's missing before sending. */
-export const readinessSetup = internalQuery({
-  args: { organizationId: v.optional(v.id("organizations")) },
-  handler: async (ctx, { organizationId }) => {
+async function loadReadiness(ctx: QueryCtx, { organizationId }: { organizationId?: Id<"organizations"> }) {
     const orgs = organizationId ? [organizationId] : (await ctx.db.query("organizations").take(50)).map((o) => o._id);
     const companies = [];
     for (const id of orgs) {
@@ -1316,14 +1315,18 @@ export const readinessSetup = internalQuery({
       sendingTool: Boolean(process.env.SMARTLEAD_API_KEY),
       companies,
     };
-  },
+}
+
+export const readinessSetup = internalQuery({
+  args: { organizationId: v.optional(v.id("organizations")) },
+  handler: loadReadiness,
 });
 
 /** Where email outreach stands for each company with owners: setup, mailbox, and owners ready to email. Counts only. */
 export const readiness = internalAction({
   args: { organizationId: v.optional(v.id("organizations")) },
   handler: async (ctx, { organizationId }) => {
-    const setup = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
+    const setup: Awaited<ReturnType<typeof loadReadiness>> = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
     const companies = [];
     for (const co of setup.companies) {
       const owners: Record<string, number> = {};
@@ -1448,10 +1451,8 @@ const researchArgs = {
   sender: v.string(), company: v.string(), title: v.string(), county: v.string(), csv: v.string(),
 };
 type ResearchRequest = { sender: string; company: string; title: string; county: string; csv: string };
-async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
-  const { sender, company, title, county, csv } = request;
-  if (!validRecipient(sender) || !company.trim() || !title.trim() || title.length > 100 ||
-      !county.trim() || county.length > 60 || /[\r\n]/.test(title + county)) fail("INVALID", "Check list details.");
+async function researchAccount(ctx: QueryCtx, { sender, company }: { sender: string; company: string }) {
+  if (!validRecipient(sender) || !company.trim()) fail("INVALID", "Check research account.");
   const mailbox = await ctx.db.query("mailboxes").filter(q =>
     q.and(q.eq(q.field("email"), sender.toLowerCase()), q.eq(q.field("revokedAt"), undefined))).unique();
   if (!mailbox) fail("FORBIDDEN", "Missing mailbox.");
@@ -1465,10 +1466,18 @@ async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
   const admin = connector && (isSuperAdmin(connector) || member?.role === "owner" || member?.role === "admin");
   if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !admin ||
       (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
+  return { organizationId, userId, mailboxId: mailbox._id };
+}
+async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
+  const { sender, company, title, county, csv } = request;
+  if (!title.trim() || title.length > 100 || !county.trim() || county.length > 60 ||
+      /[\r\n]/.test(title + county)) fail("INVALID", "Check list details.");
+  const account = await researchAccount(ctx, request);
+  const { organizationId } = account;
   const digest = await sha256(JSON.stringify([sender, company, title, county, csv]));
   const lists = await ctx.db.query("outreachLists").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect();
   const existing = lists.find(l => l.research?.digest === digest);
-  return { organizationId, userId, digest, existing, titleTaken: lists.some(l => l.title.trim().toLowerCase() === title.trim().toLowerCase()) };
+  return { ...account, digest, existing, titleTaken: lists.some(l => l.title.trim().toLowerCase() === title.trim().toLowerCase()) };
 }
 
 type Scout = NonNullable<NonNullable<Doc<"outreachLists">["research"]>["scout"]>;
@@ -1481,26 +1490,36 @@ function sameScout(a: Scout | undefined, b: Scout) {
   return a?.prompt === b.prompt && a.criteria === b.criteria && a.offer === b.offer;
 }
 
+async function saveNewResearch(ctx: MutationCtx, request: ResearchRequest & { scout?: Scout },
+  target: Awaited<ReturnType<typeof researchTarget>>, weekly = false) {
+  const { organizationId, userId, digest, titleTaken } = target;
+  if (titleTaken) fail("INVALID", "A list already uses this title.");
+  const { ready, skipped } = await checkImport(ctx, organizationId, request.csv);
+  // All or nothing. Never drop a recipient silently or refile an existing contact.
+  if (skipped.length || ready.some(r => r.contactId)) fail("INVALID", "Check duplicate, suppressed or existing recipients.");
+  await roomFor(ctx, organizationId, ready.length);
+  const recipients = new Set(ready.map(r => r.to));
+  const duplicate = weekly ? await weeklyDuplicates(ctx, organizationId, ready) : undefined;
+  for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
+    if (duplicate?.(c) || c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
+  }
+  const { listId } = await storeDrafts(ctx, organizationId, userId, ready,
+    { title: request.title, county: request.county, digest, scout: request.scout });
+  if (!listId) fail("INVALID", "Research list missing.");
+  return { listId, count: ready.length };
+}
+
 export const createResearchList = internalMutation({
   args: { ...researchArgs, scout: v.optional(scoutBrief) },
   handler: async (ctx, request) => {
-    const { organizationId, userId, digest, existing, titleTaken } = await researchTarget(ctx, request);
+    const target = await researchTarget(ctx, request);
     if (request.scout) {
       checkScout(request.scout, request.csv);
-      if (existing && !sameScout(existing.research?.scout, request.scout))
+      if (target.existing && !sameScout(target.existing.research?.scout, request.scout))
         fail("INVALID", "Search differs from the saved list.");
     }
-    if (existing) return { state: "existing" };
-    if (titleTaken) fail("INVALID", "A list already uses this title.");
-    const { ready, skipped } = await checkImport(ctx, organizationId, request.csv);
-    // All or nothing. Never drop a recipient silently or refile an existing contact.
-    if (skipped.length || ready.some(r => r.contactId)) fail("INVALID", "Check duplicate, suppressed or existing recipients.");
-    await roomFor(ctx, organizationId, ready.length);
-    const recipients = new Set(ready.map(r => r.to));
-    for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
-      if (c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
-    }
-    await storeDrafts(ctx, organizationId, userId, ready, { title: request.title, county: request.county, digest, scout: request.scout });
+    if (target.existing) return { state: "existing" };
+    await saveNewResearch(ctx, request, target);
     return { state: "created" };
   },
 });
@@ -1582,5 +1601,81 @@ export const verifyResearchList = internalQuery({
     if (scout && !sameScout(list.research?.scout, scout)) fail("INVALID", "Search not confirmed.");
     if (patches.length) fail("INVALID", "Draft changes not confirmed.");
     return counts;
+  },
+});
+
+// Weekly Scout goes through the same owner-only sealed channel. Browsers can
+// pause a plan but cannot provision an agent, complete runs or submit drafts.
+const ownerArgs = { company: v.string(), sender: v.string() };
+const weeklyArgs = { ...researchArgs, scout: scoutBrief, weekly: weeklyKey };
+export const registerWeekly = internalMutation({
+  args: { ...ownerArgs, sourceTitle: v.string(), target: v.number(), active: v.boolean() },
+  handler: async (ctx, input) => registerPlan(ctx, await researchAccount(ctx, input),
+    input.company, input.sourceTitle, input.target, input.active),
+});
+
+export const weeklyDue = internalQuery({
+  args: ownerArgs,
+  handler: async (ctx, input) => {
+    const account = await researchAccount(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (!run.due) return run;
+    const { due, title, county, scout, target, weekly } = run;
+    const brief = { due, title, county, scout, target, weekly };
+    const budget = 22000 - new TextEncoder().encode(JSON.stringify(brief)).length;
+    return { ...brief, ...await priorBusinesses(ctx, account.organizationId, budget) };
+  },
+});
+
+function sameWeek(a: { date: string; revision: number }, b: { date: string; revision: number }) {
+  return a.date === b.date && a.revision === b.revision;
+}
+
+export const emptyWeekly = internalMutation({
+  args: { ...ownerArgs, weekly: weeklyKey },
+  handler: async (ctx, input) => {
+    const account = await researchAccount(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (!run.due) {
+      const last = (await weeklyPlan(ctx, account.organizationId))?.runs[0];
+      if (last && sameWeek(last, input.weekly) && last.count === 0) return { empty: true };
+      fail("INVALID", "This search is no longer due.");
+    }
+    if (!sameWeek(run.weekly, input.weekly)) fail("INVALID", "Check the research date and settings.");
+    await completeRun(ctx, run.plan, run.weekly.date, run.title, 0);
+    return { empty: true };
+  },
+});
+
+export const createWeeklyResearchList = internalMutation({
+  args: weeklyArgs,
+  handler: async (ctx, input) => {
+    const account = await researchTarget(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (account.existing) {
+      const previous = (await weeklyPlan(ctx, account.organizationId))?.runs.find(r => sameWeek(r, input.weekly));
+      if (previous?.listId !== account.existing._id || !sameScout(account.existing.research?.scout, input.scout))
+        fail("INVALID", "Check the existing run.");
+      return { state: "existing" };
+    }
+    if (!run.due || !sameWeek(run.weekly, input.weekly) || run.title !== input.title ||
+        run.county !== input.county || !sameScout(input.scout, run.scout))
+      fail("INVALID", "Weekly research changed or is no longer due.");
+    checkScout(input.scout, input.csv);
+    if (campaignRows(input.csv).length > run.target) fail("INVALID", "Check the weekly limit.");
+    const saved = await saveNewResearch(ctx, input, account, true);
+    await completeRun(ctx, run.plan, run.weekly.date, run.title, saved.count, saved.listId);
+    return { state: "created" };
+  },
+});
+
+export const verifyWeeklyResearchList = internalQuery({
+  args: weeklyArgs,
+  handler: async (ctx, input) => {
+    const { members, drafts, scheduled, list } = await researchReview(ctx, input);
+    const receipt = (await weeklyPlan(ctx, list.organizationId))?.runs.find(r => sameWeek(r, input.weekly));
+    if (receipt?.listId !== list._id || receipt.count !== drafts || !sameScout(list.research?.scout, input.scout))
+      fail("INVALID", "Weekly save could not be verified.");
+    return { members, drafts, scheduled };
   },
 });
