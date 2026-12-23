@@ -29,6 +29,8 @@ it('opens a read-only reference using the worker order and current connection st
     expect(text).toContain('each missing field');
     expect(text).toContain('approved lookups');
     expect(text).toContain('provider cap');
+    expect(text).toContain('one $19.80 limit across lookups, retries and screening');
+    expect(text).toContain('only with newly available sources');
     expect(text).toContain('Verify email');
     expect(text).toContain('Do Not Call (DNC)');
     expect(text).not.toMatch(/private-|Free first pass/);

@@ -19,11 +19,29 @@ import {
   type Verifier,
 } from "./skipTrace";
 import type { ContactPlan } from "./personPlan";
+import type { SourceRetries } from "./sourceRetries";
 import { orderedContacts } from "./fieldPlan";
 import type { Check } from "./freeEmail";
 
 type Needs = { person: boolean; phone: boolean; email: boolean };
 type Discovery = (input: TraceInput, needs: Needs) => Promise<Found & { note?: string }>;
+
+/**
+ * Both dispatch paths use vendor.fields, including for bundled replies.
+ * An absent restriction leaves the field alone. An empty array blocks
+ * every paid search for the field. Reuse, verification and DNC stay separate.
+ */
+export function scopeRetryVendors(vendors: Vendor[], retry?: SourceRetries): Vendor[] {
+  if (!retry) return vendors;
+  return vendors.flatMap(vendor => {
+    if (vendor.free) return [vendor];
+    const fields = vendor.fields.filter(field =>
+      (field !== "phone" && field !== "email") || !retry[field] || retry[field].includes(vendor.name));
+    if (!fields.length) return [];
+    return fields.length === vendor.fields.length ? [vendor] : [{ ...vendor, fields }];
+  });
+}
+
 type Options = {
   input: TraceInput;
   fields: Field[];

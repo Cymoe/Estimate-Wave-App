@@ -5,7 +5,7 @@ import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSq
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
-import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource, type ProviderBudget, type TracerfyBalance } from '../lib/api';
+import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource, type ProviderBudget, type SourceRetry, type TracerfyBalance } from '../lib/api';
 import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
 import { LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
@@ -35,7 +35,7 @@ import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
 import { isSellerResearch, isStaff } from '../lib/roles';
 import { DEFAULT_ROWS, FREE_LOOKUPS, MAX_ROWS, cityOf, listOrder } from '../../convex/lib/outreach';
-import { callOk, isSimulated, mailOnly, lookupFields, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
+import { callOk, dueAgain, isSimulated, mailOnly, lookupFields, newSourcesOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
 import { operatorsOf } from '../components/outreach/operators';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -261,7 +261,7 @@ const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ o
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const names = (sources: string[]) => sources.map(sourceName).join(' and ') || 'the new sources';
-  const budget = useProviderBudget();
+  const budget = useProviderBudget(organizationId, listId, !!count);
   const go = async (dryRun: boolean) => {
     if (dryRun) budget.reset();
     const approved = dryRun ? null : budget.approve();
@@ -321,7 +321,7 @@ const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ org
   const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const budget = useProviderBudget();
+  const budget = useProviderBudget(organizationId, listId, !!count);
   const go = async (dryRun: boolean) => {
     if (dryRun) budget.reset();
     const approved = dryRun ? null : budget.approve();
@@ -710,7 +710,7 @@ const OutreachLists: React.FC = () => {
   const [start, setStart] = useState<{ preset: Preset } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, confirmDialog, choose] = useConfirm();
-  const [confirmLookup, lookupDialog] = useLookupConfirmation();
+  const [confirmLookup, lookupDialog] = useLookupConfirmation(organizationId, savedListId);
   const [showAges, setShowAges] = useState(false);
   /** Manage lists: every list as a card, to pin or rename. */
   const managing = searchParams.get('lists') === '1';
@@ -1153,6 +1153,19 @@ const OutreachLists: React.FC = () => {
   const planLookup = (owners: OutreachContact[]) => new Map(owners.map(row => [row.id, lookupFields(row)]));
   const enrich = async (plan: Map<string, OutreachField[]>, question?: string, providerBudget?: ProviderBudget) => {
     if (!organizationId || !plan.size || currentKey.current !== viewKey || !live.current) return;
+    const approvedRows = new Map(data?.rows.map(row => [row.id, row]));
+    const retryFor = (contactId: string, fields: OutreachField[]): SourceRetry[] => {
+      const row = approvedRows.get(contactId);
+      if (!row) return [];
+      const retry: SourceRetry = { contactId };
+      for (const field of ['phone', 'email'] as const) {
+        const cell = row.enrichment[field];
+        if (!fields.includes(field) || cell.status !== 'none' || dueAgain(cell)) continue;
+        if (cell.retrySources?.length) retry[field] = cell.retrySources;
+        else if (plan.size === 1) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
+      }
+      return retry.phone || retry.email || retry.repeatRecent ? [retry] : [];
+    };
     const groups = new Map<string, { fields: OutreachField[]; ids: string[] }>();
     for (const [id, fields] of plan) {
       if (!fields.length) continue;
@@ -1190,7 +1203,11 @@ const OutreachLists: React.FC = () => {
           const page = ids.slice(i, i + MAX_ROWS);
           // Even a one-owner group in a larger request needs bulk screening.
           const bulk = plan.size > 1 && page.length === 1;
-          const r = await outreachAPI.enrich(organizationId, page, fields, question, bulk || undefined, savedListId ?? null, providerBudget);
+          // Carry the exact offer visible at confirmation, even if a provider
+          // changes while the dialog is open or an earlier page is queued.
+          const retries = page.flatMap(id => retryFor(id, fields));
+          const extra: [SourceRetry[]?] = retries.length ? [retries] : [];
+          const r = await outreachAPI.enrich(organizationId, page, fields, question, bulk || undefined, savedListId ?? null, providerBudget, ...extra);
           queued += r.queued;
           if (r.queued && r.at && r.at < startedAt) {
             startedAt = r.at;
@@ -1259,9 +1276,13 @@ const OutreachLists: React.FC = () => {
       void addFunds();
       return;
     }
+    const sources = fields.flatMap(f => newSourcesOnly(row.enrichment[f]));
+    const repeat = fields.some(f => (f === 'phone' || f === 'email') && row.enrichment[f].status === 'none' && !dueAgain(row.enrichment[f]));
+    const retryNote = sources.length ? ' Recent misses will try only ' + [...new Set(sources)].map(sourceName).join(', ') + '.'
+      : repeat ? ' Trying again within 30 days may use credits for the same searches.' : '';
     const approved = await confirmLookup({
       title: `Look up ${row.name}?`,
-      message: `${phone ? 'Outreach wallet for a phone found · ' + costOf([row]) : 'No Outreach wallet charge'}. ${providerNote}${phone ? screeningNote(1) : ''}`,
+      message: `${phone ? 'Outreach wallet for a phone found · ' + costOf([row]) : 'No Outreach wallet charge'}. ${providerNote}${retryNote}${phone ? screeningNote(1) : ''}`,
       confirmLabel: 'Find them',
       tone: 'default',
     });
@@ -1310,9 +1331,11 @@ const OutreachLists: React.FC = () => {
     const wallet = phones
       ? `${phones} ${phones === 1 ? 'phone' : 'phones'} to find · ${costOf(needing)}. Your Outreach wallet is charged only for phones found.`
       : 'No Outreach wallet charge.';
+    const retryCount = open.filter(r => plan.get(r.id)?.some(f => newSourcesOnly(r.enrichment[f]).length)).length;
+    const retryNote = retryCount ? ` For ${retryCount} ${retryCount === 1 ? 'owner' : 'owners'} with recent misses, only new sources will retry those fields.` : '';
     const budget = await confirmLookup({
       title: `Find phones & emails for ${who}?`,
-      message: `${narrowed}${wallet} ${providerNote}${
+      message: `${narrowed}${wallet} ${providerNote}${retryNote}${
         known ? ` ${known} you already have as ${known === 1 ? 'a client or lead is' : 'clients or leads are'} left out.` : ''
       }${phones ? screeningNote(open.length) : ''}`,
       confirmLabel: 'Find them',

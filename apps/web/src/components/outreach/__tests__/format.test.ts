@@ -1,4 +1,21 @@
-import { askingText, mailingLine, oneLineAddress, parcelSize, sourceName } from '../format';
+import { askingText, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, sourceName } from '../format';
+
+it('limits recent misses to untried sources until the exact monthly refresh boundary', () => {
+  const miss = { status: 'none', at: '2026-01-01T00:00:00Z' };
+  const refresh = Date.parse('2026-01-31T00:00:00Z');
+  const eligible = { ...miss, retrySources: ['usaskips', 'skipreach'] };
+  expect(openToLook(miss, refresh - 1)).toBe(false);
+  expect(openToLook({ ...miss, retrySources: [] }, refresh - 1)).toBe(false);
+  expect(openToLook(eligible, refresh - 1)).toBe(true);
+  expect(newSourcesOnly(eligible, refresh - 1)).toEqual(eligible.retrySources);
+  expect(openToLook(miss, refresh)).toBe(true);
+  expect(newSourcesOnly(eligible, refresh)).toEqual([]);
+  expect(newSourcesOnly({ ...eligible, at: undefined }, refresh)).toEqual([]);
+  for (const status of ['found', 'running']) {
+    expect(openToLook({ ...eligible, status }, refresh - 1)).toBe(false);
+    expect(newSourcesOnly({ ...eligible, status }, refresh - 1)).toEqual([]);
+  }
+});
 
 it.each([['exa', 'Exa'], ['treg', 'Treg']])('names %s in results and live progress', (key, name) => {
   expect(sourceName(key)).toBe(name);

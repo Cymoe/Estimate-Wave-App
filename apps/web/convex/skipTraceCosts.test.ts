@@ -296,6 +296,74 @@ test("a free verified mailbox makes the next bundled request phone-only", async 
   expect(fetch).not.toHaveBeenCalled();
 });
 
+test("without discovery the worker still enforces each retry field before verification and DNC", async () => {
+  for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ batchdata: 100000, enformion: 250000, zerobounce: 1000 }));
+  vi.stubEnv("TRESTLE_API_KEY", "");
+  vi.stubEnv("TWILIO_AUTH_TOKEN", "");
+  const { t, queueId, run, read } = await job(["phone", "email"], 1980);
+  await t.run(ctx => ctx.db.patch(queueId, { retrySources: { email: ["tracerfy"], phone: ["enformion"] } }));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/trace/lookup/"))
+      return Response.json({ hit: true, persons: [{ first_name: "Jo", last_name: "Example", phones: [phones[0]], emails: ["jo@example.com"] }] });
+    if (url.endsWith("/Contact/Enrich"))
+      return Response.json({ person: { firstName: "Jo", lastName: "Example", phones: [phones[1]], emails: ["other@example.com"] } });
+    if (url.includes("zerobounce.net")) return Response.json({ status: "valid" });
+    throw new Error("Unexpected network request");
+  }));
+  await run();
+  const { budget, owner, queue } = await read();
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(budget.providers.map(p => p.source)).toEqual(["tracerfy", "enformion", "zerobounce"]);
+  expect(budget.usedMicros).toBe(351000);
+  expect(owner.emails).toMatchObject([{ email: "jo@example.com", verified: true }]);
+  expect(owner.phones).toBeUndefined();
+  expect(queue).toMatchObject([{ state: "screening", screen: { source: "enformion", phones: [{ number: phones[1].number }] } }]);
+});
+
+test("a rate-limited source retry is never resubmitted by the transport or requeued", async () => {
+  vi.stubEnv("TRACERFY_API_KEY", "fixture");
+  vi.stubEnv("BATCHDATA_API_KEY", "fixture");
+  const { t, queueId, run, read } = await job(["email"], 1980);
+  await t.run(ctx => ctx.db.patch(queueId, { retrySources: { email: ["tracerfy"] } }));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: "slow down" }, { status: 429 })));
+  await run();
+  const { budget, owner, queue } = await read();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(budget.providers).toMatchObject([{ source: "tracerfy", units: 1 }]);
+  expect(owner.enrichment?.email.error).toContain("No automatic retry");
+  expect(queue).toEqual([]);
+});
+
+test("a new provider still needs approval in the original source snapshot", async () => {
+  const { t, queueId, run, read } = await job(["email"], 1980);
+  await t.run(ctx => ctx.db.patch(queueId, { retrySources: { email: ["tracerfy"] } }));
+  vi.stubEnv("TRACERFY_API_KEY", "fixture");
+  await run();
+  const { budget, owner, queue } = await read();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(budget.providers).toEqual([]);
+  expect(owner.enrichment?.email.status).toBe("none");
+  expect(queue).toEqual([]);
+});
+
+test.each(["budget", "snapshot"] as const)("a restricted job with no %s fails closed", async missing => {
+  vi.stubEnv("TRACERFY_API_KEY", "fixture");
+  const { t, budgetId, queueId, run, read } = await job(["email"], 1980);
+  await t.run(async ctx => {
+    await ctx.db.patch(queueId, {
+      retrySources: { email: ["tracerfy"] }, budgetId: missing === "budget" ? undefined : budgetId,
+    });
+    if (missing === "snapshot") await ctx.db.patch(budgetId, { lookupSources: undefined });
+  });
+  await run();
+  const { budget, owner, queue } = await read();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(budget.providers).toEqual([]);
+  expect(owner.enrichment?.email.status).toBe("failed");
+  expect(queue).toEqual([]);
+});
+
 test("practice mode still meters its OpenSOSData exception when there are no live phone adapters", async () => {
   vi.stubEnv("OUTREACH_SIMULATE", "");
   vi.stubEnv("OPENSOSDATA_API_KEY", "fixture");

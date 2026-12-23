@@ -1,7 +1,7 @@
 // Synthetic vendors only. Exercise the same field coordinator used by an
 // approved Outreach job, including its real ordering and response cache.
 import { expect, test, vi } from "vitest";
-import { contactWaterfall } from "./contactWaterfall";
+import { contactWaterfall, scopeRetryVendors } from "./contactWaterfall";
 import type { ContactPlan } from "./personPlan";
 import { CREDIT_WAIT, ReceiptUnavailable, type Field, type Found, type TraceInput, type Vendor } from "./skipTrace";
 
@@ -90,6 +90,52 @@ test("a single bundled answer closes both fields before another officer or provi
     source: "usaskips",
     found: { emails: [{ ...email, verified: true }] },
   });
+});
+
+test("new-source retries scope work and personal lookups before choosing an officer or sharing a reply", async () => {
+  const oldFinder = vendor("leadmagic", both, ["email"]);
+  const oldTrace = vendor("tracerfy", both);
+  const phoneOnly = vendor("usaskips", both);
+  const emailOnly = vendor("enformion", both);
+  const targets = vi.fn(() => [{ input }]);
+  const scoped = scopeRetryVendors([oldFinder, phoneOnly, oldTrace, emailOnly], {
+    phone: ["usaskips"], email: ["enformion"],
+  });
+  const result = await contactWaterfall(setup(scoped, { targets }));
+  expect(targets).toHaveBeenCalledTimes(2);
+  expect(oldFinder.trace).not.toHaveBeenCalled();
+  expect(oldTrace.trace).not.toHaveBeenCalled();
+  expect(phoneOnly.trace).toHaveBeenCalledTimes(1);
+  expect(phoneOnly.trace.mock.calls[0][0].requestedFields).toEqual(["phone"]);
+  expect(emailOnly.trace).toHaveBeenCalledTimes(1);
+  expect(emailOnly.trace.mock.calls[0][0].requestedFields).toEqual(["email"]);
+  expect(result.find(r => r.field === "email")?.source).toBe("enformion");
+  expect(result.find(r => r.field === "phone")?.source).toBe("usaskips");
+  expect(phoneOnly.fields).toEqual(["email", "phone"]);
+});
+
+test("an empty paid scope still accepts free and archived evidence and verifies the email", async () => {
+  const local = { ...vendor("permits", { emails: [email] }), free: true };
+  const archive = { ...vendor("saved-contact", both), free: true };
+  const paid = vendor("leadmagic", both, ["email"]);
+  const options = setup(scopeRetryVendors([local, paid], { phone: [], email: [] }), { reuse: [archive] });
+  const freeCheck = vi.fn<Options["freeCheck"]>(async () => ({ verdict: "valid" }));
+  const result = await contactWaterfall({ ...options, freeCheck });
+  expect(result.find(r => r.field === "email")?.source).toBe("permits");
+  expect(result.find(r => r.field === "phone")?.source).toBe("saved-contact");
+  expect(freeCheck).toHaveBeenCalledTimes(1);
+  expect(paid.trace).not.toHaveBeenCalled();
+});
+
+test("an unrestricted sibling may use an old vendor without filling the restricted field", async () => {
+  const phone = vendor("tracerfy", both);
+  const email = vendor("leadmagic", both, ["email"]);
+  const options = setup(scopeRetryVendors([phone, email], { email: [] }));
+  const result = await contactWaterfall(options);
+  expect(phone.trace.mock.calls[0][0].requestedFields).toEqual(["phone"]);
+  expect(email.trace).not.toHaveBeenCalled();
+  expect(result.find(r => r.field === "email")?.source).toBeUndefined();
+  expect(result.find(r => r.field === "phone")?.source).toBe("tracerfy");
 });
 
 test.each(["phone", "email"] as const)(

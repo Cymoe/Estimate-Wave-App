@@ -16,7 +16,7 @@ jest.mock('../../../convex/_generated/api', () => ({
   api: {
     outreach: { enrich: 'enrich', retryFailed: 'retryFailed', retryNewSources: 'retryNewSources' },
     outreachReceipts: { review: 'review', reprocess: 'reprocess' },
-    outreachCosts: { latest: 'latest' },
+    outreachCosts: { latest: 'latest', campaign: 'campaign' },
   },
 }));
 
@@ -65,4 +65,24 @@ it('reads only the requested receipt page and rechecks by ID without invoking a 
   await outreachAPI.reprocessReceipt('org', 'selected', 'one');
   expect(mockAction.mock.calls).toEqual([['reprocess', { ...list, id: 'one' }]]);
   expect(mockMutation).not.toHaveBeenCalled();
+});
+
+it('watches only the selected campaign without buying anything and ignores late updates after closing', () => {
+  const balance = { capMicros: 19_800_000, usedMicros: 19_799_999, remainingMicros: 1 };
+  const render = jest.fn();
+  const stop = jest.fn();
+  let refresh!: () => void;
+  mockWatch.mockReturnValue({
+    localQueryResult: () => balance,
+    onUpdate: (notify: () => void) => { refresh = notify; return stop; },
+  });
+  const close = outreachAPI.watchCampaignCosts('org', 'selected', render, jest.fn());
+  expect(mockWatch).toHaveBeenCalledWith('campaign', list);
+  expect(render).toHaveBeenCalledWith(balance);
+  close();
+  refresh();
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(render).toHaveBeenCalledTimes(1);
+  expect(mockMutation).not.toHaveBeenCalled();
+  expect(mockAction).not.toHaveBeenCalled();
 });

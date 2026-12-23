@@ -14,7 +14,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -196,7 +196,8 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
     case 'found':
       return <Nothing />;
     case 'none': {
-      // The sources refresh monthly: once a month has gone by, the owner can be tried again, free unless something turns up.
+      const sources = newSourcesOnly(cell);
+      const newOnly = sources.length ? `Try only ${sourceList(sources)}` : undefined;
       const from = tryAgainFrom(cell);
       return (
         // In words, the button goes under them when the column is narrow, rather than being cut off beside them.
@@ -206,18 +207,20 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
               {noneText}
             </span>
           ) : (
-            <Nothing title={from && !dueAgain(cell) ? `None found. Can be tried again from ${from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : undefined} />
+            <Nothing title={from && !dueAgain(cell) && !newOnly ? `None found. Can be tried again from ${from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : undefined} />
           )}
-          {onRetry && (againNow || dueAgain(cell)) && (
+          {onRetry && (againNow || dueAgain(cell) || newOnly) && (
             <button
               type="button"
+              title={newOnly}
+              aria-label={newOnly}
               onClick={(e) => {
                 e.stopPropagation();
                 onRetry();
               }}
               className={`${reach} shrink-0 px-2 min-h-[28px] text-xs text-[#7fb0e0] border border-[#336699] hover:bg-[#336699]/20 whitespace-nowrap`}
             >
-              Try again
+              {newOnly ? (sources.length === 1 ? 'Try new source' : 'Try new sources') : 'Try again'}
             </button>
           )}
         </span>
@@ -1274,6 +1277,8 @@ export const ContactSheet: React.FC<{
   const waiting = phone.status === 'running' || email.status === 'running';
   const findPhone = fields.includes('phone');
   const findEmail = fields.includes('email');
+  const phoneSources = newSourcesOnly(phone);
+  const emailSources = newSourcesOnly(email);
   const contactLabel = findPhone ? (findEmail ? 'Find phones & emails' : 'Find phone') : 'Find email';
   const free = freeLookups > 0;
   // This owner's price: $2 for a company's decision maker, $1 for a person.
@@ -1458,6 +1463,8 @@ export const ContactSheet: React.FC<{
             ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
                 {phone.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(phone)}</p>}
+                {phoneSources.length > 0 && <p className="text-sm text-gray-400">For a phone, check only {sourceList(phoneSources)}.</p>}
+                {emailSources.length > 0 && <p className="text-sm text-gray-400">For an email, check only {sourceList(emailSources)}.</p>}
                 <button
                   type="button"
                   onClick={() => (findPhone && !canPay ? onAddFunds() : enrich(fields))}

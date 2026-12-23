@@ -2051,6 +2051,10 @@ export default defineSchema({
   // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
   outreachBudgets: defineTable({
     fieldPlan: v.optional(v.boolean()),
+    // Running organization total for Midland 5+ company investors through
+    // this approval's last reservation. Mixed approvals bind only these owners.
+    midlandThroughMicros: v.optional(v.number()),
+    midlandMembers: v.optional(v.array(v.id("outreachContacts"))),
     // Search adapters connected when the run was approved. No keys or credentials.
     lookupSources: v.optional(v.array(v.string())),
     // Actual responses are independent of the conservative pre-call reservations.
@@ -2072,6 +2076,7 @@ export default defineSchema({
     })),
   })
     .index("by_org_run", ["organizationId", "runKey"])
+    .index("by_org_midland", ["organizationId", "midlandThroughMicros"])
     .index("by_org_list", ["organizationId", "listId"]),
   // Private provider replies. Only the encrypted file holds the response and inputs.
   // Metadata survives expiry for reconciliation. No file URL is exposed to clients.
@@ -2105,6 +2110,10 @@ export default defineSchema({
   // a big batch neither floods the sources nor times out waiting in line.
   // `fields` are the ones still to land; the row goes when the lookup ends.
   outreachQueue: defineTable({
+    // A recent miss may reopen for specific new sources, never the whole stack.
+    retrySources: v.optional(v.object({
+      phone: v.optional(v.array(v.string())), email: v.optional(v.array(v.string())),
+    })),
     tregRecorded: v.optional(v.boolean()),
     budgetId: v.optional(v.id("outreachBudgets")),
     organizationId: v.id("organizations"),

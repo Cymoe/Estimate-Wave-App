@@ -77,8 +77,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status === 'none' && c.at ? new Date(Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS) : undefined);
 /** A "none found" old enough to try again (one with no date is). */
 export const dueAgain = (c: { status: string; at?: string }, now = Date.now()) => c.status === 'none' && (!c.at || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
-/** A cell a lookup would run: never asked, failed, or a "none found" due another try. */
-export const openToLook = (c: { status: string; at?: string }) => c.status === 'locked' || c.status === 'failed' || dueAgain(c);
+type LookupCell = { status: string; at?: string; retrySources?: string[] };
+/** During the monthly wait, only the sources offered by the server for this field may run. */
+export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>
+  c.status === 'none' && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
+/** Include recent misses only if this field has an untried source. */
+export const openToLook = (c: LookupCell, now = Date.now()) =>
+  c.status === 'locked' || c.status === 'failed' || dueAgain(c, now) || newSourcesOnly(c, now).length > 0;
 /** Only request unanswered fields, preserving each field's own refresh window. */
 export function lookupFields(row: OutreachContact): OutreachField[] {
   const fields: OutreachField[] = [];

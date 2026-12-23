@@ -89,13 +89,15 @@ async function fixture(person: typeof officer & { via?: string } = officer, owne
     return { listId, contactId };
   });
   const target = await insert("first");
-  const enqueue = async ({ listId, contactId }: typeof target, runKey: string, capCents: number) => {
+  const enqueue = async ({ listId, contactId }: typeof target, runKey: string, capCents: number, repeatRecent = false) => {
     expect(await as.mutation(api.outreach.enrich, {
       organizationId, listId, contactIds: [contactId], fields: ["email"], providerBudget: { runKey, capCents },
+      // Exercise the manual Try again path, including its duplicate-purchase guard.
+      ...(repeatRecent && { sourceRetries: [{ contactId, repeatRecent }] }),
     })).toMatchObject({ queued: 1, costCents: 0 });
   };
-  const run = async (runKey = "approved", capCents = 2) => {
-    await enqueue(target, runKey, capCents);
+  const run = async (runKey = "approved", capCents = 2, repeatRecent = false) => {
+    await enqueue(target, runKey, capCents, repeatRecent);
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
     expect(network.mock.calls.every(([url]) => [exa, finder].includes(String(url)))).toBe(true);
     return await t.run(async ctx => {
@@ -151,13 +153,13 @@ test("a fresh approval cannot buy an identical miss again, but confirmed profile
   const first = await run("first");
   expect(first.contact?.emails).toBeUndefined();
   expect(requests).toMatchObject([{ domain }]);
-  const second = await run("second");
+  const second = await run("second", 2, true);
   expect(requests).toHaveLength(1);
   expect(second.receipts).toHaveLength(1);
   expect(second.budgets).toMatchObject([{ usedMicros: 20000 }, { usedMicros: 0, blocked: 0 }]);
   responses.pages.push(profile);
   responses.answer = hit;
-  const third = await run("improved");
+  const third = await run("improved", 2, true);
   expect(requests).toEqual([{ domain, first_name: "Dana", last_name: "Reyes" }, { domain, profile_url: profile.url }]);
   expect(third.contact?.emails).toMatchObject([{ email, source: "leadmagic", verified: true }]);
 });
@@ -187,7 +189,7 @@ test("a missed profile lookup prevents another charge when a later search drops 
   responses.answer = miss;
   await run("profile");
   responses.pages = [team];
-  const later = await run("name");
+  const later = await run("name", 2, true);
   expect(requests).toEqual([{ domain, profile_url: profile.url }]);
   expect(later.receipts).toHaveLength(1);
   expect(later.budgets).toMatchObject([{ usedMicros: 20000 }, { usedMicros: 0 }]);
