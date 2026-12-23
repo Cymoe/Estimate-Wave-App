@@ -5,6 +5,7 @@ import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { COUNTIES } from '../components/outreach/presets';
 import { Dictate } from '../components/scout/Dictate';
 import { ScoutLibrary } from '../components/scout/ScoutLibrary';
+import { WeeklyResearch } from '../components/scout/WeeklyResearch';
 import { outreachAPI, type OutreachInterpreted, type OutreachListSummary } from '../lib/api';
 import './ScoutPage.css';
 
@@ -192,6 +193,7 @@ function Workspace({ org }: { org: string }) {
           </> : <p>Try fewer filters or a different county.</p>}
         </>}
     </section>}
+    <WeeklyResearch org={org} lists={lists} listsError={loadError} retryLists={() => setRestart(n => n+1)}/>
     <ScoutLibrary lists={lists} error={loadError} retry={() => setRestart(n => n+1)} reuse={reuse} busy={!!busy || !county}/>
   </div>;
 }

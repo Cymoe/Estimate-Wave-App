@@ -1561,6 +1561,24 @@ export default defineSchema({
     .index("by_facet_and_sort", ["county", "facet", "sort"])
     .index("by_owner", ["ownerId"]),
 
+  // A private agent handles one saved research brief per connected company.
+  // Keep completion receipts even if someone later archives a result list.
+  scoutWeeklyPlans: defineTable({
+    organizationId: v.id("organizations"),
+    userId: v.id("users"),
+    mailboxId: v.id("mailboxes"),
+    company: v.string(),
+    sourceId: v.id("outreachLists"),
+    active: v.boolean(),
+    target: v.number(),
+    revision: v.number(),
+    startsOn: v.string(),
+    runs: v.array(v.object({
+      date: v.string(), revision: v.number(), title: v.string(), count: v.number(),
+      listId: v.optional(v.id("outreachLists")),
+    })),
+  }).index("by_organization", ["organizationId"]),
+
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
     // County searches keep their original filters and normal list refresh behavior.

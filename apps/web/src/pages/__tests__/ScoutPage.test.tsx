@@ -10,7 +10,8 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
   OrganizationContext: jest.requireActual<typeof import('react')>('react').createContext(null),
 }));
 jest.mock('../../lib/api', () => ({
-  outreachAPI: { watchLists: jest.fn(), scoutCounties: jest.fn(), interpret: jest.fn(), create: jest.fn() },
+  outreachAPI: { watchLists: jest.fn(), scoutCounties: jest.fn(), interpret: jest.fn(), create: jest.fn(),
+    watchScoutWeekly: jest.fn(), configureScoutWeekly: jest.fn() },
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -33,6 +34,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   root = createRoot(document.body.appendChild(document.createElement('div')));
   api.watchLists.mockImplementation((_org, update) => { update([]); return jest.fn(); });
+  api.watchScoutWeekly.mockImplementation((_org, update) => { update(null); return jest.fn(); });
   api.scoutCounties.mockResolvedValue({ county: 'Midland', readyCounties: ['Ector'] });
   api.interpret.mockResolvedValue(result);
   api.create.mockResolvedValue({ listId: 'new-list', rowCount: 2, added: 2, truncated: false });
@@ -142,4 +144,112 @@ it('clears previews and ignores late list updates when switching companies', asy
   expect(request().value).toBe('');
   expect(button('Save to Outreach')).toBeUndefined();
   expect(api.create).not.toHaveBeenCalled();
+});
+
+const paused = { active: false, target: 25, revision: 1, runs: [] };
+const running = { ...paused, active: true, revision: 2, sourceId: research.id, nextDate: '2026-12-28' };
+const weekly = () => document.querySelector<HTMLButtonElement>('.sc-week-toggle')!;
+const toggle = () => act(async () => weekly().click());
+function select(label: string, value: string) {
+  const field = Array.from(document.querySelectorAll('.sc-week-form label')).find(l => l.textContent?.startsWith(label))!.querySelector('select')!;
+  act(() => {
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+function withSources() {
+  api.watchLists.mockImplementationOnce((_org, update) => {
+    update([research, { ...research, id: 'old', archived: true },
+      { ...research, id: 'county', scout: undefined, scoutSearch: { prompt: 'County homes', criteria: 'County' } }]);
+    return jest.fn();
+  });
+}
+
+it('only repeats an eligible agent search after review, waiting for confirmation before another change', async () => {
+  withSources();
+  api.watchScoutWeekly.mockImplementationOnce((_org, update) => { update(paused); return jest.fn(); });
+  api.configureScoutWeekly.mockResolvedValue(null);
+  await show();
+  await toggle();
+  expect(document.querySelectorAll('.sc-week-form select')).toHaveLength(2);
+  expect(document.querySelectorAll('.sc-week-form label:first-child option')).toHaveLength(2);
+  expect(button('Review setup')?.disabled).toBe(true);
+  select('Saved agent search', research.id);
+  select('Weekly limit', '12');
+  await click('Review setup');
+  expect(document.querySelector('.sc-week-review')?.textContent).toContain('Up to 12 new prospects every Monday morning');
+  expect(document.querySelector('.sc-week-review')?.textContent).toContain(research.scout.offer);
+  expect(document.querySelector('.sc-week-review')?.textContent).toContain('No emails will be scheduled or sent');
+  expect(api.configureScoutWeekly).not.toHaveBeenCalled();
+  await click('Start weekly research');
+  await toggle();
+  await toggle();
+  expect(button('Saving…')?.disabled).toBe(true);
+  await click('Saving…');
+  expect(api.configureScoutWeekly).toHaveBeenCalledTimes(1);
+  expect(api.configureScoutWeekly).toHaveBeenCalledWith('first', { active: true, sourceId: research.id, revision: 1, target: 12 });
+  const update = api.watchScoutWeekly.mock.calls[0][1];
+  act(() => update({ ...running, target: 12, runs: [{date: '2026-12-21', title: 'Weekly list', count: 7, listId: 'week-1'}] }));
+  expect(weekly().textContent).toContain('Mon, Dec 28');
+  expect(document.querySelector('.sc-week-runs a')?.getAttribute('href')).toBe('/outreach/week-1');
+  await click('Pause research');
+  expect(api.configureScoutWeekly).toHaveBeenLastCalledWith('first', { active: false, sourceId: research.id, revision: 2, target: 12 });
+  act(() => update({ ...paused, sourceId: research.id, target: 12, revision: 3 }));
+  select('Weekly limit', '5');
+  await click('Review setup');
+  await click('Resume weekly research');
+  expect(api.configureScoutWeekly).toHaveBeenLastCalledWith('first', { active: true, sourceId: research.id, revision: 3, target: 5 });
+  expect(api.create).not.toHaveBeenCalled();
+});
+
+it('offers setup guidance without controls for an unconnected company and ignores late updates from the previous company', async () => {
+  const stop = jest.fn();
+  api.watchScoutWeekly.mockImplementationOnce((_org, update) => { update(running); return stop; });
+  await show();
+  await toggle();
+  expect(weekly().textContent).toContain('Active');
+  const update = api.watchScoutWeekly.mock.calls[0][1];
+  await show('second');
+  expect(stop).toHaveBeenCalledTimes(1);
+  act(() => update(running));
+  expect(weekly().getAttribute('aria-expanded')).toBe('false');
+  await toggle();
+  expect(weekly().textContent).not.toContain('Active');
+  expect(document.querySelector('.sc-week-content')?.textContent).toContain('Ask the company owner');
+  expect(document.querySelector('.sc-week-content button')).toBeNull();
+  expect(api.configureScoutWeekly).not.toHaveBeenCalled();
+});
+
+it('permits pausing when a source disappears and checks server state after a failed change', async () => {
+  api.watchScoutWeekly.mockImplementationOnce((_org, update) => {
+    update({ ...running, nextDate: undefined, issue: 'Source unavailable' });
+    return jest.fn();
+  }).mockImplementationOnce((_org, update) => { update({ ...paused, sourceId: research.id }); return jest.fn(); });
+  api.configureScoutWeekly.mockRejectedValueOnce(new Error('Timed out'));
+  await show();
+  expect(weekly().textContent).toContain('Source unavailable');
+  await toggle();
+  await click('Pause research');
+  expect(document.querySelector('.sc-weekly [role=alert]')?.textContent).toContain('Change unconfirmed');
+  await click('Reload settings');
+  expect(weekly().textContent).toContain('Paused');
+  expect(document.querySelector('.sc-week-content')?.textContent).toContain('Choose Agent research');
+  expect(api.configureScoutWeekly).toHaveBeenCalledTimes(1);
+});
+
+it('recovers a failed weekly subscription and blocks resume for an unavailable mailbox', async () => {
+  withSources();
+  api.watchScoutWeekly.mockImplementationOnce((_org, _update, error) => {
+    error(Object.assign(new Error('Offline'), { status: 500, name: 'APIError' }));
+    return jest.fn();
+  }).mockImplementationOnce((_org, update) => {
+    update({ ...paused, sourceId: research.id, issue: 'Check the connected account.' });
+    return jest.fn();
+  });
+  await show();
+  await toggle();
+  await click('Retry');
+  expect(weekly().textContent).toContain('Check the connected account.');
+  expect(button('Review setup')).toBeUndefined();
+  expect(api.configureScoutWeekly).not.toHaveBeenCalled();
 });

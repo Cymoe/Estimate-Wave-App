@@ -56,3 +56,31 @@ export async function unseal(secret, envelope) {
     ).plaintext,
   );
 }
+
+// Only the local caller holds the return key. Its public half travels inside
+// the sealed request. A public Actions annotation contains only a compact JWE.
+export async function replyKey() {
+  const { publicKey, privateKey } = await generateKeyPair(alg, { crv: "P-256" });
+  return {
+    recipient: await exportJWK(publicKey),
+    async open(token) {
+      if (typeof token !== "string" || token.length > 32000) throw Error();
+      const { plaintext } = await compactDecrypt(token, privateKey, {
+        keyManagementAlgorithms: [alg],
+        contentEncryptionAlgorithms: [enc],
+      });
+      if (plaintext.length > 22 * 1024) throw Error();
+      return decode(plaintext);
+    },
+  };
+}
+
+export async function sealReply(recipient, result) {
+  const { kty, crv, x, y } = recipient;
+  const plain = encode(result);
+  if (kty !== "EC" || crv !== "P-256" || !x || !y || plain.length > 22 * 1024)
+    throw Error();
+  return new CompactEncrypt(plain)
+    .setProtectedHeader({ alg, enc })
+    .encrypt(await importJWK({ kty, crv, x, y }, alg));
+}
