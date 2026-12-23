@@ -419,6 +419,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </NavLink>
             )}
 
+            <NavLink
+              to="/scout"
+              aria-label="Scout"
+              title={isSidebarCollapsed ? 'Scout - Find prospects' : undefined}
+              className={({ isActive }) =>
+                isActive
+                  ? `bg-gradient-to-br from-[#336699]/20 to-[#336699]/5 backdrop-blur-md border border-[#336699]/50 flex flex-col items-center justify-center aspect-square relative overflow-hidden group shadow-[0_0_10px_rgba(51,102,153,0.15)]${dim}`
+                  : `bg-[#1A1A1A] border border-[#2A2A2A] flex flex-col items-center justify-center aspect-square hover:bg-[#2A2A2A] transition-all duration-150 relative overflow-hidden group active:scale-95${dim}`
+              }
+            >
+              {({ isActive }) => (
+                <div className={`relative z-10 flex flex-col items-center ${isActive ? 'text-white' : 'text-gray-400 group-hover:text-gray-300'} transition-colors`}>
+                  <NavShapeMark shape="scout" />
+                  {!isSidebarCollapsed && <span className="mt-1 text-xs font-medium">Scout</span>}
+                </div>
+              )}
+            </NavLink>
           </div>
 
 

@@ -307,6 +307,47 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it('keeps a single campaign toolbar across list updates and switches on a tablet', async () => {
+    touchScreen = true;
+    const research = { ...list, title: 'Rental turns', who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1' };
+    lists = [research];
+    contacts = twoContacts();
+    await render('/outreach');
+    const count = (label: string) => Array.from(document.querySelectorAll('button')).filter(b => b.textContent === label).length;
+    const check = (inResearch: boolean) => {
+      expect(count('Import campaign')).toBe(1);
+      expect(count('Review research emails')).toBe(inResearch ? 1 : 0);
+    };
+    const pick = async (label: string) => {
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="list-picker"]')!.click());
+      await click(label);
+    };
+    for (let i = 0; i < 3; i++) {
+      await act(async () => pushLists!([{ ...research, done: i }]));
+      check(false);
+      await pick('Rental turns');
+      check(true);
+      await act(async () => pushLists!([{ ...research, scout: { prompt: 'Find rentals', criteria: 'Local', offer: 'Repairs' } }]));
+      check(true);
+      await pick('All owners');
+      check(false);
+    }
+  });
+
+  it('lets a touch user reuse Scout criteria without approving a campaign', async () => {
+    touchScreen = true;
+    const scout = { prompt: 'Find rental teams', criteria: 'Local managers', offer: 'Backup repairs' };
+    lists = [{ ...list, who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1', scout }];
+    contacts = twoContacts();
+    await render('/outreach/l1');
+    const panel = document.querySelector('details')!;
+    await act(async () => panel.querySelector('summary')!.click());
+    expect(panel.textContent).toContain(scout.criteria);
+    await act(async () => button('Copy search for chat').click());
+    expect(panel.querySelector('textarea')?.value).toContain('without scheduling or sending');
+    expect(button('Review research emails')).toBeTruthy();
+  });
+
   it('opens a fixed research list without property codes and offers draft review', async () => {
     lists = [{ ...list, who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1' }];
     contacts = twoContacts();

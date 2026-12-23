@@ -4,7 +4,7 @@
 // The owners table is rebuilt from the roll after each weekly read. A list is
 // one facet of it read top-down by value, filtered, and snapshotted: the
 // rows a company saved stay as they were, whatever the next roll says.
-import { v } from "convex/values";
+import { convexToJson, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -17,7 +17,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense } from "./schema";
+import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { markReceiptSaved } from "./outreachReceipts";
@@ -864,6 +864,8 @@ const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = 
   id: l._id,
   title: l.title,
   researchCampaignId: l.research?.campaignId,
+  scout: l.research?.scout,
+  ...(l.scoutSearch && { scoutSearch: { prompt: l.scoutSearch.prompt, criteria: l.scoutSearch.criteria } }),
   who: l.definition.who,
   definition: l.definition,
   rowCount: l.rowCount,
@@ -965,10 +967,29 @@ async function contactsOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organ
  * it has (status, note and any unlocked phone stay).
  */
 export const createDef = mutationDef({
-  args: { organizationId: v.id("organizations"), title: v.optional(v.string()), definition: outreachDefinition },
-  handler: async (ctx, { organizationId, title: wanted, definition }) => {
+  args: { organizationId: v.id("organizations"), title: v.optional(v.string()), definition: outreachDefinition, scoutSearch: v.optional(scoutSearch) },
+  handler: async (ctx, { organizationId, title: wanted, definition, scoutSearch: raw }) => {
     const { user } = await requirePro(ctx, organizationId);
     checkSellerFilters(user, definition);
+    const search = raw && { prompt: raw.prompt.trim(), criteria: raw.criteria.trim(), requestId: raw.requestId.toLowerCase() };
+    if (search) {
+      if (!search.prompt || search.prompt.length > 500 || !search.criteria || search.criteria.length > 2000)
+        fail("INVALID", "Enter a Scout search up to 500 characters and criteria up to 2,000 characters.");
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(search.requestId))
+        fail("INVALID", "Missing or invalid Scout request ID.");
+      // A double tap or lost response must not create another list or schedule a second fill.
+      // The list may have been renamed before the retry.
+      const saved = await ctx.db.query("outreachLists").withIndex("by_scout_request", q =>
+        q.eq("organizationId", organizationId).eq("createdBy", user._id).eq("scoutSearch.requestId", search.requestId)).unique();
+      if (saved) {
+        if (saved.removing || saved.scoutSearch?.prompt !== search.prompt || saved.scoutSearch.criteria !== search.criteria ||
+            JSON.stringify(convexToJson(saved.definition)) !== JSON.stringify(convexToJson(definition)))
+          fail("INVALID", "This Scout request was already used. Review your saved lists before trying again.");
+        const total = saved.total ?? saved.rowCount;
+        return { listId: saved._id, rowCount: saved.rowCount, total, parcelCount: saved.parcelCount, added: 0,
+          truncated: saved.truncated, limited: total > saved.rowCount, sample: [] };
+      }
+    }
     // The first owners go in now, so the list opens with them at once; the rest follow in the background, live on the page.
     const built = await buildRows(ctx, definition, 0, FIRST_ROWS);
     await roomFor(ctx, organizationId, built.count);
@@ -978,6 +999,7 @@ export const createDef = mutationDef({
       organizationId,
       title: wanted?.trim() || defaultTitle(definition),
       definition,
+      ...(search && { scoutSearch: search }),
       rowCount: built.next,
       total: built.total, parcelCount: built.parcelCount,
       done: 0,
@@ -2824,6 +2846,15 @@ export const removeRest = internalMutation({
     if ((await removeStep(ctx, list, list.removing.alsoWorked)).more) await ctx.scheduler.runAfter(0, internal.outreach.removeRest, { listId });
     else await ctx.db.delete(listId);
     return null;
+  },
+});
+
+/** The Scout picker needs the same counties as Outreach without loading a company's contacts. */
+export const scoutCounties = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const { organization } = await requirePro(ctx, organizationId);
+    return { county: knownCounty(organization.outreachCounty), readyCounties: await readyCounties(ctx) };
   },
 });
 

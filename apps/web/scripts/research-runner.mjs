@@ -9,7 +9,7 @@ async function run() {
       "key " +
       Buffer.from(JSON.stringify(await issue(key))).toString("base64url")
     );
-  const input = await unseal(key, process.env.ENVELOPE);
+  const { attach, ...input } = await unseal(key, process.env.ENVELOPE);
   function convex(name) {
     const result = spawnSync(
       "../../node_modules/.bin/convex",
@@ -25,10 +25,10 @@ async function run() {
     return JSON.parse(result.stdout);
   }
   const editing = Object.hasOwn(input, "editCsv");
-  const { state } = convex(editing ? "editResearchDrafts" : "createResearchList");
+  const { state } = convex(attach === true ? "attachScout" : editing ? "editResearchDrafts" : "createResearchList");
   const { members, drafts, scheduled } = convex("verifyResearchList");
   if (
-    ![editing ? "edited" : "created", "existing"].includes(state) ||
+    ![attach === true ? "attached" : editing ? "edited" : "created", "existing"].includes(state) ||
     !Number.isSafeInteger(members) ||
     members < 1 ||
     members !== drafts ||

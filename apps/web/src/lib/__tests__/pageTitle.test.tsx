@@ -29,6 +29,7 @@ describe('browser tab names', () => {
 
   it('knows the main pages', () => {
     expect(titleForPath('/leads')).toBe('Leads');
+    expect(titleForPath('/scout')).toBe('Scout');
     expect(titleForPath('/price-book/items')).toBe('Price Book');
     expect(titleForPath('/settings/organization')).toBe('Settings');
     expect(titleForPath('/somewhere-else')).toBeNull();

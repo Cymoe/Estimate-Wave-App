@@ -4,7 +4,7 @@ import React from 'react';
  * Plain geometric marks for the nav tiles: one simple shape per section,
  * drawn in the tile's text color so the active tile goes white with its label.
  */
-export type NavShape = 'profit' | 'leads' | 'bids' | 'marketplace' | 'vault' | 'report' | 'outreach' | 'estimates' | 'pricebook' | 'projects';
+export type NavShape = 'profit' | 'leads' | 'bids' | 'marketplace' | 'vault' | 'report' | 'outreach' | 'estimates' | 'pricebook' | 'projects' | 'scout';
 
 const SHAPES: Record<NavShape, React.ReactNode> = {
   // A rising line: money over time.
@@ -53,6 +53,13 @@ const SHAPES: Record<NavShape, React.ReactNode> = {
   ),
   // A house outline: a job site.
   projects: <polygon points="12,3 21,11 21,21 3,21 3,11" />,
+  // A compass pointing northeast.
+  scout: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="16.5,7.5 13.5,13.5 7.5,16.5 10.5,10.5" />
+    </>
+  ),
 };
 
 export function NavShapeMark({ shape, className = 'w-5 h-5' }: { shape: NavShape; className?: string }) {

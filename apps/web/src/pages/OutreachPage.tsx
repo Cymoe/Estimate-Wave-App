@@ -20,6 +20,7 @@ import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
 import { SavedMatches } from '../components/outreach/SavedMatches';
 import { TregProviders } from '../components/outreach/TregProviders';
 import { CampaignImport } from '../components/outreach/CampaignImport';
+import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
@@ -1750,10 +1751,11 @@ const OutreachLists: React.FC = () => {
           </div>
         )}
       </header>
-      {organizationId && <CampaignImport researchCampaignId={list?.researchCampaignId} key={organizationId} organizationId={organizationId} companyName={selectedOrg?.name} onScheduled={(text) => setEmailNote({ text, good: true })} />}
-      {data && <LookupCosts key={viewKey} organizationId={organizationId} listId={savedListId} />}
+      {organizationId && list?.scout && <ScoutSearch key={`scout:${list.id}`} scout={list.scout} />}
+      {organizationId && <CampaignImport researchCampaignId={list?.researchCampaignId} key={`import:${organizationId}`} organizationId={organizationId} companyName={selectedOrg?.name} onScheduled={(text) => setEmailNote({ text, good: true })} />}
+      {data && <LookupCosts key={`costs:${viewKey}`} organizationId={organizationId} listId={savedListId} />}
       {showAges && data && (
-        <AgeCheckSheet key={viewKey} organizationId={organizationId} rows={scope} list={list} lists={lists ?? []}
+        <AgeCheckSheet key={`age:${viewKey}`} organizationId={organizationId} rows={scope} list={list} lists={lists ?? []}
           filtered={filterOn} onClose={() => setShowAges(false)} onRefresh={load} />
       )}
       {error && (
@@ -2037,11 +2039,11 @@ const OutreachLists: React.FC = () => {
         />
       )}
       {landView
-        ? <LandWorkspace key={organizationId} organizationId={organizationId} view={landView} sender={user?.name} onClose={() => setLandView(null)} />
+        ? <LandWorkspace key={`land:${organizationId}`} organizationId={organizationId} view={landView} sender={user?.name} onClose={() => setLandView(null)} />
         : ownerSheet}
       {organizationId && (
         <EmailSheet
-          key={organizationId}
+          key={`email:${organizationId}`}
           companyName={selectedOrg?.name}
           listId={savedListId}
           isLand={list?.definition.who === 'land'}
