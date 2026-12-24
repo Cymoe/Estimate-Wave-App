@@ -5,18 +5,6 @@ import { sourceName } from './format';
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 const money = (micros: number) => micros > 0 && micros < 1 ? '<$0.000001' : usd.format(micros / 1_000_000);
 
-export type ProviderCampaign = NonNullable<NonNullable<OutreachCosts>['campaign']>;
-
-/** Campaign estimates can include fractions of a cent. Keep all six USD decimals when needed. */
-export function CampaignBalance({ campaign }: { campaign: ProviderCampaign }) {
-  const { capMicros, usedMicros, remainingMicros } = campaign;
-  return (
-    <span className="block text-gray-200">
-      Midland 5+ investors · {money(remainingMicros)} left of {money(capMicros)} · {money(usedMicros)} reserved across runs
-    </span>
-  );
-}
-
 type Scope = { organizationId: string; listId?: string };
 type ReviewPage = Awaited<ReturnType<typeof outreachAPI.reviewReceipts>>;
 type Receipt = ReviewPage['rows'][number];
@@ -127,9 +115,8 @@ export function LookupCosts({ organizationId, listId }: Scope) {
   return (
     <details className="text-xs text-gray-400" data-testid="lookup-costs">
       <summary className="cursor-pointer py-2.5 leading-6 hover:text-white">
-        {report.campaign && <CampaignBalance campaign={report.campaign} />}
         <span className="text-gray-200">{report.active ? 'Current lookup' : 'Latest lookup'}</span>
-        {' · Provider estimate '}{money(usedMicros)} of {usd.format(capCents / 100)}
+        {' · Provider estimate '}{money(usedMicros)}{capCents !== undefined && <> of {usd.format(capCents / 100)}</>}
         {' · Outreach wallet '}{usd.format(walletCents / 100)}
         {blocked > 0 && <span className="text-amber-200"> · {blocked} blocked</span>}
         {!!receipts?.review && <span className="text-amber-200"> · {receipts.review} flagged for review</span>}
@@ -151,7 +138,7 @@ export function LookupCosts({ organizationId, listId }: Scope) {
           {callablePhones} new callable phones · {each(callablePhones)} per phone
         </p>
         <p>Each average divides the full provider estimate by the new results of that type.</p>
-        {blocked > 0 && <p className="text-amber-200">Blocked calls would exceed the cap or had no confirmed price.</p>}
+        {blocked > 0 && <p className="text-amber-200">{capCents === undefined ? 'Blocked calls had no confirmed price.' : 'Blocked calls would exceed the cap or had no confirmed price.'}</p>}
         <ul>
           {providers.map(({ source, units, usedMicros, blocked }) => (
             <li key={source}>

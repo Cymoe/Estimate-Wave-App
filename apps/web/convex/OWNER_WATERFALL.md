@@ -31,15 +31,16 @@ viewing **Data sources** or deploying code never starts a new contact search.
   paused while queued restores its failed fields before contacting a source.
   The hourly check still targets newly connected standard vendors only.
 
-### Provider spending cap
+### Provider usage
 
-**Find phones & emails** defaults to **$19.80** per confirmation. Choose **$0**
-for free provider calls only or enter a custom cap. The maximum for new Midland investor list approvals is $19.80. All pages,
-field groups, immediate and delayed retries, verification and screening share
-the same approval. A staff retry requires a new confirmation. Opening a preview
-does not create a budget. Standalone **Research with AI** remains a separate
-purchase. Older jobs already queued before this release retain their original
-terms. A newly connected vendor cannot automatically reopen a capped miss.
+**Find phones & emails** has no separate provider spending cap. The confirmation
+shows the most the Outreach wallet can pay, and a lookup the wallet cannot cover
+does not start. Provider requests use the credits already bought with each
+provider. All pages, field groups, retries, verification and screening share the
+same approval. A staff retry requires a new confirmation. Opening a preview does
+not create an approval. Standalone **Research with AI** remains a separate
+purchase. An approval made with a cap before this change keeps it. A provider
+with no confirmed price is never called.
 
 Expand **Current lookup** or **Latest lookup** under the selected list to see
 the provider estimate, blocked requests, provider units and posted wallet
@@ -47,10 +48,9 @@ charges. Each average divides the total provider estimate by the distinct new
 verified emails or callable phone numbers. Reused contacts and unscreened,
 Do Not Call or litigator-flagged numbers do not increase those counts.
 
-Convex reserves the maximum cost of each paid attempt before making a request.
-A timeout or miss can still cost money, so reservations remain in the estimate.
-The provider invoice may be lower. The cap covers provider usage at configured
-rates. The separate Outreach wallet still follows its phone unlock terms.
+Convex records the maximum cost of each paid attempt before making a request.
+A timeout can still cost money, so it stays in the estimate. Most misses are
+free, so the provider invoice is usually lower. The separate Outreach wallet still follows its phone unlock terms.
 No provider balances are topped up by this feature.
 
 #### Investor lookups
@@ -73,8 +73,7 @@ cost $2 from the separately approved wallet even if a number is blocked.
 Try one eligible source at a time and reconsider both missing fields after
 each reply. A positive check ends that field. An unverified mailbox stays on
 hold, a conflicting identity needs review and missing values remain blank.
-Do not start a second budget to continue an existing campaign. Use the
-remaining allowance across prior approvals. Enhanced searches need new approval.
+Enhanced searches need new approval.
 
 | Source in order | Minimum reservation in millionths of a dollar | Requirement |
 |---|---:|---|
@@ -108,7 +107,7 @@ set a URL by guessing. There is no automatic batch purchase or refill.
    `USASKIPS_API_KEY`. Keep the separate age trial and candidate search off.
 2. Merge `"usaskips":20000` into the existing `OUTREACH_PROVIDER_MAX_MICROS`
    JSON object. Preserve every other rate. Each request reserves two cents
-   against the existing cap even if USASkips reports zero credits on a miss.
+   in the estimate even if USASkips reports zero credits on a miss.
 3. When ready, set `OUTREACH_USASKIPS_ENABLED=true` and check **Data sources →
    How phone and email lookups work**. This checks local configuration only.
    Each new investor lookup still needs a reviewed approval.
@@ -129,7 +128,7 @@ unreadable evidence still block the retry. Rejected data stays private.
 Email checks on this retry use free sources. New phones still require DNC.
 
 When a free search reaches its limit, that source is skipped for the rest of
-the lookup and the approved paid sources continue within the same cap. USASkips
+the lookup and the approved paid sources continue. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
@@ -137,7 +136,7 @@ If USASkips runs out of credit, those held owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer
 clears the hold, and the rest need another approval. A 402 refusal does not
 count as a purchase. A timeout or any other reply still blocks a repeat. Each
-refused request keeps its two-cent reservation against the campaign cap.
+refused request keeps its two-cent reservation in the estimate.
 
 Use the [single-person API](https://usaskips.com/skip-tracing-api/) for one
 named individual and supported street per request. One trace at a time across

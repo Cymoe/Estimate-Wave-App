@@ -19,7 +19,7 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
         </p>
         <p>
           <strong className="text-white">Paid sources in order.</strong>{' '}
-          Only approved lookups can use credits, within the provider cap. Midland 5+ company investors share one $19.80 limit across lookups, retries and screening. Wallet fees need separate approval. Only missing fields continue to the next eligible source.
+          Only approved lookups can use your credits with these providers. Your Outreach wallet is charged only for phones found. Only missing fields continue to the next eligible source.
         </p>
         <p>
           <strong className="text-white">Recent misses.</strong>{' '}

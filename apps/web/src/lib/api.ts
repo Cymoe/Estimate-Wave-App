@@ -1817,11 +1817,9 @@ export const individualAPI = {
 export type AgeCheckStatus = import('convex/server').FunctionReturnType<typeof api.ageChecks.status>;
 export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
 export type SourceRetry = { contactId: string; phone?: string[]; email?: string[]; repeatRecent?: boolean };
-export type ProviderBudget = { runKey: string; capCents: number };
+export type ProviderBudget = { runKey: string };
 export type OutreachCosts = import('convex/server').FunctionReturnType<typeof api.outreachCosts.latest>;
 export const outreachAPI = {
-  watchCampaignCosts: (organizationId: string, listId: string, update: (costs: { capMicros: number; usedMicros: number; remainingMicros: number } | null) => void, error: (e: Error) => void) =>
-    watchOn(api.outreachCosts.campaign, { organizationId, listId }, update, error),
   watchCosts: (organizationId: string, listId: string | undefined, update: (costs: OutreachCosts) => void, error: (e: Error) => void) =>
     watchOn(api.outreachCosts.latest, defined({ organizationId, listId }), update, error),
   reviewReceipts: (organizationId: string, listId: string | undefined, cursor?: string):

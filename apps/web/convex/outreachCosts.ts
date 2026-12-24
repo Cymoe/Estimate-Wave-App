@@ -1,12 +1,12 @@
 import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { fail, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
-import { contactSource, DEFAULT_CAP_CENTS, extraSource } from "./lib/fieldPlan";
+import { contactSource, extraSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { isWorkFinder } from "./lib/workLookup";
 import { tracerfyKey, vendors } from "./lib/skipTrace";
@@ -14,68 +14,15 @@ import { tracerfyKey, vendors } from "./lib/skipTrace";
 type BudgetId = Id<"outreachBudgets">;
 type Reservation = { ok: true; units: number } | { ok: false; error: string };
 const MICROS_PER_CENT = 10_000;
-export const providerBudget = v.object({ runKey: v.string(), capCents: v.number() });
+// Without a cap the wallet and each provider's prepaid credits are the limits.
+export const providerBudget = v.object({ runKey: v.string(), capCents: v.optional(v.number()) });
 
-// This campaign has a fixed ceiling independent of the default for a new lookup.
-const MIDLAND_CAP_MICROS = 19_800_000;
-function midlandList(list: Doc<"outreachLists"> | null, organizationId: Id<"organizations">) {
-  if (!list || list.organizationId !== organizationId) return false;
-  const d = list.definition;
-  return d.county === "Midland" && d.who === "investor" && d.companyOwned === true && d.minParcels === 5;
-}
-
-// The highest running total survives retries, mixed lists, archival and new
-// approvals. Reading the top of this index and advancing it in the SAME
-// mutation serializes competing reservations even on different budget rows.
-async function campaignTotals(ctx: QueryCtx, organizationId: Id<"organizations">) {
-  const last = await ctx.db.query("outreachBudgets").withIndex("by_org_midland", q =>
-    q.eq("organizationId", organizationId).gte("midlandThroughMicros", 0)).order("desc").first();
-  let usedMicros = last?.midlandThroughMicros;
-  if (usedMicros === undefined) {
-    // Bootstrap from every earlier approval on the original and equivalent
-    // lists. Superseded or unsuccessful requests still count. Wallet charges
-    // and provider receipts are separate and must not be added a second time.
-    usedMicros = 0;
-    const lists = await ctx.db.query("outreachLists").withIndex("by_organization", q =>
-      q.eq("organizationId", organizationId)).collect();
-    for (const list of lists) {
-      if (!midlandList(list, organizationId)) continue;
-      const budgets = await ctx.db.query("outreachBudgets").withIndex("by_org_list", q =>
-        q.eq("organizationId", organizationId).eq("listId", list._id)).collect();
-      for (const b of budgets) {
-        if (!Number.isSafeInteger(b.usedMicros) || b.usedMicros < 0) fail("INVALID", "Check campaign reservations before continuing.");
-        usedMicros += b.usedMicros;
-      }
-    }
-  }
-  if (!Number.isSafeInteger(usedMicros)) fail("INVALID", "Check campaign reservations before continuing.");
-  return { capMicros: MIDLAND_CAP_MICROS, usedMicros, remainingMicros: Math.max(0, MIDLAND_CAP_MICROS - usedMicros) };
-}
-
-// Freeze membership at approval time, including a single owner opened from
-// All contacts or another list. Never attribute earlier unrelated work on a
-// shared approval to members added on a subsequent page.
-export async function bindCampaign(ctx: MutationCtx, budgetId: BudgetId | undefined, contact: Contact) {
-  if (!budgetId) return;
-  const budget = await ctx.db.get(budgetId);
-  if (!budget || budget.organizationId !== contact.organizationId) fail("INVALID", "Lookup budget unavailable.");
-  if (budget.midlandThroughMicros !== undefined && (!budget.midlandMembers || budget.midlandMembers.includes(contact._id))) return;
-  for (const listId of contact.listIds) {
-    if (!midlandList(await ctx.db.get(listId), contact.organizationId)) continue;
-    const midlandThroughMicros = budget.midlandThroughMicros ?? (await campaignTotals(ctx, budget.organizationId)).usedMicros;
-    await ctx.db.patch(budgetId, {
-      midlandThroughMicros,
-      midlandMembers: listId === budget.listId ? undefined : [...(budget.midlandMembers ?? []), contact._id],
-    });
-    return;
-  }
-}
-
+/** The shared Midland limit is gone. Pages opened before that still ask, and hear there is none. */
 export const campaign = query({
   args: { organizationId: v.id("organizations"), listId: v.id("outreachLists") },
-  handler: async (ctx, { organizationId, listId }) => {
+  handler: async (ctx, { organizationId }): Promise<{ capMicros: number; usedMicros: number; remainingMicros: number } | null> => {
     await requireMemberOrStaff(ctx, organizationId);
-    return midlandList(await ctx.db.get(listId), organizationId) ? campaignTotals(ctx, organizationId) : null;
+    return null;
   },
 });
 
@@ -84,9 +31,9 @@ export const campaign = query({
 export async function openBudget(
   ctx: MutationCtx, organizationId: Id<"organizations">, requestedBy: Id<"users">,
   listId: Id<"outreachLists"> | undefined,
-  { runKey, capCents }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID(), capCents: DEFAULT_CAP_CENTS },
+  { runKey, capCents }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID() },
 ): Promise<BudgetId> {
-  if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(runKey) || !Number.isSafeInteger(capCents) || capCents < 0 || capCents > 1_000_000)
+  if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(runKey) || (capCents !== undefined && (!Number.isSafeInteger(capCents) || capCents < 0 || capCents > 1_000_000)))
     fail("INVALID", "Use a valid lookup key and a spending cap between $0 and $10,000.");
   const prior = await ctx.db.query("outreachBudgets").withIndex("by_org_run", q =>
     q.eq("organizationId", organizationId).eq("runKey", runKey)).unique();
@@ -95,13 +42,9 @@ export async function openBudget(
       fail("INVALID", "This lookup already has a different approval.");
     return prior._id;
   }
-  const list = listId ? await ctx.db.get(listId) : null;
-  if (capCents > DEFAULT_CAP_CENTS && list?.definition.who === "investor" && list.definition.county === "Midland")
-    fail("INVALID", "Midland investor lookups are limited to $19.80. Choose that cap or less.");
-  const midlandThroughMicros = midlandList(list, organizationId) ? (await campaignTotals(ctx, organizationId)).usedMicros : undefined;
   return ctx.db.insert("outreachBudgets", {
     organizationId, requestedBy, listId, runKey, capCents, usedMicros: 0, blocked: 0,
-    fieldPlan: true, midlandThroughMicros,
+    fieldPlan: true,
     lookupSources: [...vendors(process.env), ...personalSources(process.env)]
       .filter(v => v.connected && (!extraSource(v.name) || !!maxMicros(v.name))).map(v => v.name),
     verifiedEmails: 0, callablePhones: 0, walletCents: 0, providers: [],
@@ -142,7 +85,7 @@ export const screeningPriced = () => screeningRateMicros() !== undefined;
 // before external I/O. A timeout, miss or lost reply may still be billed.
 export async function reserveUsage(
   ctx: MutationCtx, budgetId: BudgetId, organizationId: Id<"organizations">, source: string, units: number,
-  allowPartial = false, needsScreening = false, contactId?: Id<"outreachContacts">,
+  allowPartial = false, needsScreening = false,
 ): Promise<Reservation> {
   const budget = await ctx.db.get(budgetId);
   if (!budget || budget.organizationId !== organizationId || !Number.isSafeInteger(units) || units <= 0 ||
@@ -153,11 +96,7 @@ export async function reserveUsage(
   // number couldn't be screened. The bulk submit still reserves separately
   // after deduplication, once the exact number of uncached lines is known.
   const screening = needsScreening ? (tracerfyKey(process.env)?.trim() ? screeningRateMicros() : undefined) : 0;
-  const protectedOwner = budget.midlandThroughMicros !== undefined
-    ? !contactId || !budget.midlandMembers || budget.midlandMembers.includes(contactId)
-    : budget.listId && midlandList(await ctx.db.get(budget.listId), organizationId);
-  const totals = protectedOwner ? await campaignTotals(ctx, organizationId) : null;
-  const remaining = Math.min(budget.capCents * MICROS_PER_CENT - budget.usedMicros, totals?.remainingMicros ?? Infinity);
+  const remaining = budget.capCents === undefined ? Infinity : budget.capCents * MICROS_PER_CENT - budget.usedMicros;
   const fits = rate && screening !== undefined ? Math.floor(Math.max(0, remaining - screening) / rate) : 0;
   const accepted = fits >= units ? units : allowPartial && source === "tracerfy-dnc" ? fits : 0;
   const cost = rate ? accepted * rate : 0;
@@ -173,7 +112,6 @@ export async function reserveUsage(
   entry.usedMicros += cost;
   await ctx.db.patch(budgetId, {
     usedMicros: budget.usedMicros + cost, blocked: budget.blocked + denied, providers,
-    ...(totals && { midlandThroughMicros: totals.usedMicros + cost }),
   });
   if (accepted) return { ok: true, units: accepted };
   if (screening === undefined) return { ok: false, error: "Provider screening unavailable or unpriced." };
@@ -210,7 +148,7 @@ export const reserve = internalMutation({
       if (!contact || contact.kinds.includes("investor")) return { ok: false, error: "A verified business is required." };
     }
     if (extraSource(source)) return { ok:false, error:"Personal lookup not approved." };
-    return reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone, job.contactId);
+    return reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
   },
 });
 
@@ -272,12 +210,10 @@ export const latest = query({
     const b = await ctx.db.query("outreachBudgets").withIndex("by_org_list", q =>
       q.eq("organizationId", organizationId).eq("listId", listId)).order("desc").first();
     if (!b) return null;
-    const protectedBudget = b.midlandThroughMicros !== undefined || (listId && midlandList(await ctx.db.get(listId), organizationId));
     const active = !!await ctx.db.query("outreachQueue").withIndex("by_budget", q => q.eq("budgetId", b._id)).first();
     const { runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers } = b;
     return {
       runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers, active, created: b._creationTime,
-      ...(protectedBudget && { campaign: await campaignTotals(ctx, organizationId) }),
       ...(b.receipts && { receipts: b.receipts }),
       ...(await hasReceiptReview(ctx, user, organizationId, listId) && { hasReceiptReview: true }),
     };

@@ -71,16 +71,12 @@ const undoSend = jest.fn(async () => ({ removed: 120, kept: 5 }));
 const remove = jest.fn(async () => null);
 const removeUnlisted = jest.fn(async () => ({ removed: 2, kept: 0 }));
 const extend = jest.fn(async () => ({ loaded: 500, added: 500, rowCount: 1000, total: 2340, truncated: false }));
-const expectedBudget = (capCents = 1980) => ({ capCents, runKey: expect.stringMatching(/^[0-9a-f]{32}$/) });
+const expectedBudget = () => ({ runKey: expect.stringMatching(/^[0-9a-f]{32}$/) });
 const enrich = jest.fn<Promise<{queued: number; costCents: number; at: string}>, unknown[]>(async () => ({ queued: 1, costCents: 100, at: '2026-11-05T15:00:00Z' }));
 const stopLookups = jest.fn(async () => ({ stopped: 2, more: false }));
 const sources = jest.fn(async (): Promise<unknown[]> => []);
 const tracerfyBalance = jest.fn<Promise<TracerfyBalance>, []>();
 const mockWatchCosts = jest.fn<() => void, [string, string | undefined, (costs: unknown) => void, () => void]>(() => () => {});
-const mockCampaignCosts = jest.fn<() => void, [string, string, (campaign: unknown) => void, () => void]>((_org, _list, update) => {
-  update(null);
-  return () => {};
-});
 const mockCompanyReport = jest.fn<() => void, unknown[]>(() => () => {});
 const retryFailed = jest.fn(async (_org: string, dryRun = false) => ({ asked: 2, dryRun, more: false }));
 const retryNewSources = jest.fn(async (_o: string, dryRun = false) => ({ asked: 3, dryRun, more: false, sources: ['enformion'] }));
@@ -174,7 +170,6 @@ jest.mock('../../lib/api', () => ({
   outreachAPI: {
     watchAgeChecks: () => () => {},
     watchCosts: mockWatchCosts,
-    watchCampaignCosts: mockCampaignCosts,
     watchCompanyReport: (...args: unknown[]) => mockCompanyReport(...args),
     setBirthYear: async (_org:string,_id:string,_key:string,year:number|null)=>year?{year,recordedAt:'2026-12-21'}:null,
     properties: (...args: unknown[]) => getProperties(...(args as [string, string])),
@@ -537,112 +532,21 @@ describe('the Outreach page', () => {
     expect(enrich).not.toHaveBeenCalled();
   });
 
-  it('accepts only dollar amounts with exact cents, resets a canceled choice, and never spends on an invalid cap', async () => {
+  it('asks only about the wallet, with no provider cap to set, and spends nothing when canceled', async () => {
     lists = [list];
     contacts = { ...twoContacts(), balanceCents: 500 };
     await render('/outreach/l1');
     await click('Find phones & emails');
-    expect(button('$19.80').getAttribute('aria-pressed')).toBe('true');
-    expect(document.body.textContent).toContain('Outreach wallet charges are separate');
-    await click('Custom');
-    const input = document.querySelector<HTMLInputElement>('[role="alertdialog"] input')!;
-    input.focus();
-    for (const bad of ['', '-1', '1.234', '20.', '1e2', '1,000', '10abc', 'NaN', ' 5', '10000.01', '10001']) {
-      await act(async () => type(input, bad));
-      expect(button('Find them').disabled).toBe(true);
-      expect(document.activeElement).toBe(input);
-      await click('Find them');
-      expect(enrich).not.toHaveBeenCalled();
-    }
-    await act(async () => type(input, '10000.00'));
-    expect(button('Find them').disabled).toBe(false);
+    const dialog = document.querySelector('[role="alertdialog"]')!;
+    expect(dialog.textContent).toContain('2 phones to find · up to $2.');
+    expect(dialog.textContent).not.toMatch(/spending cap|\$19\.80|Custom/);
+    expect(dialog.querySelector('input')).toBeNull();
     await click('Cancel');
     expect(enrich).not.toHaveBeenCalled();
     await click('Find phones & emails');
-    expect(button('$19.80').getAttribute('aria-pressed')).toBe('true');
-    await click('Custom');
-    await act(async () => type(document.querySelector<HTMLInputElement>('[role="alertdialog"] input')!, '0.29'));
     await click('Find them');
     expect(enrich).toHaveBeenCalledTimes(1);
-    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget(29));
-  });
-
-  it('waits for the cumulative allowance before permitting a funded lookup and preserves fractional cents', async () => {
-    lists = [list];
-    contacts = { ...twoContacts(), balanceCents: 500 };
-    const stop = jest.fn();
-    mockCampaignCosts.mockImplementationOnce(() => stop);
-    await render('/outreach/l1');
-    expect(mockCampaignCosts).not.toHaveBeenCalled();
-    await click('Find phones & emails');
-    expect(mockCampaignCosts).toHaveBeenCalledWith('o1', 'l1', expect.any(Function), expect.any(Function));
-    expect(button('Find them').disabled).toBe(true);
-    expect(enrich).not.toHaveBeenCalled();
-    const [, , update] = mockCampaignCosts.mock.calls[0];
-    await act(async () => update({ capMicros: 19_800_000, usedMicros: 17_454_400, remainingMicros: 2_345_600 }));
-    const dialog = document.querySelector('[role="alertdialog"]')!;
-    expect(dialog.textContent).toContain('Midland 5+ investors · $2.3456 left of $19.80 · $17.4544 reserved across runs');
-    expect(dialog.textContent).toContain('2 phones to find · up to $2.');
-    expect(button('Remaining').getAttribute('aria-pressed')).toBe('true');
-    await click('Find them');
-    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget(1980));
-    expect(stop).toHaveBeenCalledTimes(1);
-  });
-
-  it('never rounds a custom approval up or exceeds the latest remaining amount', async () => {
-    lists = [list];
-    contacts = { ...twoContacts(), balanceCents: 500 };
-    await render('/outreach/l1');
-    await click('Find phones & emails');
-    const [, , update] = mockCampaignCosts.mock.calls[0];
-    await act(async () => update({ capMicros: 19_800_000, usedMicros: 17_450_001, remainingMicros: 2_349_999 }));
-    await click('Custom');
-    const input = document.querySelector<HTMLInputElement>('[role="alertdialog"] input')!;
-    await act(async () => type(input, '2.35'));
-    expect(button('Find them').disabled).toBe(true);
-    expect(document.body.textContent).toContain('Enter $0 to $2.34');
-    await act(async () => type(input, '2.34'));
-    expect(button('Find them').disabled).toBe(false);
-    await act(async () => update({ capMicros: 19_800_000, usedMicros: 17_460_001, remainingMicros: 2_339_999 }));
-    expect(button('Find them').disabled).toBe(true);
-    expect(enrich).not.toHaveBeenCalled();
-    await act(async () => type(input, '0.50'));
-    await click('Find them');
-    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget(50));
-  });
-
-  it('allows only $0 on a failed balance check or exhausted campaign, without hiding wallet fees', async () => {
-    lists = [list];
-    contacts = { ...twoContacts(), balanceCents: 500 };
-    await render('/outreach/l1');
-    await click('Find phones & emails');
-    const [, , , fail] = mockCampaignCosts.mock.calls[0];
-    await act(async () => fail());
-    expect(button('Find them').disabled).toBe(true);
-    await click('$0');
-    expect(button('Find them').disabled).toBe(false);
-    await click('Cancel');
-    expect(enrich).not.toHaveBeenCalled();
-    await click('Find phones & emails');
-    const [, , update] = mockCampaignCosts.mock.calls[1];
-    await act(async () => update({ capMicros: 19_800_000, usedMicros: 19_800_000, remainingMicros: 0 }));
-    expect(button('$0').getAttribute('aria-pressed')).toBe('true');
-    expect(document.body.textContent).toContain('Only free provider calls.');
-    expect(document.body.textContent).toContain('2 phones to find · up to $2.');
-    await click('Find them');
-    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget(0));
-  });
-
-  it('uses $0 for free provider calls while keeping wallet fees visible', async () => {
-    lists = [list];
-    contacts = { ...twoContacts(), balanceCents: 500 };
-    await render('/outreach/l1');
-    await click('Find phones & emails');
-    await click('$0');
-    expect(document.body.textContent).toContain('Only free provider calls.');
-    expect(document.body.textContent).toContain('2 phones to find · up to $2.');
-    await click('Find them');
-    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget(0));
+    expect(enrich.mock.calls[0][6]).toEqual(expectedBudget());
   });
 
   it('tracks estimates and per-result costs only for the selected list, including blocked calls and zero results', async () => {
@@ -791,9 +695,6 @@ describe('the Outreach page', () => {
     const panel = document.querySelector('[data-testid="retry-failed"]')!;
     expect(panel.textContent).toContain('Retry just the failed fields (phone, email or both) for 2 owners on this list?');
     expect(panel.textContent).toContain('Retrying may use provider credits. No Outreach wallet charge.');
-    expect(mockCampaignCosts).toHaveBeenCalledWith('o1', 'l1', expect.any(Function), expect.any(Function));
-    await act(async () => mockCampaignCosts.mock.calls[0][2]({ capMicros: 19_800_000, usedMicros: 19_602_000, remainingMicros: 198_000 }));
-    expect(panel.textContent).toContain('$0.198 left of $19.80');
     await click('Cancel');
     expect(retryFailed.mock.calls).toEqual([['o1', true, 'l1']]);
     expect(button('Yes, retry them')).toBeFalsy();
@@ -805,7 +706,7 @@ describe('the Outreach page', () => {
     expect(enrich).not.toHaveBeenCalled();
   });
 
-  it('staff can preview and cancel a newly connected source without starting a retry, then approve a cap', async () => {
+  it('staff can preview and cancel a newly connected source without starting a retry, then approve it', async () => {
     authUser = { id: 'u1', role: 'staff' };
     lists = [list];
     contacts = twoContacts();
@@ -816,16 +717,12 @@ describe('the Outreach page', () => {
     expect(retryNewSources).not.toHaveBeenCalled();
     await click('Try new sources on owners that came back empty');
     expect(panel.textContent).toContain('Try EnformionGO for 3 owners on this list? Retrying may use provider credits. No Outreach wallet charge.');
-    expect(mockCampaignCosts).toHaveBeenCalledWith('o1', 'l1', expect.any(Function), expect.any(Function));
-    await act(async () => mockCampaignCosts.mock.calls[0][2]({ capMicros: 19_800_000, usedMicros: 19_602_000, remainingMicros: 198_000 }));
-    expect(panel.textContent).toContain('$0.198 left of $19.80');
     await click('Cancel');
     expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1']]);
     expect(button('Start retry')).toBeFalsy();
     await click('Try new sources on owners that came back empty');
-    await click('$0');
     await click('Start retry');
-    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1', expectedBudget(0)]]);
+    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1', expectedBudget()]]);
     expect(panel.textContent).toContain('Retrying lookups for 3 owners.');
     expect(enrich).not.toHaveBeenCalled();
   });
