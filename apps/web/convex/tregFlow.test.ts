@@ -103,8 +103,12 @@ test.each([true, false])("the Treg breakdown counts each request once regardless
   expect((await sources(other.organizationId)) ?? []).toEqual([]);
   await expect(other.as.query(api.outreach.sources, { organizationId })).rejects.toThrow();
   expect(await t.run(ctx => ctx.db.query("outreachBudgets").unique())).toMatchObject({ usedMicros: 0 });
-  for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses", "outreachQueue"] as const)
+  for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses"] as const)
     expect(await t.run(ctx => ctx.db.query(table).collect())).toEqual([]);
+  // Exa is at its limit here. Without a mailbox the owner waits for it instead of counting as a miss.
+  const waiting = await t.run(ctx => ctx.db.query("outreachQueue").collect());
+  if (valid) expect(waiting).toEqual([]);
+  else expect(waiting).toMatchObject([{ state: "queued", fields: ["email"], freeWaits: 1 }]);
 });
 
 test("stale, mismatched or repeated writes cannot inflate results or overwrite another lookup", async () => {

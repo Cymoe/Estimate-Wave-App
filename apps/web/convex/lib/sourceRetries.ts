@@ -33,8 +33,18 @@ export function heldBundle(cells: { phone: Cell; email: Cell }, budget: Doc<"out
   });
 }
 
+/** A free search's turn that its limit cut short. It was not asked, so an owner is not finished until it has been. */
+export const FREE_LIMIT = "Free search limit reached";
+export const FREE_LIMIT_ERROR = "The free searches stayed at their limit. Try again to finish them. Paid searches that already missed are not bought again.";
+export const freeCut = (cell: { status: string; tries?: Tries }) =>
+  (cell.status === "none" || (cell.status === "failed" && !cell.tries?.some(t => t.source === "lookup"))) &&
+  !!cell.tries?.some(t => t.note === FREE_LIMIT);
+/** Sources that already answered. The Comptroller is free, and names the officers the free searches look for. */
+export const answered = (tries: Tries) => [...new Set(tries.filter(t => t.source !== "tx-comptroller" &&
+  (t.outcome === "miss" || t.outcome === "hit" || t.note === MISSED_BEFORE)).map(t => t.source))];
+
 export const recentMiss = (cell: Cell) =>
-  cell.status === "none" && !!cell.at && Date.now() < Date.parse(cell.at) + 30 * 86_400_000;
+  cell.status === "none" && !freeCut(cell) && !!cell.at && Date.now() < Date.parse(cell.at) + 30 * 86_400_000;
 
 const attempted = (t: Attempt) => t.outcome !== "skipped" || t.note === MISSED_BEFORE;
 
@@ -89,5 +99,6 @@ export function pairBundledOffers(
 export function retainHistory(prior: Tries | undefined, current: Tries | undefined) {
   if (!prior?.length) return current;
   const replaced = new Set(current?.map(t => t.source));
-  return [...prior.filter(t => !replaced.has(t.source)), ...(current ?? [])];
+  // A finished lookup has had its free searches, so their earlier limit is no longer open.
+  return [...prior.filter(t => t.note !== FREE_LIMIT && !replaced.has(t.source)), ...(current ?? [])];
 }

@@ -75,9 +75,11 @@ export const TRY_AGAIN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** When a "none found" cell is due another try. */
 export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status === 'none' && c.at ? new Date(Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS) : undefined);
+/** The server's note on a free search its limit cut short: that owner is not finished, so there is no month to wait. */
+const FREE_LIMIT = 'Free search limit reached';
 /** A "none found" old enough to try again (one with no date is). */
-export const dueAgain = (c: { status: string; at?: string }, now = Date.now()) => c.status === 'none' && (!c.at || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
-type LookupCell = { status: string; at?: string; retrySources?: string[] };
+export const dueAgain = (c: { status: string; at?: string; tries?: Array<{ note?: string }> }, now = Date.now()) => c.status === 'none' && (!c.at || c.tries?.some((t) => t.note === FREE_LIMIT) || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
+type LookupCell = { status: string; at?: string; retrySources?: string[]; tries?: Array<{ note?: string }> };
 /** During the monthly wait, only the sources offered by the server for this field may run. */
 export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>
   (c.status === 'none' || c.status === 'failed') && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
@@ -139,6 +141,7 @@ export const askingText = (s?: string, since?: string) =>
   s
     ? ({
         roll: 'Reading the appraisal roll',
+        'free-limit': 'Finishing free searches later',
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
         linked: 'Checking related owner records',

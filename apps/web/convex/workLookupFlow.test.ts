@@ -4,6 +4,7 @@ import { openBudget } from "./outreachCosts";
 import { seal } from "./lib/secretBox";
 import { hunter, leadMagic } from "./lib/skipTrace";
 import { workLookup } from "./lib/workLookup";
+import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
 
@@ -694,3 +695,69 @@ test.each(["reached", "never reached"])("an owner USASkips cannot get to goes ba
     expect(await ctx.db.query("outreachQueue").first()).toBeNull();
   });
 }, 20_000);
+
+test.each(["clears", "never clears"])("free searches cut short by their limit finish later without buying anything twice, limit %s", async mode => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, enqueue, responses, requests } = await fixture(person);
+  responses.answer = hit;
+  enableSearch();
+  vi.stubEnv("LEADMAGIC_API_KEY", "fixture-only");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, leadmagic: 20_000 }));
+  const original = fetch;
+  const from = Date.now();
+  let asked = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return mode === "never clears" || Date.now() < from + 30 * 60_000
+      ? new Response("limited", { status: 429 }) : original(url, init);
+    if (String(url) === finder) return original(url, init);
+    if (url !== usaTrace) throw Error("Unexpected provider");
+    asked++;
+    return Response.json({ found: false, credits_charged: 0 });
+  }));
+  await enqueue(target, "one-approval", 5);
+  const cell = () => t.run(async ctx => (await ctx.db.get(target.contactId))!.enrichment!.email);
+  await vi.waitFor(async () => {
+    vi.advanceTimersByTime(0);
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ state: "queued", freeWaits: 1, asked: ["usaskips"] }]);
+  }, { timeout: 5_000 });
+  // The paid source had its turn at once, and the owner is not called a miss while the free ones wait.
+  expect(asked).toBe(1);
+  expect(await cell()).toMatchObject({ status: "running" });
+  // Let each worker finish before the clock moves to the next wait.
+  for (let i = 0; i < 400; i++) {
+    const rows = await t.run(ctx => ctx.db.query("outreachQueue").collect());
+    if (!rows.length) break;
+    vi.advanceTimersByTime(rows.every(r => r.state === "queued") ? Math.max(0, Math.min(...rows.map(r => r.notBefore)) - Date.now()) : 0);
+    await new Promise(resolve => setImmediate(resolve));
+    await t.finishInProgressScheduledFunctions();
+  }
+  expect(asked).toBe(1);
+  // The company website the free search found is what lets LeadMagic be asked.
+  expect(requests).toHaveLength(mode === "clears" ? 1 : 0);
+  const done = await cell();
+  if (mode === "clears") {
+    expect(done.tries?.some(x => x.note === FREE_LIMIT)).toBe(false);
+    expect(done.tries).toContainEqual(expect.objectContaining({ source: "leadmagic", outcome: "hit" }));
+  } else {
+    expect(done).toMatchObject({ status: "failed", error: FREE_LIMIT_ERROR });
+    // Another tap finishes only what was left.
+    await enqueue(target, "second-approval", 5);
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ asked: ["usaskips"] }]);
+  }
+  await t.run(async ctx => {
+    expect(await ctx.db.query("outreachWorkAttempts").collect()).toHaveLength(mode === "clears" ? 2 : 1);
+    expect(await ctx.db.query("walletTransactions").collect()).toEqual([]);
+  });
+}, 30_000);
+
+test("an owner already marked as a miss while the free searches were limited opens again at once", async () => {
+  const { t, target, enqueue } = await fixture();
+  await t.run(async ctx => {
+    const c = (await ctx.db.get(target.contactId))!;
+    await ctx.db.patch(c._id, { enrichment: { ...c.enrichment!, email: { status: "none", at: new Date().toISOString(), tries: [
+      { source: "exa", outcome: "skipped", note: FREE_LIMIT }, { source: "usaskips", outcome: "miss", note: "No match" },
+    ] } } });
+  });
+  await enqueue(target, "finish", 2);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ fields: ["email"], asked: ["usaskips"] }]);
+});
