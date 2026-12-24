@@ -14,15 +14,14 @@ const auctionAdd = jest.fn<Promise<{ added: number; skipped: number; unmatched: 
 });
 const auctionUpdate = jest.fn<Promise<null>, [Record<string, unknown>]>(async () => null);
 
-const addRecords = jest.fn<Promise<{
-  read: number; added: number; already: number; unmatched: { line: number; text: string }[]; unmatchedCount: number;
-}>, [{ county: string; kind: string; text: string }]>(async () => ({
-  read: 3,
-  added: 2,
-  already: 0,
-  unmatched: [{ line: 4, text: '9 Nowhere Ln' }],
-  unmatchedCount: 1,
-}));
+const startUpload = jest.fn<Promise<string>, [{ county: string; kind: string; rows: number }]>(async () => 'up1');
+type Sent = { uploadId: string; offset: number; rows: Array<Record<string, unknown> & { line: number }> };
+let unmatchedRows: unknown[] = [];
+const uploadRows = jest.fn(async (a: Sent) => ({ added: a.rows.length - (a.offset ? 0 : unmatchedRows.length), already: 0, unmatched: a.offset ? [] : unmatchedRows }));
+let finished = { missing: 0, partial: false };
+const replaceRoll = jest.fn<Promise<{ missing: number }>, unknown[]>(async () => ({ missing: finished.missing }));
+const placeRecords = jest.fn<Promise<{ placed: number }>, [unknown]>(async () => ({ placed: 1 }));
+let recordsDue: unknown = { records: [], auction: { saleDate: '2027-01-05', homes: 3, due: false } };
 let recordCounts: unknown[] = [];
 
 const ownersStatus: unknown = { syncedAt: '2026-10-25T07:20:00.000Z', fetched: 53024, lastAppliedAt: '2025-12-04' };
@@ -32,7 +31,12 @@ jest.mock('../../../lib/api', () => ({
   sellersAPI: {
     status: async () => ({ source: { syncedAt: '2026-10-26T06:40:00.000Z', fetched: 47868, added: 0, updated: 12 }, stacked: 1234, total: 25000 }),
     syncNow: async () => ({ started: true, full: false }),
-    addRecords: (a: { county: string; kind: string; text: string }) => addRecords(a),
+    startUpload: (a: { county: string; kind: string; rows: number }) => startUpload(a),
+    uploadRows: (a: Sent) => uploadRows(a),
+    finishUpload: async () => finished,
+    replaceRoll: (...a: unknown[]) => replaceRoll(...a),
+    placeRecords: (a: unknown) => placeRecords(a),
+    recordsDue: async () => recordsDue,
     recordCounts: async () => recordCounts,
   },
   foreclosuresAPI: {
@@ -61,8 +65,26 @@ async function render(path: string) {
   return container;
 }
 
+const find = (box: Element, text: string) => Array.from(box.querySelectorAll('button')).find((b) => b.textContent!.startsWith(text))!;
+async function press(box: Element, text: string, turns = 5) {
+  await act(async () => {
+    find(box, text).click();
+    for (let i = 0; i < turns; i++) await Promise.resolve();
+  });
+  await flush();
+}
+const fill = (box: Element, value: string) =>
+  act(async () => {
+    const t = box.querySelector('textarea[aria-label="Records"]') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(t, value);
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
 afterEach(() => {
   document.body.innerHTML = '';
+  unmatchedRows = [];
+  finished = { missing: 0, partial: false };
+  recordCounts = [];
   jest.clearAllMocks();
   role = 'staff';
 });
@@ -168,11 +190,71 @@ describe('Ops Data Sources', () => {
       t.dispatchEvent(new Event('input', { bubbles: true }));
     });
     recordCounts = [{ county: 'Ector', kind: 'probate', count: 2 }];
-    await act(async () => Array.from(box.querySelectorAll('button')).find((b) => b.textContent === 'Add to the lists')!.click());
-    await flush();
-    expect(addRecords).toHaveBeenCalledWith({ county: 'Ector', kind: 'probate', text: 'Decedent,Address\nJohn Smith,1 Main St' });
-    expect(box.querySelector('[data-testid="records-result"]')!.textContent).toContain('Read 3 rows: 2 added, 1 not matched to a home.');
-    expect(box.textContent).toContain('Line 4: 9 Nowhere Ln');
+    const row = { line: 2, owner: 'John Smith' };
+    unmatchedRows = [
+      { line: 2, text: 'John Smith', row, candidates: [{ parcelId: 'p1', address: '5 Oak St', owner: 'Smith John', useCode: 'A1', valueCents: 20_000_000 }, { parcelId: 'p2', address: '9 Pine St', owner: 'Smith John', useCode: 'C1' }] },
+    ];
+    await press(box, 'Add to the lists');
+    expect(startUpload).toHaveBeenCalledWith({ county: 'Ector', kind: 'probate', rows: 1 });
+    expect(uploadRows.mock.calls[0][0].rows).toMatchObject([{ line: 2, owner: 'John Smith', address: '1 Main St' }]);
+    expect(box.querySelector('[data-testid="records-result"]')!.textContent).toContain('Read 1 row: 0 added, 1 not matched to a property.');
     expect(box.querySelector('[data-testid="records-counts"]')!.textContent).toBe('On file: Odessa (Ector) Probate 2');
+    // Two people of that name: pick, then add.
+    expect(find(box, 'Add the ones picked').disabled).toBe(true);
+    await press(box, '9 Pine St');
+    await press(box, 'Add 1');
+    expect(placeRecords).toHaveBeenCalledWith({ county: 'Ector', kind: 'probate', uploadId: 'up1', picks: [{ row, parcelIds: ['p2'] }] });
+    expect(box.textContent).toContain('Every row is matched.');
+  });
+
+  it('a whole tax roll goes up in steps, and only takes the last one\'s place when told to', async () => {
+    finished = { missing: 4000, partial: true };
+    await render('/ops?tab=sources');
+    const box = document.body.querySelector('[aria-label="Upload records"]') as HTMLElement;
+    const file = `Account,Owner,Property Address,Amount Due\n${Array.from({ length: 5200 }, (_, i) => `A${i},OWNER ${i},${i + 1} MAIN ST,100`).join('\n')}`;
+    await fill(box, file);
+    await press(box, 'Add to the lists', 200);
+    expect(startUpload).toHaveBeenCalledWith({ county: 'Midland', kind: 'tax_delinquent', rows: 5200 });
+    expect(uploadRows).toHaveBeenCalledTimes(35);
+    expect(uploadRows.mock.calls.map(([a]) => a.rows.length).reduce((a, b) => a + b)).toBe(5200);
+    expect(box.querySelector('[data-testid="records-result"]')!.textContent).toContain('Read 5,200 rows: 5,200 added');
+    const ask = box.querySelector('[data-testid="records-replace"]') as HTMLElement;
+    expect(ask.textContent).toContain("4,000 records from before aren't on this roll");
+    expect(find(ask, 'Remove the 4,000').disabled).toBe(true);
+    expect(replaceRoll).not.toHaveBeenCalled();
+    await act(async () => (ask.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    await press(ask, 'Remove the 4,000');
+    expect(replaceRoll).toHaveBeenCalledWith('up1', true);
+    expect(box.textContent).toContain('4,000 records from the last roll are coming off the list.');
+  });
+
+  it('a file with nothing in it, or a dropped connection, says so', async () => {
+    await render('/ops?tab=sources');
+    const box = document.body.querySelector('[aria-label="Upload records"]') as HTMLElement;
+    await fill(box, 'Account,Owner,Property Address\n');
+    await press(box, 'Add to the lists');
+    expect(box.querySelector('[role="alert"]')!.textContent).toContain('No rows were found');
+    expect(startUpload).not.toHaveBeenCalled();
+    uploadRows.mockRejectedValueOnce(new Error('offline'));
+    await fill(box, 'Account,Owner,Property Address\nA1,JO,1 MAIN ST');
+    await press(box, 'Add to the lists');
+    expect(box.querySelector('[role="alert"]')!.textContent).toBe('The upload stopped: offline. Send the same file again; nothing is added twice.');
+  });
+
+  it('says what is due, and nothing when nothing is', async () => {
+    await render('/ops?tab=sources');
+    expect(document.body.querySelector('[data-testid="records-due"]')).toBeNull();
+    document.body.innerHTML = '';
+    recordsDue = {
+      records: [{ county: 'Midland', kind: 'probate', last: '2026-11-01T15:00:00.000Z', due: true }, { county: 'Midland', kind: 'divorce', due: true }, { county: 'Midland', kind: 'eviction', last: '2026-12-20T15:00:00.000Z', due: false }],
+      auction: { saleDate: '2027-01-05', homes: 0, due: true },
+    };
+    await render('/ops?tab=sources');
+    const due = document.body.querySelector('[data-testid="records-due"]')!;
+    expect(Array.from(due.querySelectorAll('li')).map((li) => li.textContent)).toEqual([
+      'Homes posted for the Jan 5 foreclosure sale: none added yet. Add them in Auction',
+      'Midland probate: last uploaded Nov 1, 2026',
+      'Midland divorce: never uploaded',
+    ]);
   });
 });

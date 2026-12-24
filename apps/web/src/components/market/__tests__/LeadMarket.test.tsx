@@ -197,6 +197,7 @@ jest.mock('../../../lib/api', () => ({
   sellersAPI: {
     status: async () => ({ source: null, stacked: 0, total: 0 }),
     recordCounts: async () => [],
+    recordsDue: async () => ({ records: [], auction: { saleDate: '2026-11-03', homes: 1, due: false } }),
   },
   foreclosuresAPI: { sale: async () => ({ saleDate: '2026-11-03', saleDates: ['2026-11-03'], homes: [] }) },
   permitsAPI: { status: async () => permitStatus, syncNow: async () => ({ fetched: 0, added: 0, updated: 0 }) },

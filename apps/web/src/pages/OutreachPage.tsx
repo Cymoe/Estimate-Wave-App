@@ -1660,6 +1660,9 @@ const OutreachLists: React.FC = () => {
                 Staff <ChevronDown className={`w-3.5 h-3.5 transition-transform ${staffOpen ? 'rotate-180' : ''}`} />
               </button>
               <div className={`${staffOpen ? 'flex' : 'hidden'} md:flex flex-wrap items-baseline gap-x-3`}>
+                <Link to="/outreach?sellers=1&view=wholesale" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
+                  Wholesale lists
+                </Link>
                 <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Seller filters
                 </Link>

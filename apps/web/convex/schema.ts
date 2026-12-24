@@ -473,6 +473,8 @@ export const outreachWho = v.union(
   v.literal("multifamily_seller"),
   v.literal("home_seller"),
   v.literal("likely_seller"),
+  // Staff only (lib/wholesale.ts): which list is on the definition.
+  v.literal("wholesale"),
   v.literal("active_buyer"),
   v.literal("flipper"),
   v.literal("land"),
@@ -510,6 +512,7 @@ export const outreachDefinition = v.object({
   minAcres: v.optional(v.number()),
   sellerLists: v.optional(v.array(v.string())),
   minSellerLists: v.optional(v.number()),
+  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
   minParcelAcres: v.optional(v.number()),
   maxParcelAcres: v.optional(v.number()),
   maxParcels: v.optional(v.number()),
@@ -524,6 +527,19 @@ export const outreachDefinition = v.object({
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
+});
+
+/** A property with records the wholesale lists go by (lib/wholesale.ts). */
+export const wholesaleProperty = v.object({
+  parcelId: v.id("parcels"),
+  address: v.string(),
+  useCode: v.string(),
+  valueCents: v.optional(v.number()),
+  lists: v.array(v.string()),
+  date: v.optional(v.string()),
+  owedCents: v.optional(v.number()),
+  yearsOwed: v.optional(v.number()),
+  contactName: v.optional(v.string()),
 });
 
 /** The appraisal fields needed to match several filters on the same tract. */
@@ -1431,10 +1447,34 @@ export default defineSchema({
     // Unique per record, so an upload sent twice adds nothing.
     sourceId: v.string(),
     importedAt: v.string(),
+    // Tax-delinquent: what is owed in all and over how many years. Probate: the executor or administrator.
+    owedCents: v.optional(v.number()),
+    yearsOwed: v.optional(v.number()),
+    contactName: v.optional(v.string()),
+    // The last file this record was in: a new tax roll drops the ones that weren't (signals.ts replaceRoll).
+    uploadId: v.optional(v.id("sellerUploads")),
   })
     .index("by_source_id", ["sourceId"])
     .index("by_parcel", ["parcelId"])
-    .index("by_county_and_kind", ["county", "kind"]),
+    .index("by_county_and_kind", ["county", "kind"])
+    .index("by_county_kind_and_date", ["county", "kind", "date"])
+    .index("by_county_kind_and_upload", ["county", "kind", "uploadId"]),
+
+  // One county file being uploaded, a few hundred rows at a time (signals.ts startUpload). A tax roll replaces the
+  // one before only once every row has arrived and staff confirmed how many owners drop off.
+  sellerUploads: defineTable({
+    county: v.string(),
+    kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    // Rows the file has, and rows received so far.
+    rows: v.number(),
+    received: v.number(),
+    matched: v.number(),
+    status: v.union(v.literal("loading"), v.literal("done"), v.literal("replacing"), v.literal("replaced")),
+    dropped: v.optional(v.number()),
+    startedBy: v.id("users"),
+    startedAt: v.string(),
+    finishedAt: v.optional(v.string()),
+  }).index("by_county_kind_and_start", ["county", "kind", "startedAt"]),
 
   // How many homes are on each list, refreshed after each sync.
   sellerCounts: defineTable({
@@ -1533,6 +1573,8 @@ export default defineSchema({
     signals: v.optional(v.array(ownerSignal)),
     // Their highest-scoring home's seller score and the lists behind it (signals.ts): the likely-to-sell list.
     seller: v.optional(v.object({ score: v.number(), lists: v.array(v.string()) })),
+    // Their properties with records the wholesale lists go by (lib/wholesale.ts). Staff only.
+    wholesale: v.optional(v.array(wholesaleProperty)),
     trades: v.optional(v.array(v.string())),
     latestAt: v.optional(v.string()),
     // A contractor or occupant: the people its permits name.

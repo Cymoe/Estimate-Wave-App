@@ -225,15 +225,43 @@ export function isEstateName(owner: string | undefined): boolean {
 const ESTATE_BUSINESS =
   /\b(LLC|L L C|LC|PLLC|INC|LTD|LP|L P|CORP|CORPORATION|CO|COMPANY|HOMES?|BUILDERS?|PROPERTIES|PROPERTY|INVESTMENTS?|HOLDINGS|PARTNERS|PARTNERSHIP|CHURCH|MINISTRIES|BANK|MORTGAGE|AUTHORITY|ASSOCIATION|ASSN|REALTY|DEVELOPMENT|RENTALS?|ESTATES)\b/;
 
-/** One row of an uploaded court or tax list: where, whose, when and which case. */
-export type RecordLine = { line: number; address?: string; owner?: string; date?: string; caseNumber?: string; detail?: string };
+/** One row of an uploaded court or tax list: where, whose, when and which case; what is owed; who speaks for an estate. */
+export type RecordLine = {
+  line: number;
+  address?: string;
+  owner?: string;
+  date?: string;
+  caseNumber?: string;
+  detail?: string;
+  /** Tax-delinquent: the taxes owed in all, and over how many years. */
+  owedCents?: number;
+  yearsOwed?: number;
+  /** Probate: the executor or administrator, who is the one to talk to. */
+  contactName?: string;
+};
 
-const HEADS = {
-  address: /\b(property address|situs|site address|address|property|location|street)\b/i,
-  owner: /\b(owner|name|decedent|deceased|defendant|respondent|petitioner|tenant|taxpayer)\b/i,
-  date: /\b(filed|filing date|date filed|file date|date|recorded)\b/i,
-  caseNumber: /\b(case|cause|instrument|account|number|no\.?|#)\b/i,
-} as const;
+type Column = { want: RegExp[]; not?: RegExp };
+type ColumnKey = "contactName" | "yearsOwed" | "year" | "owed" | "address" | "owner" | "date" | "caseNumber";
+const OWNER_NOT = /\b(mail(ing)?|address|executor|executrix|administrator|representative|applicant|attorney|plaintiff|tenant|city|state|zip|id|number|no|phone|street|company code)\b/i;
+/**
+ * The columns county offices send, best name first: "Property Address" is taken over a bare "Address", and an
+ * owner's mailing address is never read as the property. Each column is taken once, in this order.
+ */
+const COLUMNS: Record<ColumnKey, Column> = {
+  contactName: { want: [/\b(executor|executrix|administrator|administratrix|personal representative|representative|applicant)\b/i], not: /\b(address|phone|e-?mail|city|state|zip|attorney)\b/i },
+  yearsOwed: { want: [/\byears? (owed|delinquent|due|past due)\b/i, /(\bnumber|\bno\.?|#)\s*(of\s+)?years\b/i] },
+  year: { want: [/^(tax |delinquent )?years?$/i, /\btax years?\b/i] },
+  owed: { want: [/\b(total|amount|amt|balance)\b.*\b(due|owed|owing|delinquent)\b/i, /\b(balance|owed|amount|amt|total)\b/i, /\b(due|levy|taxes)\b/i], not: /\b(dates?|years?|value|by|market|appraised)\b/i },
+  address: {
+    want: [/\b(property address|situs|site address|physical address|premises|property location)\b/i, /^(address|property|location|street|street address)$/i, /\b(address|location)\b/i],
+    not: /\b(mail(ing)?|owner'?s?|executor|executrix|administrator|representative|applicant|attorney|plaintiff|e-?mail|city|state|zip)\b/i,
+  },
+  owner: { want: [/^owner'?s?( ?name)?( ?1)?$/i, /\b(owner|decedent|deceased|taxpayer|grantor)\b/i, /\b(defendant|respondent|petitioner|name)\b/i], not: OWNER_NOT },
+  date: { want: [/\b(filed|filing date|date filed|file date|recorded|recording date)\b/i, /\bdate\b/i], not: /\b(birth|death|dob|due|paid|printed)\b/i },
+  caseNumber: { want: [/\b(case|cause|instrument|account|acct|docket)\b/i, /(\b(number|no|id|geo ?id)\b|#)/i], not: /\b(phone|street|zip|style|type|status)\b/i },
+};
+/** In an eviction the owner is whoever filed it; the defendant is the tenant, who must never be taken for the owner. */
+const EVICTION_OWNER: Column = { want: [/\b(plaintiff|landlord)\b/i, /\bowner\b/i], not: /\b(address|attorney|phone|city|state|zip|tenant|defendant)\b/i };
 
 /** "5/8/2025", "2025-05-08", "May 8, 2025" → "2025-05-08", or nothing. */
 export function recordDate(value: string | undefined): string | undefined {
@@ -249,40 +277,149 @@ export function recordDate(value: string | undefined): string | undefined {
   return Number.isFinite(t) && /[a-z]/i.test(v) ? new Date(t).toISOString().slice(0, 10) : undefined;
 }
 
-/**
- * Pasted or uploaded records, as rows. With a header, its columns are found by name (address, owner/decedent/
- * defendant, date/filed, case/cause/account); without one, each line is an address. Blank lines are skipped.
- */
-export function parseRecords(text: string): RecordLine[] {
-  const rows = parseCsv(text.trim()).filter((r) => r.some((c) => c.trim()));
-  if (rows.length === 0) return [];
-  const header = rows[0].map((h) => h.trim());
-  const find = (re: RegExp, taken: number[]) => header.findIndex((h, i) => !taken.includes(i) && re.test(h));
-  const taken: number[] = [];
-  const at: Partial<Record<keyof typeof HEADS, number>> = {};
-  for (const key of ["address", "owner", "date", "caseNumber"] as const) {
-    const i = find(HEADS[key], taken);
-    if (i >= 0) {
+/** "$1,234.56" → 123456; a credit "(12.00)" is negative; nothing when it isn't an amount. */
+export function moneyCents(value: string | undefined): number | undefined {
+  const v = (value ?? "").replace(/[$,\s]/g, "");
+  const m = v.match(/^(\()?(-)?(\d+(?:\.\d+)?|\.\d+)\)?$/);
+  return m ? Math.round(Number(m[3]) * 100) * (m[1] || m[2] ? -1 : 1) : undefined;
+}
+
+/** The tax years a cell names: "2023", "2021, 2022" and "2019-2023" (every year between). */
+function taxYears(value: string | undefined): string[] {
+  const years = new Set<string>();
+  for (const [, from, to] of (value ?? "").matchAll(/\b((?:19|20)\d{2})(?:\s*(?:-|to|thru|through)\s*((?:19|20)\d{2}))?\b/gi)) {
+    const last = Math.min(Number(to ?? from), Number(from) + 60);
+    for (let y = Number(from); y <= last; y++) years.add(String(y));
+  }
+  return [...years];
+}
+
+type ReadLine = RecordLine & { years?: string[]; raw: string };
+
+/** Rows of cells: commas or, when copied out of a spreadsheet, tabs. */
+const cellsOfText = (text: string) => {
+  const first = text.split(/\r?\n/, 10).join("\n");
+  return first.includes("\t") ? text.replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.split("\t").map((c) => c.replace(/^"(.*)"$/, "$1"))) : parseCsv(text);
+};
+
+/** Which column is which, by its name in the header; undefined when this row isn't a header. */
+function columnsOf(row: string[], kind?: RecordKind): Partial<Record<ColumnKey, number>> | undefined {
+  const at: Partial<Record<ColumnKey, number>> = {};
+  const taken = new Set<number>();
+  const heads = row.map((h) => h.replace(/[_\s]+/g, " ").trim());
+  for (const key of Object.keys(COLUMNS) as ColumnKey[]) {
+    if ((key === "contactName" && kind && kind !== "probate") || ((key === "owed" || key === "year" || key === "yearsOwed") && kind && kind !== "tax_delinquent")) continue;
+    const { want, not } = key === "owner" && kind === "eviction" ? EVICTION_OWNER : COLUMNS[key];
+    for (const re of want) {
+      // A heading has no house number in it: "100 MAIN STREET" is a row, not the heading "Street".
+      const i = heads.findIndex((h, n) => !taken.has(n) && h.length <= 60 && !/^\d/.test(h) && re.test(h) && !not?.test(h));
+      if (i < 0) continue;
       at[key] = i;
-      taken.push(i);
+      taken.add(i);
+      break;
     }
   }
-  const hasHeader = at.address !== undefined || at.owner !== undefined;
+  return at.address !== undefined || at.owner !== undefined || (kind === "tax_delinquent" && at.caseNumber !== undefined && at.owed !== undefined) ? at : undefined;
+}
+
+function readLines(text: string, kind?: RecordKind): ReadLine[] {
+  const rows = cellsOfText(text.trim()).filter((r) => r.some((c) => c.trim())).map((cells, i) => ({ cells, line: i + 1 }));
+  if (rows.length === 0) return [];
+  // The office's own title lines can come before the header; a one-column list has its heading on the first line.
+  let head = rows.slice(0, 10).findIndex((r) => r.cells.filter((c) => c.trim()).length > 1 && columnsOf(r.cells, kind));
+  if (head < 0 && columnsOf(rows[0].cells, kind)) head = 0;
+  const at = head >= 0 ? columnsOf(rows[head].cells, kind)! : undefined;
   const cell = (r: string[], i: number | undefined) => (i === undefined ? undefined : r[i]?.replace(/\s+/g, " ").trim() || undefined);
-  const body = hasHeader ? rows.slice(1) : rows;
-  return body.map((r, k) => {
-    const line = k + (hasHeader ? 2 : 1);
-    if (!hasHeader) return { line, address: r.join(" ").replace(/\s+/g, " ").trim() || undefined };
-    const rest = r.filter((_, i) => !taken.includes(i)).map((c) => c.trim()).filter(Boolean);
-    return {
+  const heading = head >= 0 ? rows[head].cells.join("|") : undefined;
+  return rows.slice(head + 1).flatMap(({ cells: r, line }): ReadLine[] => {
+    const raw = r.join("|");
+    if (!at) return [{ line, raw, address: r.join(" ").replace(/\s+/g, " ").trim() || undefined }];
+    // The heading repeated on each printed page, and the totals line at the end.
+    if (raw === heading || /^(grand |sub ?|report )?totals?\b/i.test(r.find((c) => c.trim())?.trim() ?? "")) return [];
+    const taken = new Set(Object.values(at));
+    const rest = r.filter((_, i) => !taken.has(i)).map((c) => c.trim()).filter(Boolean);
+    const years = taxYears(cell(r, at.year));
+    const count = Number(cell(r, at.yearsOwed));
+    return [{
       line,
+      raw,
       address: cell(r, at.address),
       owner: cell(r, at.owner),
       date: recordDate(cell(r, at.date)),
       caseNumber: cell(r, at.caseNumber),
       detail: rest.join(" · ").slice(0, 200) || undefined,
-    };
+      ...(at.owed !== undefined ? { owedCents: moneyCents(cell(r, at.owed)) } : {}),
+      ...(years.length ? { years } : {}),
+      ...(Number.isInteger(count) && count > 0 && count < 100 ? { yearsOwed: count } : {}),
+      ...(at.contactName !== undefined ? { contactName: cell(r, at.contactName)?.slice(0, 120) } : {}),
+    }];
   });
+}
+
+/** A line without what it was read from. */
+function asRecord(line: ReadLine): RecordLine {
+  const r: RecordLine & Partial<ReadLine> = { ...line };
+  delete r.raw;
+  delete r.years;
+  return r;
+}
+
+/**
+ * Pasted or uploaded records, as rows. With a header, its columns are found by name (address, owner/decedent/
+ * defendant, date/filed, case/cause/account); without one, each line is an address. Blank lines are skipped.
+ */
+export function parseRecords(text: string, kind?: RecordKind): RecordLine[] {
+  return readLines(text, kind).map(asRecord);
+}
+
+export type RecordFile = {
+  rows: RecordLine[];
+  /** Lines in the file, before a tax roll's lines were added up by account. */
+  read: number;
+  /** Lines with no address, owner or account to go by. */
+  empty: number;
+  /** Tax accounts whose lines come to nothing owed: left out. */
+  paid: number;
+};
+
+/**
+ * A whole county file, ready to send: nothing cut off, and on a tax roll (which has a line per account per year, or
+ * per taxing office) each account once, with its lines added up and its years counted.
+ */
+export function readRecordFile(text: string, kind: RecordKind): RecordFile {
+  const lines = readLines(text, kind);
+  const usable = lines.filter((r) => r.address || r.owner || (kind === "tax_delinquent" && r.caseNumber));
+  const empty = lines.length - usable.length;
+  if (kind !== "tax_delinquent") return { rows: usable.map(asRecord), read: lines.length, empty, paid: 0 };
+  const accounts = new Map<string, ReadLine & { allYears: Set<string> }>();
+  const seen = new Set<string>();
+  for (const r of usable) {
+    // The very same line twice is one line printed twice, not twice the debt.
+    if (seen.has(r.raw)) continue;
+    seen.add(r.raw);
+    const key = (r.caseNumber ?? `${r.address ?? ""}|${r.owner ?? ""}`).toUpperCase();
+    const had = accounts.get(key);
+    if (!had) {
+      accounts.set(key, { ...r, allYears: new Set(r.years) });
+      continue;
+    }
+    for (const y of r.years ?? []) had.allYears.add(y);
+    if (r.owedCents !== undefined) had.owedCents = (had.owedCents ?? 0) + r.owedCents;
+    had.yearsOwed = Math.max(had.yearsOwed ?? 0, r.yearsOwed ?? 0) || undefined;
+    had.address ??= r.address;
+    had.owner ??= r.owner;
+  }
+  const rows: RecordLine[] = [];
+  let paid = 0;
+  for (const { allYears, ...line } of accounts.values()) {
+    const r = asRecord(line);
+    if (r.owedCents !== undefined && r.owedCents <= 0) paid++;
+    else {
+      const yearsOwed = Math.max(allYears.size, r.yearsOwed ?? 0);
+      rows.push({ ...r, ...(yearsOwed ? { yearsOwed } : {}) });
+    }
+  }
+  return { rows, read: lines.length, empty, paid };
 }
 
 /** A person's name as written on a court list ("John A Smith") the roll's way round too ("SMITH JOHN A"). */
