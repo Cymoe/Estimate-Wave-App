@@ -1,9 +1,8 @@
 // One explicit queue item. Reuse the original field waterfall in stages so a
 // bundled paid trace cannot race a still-unchecked free phone or mailbox.
+import { TURN_MISSED } from "./personalSources";
 import {
   CHECK_AT_MOST,
-  CREDIT_WAIT,
-  IDENTITY_REVIEW,
   ReceiptUnavailable,
   dedupeEmails,
   waterfall,
@@ -284,7 +283,6 @@ export async function contactWaterfall(
       if (!vendor.connected || vendor.skipNote || !choices.length) {
         await stage([!choices.length && vendor.connected && !vendor.skipNote
           ? { ...vendor, skipNote: "No eligible identity for this source" } : vendor], open(), who);
-        if (vendor.skipNote === CREDIT_WAIT) stop = CREDIT_WAIT;
         continue;
       }
       for (const target of choices) {
@@ -297,11 +295,9 @@ export async function contactWaterfall(
         }};
         await stage([step], missing, input);
         for (const field of missing) {
-          const last = outcomes.get(field)?.tries.at(-1);
-          // A reply that may be someone else rules out that source, not the ones after it.
-          if ((last?.outcome === "error" && last.note !== IDENTITY_REVIEW) || last?.note === CREDIT_WAIT) {
-            stop = last.note ?? "Review this lookup before continuing.";
-          }
+          // A source that fails, runs out of credit or answers about someone else never holds up the
+          // ones after it. Only a missed turn waits: the owner goes back in line and nothing was sent.
+          if (outcomes.get(field)?.tries.at(-1)?.note === TURN_MISSED) stop = TURN_MISSED;
         }
       }
     }

@@ -134,6 +134,11 @@ still cut short shows **Try again**, never "none found" for 30 days. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
+A source that fails, times out or runs out of credit never holds up the sources
+after it. When the platform's owner runs a lookup, no wallet is needed or
+charged. The page shows them what the sources charge, leaving out searches a
+source confirmed were free.
+
 If USASkips runs out of credit, those owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer
 clears the hold, and the rest need another approval. A 402 refusal does not

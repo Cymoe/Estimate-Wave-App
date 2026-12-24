@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { reserveUsage } from "./outreachCosts";
 import { setup, signUp } from "./test.setup";
@@ -80,4 +80,36 @@ test("a page opened before the limit was removed cannot bring it back", async ()
   await enrich("two", "old-page", 1980); // The next page of the same approval.
   await enrich("three", "chosen", 0); // A choice of free searches only is kept.
   expect((await t.run(ctx => ctx.db.query("outreachBudgets").collect())).map(b => b.capCents)).toEqual([undefined, 0]);
+});
+
+test("the platform owner's lookups never need or touch a wallet, a member's still do", async () => {
+  const { t, as, organizationId, listId, owner } = await fixture();
+  const [mine, theirs] = [await owner("mine", listId), await owner("theirs", listId)];
+  const { as: boss, userId } = await signUp(t, "boss@example.test", { role: "super_admin" });
+  await t.run(ctx => ctx.db.patch(organizationId, { walletBalanceCents: 0, outreachFreeUsed: 1000 }));
+  const ask = (who: typeof as, id: Id<"outreachContacts">) => who.mutation(api.outreach.enrich, {
+    organizationId, listId, contactIds: [id], fields: ["phone", "research"], providerBudget: { runKey: id } });
+  expect(await ask(boss, mine)).toMatchObject({ queued: 1, costCents: 0 });
+  await expect(ask(as, theirs)).rejects.toThrow(/Balance too low/);
+  await t.mutation(internal.outreach.recordEnrichment, { contactId: mine, field: "phone", source: "tracerfy",
+    phones: [{ number: "4325550123", type: "mobile", source: "tracerfy", dnc: false }] });
+  await t.mutation(internal.outreach.recordEnrichment, { contactId: mine, field: "research", source: "claude",
+    research: { question: "Q", answer: "A", sources: [], at: new Date().toISOString() } });
+  const c = (await t.run(ctx => ctx.db.get(mine)))!;
+  expect(c.phones).toHaveLength(1);
+  expect(c.enrichment).toMatchObject({ phone: { status: "found", requestedBy: userId }, research: { status: "found" } });
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+  expect((await boss.query(api.outreach.contacts, { organizationId })).atCost).toBe(true);
+  expect((await as.query(api.outreach.contacts, { organizationId })).atCost).toBe(false);
+});
+
+test("the cost shown leaves out searches a source confirmed were free", async () => {
+  const { t, as, organizationId, listId, owner, activate } = await fixture();
+  const contactId = await owner("member", listId);
+  await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "cost" } });
+  const [{ _id: queueId, budgetId }] = await activate();
+  await t.run(ctx => reserveUsage(ctx, budgetId!, organizationId, "tracerfy", 3));
+  for (const billed of ["hit", "miss", "unknown"] as const)
+    await t.mutation(internal.outreachReceipts.record, { contactId, queueId, source: "tracerfy", status: 200, billed, review: false, candidatePhones: 0, candidateEmails: 0 });
+  expect(await as.query(api.outreachCosts.latest, { organizationId, listId })).toMatchObject({ usedMicros: 300_000, costMicros: 200_000, atCost: false });
 });

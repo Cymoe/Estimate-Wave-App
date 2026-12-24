@@ -1573,6 +1573,8 @@ export type OutreachContacts = {
   rows: OutreachContact[];
   coverage: Record<OutreachField, OutreachCoverage>;
   balanceCents: number;
+  /** The viewer owns the platform and pays the sources directly: no wallet, no prices. */
+  atCost?: boolean;
   /** Phones the company can still find free: its first five found are on the house. */
   freeLookups?: number;
   /** Bulk Do Not Call screening is connected for live lookups. */

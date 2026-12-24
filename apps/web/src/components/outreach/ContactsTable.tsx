@@ -1196,6 +1196,8 @@ export const ContactSheet: React.FC<{
   researchCents: number;
   researchQuestion: string;
   balanceCents: number;
+  /** The viewer pays the sources directly: no wallet, no prices. */
+  atCost?: boolean;
   /** Phones the company can still find free; while there are any, a lookup needs no balance. */
   freeLookups?: number;
   onClose: () => void;
@@ -1214,7 +1216,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1280,7 +1282,7 @@ export const ContactSheet: React.FC<{
   const phoneSources = newSourcesOnly(phone);
   const emailSources = newSourcesOnly(email);
   const contactLabel = findPhone ? (findEmail ? 'Find phones & emails' : 'Find phone') : 'Find email';
-  const free = freeLookups > 0;
+  const free = atCost || freeLookups > 0;
   // This owner's price: $2 for a company's decision maker, $1 for a person.
   const price = row.phoneCents ?? unlockCents;
   const perPhone = price > unlockCents ? `${dollars(price)} a phone for a company` : `${dollars(price)} a phone`;
@@ -1475,7 +1477,7 @@ export const ContactSheet: React.FC<{
                   {findPhone && !free ? ' · ' + dollars(price) : ''}
                 </button>
                 {findPhone && <p className="text-xs text-gray-500" data-testid="unlock-terms">
-                  {free
+                  {atCost ? 'Uses your credits with the search companies.' : free
                     ? freeLookups === 1
                       ? `Your last free lookup, used only if a phone is found. After it, ${perPhone}.`
                       : `One of your ${freeLookups} free lookups, used only if a phone is found. After those, ${perPhone}.`
@@ -1488,7 +1490,7 @@ export const ContactSheet: React.FC<{
                 <TryAgain cell={phone.status === 'none' ? phone : email}
                   onClick={() => enrich((['phone', 'email'] as const).filter(f => row.enrichment[f].status === 'none'))}
                   disabled={busy || (phone.status === 'none' && !canPay)}
-                  note={phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
+                  note={atCost ? 'Uses your search credits' : phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
               </div>
             ) : null}
           </div>
@@ -1529,9 +1531,9 @@ export const ContactSheet: React.FC<{
                   className="w-full bg-[#1A1A1A] border border-[#333333] px-3 py-2 text-white text-base md:text-sm resize-none focus:outline-none focus:border-[#336699]"
                 />
                 <button type="button" onClick={() => (canResearch ? enrich(['research'], question) : onAddFunds())} disabled={busy} className={primary}>
-                  {canResearch ? 'Research' : 'Add funds to research'} · {dollars(researchCents)}
+                  {canResearch ? 'Research' : 'Add funds to research'}{!atCost && ` · ${dollars(researchCents)}`}
                 </button>
-                <p className="text-xs text-gray-500">Charged only when the web has something to say. Balance {dollars(balanceCents)}.</p>
+                {!atCost && <p className="text-xs text-gray-500">Charged only when the web has something to say. Balance {dollars(balanceCents)}.</p>}
               </div>
             )}
           </div>

@@ -5,6 +5,8 @@ import { sourceName } from './format';
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
 const money = (micros: number) => micros > 0 && micros < 1 ? '<$0.000001' : usd.format(micros / 1_000_000);
 
+const cents = (micros: number) => '$' + (micros / 1_000_000).toFixed(2);
+
 type Scope = { organizationId: string; listId?: string };
 type ReviewPage = Awaited<ReturnType<typeof outreachAPI.reviewReceipts>>;
 type Receipt = ReviewPage['rows'][number];
@@ -112,6 +114,24 @@ export function LookupCosts({ organizationId, listId }: Scope) {
   if (report === 'error') return <p className="text-xs text-amber-200">Lookup costs are unavailable.</p>;
   const { usedMicros, capCents, walletCents, blocked, verifiedEmails, callablePhones, providers, receipts } = report;
   const each = (count: number) => count ? money(usedMicros / count) : '—';
+  if (report.atCost) return (
+    <details className="text-xs text-gray-400" data-testid="lookup-costs">
+      <summary className="cursor-pointer py-2.5 leading-6 hover:text-white">
+        <span className="text-gray-200">{report.active ? 'Searching now' : 'Last search'}</span>
+        {' · Cost about '}{cents(report.costMicros)} · {count(callablePhones, 'new phone')} · {count(verifiedEmails, 'new email')}
+      </summary>
+      <div className="mt-1 space-y-2 border-l border-[#444] pl-3">
+        <p>Started {new Date(report.created).toLocaleString()}. What the search companies charge you, at their highest price. Searches they confirmed were free are left out.</p>
+        <ul>
+          {providers.map(({ source, usedMicros, freeMicros = 0 }) => (
+            <li key={source}>{sourceName(source)} · {cents(usedMicros - freeMicros)}</li>
+          ))}
+        </ul>
+        {capCents !== undefined && blocked > 0 && <p className="text-amber-200">The old spending limit stopped this search early. Tap Find phones &amp; emails to finish it.</p>}
+        {report.hasReceiptReview && <ReceiptReview key={report.runKey} organizationId={organizationId} listId={listId} />}
+      </div>
+    </details>
+  );
   return (
     <details className="text-xs text-gray-400" data-testid="lookup-costs">
       <summary className="cursor-pointer py-2.5 leading-6 hover:text-white">

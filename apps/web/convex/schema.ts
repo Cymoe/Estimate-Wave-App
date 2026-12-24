@@ -2108,6 +2108,8 @@ export default defineSchema({
     walletCents: v.number(),
     providers: v.array(v.object({
       source: v.string(), units: v.number(), usedMicros: v.number(), blocked: v.number(),
+      // Reserved for requests the source then confirmed were free.
+      freeMicros: v.optional(v.number()),
     })),
   })
     .index("by_org_run", ["organizationId", "runKey"])
