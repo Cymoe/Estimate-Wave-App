@@ -11,7 +11,7 @@ import { isSampleAddress } from "./lib/emailOutreach";
 import { bundledSources as sources } from "./lib/fieldPlan";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { knownFor, knownOf } from "./outreach";
-import { analyzeReceipt } from "./lib/lookupReceipt";
+import { analyzeReceipt, rejectedSuggestion, reviewedEmpty } from "./lib/lookupReceipt";
 import { officerName, personAttemptKey } from "./lib/personAlternatives";
 import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
@@ -24,7 +24,7 @@ const jobArgs = v.object({
 });
 type Job = Infer<typeof jobArgs>;
 type Receipt = Pick<Doc<"outreachReceipts">, "_id" | "queueId" | "source" | "status" | "file" |
-  "requestId" | "_creationTime" | "credits" | "billed" | "reason">;
+  "requestId" | "_creationTime" | "credits" | "billed" | "reason"> & { reviewedEmpty: boolean };
 type Snapshot = { identity: string; name: string; company?: string; rows: Receipt[] };
 type Results = {
   vendor: Vendor | undefined;
@@ -32,6 +32,7 @@ type Results = {
   review: string[];
   coveredKeys: string[];
   reviewKeys: string[];
+  independentRetry?: boolean;
 };
 
 // Bounded, indexed reads. A missing archive, a still-open prior job or
@@ -56,6 +57,7 @@ export const recent: RegisteredQuery<"internal", ObjectType<typeof scope>, Promi
         const readable = archived.length <= maxPerSource && budget?.organizationId === c.organizationId &&
           budget.listId === listId && !await ctx.db.get(queueId);
         return { _id: r._id, queueId, source, status, requestId, _creationTime, credits, billed, reason,
+          reviewedEmpty: reviewedEmpty(r),
           ...(readable && r.file ? { file: r.file } : {}) };
       }));
     }));
@@ -97,10 +99,11 @@ function subject(input: TraceInput) {
   return JSON.stringify([word(input.name), word(input.company), word(who?.name), word(input.person?.via)]);
 }
 
-type Evidence = { source: string; key?: string; review: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
+type Evidence = { source: string; key?: string; review: boolean; rejected?: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
 // The purchase key intentionally ignores ZIP corrections. A conflicting ZIP
 // still invalidates personal evidence, even when a new purchase is blocked.
 function sameZip(row: Evidence, input: TraceInput) {
+  if (row.rejected) return !!row.zip && row.zip === personalRequest("usaskips", input)?.zip;
   return !row.zip || row.zip === personalRequest(row.source, input)?.zip;
 }
 type Archive = { identity: string; rows: Evidence[] };
@@ -122,10 +125,20 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): 
     if (!prior) return hold;
     hold.key = prior;
     const answer = await analyzeReceipt(source, saved.body, row.status, saved.input, row.requestId);
-    if (answer.reason || row.reason || answer.billed !== row.billed || answer.credits !== row.credits ||
+    if (answer.billed !== row.billed || answer.credits !== row.credits ||
         (row.requestId && row.requestId !== answer.requestId)) return hold;
     const owner = subject(saved.input);
     if (!owner) return hold;
+    if (answer.reason || row.reason) {
+      if (row.reviewedEmpty && row.status === 200 && saved.input.company && answer.reason === row.reason &&
+          rejectedSuggestion(source, saved.input, saved.body, answer)) {
+        // Match the new source's stricter officer and ZIP requirements as
+        // well as the original request key, which intentionally omits ZIP.
+        const zip = personalRequest("usaskips", saved.input)?.zip;
+        if (zip) return { ...hold, rejected: true, owner, zip, expires: row._creationTime + lifetime };
+      }
+      return hold;
+    }
     const found = {
       phones: answer.found.phones?.map(p => ({ ...p, receiptId: row._id })),
       emails: answer.found.emails?.map(e => ({ ...e, receiptId: row._id })),
@@ -159,14 +172,18 @@ export async function savedContactEvidence(
   const who = subject(input);
   const keys = new Map(await Promise.all(sources.map(async s => [s, await personAttemptKey(s, input)] as const)));
   const rows = current.rows.map(r => r.key === keys.get(r.source) && (!who || r.owner !== who || !sameZip(r, input) || !r.expires || r.expires <= Date.now())
-    ? { ...r, review: true } : r);
+    ? { ...r, review: true, rejected: false } : r);
   const relevant = rows.filter(r => !r.key || r.key === keys.get(r.source));
   const unique = (values: string[]) => [...new Set(values)];
   const covered = unique(relevant.map(r => r.source));
   const review = unique(relevant.filter(r => r.review).map(r => r.source));
   const coveredKeys = unique(rows.flatMap(r => r.key ? [r.key] : []));
   const reviewKeys = unique(rows.flatMap(r => r.review && r.key ? [r.key] : []));
-  const result = { ...empty, covered, review, coveredKeys, reviewKeys };
+  // Retain the original review and duplicate-purchase blocks. This flag
+  // never licenses retrying the rejected source or using its candidate.
+  const independentRetry = review.length > 0 && relevant.every(r =>
+    r.review ? r.rejected : !r.found?.phones?.length && !r.found?.emails?.length);
+  const result = { ...empty, covered, review, coveredKeys, reviewKeys, ...(independentRetry && { independentRetry }) };
   const usable = relevant.filter(r => !review.includes(r.source) && r.found);
   if (!usable.some(r => r.found?.phones?.length || r.found?.emails?.length)) return result;
   const identity = current.identity;

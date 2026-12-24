@@ -7,6 +7,22 @@ type Tries = NonNullable<Cell["tries"]>;
 type Attempt = Tries[number];
 export type SourceRetries = NonNullable<Doc<"outreachQueue">["retrySources"]>;
 export const retryFields = ["phone", "email"] as const;
+export const SAVED_REPLY_HOLD = "Check the saved reply before buying another lookup.";
+export const reviewHold = (cell: Cell) => cell.status === "failed" && cell.error === SAVED_REPLY_HOLD;
+
+// The source was connected at approval but never reached. Require both
+// halves of the same held bundle to corroborate that before offering it.
+export function heldBundle(cells: { phone: Cell; email: Cell }, budget: Doc<"outreachBudgets">) {
+  return budget.fieldPlan && budget.lookupSources?.includes("usaskips") && retryFields.every(f => {
+    const cell = cells[f];
+    const hold = cell.tries?.find(t => t.source === "lookup");
+    return reviewHold(cell) && !cell.simulated && !cell.source && !cell.chargedCents &&
+      cell.budgetId === budget._id && cell.requestedBy === budget.requestedBy &&
+      hold?.outcome === "skipped" && hold.note === SAVED_REPLY_HOLD &&
+      !cell.tries?.some(t => t.source === "usaskips");
+  });
+}
+
 export const recentMiss = (cell: Cell) =>
   cell.status === "none" && !!cell.at && Date.now() < Date.parse(cell.at) + 30 * 86_400_000;
 

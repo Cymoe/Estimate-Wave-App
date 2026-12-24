@@ -1,5 +1,6 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
+import type { Doc } from "../_generated/dataModel";
 import { parseAddressLookup } from "./personalSources";
 import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
@@ -73,6 +74,53 @@ export function isAmbiguousEnformion(input: TraceInput, body: unknown): boolean 
   } catch {
     return true;
   }
+}
+
+// Metadata alone may qualify a source for a preview. The worker must
+// open the exact archive and repeat the analysis before any purchase.
+export function reviewedEmpty(r: Doc<"outreachReceipts">): boolean {
+  return r.status === 200 && !!r.file && r.review && !r.saved && r.recoveredBox === undefined &&
+    r.candidatePhones === 0 && r.candidateEmails === 0 && r.reviewedAt !== undefined &&
+    r.reviewedAt >= Math.floor(r._creationTime) && r.reviewedAt <= Date.now() &&
+    ((r.source === "enformion" && r.reason === identity && r.billed === "unknown" && r.credits === undefined) ||
+     (r.source === "tracerfy" && r.reason === missing && r.billed === "hit" && (r.credits ?? 0) > 0));
+}
+
+// A failed attribution can discard one source's suggestion without
+// establishing anything about the officer. Never use the error string
+// alone. The same reason also covers unreadable or suppressed replies.
+function restricted(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(restricted);
+  if (!object(value)) return false;
+  return Object.entries(value).some(([key, v]) =>
+    (!!v && /^(?:is)?(?:deceased|suppressed|optedout|optout|dnc|donotcall|litigator|tcpa|donotcontact)$/i.test(key.replace(/[_-]/g, ""))) ||
+    restricted(v));
+}
+
+export function rejectedSuggestion(source: string, input: TraceInput, body: string, answer: ReceiptAnalysis) {
+  if (answer.found.person || answer.found.phones?.length || answer.found.emails?.length) return false;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!object(raw) || raw.isError || raw.success === false || raw.results != null || raw.candidates != null ||
+      (Array.isArray(raw.errors) ? raw.errors.length : raw.errors) || restricted(raw)) return false;
+  if (raw.error && (!object(raw.error) || Object.values(raw.error).some(v => Array.isArray(v) ? v.length : !!v)))
+    return false;
+  if (source === "tracerfy")
+    return answer.reason === missing && answer.billed === "hit" && Array.isArray(raw.persons) && raw.persons.length === 1;
+  if (source !== "enformion" || answer.reason !== identity || raw.persons != null) return false;
+  if (raw.person === undefined) return raw.isError === false;
+  if (!object(raw.person)) return false;
+  const first = nameFields(raw.person, "first"), last = nameFields(raw.person, "last");
+  // Conflicting aliases, a middle name conflict or a generation mismatch
+  // leave the identity unresolved. A nameless suggestion or a clearly
+  // different person can be discarded entirely.
+  if ([first, last].some(names => names.includes("") || new Set(names).size > 1)) return false;
+  const requested = target(input);
+  return !first.length || !last.length || first[0] !== word(requested.first) || last[0] !== word(requested.last);
 }
 
 // The live adapter takes everyone with the requested surname, falling back

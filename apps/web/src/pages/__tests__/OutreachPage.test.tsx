@@ -721,6 +721,21 @@ describe('the Outreach page', () => {
     ]);
   });
 
+  it('keeps an offered retry after a review hold restricted to the approved source', async () => {
+    lists = [list];
+    const held = { status: 'failed', at: new Date().toISOString(), retrySources: ['usaskips'] };
+    contacts = { ...twoContacts(), balanceCents: 1000, rows: [
+      contact('r1', { enrichment: { person: { status: 'found' }, phone: held, email: held } }),
+    ] };
+    await render('/outreach/l1');
+    await click('Find phones & emails (1)');
+    expect(document.body.textContent).toContain('only new sources');
+    expect(enrich).not.toHaveBeenCalled();
+    await click('Find them');
+    expect(enrich.mock.calls).toEqual([['o1', ['r1'], ['phone', 'email'], undefined, undefined, 'l1', expectedBudget(),
+      [{ contactId: 'r1', phone: ['usaskips'], email: ['usaskips'] }]]]);
+  });
+
   it('offers only the new phone sources from both the row and owner sheet, leaving a recent email miss alone', async () => {
     lists = [list];
     const miss = { status: 'none', at: new Date().toISOString() };

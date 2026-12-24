@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { api } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import type { ActionCtx } from "./_generated/server";
 import { personAttemptKey } from "./lib/personAlternatives";
@@ -32,7 +33,7 @@ async function fixture() {
   const network = vi.fn(async (): Promise<Response> => { throw new Error("Unexpected network"); });
   vi.stubGlobal("fetch", network);
   const t = setup();
-  const { organizationId, userId } = await signUp(t, "admin@local.example");
+  const { as, organizationId, userId } = await signUp(t, "admin@local.example");
   const job = await t.run(async ctx => {
     await ctx.db.patch(organizationId, { toolsUnlockedAt: at });
     const listId = await ctx.db.insert("outreachLists", {
@@ -79,7 +80,9 @@ async function fixture() {
       });
     });
   }
-  return { t, ctx, run, save, job, network };
+  const recheck = (id: Id<"outreachReceipts">) =>
+    as.action(api.outreachReceipts.reprocess, { organizationId, listId: job.listId, id });
+  return { t, ctx, run, save, job, network, recheck };
 }
 
 test("both archives reuse only requested candidates, never an old clearance, without contacting a provider or writing", async () => {
@@ -123,6 +126,73 @@ test("a covered miss, a different historical address, and a wrong identity never
   expect(held.vendor).toBeUndefined();
   expect(held.review).toEqual(["enformion"]);
   expect(held.reviewKeys).toEqual([await personAttemptKey("enformion", input)]);
+});
+
+test("only rechecked rejections can allow an independent lookup, without reusing or clearing the old replies", async () => {
+  const { t, run, save, recheck, network } = await fixture();
+  const rejected = await save("enformion", { person: { ...found, first_name: "Pat" } });
+  const missing = await save("tracerfy", { ...hit, persons: [{ ...named, phones: [], emails: [] }] });
+  expect((await run()).independentRetry).toBeFalsy();
+  await recheck(rejected);
+  expect((await run()).independentRetry).toBeFalsy();
+  await recheck(missing);
+  const result = await run();
+  expect(result).toMatchObject({ independentRetry: true, covered: ["tracerfy", "enformion"],
+    review: ["tracerfy", "enformion"], vendor: undefined });
+  expect(result.reviewKeys).toEqual(result.coveredKeys);
+  expect(JSON.stringify(result)).not.toContain(phone);
+  expect(JSON.stringify(result)).not.toContain(email);
+  expect(network).not.toHaveBeenCalled();
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+  for (const change of [
+    { name: "Dana M Reyes" }, { address: "42 MAIN STREET, MIDLAND, TX 79702" }, { source: "unverified" },
+  ]) expect((await run(["phone"], { ...input, person: { ...person, ...change } })).independentRetry).toBeFalsy();
+  await t.run(ctx => ctx.db.patch(missing, { credits: 4 }));
+  expect((await run()).independentRetry).toBeFalsy();
+});
+
+test("an available candidate on another receipt keeps the hold in place", async () => {
+  const { run, save, recheck } = await fixture();
+  await recheck(await save("enformion", { isError: false }));
+  expect((await run()).independentRetry).toBe(true);
+  await save();
+  const current = await run();
+  expect(current.independentRetry).toBeFalsy();
+  expect(current.review).toEqual(["enformion"]);
+  expect(current.vendor).toBeDefined();
+});
+
+test("an empty recheck cannot override a recovered candidate, changed reason, stale timestamp or open job", async () => {
+  const { t, run, save, job, recheck } = await fixture();
+  const id = await save("enformion", { isError: false, person: { emails: [{ email }], phones: [] } });
+  await recheck(id);
+  expect((await run()).independentRetry).toBe(true);
+  const original = (await t.run(ctx => ctx.db.get(id)))!;
+  for (const change of [
+    { recoveredBox: "private" }, { candidatePhones: 1 }, { candidateEmails: 1 }, { saved: true },
+    { reason: "Review" }, { reviewedAt: Date.now() - 10 }, { reviewedAt: Date.now() + 10 },
+    { queueId: job.queueId }, { file: undefined },
+  ]) {
+    await t.run(ctx => ctx.db.patch(id, change));
+    expect((await run()).independentRetry).toBeFalsy();
+    await t.run(ctx => ctx.db.replace(id, original));
+  }
+});
+
+test.each([
+  { person: { ...found, isDeceased: true } }, { opted_out: true, person: {} },
+  { person: { phones: [{ number: phone, isDNC: true }] } },
+  { person: { emails: [{ email, suppressed: true }] } },
+  { isError: true, person: {} }, { isError: false, results: [found] },
+  { person: { ...named, name: { firstName: "Pat" } } },
+  { person: { ...named, suffix: "Jr" } }, { persons: [found, found] }, {}, { person: [] },
+])("provider errors, restrictions or unresolved conflicts still block after review (%#)", async data => {
+  const { run, save, recheck } = await fixture();
+  await recheck(await save("enformion", data));
+  const result = await run();
+  expect(result.review).toEqual(["enformion"]);
+  expect(result.independentRetry).toBeFalsy();
+  expect(result.vendor).toBeUndefined();
 });
 
 test("one job reads each archive once, while officer identity and expiry are evaluated per attempt", async () => {

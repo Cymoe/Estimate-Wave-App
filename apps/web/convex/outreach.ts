@@ -20,10 +20,13 @@ import {
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
-import { contactChannel, markReceiptSaved } from "./outreachReceipts";
-import { contactSource } from "./lib/fieldPlan";
+import { contactChannel, lifetime, markReceiptSaved } from "./outreachReceipts";
+import { reviewedEmpty } from "./lib/lookupReceipt";
+import { personAttemptKey } from "./lib/personAlternatives";
+import { eligible as eligibleOwner } from "./freePass";
+import { bundledSources, contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
-import { eligibleSources, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
+import { SAVED_REPLY_HOLD, eligibleSources, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { bindCampaign, maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
@@ -1492,9 +1495,23 @@ function hintsOf(c:Doc<"outreachContacts">) {
   if(exact&&c.ownerBirth?.year===null)return;
   return {seniorRoll:h.seniorRoll,band:exact?undefined:h.band,conflict:exact?undefined:h.conflict};
 }
-// Reuse configuration and approval reads across a page. No provider I/O and
-// no per-row query for contacts that do not have a recent miss.
-function sourceOffers(ctx: QueryCtx, staff = false) {
+// Confirm a previously held bundle without making a provider call. The
+// worker reopens the files and verifies who and where before any purchase.
+async function reviewedOffer(ctx: QueryCtx, c: Doc<"outreachContacts">, listId: Id<"outreachLists">) {
+  if (!isCompany(c) || !eligibleOwner(c, c) || c.phones?.length || c.emails?.length) return false;
+  const { organizationId, name, company, person, mailing } = c;
+  const key = await personAttemptKey("usaskips", { name, company, person, mailing });
+  if (!key || await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
+    q.eq("organizationId", organizationId).eq("fingerprint", "person:usaskips:" + key)).first()) return false;
+  const rows = await ctx.db.query("outreachReceipts").withIndex("by_org_list_contact_source", q =>
+    q.eq("organizationId", organizationId).eq("listId", listId).eq("contactId", c._id)).take(32);
+  if (rows.length === 32 || rows.some(r => r.source === "usaskips")) return false;
+  const held = rows.filter(r => bundledSources.includes(r.source) && r.review && r._creationTime + lifetime > Date.now());
+  return held.length > 0 && held.every(reviewedEmpty);
+}
+
+// Reuse configuration and approval reads across a page.
+function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff = false) {
   const discovery = freeDiscoveryStatus(process.env).exa;
   const sources = [...vendors(process.env), ...personalSources(process.env)].filter(s =>
     staff || (maxMicros(s.name) ?? 0) >= (contactSource(s.name)?.micros ?? 1));
@@ -1505,6 +1522,17 @@ function sourceOffers(ctx: QueryCtx, staff = false) {
     const offer: SourceRetries = {};
     if (isSampleRun(c)) return offer;
     const investor = discovery && c.kinds.includes("investor");
+    if (investor && !staff && listId && retryFields.every(f => reviewHold(cells[f]))) {
+      const id = cells.phone.budgetId;
+      if (id && !snapshots.has(id)) snapshots.set(id, await ctx.db.get(id));
+      const budget = id && snapshots.get(id);
+      if (!holds) holds = new Set((await ctx.db.query("sourceCredit").take(50)).map(r => r.source));
+      if (budget && budget.organizationId === c.organizationId && budget.listId === listId &&
+          heldBundle(cells, budget) && !holds.has("usaskips") &&
+          sources.some(s => s.name === "usaskips" && s.connected && !s.free) && await reviewedOffer(ctx, c, listId))
+        return { phone: ["usaskips"], email: ["usaskips"] };
+      return offer;
+    }
     const legacy = new Set<keyof SourceRetries>();
     for (const field of retryFields) {
       const cell = cells[field];
@@ -1710,7 +1738,7 @@ export const contacts = query({
       else gone.add(c._id);
     }
     const index = await knownOf(ctx, organizationId);
-    const offers = sourceOffers(ctx);
+    const offers = sourceOffers(ctx, listId);
     const rows = [];
     for (const [i, c] of picked.entries()) {
       const shown = gone.has(c._id) ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
@@ -1801,7 +1829,7 @@ export const contactsPage = query({
     const since = await freshSince(ctx);
     const index = await knownOf(ctx, organizationId);
     const rows = [];
-    const offers = sourceOffers(ctx);
+    const offers = sourceOffers(ctx, listId);
     for (const c of picked) {
       const signals = c.signals ? badgesOf(c.signals, since) : c.property ? await signalsFor(ctx, c.property.parcelId, since) : [];
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
@@ -1897,7 +1925,7 @@ export const changes = query({
     const fresh = await freshSince(ctx);
     const rows = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
-    const offers = sourceOffers(ctx);
+    const offers = sourceOffers(ctx, listId);
     for (const original of changed) {
       const c = list ? await contactForList(ctx, original, list) : original;
       if (!c) continue;
@@ -3388,7 +3416,7 @@ const enrichDef = mutationDef({
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
     if (listId) await requireLookupList(ctx, organizationId, listId);
     const reviewed = new Map(sourceRetries?.map(retry => [retry.contactId, retry]));
-    const offers = sourceOffers(ctx);
+    const offers = sourceOffers(ctx, listId);
     const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; retrySources?: SourceRetries }> = [];
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);
@@ -3404,11 +3432,17 @@ const enrichDef = mutationDef({
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
-      if (open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f])))) {
+      if (open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f]) || reviewHold(cells[f])))) {
         const available = await offers(c);
         for (const f of retryFields) {
           if (!open.includes(f)) continue;
           const expected = preview?.[f];
+          // A held reply may only reopen under an explicit source-only
+          // confirmation. A missing or stale preview cannot run the full stack.
+          if (reviewHold(cells[f]) && available[f] && (!approval || expected?.length !== 1 || expected[0] !== "usaskips")) {
+            open.splice(open.indexOf(f), 1);
+            continue;
+          }
           const allowed = available[f]?.filter(name => !expected || expected.includes(name));
           if (allowed?.length) retrySources[f] = allowed;
           // A stale confirmation must never become a fresh full lookup.
@@ -4207,7 +4241,7 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
     if (!dryRun && (!staffRetryBy || !budgetId)) fail("FORBIDDEN", "Review and approve the retry first.");
     const paused = await pausedOwners(ctx, organizationId);
     const now = nowIso();
-    const offers = sourceOffers(ctx, true);
+    const offers = sourceOffers(ctx, listId, true);
     let asked = 0;
     const sources = new Set<string>();
     const rows = await retryRows(ctx, organizationId, listId);
@@ -4567,6 +4601,10 @@ export const contactForTrace = internalQuery({
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
+      // Source-scoped retries retain prior tries on the running cells. Bind
+      // the worker to that hold even if the archive or address changes.
+      reviewRetry: retryFields.some(f => fields.includes(f) && cells[f].tries?.some(t =>
+        t.source === "lookup" && t.outcome === "skipped" && t.note === SAVED_REPLY_HOLD)),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,

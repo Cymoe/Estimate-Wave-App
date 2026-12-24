@@ -153,8 +153,13 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
+  const reviewedRetry = !!(explicit && input.investor && input.company && input.reviewRetry && wanted.every(field => {
+    if (field !== "phone" && field !== "email") return false;
+    const sources = retrySources?.[field];
+    return sources?.length === 1 && sources[0] === "usaskips";
+  }));
   const plan = explicit && direct && input.investor
-    ? buildPersonPlan(ctx, direct, wanted) : undefined;
+    ? buildPersonPlan(ctx, direct, wanted, reviewedRetry) : undefined;
   let hold: string | undefined;
   const limited = () => { if (plan) hold = "Free source rate limit. Wait before retrying. Paid lookup paused."; };
   // Record each actual response, including retries, before an adapter can
@@ -287,7 +292,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const bulkDnc = Boolean((bulk || spend) && queueId && wanted.includes("phone"));
   const requested = wanted.filter((f) => f !== "research");
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
-  const checker = verifier(process.env, undefined, paid);
+  const checker = verifier(reviewedRetry ? {} : process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
   const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
     ? work?.record : undefined;
@@ -326,7 +331,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     deliverability = checked.try;
   }
   // The phone step runs before the email step: the contact check's word on the first live email rides on the first phone call.
-  const checkers = phoneCheckers(process.env, undefined, paid);
+  const checkers = phoneCheckers(reviewedRetry ? {} : process.env, undefined, paid);
   const firstEmail = emailsKept[0]?.email;
   let emailCheck: (EmailCheck & { source: string }) | undefined;
   let phonesChecked = false;
