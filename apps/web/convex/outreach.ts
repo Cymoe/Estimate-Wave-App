@@ -26,7 +26,7 @@ import { personAttemptKey } from "./lib/personAlternatives";
 import { eligible as eligibleOwner } from "./freePass";
 import { bundledSources, contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
-import { SAVED_REPLY_HOLD, eligibleSources, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
+import { FREE_LIMIT, SAVED_REPLY_HOLD, answered, eligibleSources, freeCut, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
@@ -2895,7 +2895,9 @@ async function cancelWaiting(ctx: MutationCtx, c: Doc<"outreachContacts">, error
   const now = nowIso();
   for (const f of fields) {
     const cell = cellFor(cells, f);
-    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, budgetId: cell.budgetId, error };
+    if (cell.status === "running") cells[f] = { status: "failed", at: now, requestedBy: cell.requestedBy, budgetId: cell.budgetId, error,
+      // Stopped while waiting for the free searches: a new try must not buy the paid ones again.
+      ...("tries" in cell && cell.tries?.some(t => t.note === FREE_LIMIT) ? { tries: cell.tries } : {}) };
   }
   const patch = { enrichment: cells, ...(fields.includes("research") ? { researchQuestion: undefined } : {}), updatedAt: now };
   await ctx.db.patch(c._id, patch);
@@ -3582,9 +3584,13 @@ const enrichDef = mutationDef({
       const delay = turn * FAMILY_STAGGER_MS;
       later.add(delay);
       const cells = { ...cellsOf(contact) };
+      // Only the free searches were left: the sources that already answered are not bought again.
+      const channels = retryFields.filter(f => open.includes(f));
+      const finishing = channels.length > 0 && channels.every(f => freeCut(cells[f]));
+      const already = finishing ? answered(retryFields.flatMap(f => cells[f].tries ?? [])) : [];
       for (const f of open) cells[f] = {
         status: "running", at: now, requestedBy: user._id, budgetId,
-        ...((f === "phone" || f === "email") && retrySources?.[f] ? { tries: cells[f].tries } : {}),
+        ...((f === "phone" || f === "email") && (retrySources?.[f] || finishing) ? { tries: cells[f].tries } : {}),
       };
       // Asked for on purpose: whatever a delete decided for it once its lookup landed no longer applies.
       await ctx.db.patch(contact._id, { enrichment: cells, unlock: undefined, afterLookup: undefined, ...(open.includes("research") ? { researchQuestion: asked } : {}), updatedAt: now });
@@ -3616,6 +3622,7 @@ const enrichDef = mutationDef({
         contactId: contact._id,
         fields: remaining,
         bulk: bulkDnc, budgetId, retrySources,
+        ...(already.length ? { asked: already } : {}),
         ...(listId ? { listId } : {}),
         ...(listId !== undefined && !isSampleRun(contact) && remaining.some(f => f !== "research") ? { unified: true } : {}),
         ...((listId !== undefined || isCompany(contact)) && !isSampleRun(contact) && freeDiscoveryStatus(process.env).exa ? { discovery: true } : {}),
@@ -3753,7 +3760,7 @@ async function pumpQueue(ctx: MutationCtx) {
           continue;
         }
         await ctx.db.patch(row._id, { state: "active", startedAt: nowMs });
-        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.retryCells ? { retry: true } : {}), ...(row.listId ? {listId: row.listId} : {}), ...(row.unified ? {unified: true} : {}), ...(row.discovery ? { discovery: true } : {}), ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}) });
+        await ctx.scheduler.runAfter(0, internal.skipTrace.trace, { contactId: row.contactId, fields: row.fields, queueId: row._id, ...(row.retryCells ? { retry: true } : {}), ...(row.listId ? {listId: row.listId} : {}), ...(row.unified ? {unified: true} : {}), ...(row.discovery ? { discovery: true } : {}), ...(row.bulk ? { bulk: true } : {}), ...(row.attempt ? { attempt: row.attempt } : {}), ...(row.skip?.length ? { skip: row.skip } : {}), ...(row.asked?.length ? { asked: row.asked } : {}) });
         // The watchdog: should the lookup be killed before it writes anything, these cells still end up failed, with Retry.
         await ctx.scheduler.runAfter(GIVE_UP_AFTER_MS, internal.outreach.giveUp, { contactId: row.contactId, fields: row.fields, at: row.at, queueId: row._id });
         running.set(w.organizationId, (running.get(w.organizationId) ?? 0) + 1);
@@ -3907,24 +3914,66 @@ export const backInLine = internalMutation({
   args: { queueId: v.id("outreachQueue"), fields: v.array(outreachField) },
   handler: async (ctx, { queueId, fields }) => {
     const job = await ctx.db.get(queueId);
-    const c = job && await ctx.db.get(job.contactId);
     const turns = (job?.turns ?? 0) + 1;
-    if (!job || !c || job.state !== "active" || !job.budgetId || turns > LAST_TURN) return [];
-    const cells = { ...cellsOf(c) };
-    const again = fields.filter(f => job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
+    return job && turns <= LAST_TURN ? await requeue(ctx, job, fields, 5_000, { turns }) : [];
+  },
+});
+
+/** The same approval in a later job, for fields its worker could not finish. Returns the fields that moved. */
+async function requeue(ctx: MutationCtx, job: Doc<"outreachQueue">, fields: Doc<"outreachQueue">["fields"], wait: number,
+  next: Partial<Pick<Doc<"outreachQueue">, "turns" | "freeWaits" | "asked">>) {
+  const c = await ctx.db.get(job.contactId);
+  if (!c || job.state !== "active" || !job.budgetId) return [];
+  const cells = { ...cellsOf(c) };
+  const again = fields.filter(f => job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
+  if (!again.length) return [];
+  // Later than this turn's stamp, so its watchdog leaves the next one alone.
+  const at = new Date(Math.max(Date.now(), Date.parse(job.at) + 1)).toISOString();
+  for (const f of again) cells[f] = { ...cellFor(cells, f), at };
+  await ctx.db.patch(c._id, { enrichment: cells, updatedAt: at });
+  // Move the phone's price to the next turn. It is never held twice.
+  await ctx.db.patch(job._id, { fields: job.fields.filter(f => !again.includes(f)), ...(again.includes("phone") ? { phoneCents: undefined } : {}) });
+  const { _id, _creationTime, startedAt, screen, tregRecorded, phoneCents: price, ...rest } = job;
+  void [_id, _creationTime, startedAt, screen, tregRecorded];
+  await ctx.db.insert("outreachQueue", { ...rest, ...next, fields: again, at, state: "queued", notBefore: Date.now() + wait,
+    ...(again.includes("phone") && price !== undefined ? { phoneCents: price } : {}) });
+  await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
+  return again;
+}
+
+/** About a day of hourly limits. After that the owner shows Try again. */
+const LAST_FREE_WAIT = 24;
+/** One owner's searches at the shared pace, so owners who waited do not all return at once and hit the limit again. */
+const FREE_LINE_GAP_MS = 15_000;
+/** The paid sources missed and a free search was at its limit: finish the free ones when it clears, and buy nothing twice. */
+export const waitForFree = internalMutation({
+  args: { queueId: v.id("outreachQueue"), fields: v.array(v.object({ field: outreachField, tries: v.array(outreachTry) })), asked: v.array(v.string()) },
+  handler: async (ctx, { queueId, fields, asked }) => {
+    const job = await ctx.db.get(queueId);
+    const freeWaits = (job?.freeWaits ?? 0) + 1;
+    if (!job || freeWaits > LAST_FREE_WAIT) return [];
+    const now = Date.now();
+    const pace = (source: string) => ctx.db.query("sourcePace").withIndex("by_source", q => q.eq("source", source)).unique();
+    const line = await pace("free-search-line");
+    // Treg does not say when its limit clears.
+    const clear = Math.max(now + 15 * 60_000, (await pace("exa-keyless"))?.nextAt ?? 0);
+    const start = Math.max(clear, line?.nextAt ?? 0);
+    const again = await requeue(ctx, job, fields.map(f => f.field), start - now,
+      { freeWaits, asked: [...new Set([...(job.asked ?? []), ...asked])] });
     if (!again.length) return [];
-    // Later than this turn's stamp, so its watchdog leaves the next one alone.
-    const at = new Date(Math.max(Date.now(), Date.parse(job.at) + 1)).toISOString();
-    for (const f of again) cells[f] = { ...cellFor(cells, f), at };
-    await ctx.db.patch(c._id, { enrichment: cells, updatedAt: at });
-    // Move the phone's price to the next turn. It is never held twice.
-    await ctx.db.patch(queueId, { fields: job.fields.filter(f => !again.includes(f)), ...(again.includes("phone") ? { phoneCents: undefined } : {}) });
-    const { _id, _creationTime, startedAt, screen, phoneCents: price, ...rest } = job;
-    void [_id, _creationTime, startedAt, screen];
-    const wait = 5_000;
-    await ctx.db.insert("outreachQueue", { ...rest, fields: again, at, turns, state: "queued", notBefore: Date.now() + wait,
-      ...(again.includes("phone") && price !== undefined ? { phoneCents: price } : {}) });
-    await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
+    const nextAt = start + FREE_LINE_GAP_MS;
+    if (line) await ctx.db.patch(line._id, { nextAt });
+    else await ctx.db.insert("sourcePace", { source: "free-search-line", nextAt });
+    const c = (await ctx.db.get(job.contactId))!;
+    const cells = { ...cellsOf(c) };
+    for (const { field, tries } of fields) {
+      if (!again.includes(field)) continue;
+      cells[field] = { ...cellFor(cells, field), tries: retainHistory(cellFor(cells, field).tries, tries) };
+      const row = await progressOf(ctx, c._id, field);
+      if (row) await ctx.db.patch(row._id, { asking: "free-limit", tries });
+      else await ctx.db.insert("outreachProgress", { organizationId: c.organizationId, contactId: c._id, field, asking: "free-limit", tries });
+    }
+    await ctx.db.patch(c._id, { enrichment: cells });
     return again;
   },
 });

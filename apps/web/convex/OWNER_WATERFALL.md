@@ -128,7 +128,12 @@ unreadable evidence still block the retry. Rejected data stays private.
 Email checks on this retry use free sources. New phones still require DNC.
 
 When a free search reaches its limit, that source is skipped for the rest of
-the lookup and the approved paid sources continue. USASkips
+the lookup and the approved paid sources continue. A field they leave empty then
+waits under the same approval and finishes the free searches when the limit
+clears, about 15 seconds apart per owner and up to 24 times. Paid sources that
+already answered are not asked again. LeadMagic can run then if a free search
+found the company's website. The phone's price stays held while it waits. An owner
+still cut short shows **Try again**, never "none found" for 30 days. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
