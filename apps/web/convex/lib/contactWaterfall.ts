@@ -19,7 +19,7 @@ import {
   type Verifier,
 } from "./skipTrace";
 import type { ContactPlan } from "./personPlan";
-import type { SourceRetries } from "./sourceRetries";
+import { SAVED_REPLY_HOLD, type SourceRetries } from "./sourceRetries";
 import { orderedContacts } from "./fieldPlan";
 import type { Check } from "./freeEmail";
 
@@ -136,7 +136,8 @@ export async function contactWaterfall(
   let who = options.input;
   let plan: ContactPlan | undefined;
   let roster: Person[] = [];
-  const hold = () => options.hold?.() ?? (plan?.review ? "Check the saved reply before buying another lookup." : undefined);
+  const hold = (source?: string) => options.hold?.() ??
+    (plan?.review && (!source || source !== plan.independentSource) ? SAVED_REPLY_HOLD : undefined);
   const held = new Set<Field>();
   const outcomes = new Map<Field, Outcome>();
   const need = (f: Field) => fields.includes(f) && !held.has(f) && !outcomes.get(f)?.source;
@@ -278,7 +279,7 @@ export async function contactWaterfall(
     let stop: string | undefined;
     for (const vendor of orderedContacts(paid)) {
       const open = () => (["email","phone"] as const).filter(f => need(f) && vendor.fields.includes(f));
-      if (!open().length || hold() || stop) continue;
+      if (!open().length || hold(vendor.name) || stop) continue;
       const choices = active.targets(vendor);
       if (!vendor.connected || vendor.skipNote || !choices.length) {
         await stage([!choices.length && vendor.connected && !vendor.skipNote
@@ -288,7 +289,7 @@ export async function contactWaterfall(
       }
       for (const target of choices) {
         const missing = open();
-        if (!missing.length || hold() || stop) break;
+        if (!missing.length || hold(vendor.name) || stop) break;
         const input = {...target.input, requestedFields: missing};
         const step: Vendor = { ...vendor, skipNote: target.note, trace: async (query, field) => {
           const reply = await vendor.trace(query, field);
@@ -305,7 +306,9 @@ export async function contactWaterfall(
     }
     for (const f of ["email","phone"] as const) {
       const outcome = outcomes.get(f);
-      const reason = held.has(f) ? (outcome?.errors[0] ?? "Check the saved mailbox before continuing.") : (hold() ?? stop);
+      const checked = outcome?.tries.some(t => t.source === active.independentSource && t.outcome !== "skipped");
+      const reason = held.has(f) ? (outcome?.errors[0] ?? "Check the saved mailbox before continuing.")
+        : (hold(checked ? active.independentSource : undefined) ?? stop);
       if (outcome && !outcome.source && reason && !outcome.errors.length) {
         outcome.errors.push(reason);
         outcome.tries.push({source:"lookup", outcome:"skipped", note:reason});

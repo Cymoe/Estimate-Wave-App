@@ -1160,9 +1160,10 @@ const OutreachLists: React.FC = () => {
       const retry: SourceRetry = { contactId };
       for (const field of ['phone', 'email'] as const) {
         const cell = row.enrichment[field];
-        if (!fields.includes(field) || cell.status !== 'none' || dueAgain(cell)) continue;
-        if (cell.retrySources?.length) retry[field] = cell.retrySources;
-        else if (plan.size === 1) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
+        if (!fields.includes(field)) continue;
+        const offered = newSourcesOnly(cell);
+        if (offered.length) retry[field] = offered;
+        else if (plan.size === 1 && cell.status === 'none' && !dueAgain(cell)) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
       }
       return retry.phone || retry.email || retry.repeatRecent ? [retry] : [];
     };
@@ -1278,7 +1279,7 @@ const OutreachLists: React.FC = () => {
     }
     const sources = fields.flatMap(f => newSourcesOnly(row.enrichment[f]));
     const repeat = fields.some(f => (f === 'phone' || f === 'email') && row.enrichment[f].status === 'none' && !dueAgain(row.enrichment[f]));
-    const retryNote = sources.length ? ' Recent misses will try only ' + [...new Set(sources)].map(sourceName).join(', ') + '.'
+    const retryNote = sources.length ? ' Retried fields will use only ' + [...new Set(sources)].map(sourceName).join(', ') + '.'
       : repeat ? ' Trying again within 30 days may use credits for the same searches.' : '';
     const approved = await confirmLookup({
       title: `Look up ${row.name}?`,
@@ -1332,7 +1333,7 @@ const OutreachLists: React.FC = () => {
       ? `${phones} ${phones === 1 ? 'phone' : 'phones'} to find · ${costOf(needing)}. Your Outreach wallet is charged only for phones found.`
       : 'No Outreach wallet charge.';
     const retryCount = open.filter(r => plan.get(r.id)?.some(f => newSourcesOnly(r.enrichment[f]).length)).length;
-    const retryNote = retryCount ? ` For ${retryCount} ${retryCount === 1 ? 'owner' : 'owners'} with recent misses, only new sources will retry those fields.` : '';
+    const retryNote = retryCount ? ` For ${retryCount} ${retryCount === 1 ? 'owner' : 'owners'}, only new sources will retry the affected fields.` : '';
     const budget = await confirmLookup({
       title: `Find phones & emails for ${who}?`,
       message: `${narrowed}${wallet} ${providerNote}${retryNote}${

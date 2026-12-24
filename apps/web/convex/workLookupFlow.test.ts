@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { openBudget } from "./outreachCosts";
+import { seal } from "./lib/secretBox";
 import { hunter, leadMagic } from "./lib/skipTrace";
 import { workLookup } from "./lib/workLookup";
 import type { Id } from "./_generated/dataModel";
@@ -460,5 +461,114 @@ test.each(["both", "email only", "phone only", "miss"] as const)(
     });
     expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
     expect(await t.run(ctx => ctx.db.query("outreachFreePasses").collect())).toEqual([]);
+  },
+);
+
+test.each(["miss", "two rejections", "suppressed", "changed ZIP", "changed street", "unreviewed", "unscoped"])(
+  "a reviewed hold permits only one independent, explicitly scoped officer lookup, %s", async mode => {
+    const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+    const { t, target, as, organizationId, userId } = await fixture(person);
+    const { listId, contactId } = target;
+    enableSearch();
+    const providerBudget = { runKey: "prior-approval", capCents: 24 };
+    const at = new Date(Date.now() - 10_000).toISOString();
+    const reason = "Check the saved reply before buying another lookup.";
+    const selection = { organizationId, listId, contactId };
+    const receipts = await t.run(async ctx => {
+      await ctx.db.patch(organizationId, { walletBalanceCents: 1000, outreachFreeUsed: 5 });
+      const earlier = await openBudget(ctx, organizationId, userId, listId);
+      const budgetId = await openBudget(ctx, organizationId, userId, listId, providerBudget);
+      const cell = { status: "failed" as const, at, requestedBy: userId, budgetId, error: reason,
+        tries: [{ source: "lookup", outcome: "skipped" as const, note: reason }] };
+      await ctx.db.patch(contactId, { enrichment: {
+        person: { status: "found", source: person.source }, phone: cell, email: cell,
+      } });
+      const input = { name: company, company, mailing: {}, person: mode === "changed ZIP"
+        ? { ...person, address: person.address.replace("79701", "79702") }
+        : mode === "changed street" ? { ...person, address: person.address.replace("10 Test", "11 Test") } : person };
+      const ids = [];
+      for (const source of mode === "two rejections" ? ["enformion", "tracerfy"] : ["enformion"]) {
+        const queueId = await ctx.db.insert("outreachQueue", {
+          ...selection, at, budgetId: earlier, notBefore: 0, state: "active", fields: ["phone", "email"],
+        });
+        await ctx.db.delete(queueId);
+        const body = source === "tracerfy"
+          ? { hit: true, credits_deducted: 5, persons: [{ first_name: "Dana", last_name: "Reyes" }] }
+          : { isError: false, person: { firstName: "Other", lastName: "Example", suppressed: mode === "suppressed" } };
+        const payload = { queueId, contactId, source, status: 200, input, body: JSON.stringify(body) };
+        const file = await ctx.storage.store(new Blob([await seal(JSON.stringify(payload))]));
+        ids.push(await ctx.db.insert("outreachReceipts", {
+          ...selection, budgetId: earlier, source, queueId, file, status: 200, saved: false,
+          ...(source === "tracerfy" ? { billed: "hit" as const, credits: 5 } : { billed: "unknown" as const }),
+          review: true, candidatePhones: 0, candidateEmails: 0,
+        }));
+      }
+      return ids;
+    });
+    vi.setSystemTime(Date.now() + 5000);
+    if (mode !== "unreviewed") for (const id of receipts) {
+      await as.action(api.outreachReceipts.reprocess, { organizationId, listId, id });
+    }
+    const hit = mode === "two rejections";
+    const number = "4325550123";
+    vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+    vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
+    const network = vi.fn<typeof fetch>(async url => {
+      if (String(url).endsWith("/v2/api/dnc/scrub/")) return Response.json({ dnc_queue_id: 1 });
+      if (url !== usaTrace) throw Error("Unapproved provider");
+      if (hit) return Response.json({
+        found: true, credits_charged: 1, name: person.name, current_address: person.address,
+        phones: [{ number, line_type: "Mobile" }],
+      });
+      return Response.json({ found: false, credits_charged: 0 });
+    });
+    vi.stubGlobal("fetch", network);
+    const preview = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows[0].enrichment;
+    const retry = [{ contactId, phone: ["usaskips"], email: ["usaskips"] }];
+    if (mode === "unreviewed") {
+      expect(preview.phone.retrySources).toBeUndefined();
+      expect(preview.email.retrySources).toBeUndefined();
+    } else {
+      expect(preview.phone.retrySources).toEqual(["usaskips"]);
+      expect(preview.email.retrySources).toEqual(["usaskips"]);
+    }
+    expect(network).not.toHaveBeenCalled();
+    const submit = () => as.mutation(api.outreach.enrich, {
+      organizationId, listId, contactIds: [contactId], bulk: true, fields: ["phone", "email"],
+      ...(mode !== "unscoped" && { sourceRetries: retry }), providerBudget,
+    });
+    const allowed = mode === "miss" || mode === "two rejections";
+    const ack = await submit();
+    if (allowed) expect(ack.queued).toBe(1);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+    expect(network.mock.calls.map(([url]) => url)).toEqual(allowed ? [usaTrace] : []);
+    if (hit) {
+      expect((await t.run(ctx => ctx.db.get(contactId)))?.phones).toBeUndefined();
+      const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+      const batchId = batch!._id;
+      await t.action(internal.outreachDnc.submit, { batchId });
+      await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number, dnc: false, litigator: false }] });
+      await t.mutation(internal.outreachDnc.settle, { batchId });
+      expect(network).toHaveBeenCalledTimes(2);
+    }
+    const rows = await t.run(ctx => ctx.db.query("outreachReceipts").collect());
+    expect(rows.filter(r => r.review && !r.saved)).toHaveLength(receipts.length);
+    expect(rows.filter(r => r.source === "usaskips")).toHaveLength(allowed ? 1 : 0);
+    const after = (await t.run(ctx => ctx.db.get(contactId)))!;
+    if (hit) expect(after.phones).toMatchObject([{ number, source: "usaskips" }]);
+    else expect(after.phones).toBeUndefined();
+    expect(after.emails).toBeUndefined();
+    if (allowed) {
+      expect(after.enrichment!.phone.status).toBe(hit ? "found" : "none");
+      expect(after.enrichment!.email.status).toBe("none");
+      expect((await submit()).queued).toBe(0);
+    }
+    const budgets = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
+    expect(budgets.find(b => b.runKey === providerBudget.runKey)).toMatchObject({
+      usedMicros: hit ? 40_000 : allowed ? 20_000 : 0, walletCents: hit ? 200 : 0,
+    });
+    expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toHaveLength(hit ? 1 : 0);
+    for (const table of ["outreachFreePasses", "outreachQueue"] as const)
+      expect(await t.run(ctx => ctx.db.query(table).first())).toBeNull();
   },
 );

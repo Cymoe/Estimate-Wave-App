@@ -7,6 +7,7 @@ import type { ActionCtx } from "../_generated/server";
 import { savedContactEvidence, type SavedEvidenceCache } from "../savedContactEvidence";
 import { validEmail, validPhone } from "./individualProviders";
 import { companyAlternatives, officerName, personAlternatives, personAttemptKey } from "./personAlternatives";
+import { personalRequest } from "./personalSources";
 import { personalSource } from "./fieldPlan";
 import { type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
 
@@ -15,11 +16,12 @@ type Target = { input: TraceInput; note?: string };
 export type ContactPlan = {
   reuse: Vendor[];
   review?: boolean;
+  independentSource?: "usaskips";
   targets: (vendor: Vendor) => Target[];
   accept: (input: TraceInput, result: Found, fields: Field[]) => Promise<Found>;
 };
 
-export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
+export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], reviewedRetry = false) {
   const fields = requested.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
   const cache: SavedEvidenceCache = new Map();
   let identity: string | undefined;
@@ -69,7 +71,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
     const streets = input.company ? personAlternatives(input, options).map(t => t.input) : [input];
     const people = input.company ? companyAlternatives(input, options) : [input];
     const reuse: Vendor[] = [];
-    const targets: {input: TraceInput; covered: string[]; review: string[]}[] = [];
+    const targets: {input: TraceInput; covered: string[]; review: string[]; independentRetry?: boolean}[] = [];
     // The archived reply cache is local to this one org, list and queue row.
     // Even a missing or outdated address must not prevent the earlier
     // receipt from being inspected. Never import based on a city alone.
@@ -80,11 +82,21 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
         const vendor = saved.vendor;
         reuse.push({ ...vendor, trace: (_, f) => vendor.trace(who, f) });
       }
-      targets.push({input:who, covered:saved.covered, review:saved.review});
+      targets.push({input:who, covered:saved.covered, review:saved.review, independentRetry:saved.independentRetry});
     }
+    // An explicit, single-source retry covers the primary filed officer only.
+    // Resolve conflicts across the entire roster first. An old suggestion
+    // supplies neither a name nor an address for the independent request.
+    const primary = reviewedRetry && input.company ? personalRequest("usaskips", input) : undefined;
+    const exact = primary && targets.find(t =>
+      officerName(t.input.person)?.name === officerName(input.person)?.name &&
+      JSON.stringify(personalRequest("usaskips", t.input)) === JSON.stringify(primary));
+    const independent = exact?.independentRetry && !exact.covered.includes("usaskips") &&
+      targets.every(t => !t.review.length || t === exact);
     return {
       reuse,
-      review: !!historical?.review.length || targets.some(t => t.review.length > 0),
+      independentSource: independent ? "usaskips" : undefined,
+      review: reviewedRetry || !!historical?.review.length || targets.some(t => t.review.length > 0),
       targets(v) {
         if (!personalSource(v.name)) return [{input}];
         if (v.name === "millionphones") return people.map(input => ({input}));
@@ -98,7 +110,8 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
           const cityOnly = people.filter(x => !withStreet.has(key(x)));
           return [...(v.name === "fastappend" ? streets : []), ...cityOnly].map(input => ({input}));
         }
-        return targets.map(({input, covered, review}) => ({ input,
+        const selected = reviewedRetry && input.company && v.name === "usaskips" ? (exact ? [exact] : []) : targets;
+        return selected.map(({input, covered, review}) => ({ input,
           note: review.includes(v.name) ? "Earlier reply needs identity review" :
             covered.includes(v.name) ? "Already checked this person and address" : undefined }));
       },

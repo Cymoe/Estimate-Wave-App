@@ -119,6 +119,15 @@ sources are excluded. The queue only uses approved fields. A private reply
 can supply the other field during a later approved lookup for the same
 person and address. Recheck suppression, email validity and phone screening.
 
+If both fields stopped before USASkips because an older reply needed review,
+recheck that reply first. An empty, rejected EnformionGO suggestion or a
+matching Tracerfy reply without usable channels can qualify for a separate,
+explicit USASkips retry. The worker reopens the encrypted replies, checks
+the primary officer and street against the current filing, and uses only
+that person and address. Unresolved identity, prior attempts, opt-outs and
+unreadable evidence still block the retry. Rejected data stays private.
+Email checks on this retry use free sources. New phones still require DNC.
+
 Use the [single-person API](https://usaskips.com/skip-tracing-api/) for one
 named individual and supported street per request. One trace at a time across
 workers, up to 135 seconds for a documented 120-second response. A timeout or

@@ -80,7 +80,7 @@ export const dueAgain = (c: { status: string; at?: string }, now = Date.now()) =
 type LookupCell = { status: string; at?: string; retrySources?: string[] };
 /** During the monthly wait, only the sources offered by the server for this field may run. */
 export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>
-  c.status === 'none' && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
+  (c.status === 'none' || c.status === 'failed') && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
 /** Include recent misses only if this field has an untried source. */
 export const openToLook = (c: LookupCell, now = Date.now()) =>
   c.status === 'locked' || c.status === 'failed' || dueAgain(c, now) || newSourcesOnly(c, now).length > 0;
