@@ -589,6 +589,17 @@ test("held owners resume after USASkips is topped up, without buying anyone twic
     await ctx.db.insert("outreachMembers", { organizationId, listId, contactId: id });
     return id;
   });
+  // An ordinary owner in the same request, with no street USASkips could search.
+  const ordinary = await t.run(async ctx => {
+    const c = (await ctx.db.get(first))!;
+    const name = "Birch Harbor LLC";
+    const id = await ctx.db.insert("outreachContacts", {
+      organizationId, key: "ordinary", name, company: name, person: { ...officer, name: "Lee Marsh" }, mailing: c.mailing, properties: c.properties,
+      totalValueCents: 0, why: c.why, kinds: c.kinds, listIds: c.listIds, status: c.status, createdAt: c.createdAt, enrichment: c.enrichment,
+    });
+    await ctx.db.insert("outreachMembers", { organizationId, listId, contactId: id });
+    return id;
+  });
   const at = new Date(Date.now() - 10_000).toISOString();
   const reason = "Check the saved reply before buying another lookup.";
   const receipts = await t.run(async ctx => {
@@ -629,7 +640,7 @@ test("held owners resume after USASkips is topped up, without buying anyone twic
   const find = async (runKey: string, ids: Id<"outreachContacts">[]) => {
     const { queued } = await as.mutation(api.outreach.enrich, {
       organizationId, listId, contactIds: ids, bulk: true, fields: ["phone", "email"], providerBudget: { runKey, capCents: 24 },
-      sourceRetries: ids.map(contactId => ({ contactId, phone: ["usaskips"], email: ["usaskips"] })),
+      sourceRetries: ids.filter(id => id !== ordinary).map(contactId => ({ contactId, phone: ["usaskips"], email: ["usaskips"] })),
     });
     // Let the shared USASkips slot and its two-second gap pass while a worker waits.
     const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
@@ -646,8 +657,9 @@ test("held owners resume after USASkips is topped up, without buying anyone twic
   // After the cooldown both are offered again. One checks the account.
   vi.setSystemTime(Date.now() + 11 * 60_000);
   expect((await offered()).sort()).toEqual([first, second].sort());
+  // An owner who never reaches USASkips leaves the check for one who does.
   credit = true;
-  expect(await find("topped-up", [first, second])).toBe(2);
+  expect(await find("topped-up", [ordinary, first, second])).toBe(3);
   expect(asked).toHaveLength(2);
   expect(await holds()).toEqual([]);
   const [left] = await offered();

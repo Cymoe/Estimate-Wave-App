@@ -12,7 +12,7 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
-import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { personalSources } from "./lib/personalSources";
 import { gateUsaTrace } from "./usaTraceGate";
@@ -235,14 +235,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     if (!wasConnected) external.push({ ...s, connected: false });
     else if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
-      if (s.name === "tracerfy") {
-        // Only if the free sources leave a gap, once for phone and email together.
-        let ready: Promise<boolean> | undefined;
-        external.push({ ...s, creditReady: () => (ready ??= canTraceAfterHold()) });
-      } else {
-        const ready = await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name });
-        external.push(ready ? s : { ...s, skipNote: CREDIT_WAIT });
-      }
+      // Only when this source's turn comes, once for phone and email together.
+      // An owner who never reaches the source must not use up its one probe.
+      let ready: Promise<boolean> | undefined;
+      external.push({ ...s, creditReady: () => (ready ??= s.name === "tracerfy"
+        ? canTraceAfterHold() : ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name })) });
     } else external.push(s);
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
