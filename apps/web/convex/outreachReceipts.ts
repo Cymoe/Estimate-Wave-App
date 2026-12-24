@@ -202,6 +202,21 @@ export async function markReceiptSaved(ctx: MutationCtx, budgetId: Receipt["budg
   }
 }
 
+// A person and street are bought once. An attempt the provider refused for
+// lack of credit bought nothing. Excuse only an attempt answered by that
+// refusal on this contact. A timeout or any other reply still counts.
+export async function alreadyAttempted(ctx: QueryCtx, organizationId: Receipt["organizationId"], listId: Receipt["listId"],
+  contactId: Receipt["contactId"], source: string, fingerprint: string): Promise<boolean> {
+  const attempts = await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
+    q.eq("organizationId", organizationId).eq("fingerprint", fingerprint)).take(32);
+  if (!attempts.length) return false;
+  if (source !== "usaskips" || attempts.length === 32) return true;
+  const replies = await ctx.db.query("outreachReceipts").withIndex("by_org_list_contact_source", q =>
+    q.eq("organizationId", organizationId).eq("listId", listId).eq("contactId", contactId).eq("source", source)).take(32);
+  return replies.length === 32 || replies.some(r => r.status !== 402) || !attempts.every(a => replies.some(r =>
+    r._creationTime >= a._creationTime && r._creationTime < a._creationTime + 5 * 60_000));
+}
+
 const flagged = (ctx: QueryCtx, organizationId: Receipt["organizationId"], listId?: Receipt["listId"]) =>
   ctx.db.query("outreachReceipts").withIndex("by_review", q =>
     q.eq("organizationId", organizationId).eq("listId", listId).eq("review", true)).order("desc");

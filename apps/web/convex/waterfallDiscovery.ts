@@ -19,6 +19,7 @@ import type { Check } from "./lib/freeEmail";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { businessDomain, mailbox, type Page, type Portfolio } from "./lib/investorDiscovery";
 import { oceanScope } from "./lib/leadOcean";
+import { alreadyAttempted } from "./outreachReceipts";
 import { savedEmployerClues, workQueries } from "./lib/workClues";
 import { qualifiedOfficer, resolveWorkIdentity, type WorkIdentity } from "./lib/workIdentity";
 import { officerRecords } from "./lib/officerRecords";
@@ -575,9 +576,7 @@ export const reservePerson: RegisteredMutation<"internal", ObjectType<typeof per
     if (!live || knownFor(live.contact, await knownOf(ctx, job.organizationId)))
       return { ok: false, error: "The investor or approval changed." };
     const fingerprint = "person:" + source + ":" + person.fingerprint;
-    const prior = await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
-      q.eq("organizationId", job.organizationId).eq("fingerprint", fingerprint)).first();
-    if (prior) return { ok:false, error: "This person and address were already checked" };
+    if (await alreadyAttempted(ctx, job.organizationId, job.listId, job.contactId, source, fingerprint)) return { ok:false, error: "This person and address were already checked" };
     const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone, job.contactId);
     if (result.ok) await ctx.db.insert("outreachWorkAttempts", {organizationId: job.organizationId, fingerprint});
     return result;
