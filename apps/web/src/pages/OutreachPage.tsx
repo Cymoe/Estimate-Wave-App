@@ -27,7 +27,7 @@ import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { LookupCosts } from '../components/outreach/LookupCosts';
-import { useLookupConfirmation, useProviderBudget } from '../components/outreach/providerBudget';
+import { approveLookup, useLookupConfirmation } from '../components/outreach/providerBudget';
 import { LookupProgress } from '../components/outreach/LookupProgress';
 import { csvName, download, outreachCsv, textingCsv, textingSummary, textNumbers } from '../components/outreach/outreachCsv';
 import { useConfirm } from '../components/common/ConfirmDialog';
@@ -257,17 +257,14 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
   );
 };
 
-/** Staff preview the selected list and confirm a spending cap before retrying missing fields. */
+/** Staff preview the selected list and confirm before retrying missing fields. */
 const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
   const [count, setCount] = useState<{ asked: number; more: boolean; sources: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const names = (sources: string[]) => sources.map(sourceName).join(' and ') || 'the new sources';
-  const budget = useProviderBudget(organizationId, listId, !!count);
   const go = async (dryRun: boolean) => {
-    if (dryRun) budget.reset();
-    const approved = dryRun ? null : budget.approve();
-    if (!dryRun && !approved) return;
+    const approved = dryRun ? null : approveLookup();
     setBusy(true);
     setNote(null);
     try {
@@ -297,8 +294,7 @@ const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ o
             Try {names(count.sources)} for {count.asked.toLocaleString('en-US')}
             {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
           </span>
-          {budget.controls}
-          <button type="button" disabled={busy || !budget.valid} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
             {busy ? 'Starting…' : 'Start retry'}
           </button>
           <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
@@ -323,11 +319,8 @@ const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ org
   const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const budget = useProviderBudget(organizationId, listId, !!count);
   const go = async (dryRun: boolean) => {
-    if (dryRun) budget.reset();
-    const approved = dryRun ? null : budget.approve();
-    if (!dryRun && !approved) return;
+    const approved = dryRun ? null : approveLookup();
     setBusy(true);
     setNote(null);
     try {
@@ -356,8 +349,7 @@ const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ org
             Retry just the failed fields (phone, email or both) for {count.asked.toLocaleString('en-US')}
             {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
           </span>
-          {budget.controls}
-          <button type="button" disabled={busy || !budget.valid} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
+          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
             {busy ? 'Starting…' : 'Yes, retry them'}
           </button>
           <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
@@ -712,7 +704,7 @@ const OutreachLists: React.FC = () => {
   const [start, setStart] = useState<{ preset: Preset } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, confirmDialog, choose] = useConfirm();
-  const [confirmLookup, lookupDialog] = useLookupConfirmation(organizationId, savedListId);
+  const [confirmLookup, lookupDialog] = useLookupConfirmation();
   const [showAges, setShowAges] = useState(false);
   /** Manage lists: every list as a card, to pin or rename. */
   const managing = searchParams.get('lists') === '1';

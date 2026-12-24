@@ -278,16 +278,6 @@ test.each([
   expect(await finder.trace({ name: company, company, person: officer, mailing: {} })).toEqual({});
 });
 
-test("an oversized Midland investor approval is refused without creating a job or spending", async () => {
-  const { t, target, enqueue } = await fixture();
-  await expect(enqueue(target, "too-much", 1981)).rejects.toThrow(/19\.80/);
-  await t.run(async ctx => {
-    expect(await ctx.db.query("outreachBudgets").first()).toBeNull();
-    expect(await ctx.db.query("outreachQueue").first()).toBeNull();
-  });
-  expect(fetch).not.toHaveBeenCalled();
-});
-
 const usaTrace = "https://usaskips.com/api/public/v1/trace";
 function enableSearch(rate = 20_000) {
   vi.stubEnv("LEADMAGIC_API_KEY", "");

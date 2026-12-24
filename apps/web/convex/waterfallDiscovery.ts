@@ -544,7 +544,7 @@ export const reserveWork: RegisteredMutation<"internal", ObjectType<typeof workA
     const prior = (fingerprint: string) => ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
       q.eq("organizationId", organizationId).eq("fingerprint", fingerprint)).first();
     if (await prior(work.key)) return { ok: false, error: WORK_ALREADY_CHECKED };
-    const result = await reserveUsage(ctx, budgetId, organizationId, source, 1, false, false, job.contactId);
+    const result = await reserveUsage(ctx, budgetId, organizationId, source, 1, false, false);
     if (result.ok) {
       await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: work.key });
       if (work.nameKey !== work.key && !await prior(work.nameKey))
@@ -577,7 +577,7 @@ export const reservePerson: RegisteredMutation<"internal", ObjectType<typeof per
       return { ok: false, error: "The investor or approval changed." };
     const fingerprint = "person:" + source + ":" + person.fingerprint;
     if (await alreadyAttempted(ctx, job.organizationId, job.listId, job.contactId, source, fingerprint)) return { ok:false, error: "This person and address were already checked" };
-    const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone, job.contactId);
+    const result = await reserveUsage(ctx, budgetId, job.organizationId, source, units, false, phone);
     if (result.ok) await ctx.db.insert("outreachWorkAttempts", {organizationId: job.organizationId, fingerprint});
     return result;
   },

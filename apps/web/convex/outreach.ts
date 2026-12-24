@@ -27,7 +27,7 @@ import { eligible as eligibleOwner } from "./freePass";
 import { bundledSources, contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { SAVED_REPLY_HOLD, eligibleSources, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
-import { bindCampaign, maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
+import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
 import { listsState, onDoNotCall } from "./calls";
@@ -3484,7 +3484,6 @@ const enrichDef = mutationDef({
     const place = new Map<string, number>();
     const later = new Set<number>(jobs.length ? [0] : []);
     for (const { contact, fields: open, rows, retrySources } of jobs) {
-      if (open.some(f => f !== "research")) await bindCampaign(ctx, budgetId, contact);
       const family = isCompany(contact) && open.some((f) => f === "phone" || f === "email") ? familyKey(contact.name) : undefined;
       const turn = family ? (place.get(family) ?? 0) : 0;
       if (family) place.set(family, turn + 1);
@@ -4292,7 +4291,6 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
       for (const f of fields) for (const s of retrySources[f] ?? []) sources.add(s);
       asked++;
       if (dryRun) continue;
-      await bindCampaign(ctx, budgetId, c);
       const next = { ...cells };
       for (const f of fields) next[f] = { status: "running", at: now, budgetId, tries: cells[f].tries };
       await ctx.db.patch(c._id, { enrichment: next, updatedAt: now });
@@ -4331,7 +4329,6 @@ export const retryFailed = mutation({
       if (!open.length) continue;
       asked++;
       if (dryRun) continue;
-      await bindCampaign(ctx, budgetId, c);
       const enrichment = { ...cells };
       for (const field of open) enrichment[field] = { status: "running", at: now, budgetId };
       await ctx.db.patch(c._id, { enrichment, updatedAt: now });
