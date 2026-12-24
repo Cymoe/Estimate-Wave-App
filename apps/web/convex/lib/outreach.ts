@@ -6,6 +6,7 @@
 // becomes one row per owner, with how many properties they hold and of what
 // kind. Grouped by mailing address alone it finds the offices that get the
 // tax bills for several owners' properties: property managers, in practice.
+import { HAZARDS, HAZARD_LABELS, matchesHazards, type HazardKey, type HazardRules, type Hazards } from "./landHazards";
 import { kindOfBusiness } from "./outlets";
 import { MIDLAND_PARCELS, addressKey, isCommercialUse, isCompanyOwner, isLandUse, isMultifamilyUse, isResidentialUse, landKind, ownerName, parcelKind, type ParcelKind, storageOperator, streetKey } from "./parcels";
 import { tradesForPermit } from "./permits";
@@ -34,12 +35,14 @@ export type Condensed = {
   tractAcres?: number;
   legal?: string;
   improved?: boolean;
+  /** Midland land: how much of it each flood zone and wetland covers. Absent: not checked. */
+  hazards?: Hazards;
   /** Who the owner bought it from, where the deed history has been read (Midland's storage and industrial parcels). */
   boughtFrom?: string;
 };
 
 /** Kept on land owners so the filter can inspect parcels without scanning the county roll per preview. */
-export type LandParcel = Property & { acres?: number; tractAcres?: number; deedDate?: string; improved?: boolean; legal?: string };
+export type LandParcel = Property & { acres?: number; tractAcres?: number; deedDate?: string; improved?: boolean; legal?: string; hazards?: Hazards };
 export const LAND_CACHE_MAX = 512;
 
 /** A property as a row shows it; `owner` rides along only where a lookup from an address needs the deed holder (the tenant list). */
@@ -245,6 +248,12 @@ export type Definition = {
   landArea?: string;
   unimproved?: boolean;
   exclusiveLand?: boolean;
+  /** land: flood zones and wetlands to leave out or to require (each "only" must be there), per parcel. */
+  landHazards?: HazardRules;
+  /** With landHazards: one covering less than this percent of the parcel is ignored. */
+  hazardMinPercent?: number;
+  /** With landHazards: keep land the maps couldn't settle. Left out otherwise. */
+  includeUnchecked?: boolean;
   /** violation, stalled, contractor: only owners whose records call for one of these trades. */
   trades?: string[];
   /** violation, stalled, contractor: the newest record within this many days. */
@@ -415,7 +424,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 20;
+export const OWNERS_VERSION = 21;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -566,6 +575,7 @@ function fold(acc: Acc, p: Condensed, hints: Hints = {}) {
       (acc.landParcels ??= []).push({
         ...property(p), acres: p.acres, deedDate: p.deedDate, improved: p.improved, legal: p.legal,
         ...(p.tractAcres !== undefined ? { tractAcres: p.tractAcres } : {}),
+        ...(p.hazards ? { hazards: p.hazards } : {}),
       });
     }
     acc.landMax = Math.max(acc.landMax ?? 0, v);
@@ -1690,6 +1700,7 @@ export function facetFor(def: Definition): Facet {
         if ([min, max].some((v) => v !== undefined && (!Number.isFinite(v) || v < 0))) throw new Error("Use a nonnegative number for land filters.");
         if (min !== undefined && max !== undefined && min > max) throw new Error("Check your land filters. A minimum exceeds the maximum.");
       }
+      if (def.hazardMinPercent !== undefined && !(def.hazardMinPercent >= 0 && def.hazardMinPercent <= 100)) throw new Error("Use a percent from 0 to 100 for flood zones and wetlands.");
       if (def.deedWithinDays !== undefined && def.deedWithinDays <= BUYER_FACET_DAYS) return "land_buyer";
       if (def.ownedForDays !== undefined && def.ownedForDays >= LAND_LONG_YEARS * 365.25) return "land_long";
       if (def.land === "rural") return "rural";
@@ -1835,7 +1846,7 @@ export function landParcelFilter(def: Definition, now: number) {
   const area = def.landArea?.trim().toUpperCase();
   const streets = def.streets?.map((s) => streetKey("1 " + s)).filter(Boolean);
   return (p: Pick<LandParcel, "useCode"> & Partial<LandParcel>) => {
-    if (!matchesTract(p, def) || !between(p.valueCents, def.minValueCents, def.maxValueCents)) return false;
+    if (!matchesTract(p, def) || !between(p.valueCents, def.minValueCents, def.maxValueCents) || !matchesHazards(p.hazards, def)) return false;
     if (area && !p.address?.toUpperCase().includes(area) && !p.legal?.toUpperCase().includes(area)) return false;
     if (streets?.length && !streets.includes(streetKey(p.address))) return false;
     const days = p.deedDate ? (now - Date.parse(p.deedDate + "T12:00:00Z")) / DAY_MS : undefined;
@@ -2226,6 +2237,10 @@ export const DEFINITION_SCHEMA = {
     land_area: { type: "string", description: "Text in the parcel address or legal description, including a subdivision." },
     unimproved: { type: "boolean", description: "Land only. Exclude all recorded improvements including barns." },
     exclusive_land: { type: "boolean", description: "Only when asked to exclude owners also holding homes or commercial buildings in the county." },
+    leave_out_hazards: { type: "array", items: { type: "string", enum: [...HAZARDS] }, description: "Land only. Leave out parcels touched by these: floodway, flood100 (100-year flood zone), flood500 (500-year), playa (playa lake), wetland. 'Not in a flood zone' means floodway and flood100." },
+    only_hazards: { type: "array", items: { type: "string", enum: [...HAZARDS] }, description: "Land only. Keep only parcels touched by every one of these." },
+    hazard_min_percent: { type: "number", description: "With leave_out_hazards or only_hazards: ignore a hazard covering less than this percent of the parcel." },
+    include_unchecked: { type: "boolean", description: "With leave_out_hazards or only_hazards: also keep land the flood and wetland maps couldn't settle. Only when asked." },
     trades: { type: "array", items: { type: "string", enum: [...TRADES] }, description: "Only with who violation, stalled, contractor or designer: the trades the work calls for." },
     within_days: { type: "integer", description: "Only with who violation, stalled, contractor or designer: the newest record within this many days." },
     limit: { type: "integer", description: "How many rows at most (1 to 500)." },
@@ -2295,12 +2310,21 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
   const ownedYears = num("owned_for_years");
   const land = str("land");
   if (land !== undefined && land !== "lot" && land !== "rural") throw new Error("land must be lot or rural");
-  const landFields = ["land", "min_acres", "min_parcel_acres", "max_parcel_acres", "max_parcels", "land_owner", "land_mail", "land_area", "unimproved", "exclusive_land"];
+  const landFields = ["land", "min_acres", "min_parcel_acres", "max_parcel_acres", "max_parcels", "land_owner", "land_mail", "land_area", "unimproved", "exclusive_land", "leave_out_hazards", "only_hazards", "hazard_min_percent", "include_unchecked"];
   if (who !== "land" && landFields.some((name) => args[name] != null)) throw new Error("Land filters go with who land");
   const landOwner = str("land_owner");
   const landMail = str("land_mail");
   if (landOwner !== undefined && landOwner !== "individual" && landOwner !== "company" && landOwner !== "trust") throw new Error("Unknown land owner type");
   if (landMail !== undefined && landMail !== "local" && landMail !== "texas" && landMail !== "outside") throw new Error("Unknown tax mailing location");
+  const landHazards: HazardRules = {};
+  for (const [name, rule] of [["leave_out_hazards", "out"], ["only_hazards", "only"]] as const) {
+    for (const key of list(name) ?? []) {
+      if (!(HAZARDS as readonly string[]).includes(key)) throw new Error(`${name} must be among ${HAZARDS.join(", ")}`);
+      if (landHazards[key as HazardKey]) throw new Error(`${key} can't be both left out and required`);
+      landHazards[key as HazardKey] = rule;
+    }
+  }
+  const hazardous = Object.keys(landHazards).length > 0;
   const def: Definition = {
     county,
     who: who as Who,
@@ -2325,6 +2349,8 @@ export function definitionFromArgs(args: Record<string, unknown>, county = "Midl
     landOwner, landMail,
     unimproved: bool("unimproved"),
     exclusiveLand: bool("exclusive_land"),
+    // The percent and the unchecked land mean nothing without a hazard to apply them to.
+    ...(hazardous ? { landHazards, hazardMinPercent: num("hazard_min_percent"), includeUnchecked: bool("include_unchecked") } : {}),
     trades,
     withinDays: num("within_days"),
     limit: limit === undefined ? undefined : Math.max(1, Math.min(MAX_ROWS, Math.round(limit))),
@@ -2344,6 +2370,26 @@ export function dollarsIn(ask: string): number | undefined {
   const unit = (m[2] ?? "").toLowerCase();
   const dollars = unit.startsWith("m") ? n * 1_000_000 : unit.startsWith("k") || unit === "thousand" ? n * 1_000 : n;
   return Math.round(dollars * 100);
+}
+
+/** "Lots not in a flood zone", "no wetlands", "land in the floodway": which to leave out, or to keep only. */
+export function hazardsIn(words: string): HazardRules | undefined {
+  const rules: HazardRules = {};
+  const thing = /(?<year>\b[15]00[- ]?year )?(?:\bflood ?(?<way>way)s?\b|\bflood(?:[- ]?(?:zones?|plains?|prone))?\b)|\b(?<playa>playas?)\b|\b(?<wet>wetlands?)\b/g;
+  // A "no" or a "not in" carries over the hazards joined to it: "no flood zones or wetlands".
+  let out = false;
+  let end = 0;
+  for (const m of words.matchAll(thing)) {
+    const before = words.slice(end, m.index);
+    if (/\b(no|not|non|without|outside|out of|exclud\w*|except|avoid\w*|free of|away from|leave out|leaving out|isn't|aren't|never)\b/.test(before)) out = true;
+    else if (end && !/^\s*(?:,|\/|&|or|and|nor)?\s*(?:or|and)?\s*(?:the |a |any )?$/.test(before)) out = false;
+    end = m.index + m[0].length;
+    if (/^[- ]free\b/.test(words.slice(end))) out = true;
+    const { year, way, playa, wet } = m.groups ?? {};
+    const keys: HazardKey[] = playa ? ["playa"] : wet ? ["wetland"] : way ? ["floodway"] : year?.startsWith("5") ? ["flood500"] : year ? ["flood100"] : out ? ["floodway", "flood100"] : ["flood100"];
+    for (const key of keys) rules[key] = out ? "out" : "only";
+  }
+  return end ? rules : undefined;
 }
 
 /**
@@ -2470,6 +2516,8 @@ export function guessDefinition(ask: string, county = "Midland"): { definition: 
     const pieces = words.match(/\b(\d{1,4})\s*(?:\+|or more|and up|plus)?\s*(?:(?:land|vacant|rural) )?(?:parcels|lots|tracts)\b/);
     if (pieces) definition.minParcels = Number(pieces[1]);
     if (has(/\bunimproved\b|\bno (?:buildings|improvements)\b/)) definition.unimproved = true;
+    const landHazards = hazardsIn(words);
+    if (landHazards) definition.landHazards = landHazards;
     if (has(/out[- ]of[- ](state|town)|outside (of )?(texas|the state|tx)\b/)) definition.outOfState = true;
     if (has(/\b(compan(y|ies)|llcs?|corporations?)\b/)) definition.companyOwned = true;
     const years = yearsIn(words);
@@ -2614,6 +2662,10 @@ export function defaultTitle(def: Definition): string {
     if (def.zips?.length) name += `, mail to ${def.zips.join(", ")}`;
     if (def.unimproved) name += ", unimproved";
     if (def.exclusiveLand) name += ", land-only owners";
+    for (const [rule, word] of [["out", "no"], ["only", "with"]] as const) {
+      const which = HAZARDS.filter((k) => def.landHazards?.[k] === rule).map((k) => HAZARD_LABELS[k].toLowerCase());
+      if (which.length) name += `, ${word} ${which.join(rule === "out" ? " or " : " and ")}`;
+    }
     return titleInCounty(name, def.county);
   }
   if (def.who === "long_owned" && def.ownedForDays !== undefined) name = `Homes owned ${Math.round(def.ownedForDays / 365.25)}+ years`;

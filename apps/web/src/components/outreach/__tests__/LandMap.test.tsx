@@ -75,3 +75,20 @@ test('distinguishes an unreported layer from an empty result and leaves parcel r
   act(() => button('Try again').click());
   expect(onRetry).toHaveBeenCalledTimes(2);
 });
+
+test('shows how much of the parcel each hazard covers, and says so when it was never checked', async () => {
+  const render = (hazards?: Record<string, number>, data: LandMapData | null = map) => act(async () => {
+    root.render(<LandMap map={data} cadId={cadId} loading={false} error="" onRetry={onRetry} hazards={hazards} />);
+  });
+  await render({ flood100: 33.4, playa: 0.4 });
+  const last = Array.from(document.querySelectorAll('dl')).at(-1)!;
+  const rows = Object.fromEntries(Array.from(last.children).map((d) => [d.querySelector('dt')!.textContent, d.querySelector('dd')!.textContent]));
+  expect(rows).toEqual({
+    Floodway: 'None mapped', '100-year flood zone': '≈ 33% of it', '500-year flood zone': 'None mapped', 'Playa lake': 'Under 1% of it', Wetland: 'None mapped',
+  });
+  // The saved check still shows when the live maps are down.
+  await render({}, null);
+  expect(document.body.textContent).toContain('None mapped');
+  await render(undefined);
+  expect(document.body.textContent).toContain('Not checked for flood zones or wetlands.');
+});

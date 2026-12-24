@@ -10,6 +10,7 @@ import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
+import type { HazardRules, Hazards } from '../../convex/lib/landHazards';
 import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
 import type { LandMap } from '../../convex/lib/landMap';
 import type { FunctionReference } from 'convex/server';
@@ -1442,6 +1443,10 @@ export type OutreachDefinition = {
   landArea?: string;
   unimproved?: boolean;
   exclusiveLand?: boolean;
+  /** Flood zones and wetlands to leave out or require, the percent of a parcel that counts, and land never checked. */
+  landHazards?: HazardRules;
+  hazardMinPercent?: number;
+  includeUnchecked?: boolean;
   trades?: string[];
   withinDays?: number;
   limit?: number;
@@ -1780,6 +1785,8 @@ export type LandTarget = { organizationId: string; contactId: string; parcelId: 
 export type LandTract = {
   cadId: string; address: string; acres?: number; tractAcres?: number; deedDate?: string; legal?: string;
   owner: string; mailing: OutreachMailing; returnedMail?: boolean; phone?: string;
+  /** The percent of it each flood zone and wetland covers; absent when it was never checked. */
+  hazards?: Hazards;
 };
 
 export const landAPI = {
