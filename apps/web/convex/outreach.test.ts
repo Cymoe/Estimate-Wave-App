@@ -1754,6 +1754,34 @@ describe("land lists for an owner who also holds buildings", () => {
     expect(held.rows.map((p) => p.id)).toEqual([ids.small]);
   });
 
+  test("flood zone and wetland rules decide which lots count, in the preview, the saved list and the owner's sheet", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    await t.run(async (ctx) => {
+      await ctx.db.patch(ids.big, { hazards: { flood100: 8 } });
+      await ctx.db.patch(ids.small, { hazards: {} });
+    });
+    expect((await rebuild(t)).error).toBeUndefined();
+    const preview = async (filters: Partial<Definition>) =>
+      (await as.query(api.outreach.preview, { organizationId, definition: { ...lots, ...filters } })).rows.map((r) => [r.properties, r.property?.parcelId]);
+    const clear = { ...lots, landHazards: { flood100: "out" as const } };
+    expect(await preview({})).toEqual([[2, ids.big]]);
+    expect(await preview(clear)).toEqual([[1, ids.small]]);
+    expect(await preview({ landHazards: { flood100: "only" } })).toEqual([[1, ids.big]]);
+    expect(await preview({ ...clear, hazardMinPercent: 10 })).toEqual([[2, ids.big]]);
+    expect(await preview({ landHazards: { flood100: "only", wetland: "only" } })).toEqual([]);
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: clear });
+    const [saved] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    expect(saved).toMatchObject({ properties: 1, property: { parcelId: ids.small } });
+    const held = () => as.query(api.outreach.properties, { organizationId, listId, contactId: saved.id });
+    expect((await held()).rows.map((p) => p.id)).toEqual([ids.small]);
+    expect(await as.query(api.landDeals.tract, { organizationId, contactId: saved.id, parcelId: ids.small })).toMatchObject({ hazards: {} });
+    // Never checked: off the list, unless asked for.
+    await t.run((ctx) => ctx.db.patch(ids.small, { hazards: undefined }));
+    expect((await rebuild(t)).error).toBeUndefined();
+    expect(await preview(clear)).toEqual([]);
+    expect(await preview({ ...clear, includeUnchecked: true })).toEqual([[1, ids.small]]);
+  });
+
   test("acreage counts and loads each owner once across pages, including unindexed older rows", async () => {
     const t = setup();
     await addParcels(t, [

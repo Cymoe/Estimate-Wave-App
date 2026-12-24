@@ -479,6 +479,16 @@ export const outreachWho = v.union(
   v.literal("custom"),
 );
 
+/** The percent of a piece of land each flood zone or wetland covers (lib/landHazards.ts). One not listed doesn't touch it. */
+export const landHazardPercents = v.object({
+  floodway: v.optional(v.number()),
+  flood100: v.optional(v.number()),
+  flood500: v.optional(v.number()),
+  playa: v.optional(v.number()),
+  wetland: v.optional(v.number()),
+});
+const hazardRule = v.optional(v.union(v.literal("out"), v.literal("only")));
+
 /** What a saved list was built from: the facet, then filters over the owner rows. */
 export const outreachDefinition = v.object({
   county: v.string(),
@@ -508,6 +518,9 @@ export const outreachDefinition = v.object({
   landArea: v.optional(v.string()),
   unimproved: v.optional(v.boolean()),
   exclusiveLand: v.optional(v.boolean()),
+  landHazards: v.optional(v.object({ floodway: hazardRule, flood100: hazardRule, flood500: hazardRule, playa: hazardRule, wetland: hazardRule })),
+  hazardMinPercent: v.optional(v.number()),
+  includeUnchecked: v.optional(v.boolean()),
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
@@ -524,6 +537,7 @@ export const landParcel = v.object({
   deedDate: v.optional(v.string()),
   improved: v.optional(v.boolean()),
   legal: v.optional(v.string()),
+  hazards: v.optional(landHazardPercents),
 });
 // An owner can be negotiating several tracts at once. A deal follows its tract across lists.
 const landDealTerms = {
@@ -1102,6 +1116,8 @@ export default defineSchema({
     // Full legal size of a shared tract when separately recorded by the district.
     tractAcres: v.optional(v.number()),
     legal: v.optional(v.string()),
+    // Midland land: how much of it each flood zone and wetland covers (landHazards.ts). Absent: not checked.
+    hazards: v.optional(landHazardPercents),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
     // everything an owner holds can be listed. "" when there is none; absent until filed (parcels:fileOwners).
@@ -1554,6 +1570,7 @@ export default defineSchema({
       acres: v.optional(v.number()), tractAcres: v.optional(v.number()),
       useCode: v.string(), improved: v.optional(v.boolean()),
       address: v.optional(v.string()), legal: v.optional(v.string()),
+      hazards: v.optional(landHazardPercents),
       valueCents: v.optional(v.number()), deedDate: v.optional(v.string()),
     }))),
     buildId: v.string(),

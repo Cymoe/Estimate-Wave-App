@@ -139,7 +139,7 @@ export const parcelPage = internalQuery({
         siteAddress: p.siteAddress,
         street: p.street,
         useCode: rollUse(p),
-        ...(isLandUse(p.useCode) ? { improved: hasImprovements(p), legal: p.legal } : {}),
+        ...(isLandUse(p.useCode) ? { improved: hasImprovements(p), legal: p.legal, hazards: p.hazards } : {}),
         landUse: p.landUse,
         vendorUse: p.vendorUse,
         owner: p.owner,
@@ -473,8 +473,8 @@ async function writeFacets(
 ): Promise<Record<string, number>> {
   // Screen *all* land conditions without loading an owner's entire profile. Unknown
   // acreage is still a parcel for searches without per-tract acreage limits.
-  const tracts = owner.landParcels?.map(({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved }) =>
-    ({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved }));
+  const tracts = owner.landParcels?.map(({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved, hazards }) =>
+    ({ address, legal, valueCents, deedDate, acres, tractAcres, useCode, improved, hazards }));
   const landFacts = tracts ? landOwnerFacts(owner) : undefined;
   const sizes = (facet: string) => isLandFacet(facet as Facet) ? { tracts, landFacts } : {};
   const delta: Record<string, number> = {};
@@ -684,7 +684,7 @@ export function foundOnPermits(contacts: OwnerContact[] | undefined): ListRow["f
 
 const landFromRoll = (p: Doc<"parcels">) => ({
   parcelId: p._id, address: p.siteAddress, useCode: rollUse(p), valueCents: p.marketValueCents,
-  acres: p.acres, tractAcres: p.tractAcres, deedDate: p.deedDate, legal: p.legal, improved: hasImprovements(p),
+  acres: p.acres, tractAcres: p.tractAcres, deedDate: p.deedDate, legal: p.legal, improved: hasImprovements(p), hazards: p.hazards,
 });
 
 /** A missing cache means an owner from before the rebuild, or one too large to embed. */
@@ -736,7 +736,7 @@ const rowOf = (o: Doc<"owners">, facet: Facet): ListRow | null => {
 const narrows = (def: Definition) =>
   def.who === "wealthy" ||
   def.who === "recent_buyer" ||
-  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays, def.minAcres, def.minParcelAcres, def.maxParcelAcres, def.maxParcels, def.landArea, def.landOwner, def.landMail, def.unimproved, def.exclusiveLand, def.sellerLists, def.minSellerLists].some((x) => x !== undefined) ||
+  [def.minValueCents, def.maxValueCents, def.minParcels, def.minRentals, def.ownerOccupied, def.companyOwned, def.outOfState, def.deedWithinDays, def.ownedForDays, def.withinDays, def.minAcres, def.minParcelAcres, def.maxParcelAcres, def.maxParcels, def.landArea, def.landOwner, def.landMail, def.unimproved, def.exclusiveLand, def.landHazards, def.sellerLists, def.minSellerLists].some((x) => x !== undefined) ||
   Boolean(def.useCodes?.length || def.zips?.length || def.streets?.length || def.trades?.length);
 
 /** Owners read in parallel, a hundred at a time, in the facet's order. */

@@ -1,103 +1,103 @@
-// Marks Midland's parcels that touch a flood zone or a wetland (lib/landHazards.ts), weekly and after a deploy.
-// Each mapped area is handed to the city's parcel layer, which answers with the parcels it touches; then every
-// parcel that has a shape on the city's map is settled as checked, so what touched nothing reads as clear and what
-// has no shape stays "not checked". A few thousand small requests, in steps well inside an action's time.
+"use node";
+// Checks Midland's land against the flood zone and wetland maps (lib/landHazards.ts), weekly and after a deploy. The
+// maps are small enough to hold whole, so each step reads them, then works through the roll's land: the city's outline
+// of each parcel, and how much of it each hazard covers. Node's runtime for the memory. Free public maps only.
 //
 //   npx convex run landHazards:sync '{"ifStale":true,"background":true}'
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation } from "./_generated/server";
-import { HAZARD_LAYERS, HAZARD_SOURCE, HAZARD_VERSION, PARCEL_SHAPES, hazardOf, hasMark, mergeHazard, sameHazard, type Hazard } from "./lib/landHazards";
+import type { Id } from "./_generated/dataModel";
+import { internalAction } from "./_generated/server";
+import { FEET, coverage, isPlaya, shape, type HazardMaps, type Shape } from "./lib/landCoverage";
+import { HAZARD_SOURCE, HAZARD_VERSION } from "./lib/landHazards";
 import { MIDLAND_PARCELS } from "./lib/parcels";
-import { query, type Feature } from "./parcels";
+
+const CITY = "https://services.arcgis.com/0H6bQdxd9223gQB5/arcgis/rest/services";
+const WETLANDS = "https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0";
+/** Midland County, for the one map that covers the whole country. */
+const COUNTY_BOX = { geometry: "-102.2972,31.6446,-101.7679,32.1328", geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects" };
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-/** How long one step reads before handing on to the next. */
+/** How long one step works before handing on to the next. */
 const STEP_MS = 4 * 60 * 1000;
 /** How many times a step may fail in a row before the check stops and records why. */
 const STEP_TRIES = 5;
-/**
- * Mapped areas read at a time, and how many of them ask the parcel layer at once: the city's server allows only so
- * many requests a minute, and eight at once ran into that. Tests lower the first.
- */
-export const HAZARD_PACE = { areas: 40, atOnce: 3, retryMs: 60_000 };
-const MARK_ROWS = 300;
-const SETTLE_ROWS = 500;
+/** Parcels read from the roll at a time, accounts asked about in one request, and requests at once: more ran into the city's limit. */
+export const HAZARD_PACE = { parcels: 2000, accounts: 150, atOnce: 3, mapPage: 500, retryMs: 60_000, waits: [0, 2_000, 6_000] };
 
-const flood = v.union(v.literal("floodway"), v.literal("100"), v.literal("500"));
-const hit = v.object({ cadId: v.string(), flood: v.optional(flood), playa: v.optional(v.boolean()), wetland: v.optional(v.boolean()) });
+type Feature = { attributes?: Record<string, unknown>; geometry?: { rings?: unknown } };
 
-/**
- * Keeps what this run found of each parcel: added to what the same run already found of it (a lot in the floodplain
- * and on a wetland), in place of what an earlier run said. Returns how many parcels now read differently.
- */
-export const mark = internalMutation({
-  args: { hits: v.array(hit), stamp: v.string() },
-  handler: async (ctx, { hits, stamp }) => {
-    let changed = 0;
-    for (const { cadId, ...found } of hits) {
-      const parcel = await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", cadId)).first();
-      if (!parcel || parcel.county !== MIDLAND_PARCELS.county) continue;
-      const now: Hazard = parcel.hazardAt === stamp ? mergeHazard(parcel, found) : mergeHazard(found, {});
-      if (parcel.hazardAt === stamp && sameHazard(parcel, now)) continue;
-      if (!parcel.hazardAt || !sameHazard(parcel, now)) changed++;
-      await ctx.db.patch(parcel._id, { flood: now.flood, playa: now.playa, wetland: now.wetland, hazardAt: stamp });
+/** Every shape a query matches, page by page. An error or a short answer throws: half a map must never read as clear. */
+async function readShapes(layer: string, params: Record<string, string>, what: string): Promise<Feature[]> {
+  const all: Feature[] = [];
+  for (;;) {
+    const body = new URLSearchParams({
+      f: "json", where: "1=1", returnGeometry: "true", outSR: String(FEET), orderByFields: "OBJECTID ASC",
+      resultOffset: String(all.length), resultRecordCount: String(HAZARD_PACE.mapPage), ...params,
+    });
+    let answer: { features?: Feature[]; exceededTransferLimit?: boolean } | undefined;
+    let last = "";
+    for (const wait of HAZARD_PACE.waits) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try {
+        const response = await fetch(`${layer}/query`, {
+          method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body, signal: AbortSignal.timeout(60_000),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const read = await response.json();
+        if (read.error || !Array.isArray(read.features)) throw new Error(read.error?.message ?? "no answer");
+        answer = read;
+        break;
+      } catch (e) {
+        last = e instanceof Error ? e.message : String(e);
+      }
     }
-    return changed;
-  },
-});
-
-/**
- * After the mapped areas: these parcels have a shape on the city's map, so each one this run found nothing against
- * is clear. One never checked before is stamped; one an earlier run marked loses its marks. Returns how many changed.
- */
-export const settle = internalMutation({
-  args: { cadIds: v.array(v.string()), stamp: v.string() },
-  handler: async (ctx, { cadIds, stamp }) => {
-    let changed = 0;
-    for (const cadId of cadIds) {
-      const parcel = await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", cadId)).first();
-      if (!parcel || parcel.county !== MIDLAND_PARCELS.county || parcel.hazardAt === stamp) continue;
-      if (parcel.hazardAt && !hasMark(parcel)) continue;
-      await ctx.db.patch(parcel._id, { flood: undefined, playa: undefined, wetland: undefined, hazardAt: stamp });
-      changed++;
-    }
-    return changed;
-  },
-});
-
-/** The district account numbers of the parcels that touch one mapped area. */
-async function touching(area: Feature, wkid: number): Promise<string[]> {
-  const rings = area.geometry?.rings;
-  if (!rings?.length) return [];
-  const ids: string[] = [];
-  for (let offset = 0; ; ) {
-    const answer = await query(
-      PARCEL_SHAPES.layer,
-      {
-        where: "1=1",
-        geometry: JSON.stringify({ rings, spatialReference: { wkid } }),
-        geometryType: "esriGeometryPolygon",
-        inSR: String(wkid),
-        spatialRel: "esriSpatialRelIntersects",
-        outFields: PARCEL_SHAPES.id,
-        orderByFields: "OBJECTID ASC",
-        resultOffset: String(offset),
-        resultRecordCount: String(PARCEL_SHAPES.pageSize),
-      },
-      "Midland parcels in a mapped area",
-    );
-    const features = answer.features ?? [];
-    for (const f of features) {
-      const id = f.attributes?.[PARCEL_SHAPES.id];
-      if (typeof id === "string" && id.trim()) ids.push(id.trim());
-    }
-    offset += features.length;
-    if (features.length === 0 || !answer.exceededTransferLimit) return ids;
+    if (!answer?.features) throw new Error(`${what}: ${last}`);
+    all.push(...answer.features);
+    if (!answer.features.length && answer.exceededTransferLimit) throw new Error(`${what}: the answer stopped short`);
+    if (!answer.exceededTransferLimit && answer.features.length < HAZARD_PACE.mapPage) return all;
   }
 }
 
-type Result = { skipped?: true; scheduled?: true; next?: string; areas?: number; changed?: number; error?: string };
+async function readMaps(): Promise<HazardMaps> {
+  const read = async (what: string, layer: string, params: Record<string, string>) => {
+    const features = await readShapes(layer, { outFields: "OBJECTID", geometryPrecision: "0", maxAllowableOffset: "3", ...params }, `Midland ${what}`);
+    // Each of these has shapes today. An empty one is a map that moved, not a county with no flood zones.
+    if (!features.length) throw new Error(`Midland ${what}: the map is empty`);
+    return features.map((f) => ({ playa: isPlaya(f.attributes?.PLAYA), ...shape(f.geometry?.rings) }));
+  };
+  const [floodway, flood100, flood500, wetland] = await Promise.all([
+    read("floodway", `${CITY}/Floodway_Collab/FeatureServer/4`, {}),
+    read("100-year flood zone", `${CITY}/100_Year_Floodplain_Collab/FeatureServer/6`, { outFields: "OBJECTID,PLAYA" }),
+    read("500-year flood zone", `${CITY}/500_Year_Floodplain_Collab/FeatureServer/7`, {}),
+    read("wetlands", WETLANDS, COUNTY_BOX),
+  ]);
+  return { floodway, flood100, flood500, playa: flood100.filter((f) => f.playa), wetland };
+}
+
+/** The city's outline of each account that has one. */
+async function outlines(accounts: string[]): Promise<Map<string, Shape[]>> {
+  const found = new Map<string, Shape[]>();
+  const wanted = [...new Set(accounts)].filter((a) => /^R\d{1,12}$/.test(a));
+  const chunks: string[][] = [];
+  for (let i = 0; i < wanted.length; i += HAZARD_PACE.accounts) chunks.push(wanted.slice(i, i + HAZARD_PACE.accounts));
+  for (let i = 0; i < chunks.length; i += HAZARD_PACE.atOnce) {
+    await Promise.all(chunks.slice(i, i + HAZARD_PACE.atOnce).map(async (ids) => {
+      const where = `SU_NUM IN (${ids.map((id) => `'${id}'`).join(",")})`;
+      for (const f of await readShapes(MIDLAND_PARCELS.layer, { where, outFields: "SU_NUM", geometryPrecision: "1" }, "Midland parcel outlines")) {
+        const id = String(f.attributes?.SU_NUM ?? "").trim();
+        try {
+          found.set(id, [...(found.get(id) ?? []), shape(f.geometry?.rings)]);
+        } catch {
+          // An account with no drawn outline stays not checked.
+        }
+      }
+    }));
+  }
+  return found;
+}
+
+type Result = { skipped?: true; scheduled?: true; more?: true; land?: number; checked?: number; changed?: number; error?: string };
 
 export const sync = internalAction({
   args: {
@@ -106,93 +106,51 @@ export const sync = internalAction({
     /** Schedule the check and return at once: it takes a few minutes. */
     background: v.optional(v.boolean()),
     // Where a step picks up from the one before.
-    stamp: v.optional(v.string()),
-    layer: v.optional(v.number()),
-    offset: v.optional(v.number()),
-    areas: v.optional(v.number()),
-    changed: v.optional(v.number()),
-    failures: v.optional(v.number()),
+    from: v.optional(v.object({ cursor: v.union(v.string(), v.null()), land: v.number(), checked: v.number(), changed: v.number(), failures: v.number() })),
   },
-  handler: async (ctx, args): Promise<Result> => {
-    if (args.ifStale && args.stamp === undefined) {
+  handler: async (ctx, { ifStale, background, from }): Promise<Result> => {
+    if (ifStale) {
       const last = await ctx.runQuery(internal.permits.sourceState, { source: HAZARD_SOURCE });
       if (last && !last.error && last.fieldsVersion === HAZARD_VERSION && Date.now() - Date.parse(last.syncedAt) < WEEK_MS) return { skipped: true };
     }
-    if (args.background) {
+    if (background) {
       await ctx.scheduler.runAfter(0, internal.landHazards.sync, {});
       return { scheduled: true };
     }
-    const stamp = args.stamp ?? new Date().toISOString();
-    let layer = args.layer ?? 0;
-    let offset = args.offset ?? 0;
-    let areas = args.areas ?? 0;
-    let changed = args.changed ?? 0;
+    const at = from ?? { cursor: null, land: 0, checked: 0, changed: 0, failures: 0 };
     const started = Date.now();
-    let error: string | undefined;
     let done = false;
+    let error: string | undefined;
     try {
-      while (Date.now() - started < STEP_MS) {
-        const source = HAZARD_LAYERS[layer];
-        if (source) {
-          // A page of this layer's mapped areas, with their shapes.
-          const answer = await query(
-            source.layer,
-            { where: "1=1", outFields: source.fields, returnGeometry: "true", outSR: String(source.wkid), orderByFields: "OBJECTID ASC", resultOffset: String(offset), resultRecordCount: String(HAZARD_PACE.areas), ...source.params },
-            `Midland ${source.kind === "wetland" ? "wetlands" : "flood zones"}`,
-          );
-          const features = answer.features ?? [];
-          const found = new Map<string, Hazard>();
-          for (let i = 0; i < features.length; i += HAZARD_PACE.atOnce) {
-            await Promise.all(
-              features.slice(i, i + HAZARD_PACE.atOnce).map(async (area) => {
-                const says = hazardOf(source.kind, area.attributes);
-                for (const id of await touching(area, source.wkid)) found.set(id, mergeHazard(found.get(id) ?? {}, says));
-              }),
-            );
-          }
-          const hits = [...found].map(([cadId, h]) => ({ cadId, ...h }));
-          for (let i = 0; i < hits.length; i += MARK_ROWS) changed += await ctx.runMutation(internal.landHazards.mark, { hits: hits.slice(i, i + MARK_ROWS), stamp });
-          areas += features.length;
-          offset += features.length;
-          if (features.length === 0 || (!answer.exceededTransferLimit && features.length < HAZARD_PACE.areas)) {
-            layer++;
-            offset = 0;
-          }
-          continue;
-        }
-        // Every layer read: a page of the parcels that have a shape, settled as checked.
-        const answer = await query(
-          PARCEL_SHAPES.layer,
-          { where: "1=1", outFields: PARCEL_SHAPES.id, orderByFields: "OBJECTID ASC", resultOffset: String(offset), resultRecordCount: String(PARCEL_SHAPES.pageSize) },
-          "Midland parcel shapes",
-        );
-        const features = answer.features ?? [];
-        const ids = [...new Set(features.flatMap((f) => (typeof f.attributes?.[PARCEL_SHAPES.id] === "string" && (f.attributes[PARCEL_SHAPES.id] as string).trim() ? [(f.attributes[PARCEL_SHAPES.id] as string).trim()] : [])))];
-        for (let i = 0; i < ids.length; i += SETTLE_ROWS) changed += await ctx.runMutation(internal.landHazards.settle, { cadIds: ids.slice(i, i + SETTLE_ROWS), stamp });
-        offset += features.length;
-        if (features.length === 0 || !answer.exceededTransferLimit) {
-          done = true;
-          break;
-        }
+      const maps = await readMaps();
+      while (!done && Date.now() - started < STEP_MS) {
+        const page: { rows: { id: Id<"parcels">; accounts: string[] }[]; cursor: string; isDone: boolean } =
+          await ctx.runQuery(internal.landHazardRows.page, { cursor: at.cursor, size: HAZARD_PACE.parcels });
+        const drawn = await outlines(page.rows.flatMap((r) => r.accounts));
+        const rows = page.rows.map(({ id, accounts }) => {
+          const shapes = accounts.flatMap((a) => drawn.get(a) ?? []);
+          return { id, hazards: shapes.length ? coverage(shapes, maps) : undefined };
+        });
+        for (let i = 0; i < rows.length; i += 500) at.changed += await ctx.runMutation(internal.landHazardRows.save, { rows: rows.slice(i, i + 500) });
+        at.land += rows.length;
+        at.checked += rows.filter((r) => r.hazards).length;
+        at.cursor = page.cursor;
+        at.failures = 0;
+        done = page.isDone;
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+      at.failures++;
     }
-    const next = { stamp, layer, offset, areas, changed };
-    if (!done && !error) {
-      await ctx.scheduler.runAfter(0, internal.landHazards.sync, next);
-      return { next: `${layer}:${offset}`, areas, changed };
+    const { land, checked, changed } = at;
+    // More to do, or a map server down for a moment: on from the same place.
+    if (!done && at.failures < STEP_TRIES) {
+      await ctx.scheduler.runAfter(error ? HAZARD_PACE.retryMs : 0, internal.landHazards.sync, { from: at });
+      return { more: true, land, checked, changed, ...(error ? { error } : {}) };
     }
-    // A failure partway (a map server down for a moment): the same page again a minute later.
-    const failures = (args.failures ?? 0) + 1;
-    if (error && failures < STEP_TRIES) {
-      await ctx.scheduler.runAfter(HAZARD_PACE.retryMs, internal.landHazards.sync, { ...next, failures });
-      return { next: `${layer}:${offset}`, areas, changed, error };
-    }
-    // Stopped short: nothing was settled, so no parcel reads as clear on half a check. The next run starts over.
-    await ctx.runMutation(internal.permits.recordSync, { source: HAZARD_SOURCE, fetched: areas, added: 0, updated: changed, error, fieldsVersion: error ? undefined : HAZARD_VERSION });
-    // Outreach's land lists read the marks off the owners: rebuilt when any parcel reads differently.
-    if (!error && changed > 0) await ctx.scheduler.runAfter(0, internal.outreachRebuild.rebuild, {});
-    return { areas, changed, ...(error ? { error } : {}) };
+    await ctx.runMutation(internal.permits.recordSync, { source: HAZARD_SOURCE, fetched: land, added: checked, updated: changed, error, fieldsVersion: error ? undefined : HAZARD_VERSION });
+    // The land lists read these off the owners: rebuilt when any parcel reads differently.
+    if (changed) await ctx.scheduler.runAfter(0, internal.outreachRebuild.rebuild, {});
+    return { land, checked, changed, ...(error ? { error } : {}) };
   },
 });

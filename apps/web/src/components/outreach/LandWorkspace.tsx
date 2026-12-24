@@ -86,7 +86,7 @@ function DealList({ organizationId, onPick }: { organizationId: string; onPick: 
   );
 }
 
-function MapSection({ target, cadId, startOpen }: { target: LandTarget; cadId: string; startOpen: boolean }) {
+function MapSection({ target, cadId, hazards, startOpen }: { target: LandTarget; cadId: string; hazards: LandTract['hazards']; startOpen: boolean }) {
   const [open, setOpen] = useState(startOpen);
   const [map, setMap] = useState<LandMapData | null>(null);
   const [loading, setLoading] = useState(startOpen);
@@ -114,7 +114,7 @@ function MapSection({ target, cadId, startOpen }: { target: LandTarget; cadId: s
         <MapIcon className="w-4 h-4 mr-1" /> Parcel map & screening
         <ChevronRight className={'ml-auto w-4 h-4 ' + (open ? 'rotate-90' : '')} />
       </button>
-      {open && <LandMap map={map} loading={loading} error={error} cadId={cadId} onRetry={() => void load()} />}
+      {open && <LandMap map={map} loading={loading} error={error} cadId={cadId} hazards={hazards} onRetry={() => void load()} />}
     </section>
   );
 }
@@ -148,7 +148,7 @@ function Tract({ target, fromOwner, sender, dirty, saving }: {
           {tract.deedDate && ' · Deed ' + dateLabel(tract.deedDate)}</p>
         {tract.legal && tract.legal.toUpperCase() !== tract.address.toUpperCase() && <p className="text-xs text-gray-400">{tract.legal}</p>}
       </div>
-      <MapSection target={target} startOpen={fromOwner} cadId={tract.cadId} />
+      <MapSection target={target} startOpen={fromOwner} cadId={tract.cadId} hazards={tract.hazards} />
       <div>
         <div className="flex items-center gap-3 justify-between flex-wrap">
           <strong className="break-words text-white">{tract.owner}</strong>

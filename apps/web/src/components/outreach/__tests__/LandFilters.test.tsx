@@ -66,6 +66,44 @@ describe('New list → Land', () => {
     expect(save).toHaveBeenCalledWith(definition, expect.any(String));
   });
 
+  it('gives each flood zone and wetland its own setting, and keeps them through save, reopen and clear', async () => {
+    await open();
+    await click('Customize land filters');
+    const section = () => document.querySelector('details')!;
+    expect(section().open).toBe(false);
+    field('hazardMinPercent').value = '10';
+    field('includeUnchecked').checked = true;
+    await click('Preview land owners');
+    // Neither means anything until a hazard is chosen.
+    expect(preview).toHaveBeenLastCalledWith('o1', { county: 'Midland', who: 'land' });
+    await click('Edit land filters');
+    for (const [key, value] of Object.entries({ floodway: 'out', flood500: 'only', wetland: 'out', hazardMinPercent: '101' })) field(key).value = value;
+    await click('Preview land owners');
+    expect(document.querySelector('[role="alert"]')!.textContent).toContain('0 to 100');
+    field('hazardMinPercent').value = '12.5';
+    field('includeUnchecked').checked = true;
+    await click('Preview land owners');
+    const definition = { county: 'Midland', who: 'land', landHazards: { floodway: 'out', flood500: 'only', wetland: 'out' }, hazardMinPercent: 12.5, includeUnchecked: true };
+    expect(preview).toHaveBeenLastCalledWith('o1', definition);
+    expect(document.body.textContent).toContain('leaving out floodway, wetland · only land with 500-year flood zone · ignoring any under 12.5% of a parcel · including land not checked');
+    await click('Edit land filters');
+    expect(section().open).toBe(true);
+    expect([field('floodway').value, field('flood100').value, field('flood500').value, field('hazardMinPercent').value, field('includeUnchecked').checked]).toEqual(['out', '', 'only', '12.5', true]);
+    await click('Preview land owners');
+    await click('Save list');
+    expect(save).toHaveBeenCalledWith(definition, expect.any(String));
+  });
+
+  it('clears the flood and wetland settings with the rest', async () => {
+    await open();
+    await click('Customize land filters');
+    field('playa').value = 'out';
+    await click('Clear filters');
+    expect(field('playa').value).toBe('');
+    await click('Preview land owners');
+    expect(preview).toHaveBeenLastCalledWith('o1', { county: 'Midland', who: 'land' });
+  });
+
   it('shows the search totals separately from the preview and first saved page, including partial searches', async () => {
     await open();
     const row = { key: 'a', name: 'Example LLC', mailing: { address: '1 Oak St' }, property: { address: 'Lot 3' }, properties: 2, totalValueCents: 100, why: '2 parcels' };

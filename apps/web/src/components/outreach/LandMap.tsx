@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Crosshair, Ruler, Waves } from 'lucide-react';
 import type { loadLandMap } from '../../../convex/lib/landMap';
+import { HAZARDS, HAZARD_LABELS, type Hazards } from '../../../convex/lib/landHazards';
 import { MIDLAND_DEEDS } from '../../../convex/lib/parcels';
 import type { mountLandMap, MapNotice } from './landMapView';
 
@@ -11,6 +12,7 @@ type Props = {
   error: string;
   onRetry: () => void;
   cadId: string;
+  hazards?: Hazards;
 };
 const link = 'inline-flex items-center gap-1 min-h-[44px] text-sm text-[#7fb0e0] hover:text-white disabled:opacity-50';
 const retry = link + ' underline underline-offset-2';
@@ -119,8 +121,29 @@ function Screening({ map, onRetry }: Pick<Props, 'onRetry'> & { map: LandMapData
   );
 }
 
+/** What the weekly check saved for this parcel: shown even while, or without, the live maps. */
+function Coverage({ hazards }: Pick<Props, 'hazards'>) {
+  const percent = (n: number | undefined) => n === undefined ? 'None mapped' : n < 1 ? 'Under 1% of it' : `≈ ${Math.round(n)}% of it`;
+  return (
+    <div className="border-b border-[#333333] py-3">
+      <h4 className="text-xs text-gray-400">How much of the parcel is covered</h4>
+      {hazards ? (
+        <dl className="mt-2 space-y-1.5">
+          {HAZARDS.map((k) => (
+            <div key={k} className="flex justify-between gap-3">
+              <dt>{HAZARD_LABELS[k]}</dt>
+              <dd className={hazards[k] === undefined ? 'text-gray-400' : 'text-amber-300'}>{percent(hazards[k])}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : <p className="mt-1 text-amber-300">Not checked for flood zones or wetlands.</p>}
+      <p className="pt-2 text-xs text-gray-400">From City of Midland flood maps and the national wetlands map. A guide, not a survey.</p>
+    </div>
+  );
+}
+
 /** Always leave the source records accessible, including when a GIS layer has no coverage. */
-export function LandMap({ map, loading, error, onRetry, cadId }: Props) {
+export function LandMap({ map, loading, error, onRetry, cadId, hazards }: Props) {
   const available = map && map.rings.length > 0;
   const point = available ? map.rings[0][0] : null;
   const fema = 'https://msc.fema.gov/portal/search' + (point ? `?AddressQuery=${encodeURIComponent(point[1] + ', ' + point[0])}` : '');
@@ -136,6 +159,7 @@ export function LandMap({ map, loading, error, onRetry, cadId }: Props) {
           <Aerial key={cadId} map={map} cadId={cadId} />
           <Screening map={map} onRetry={onRetry} />
         </>}
+      <Coverage hazards={hazards} />
       <div className="flex items-center gap-x-4 flex-wrap">
         <a className={link} href={MIDLAND_DEEDS.page(cadId)} target="_blank" rel="noreferrer">Midland CAD</a>
         <a className={link} href={fema} target="_blank" rel="noreferrer">FEMA map</a>

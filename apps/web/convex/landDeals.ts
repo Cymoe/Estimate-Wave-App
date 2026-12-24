@@ -60,7 +60,7 @@ export const tract = query({
       owner.phones?.find((p) => !p.dnc && !p.litigator && /^\d{10}$/.test(p.number))?.number;
     return {
       cadId: parcel.cadId, acres: parcel.acres, tractAcres: parcel.tractAcres, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress,
-      deedDate: parcel.deedDate, legal: parcel.legal, owner: owner.name, mailing: parcel.mailing,
+      deedDate: parcel.deedDate, legal: parcel.legal, owner: owner.name, mailing: parcel.mailing, hazards: parcel.hazards,
       returnedMail: parcel.returnedMail, phone,
     };
   },
