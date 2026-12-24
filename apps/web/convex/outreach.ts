@@ -20,13 +20,10 @@ import {
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
-import { alreadyAttempted, contactChannel, lifetime, markReceiptSaved } from "./outreachReceipts";
-import { reviewedEmpty } from "./lib/lookupReceipt";
-import { personAttemptKey } from "./lib/personAlternatives";
-import { eligible as eligibleOwner } from "./freePass";
-import { bundledSources, contactSource } from "./lib/fieldPlan";
+import { contactChannel, markReceiptSaved } from "./outreachReceipts";
+import { contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
-import { FREE_LIMIT, SAVED_REPLY_HOLD, answered, eligibleSources, freeCut, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
+import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS } from "./lib/signals";
@@ -1497,45 +1494,18 @@ function hintsOf(c:Doc<"outreachContacts">) {
 }
 // Confirm a previously held bundle without making a provider call. The
 // worker reopens the files and verifies who and where before any purchase.
-async function reviewedOffer(ctx: QueryCtx, c: Doc<"outreachContacts">, listId: Id<"outreachLists">) {
-  if (!isCompany(c) || !eligibleOwner(c, c) || c.phones?.length || c.emails?.length) return false;
-  const { organizationId, name, company, person, mailing } = c;
-  const key = await personAttemptKey("usaskips", { name, company, person, mailing });
-  if (!key || await alreadyAttempted(ctx, organizationId, listId, c._id, "usaskips", "person:usaskips:" + key)) return false;
-  const rows = await ctx.db.query("outreachReceipts").withIndex("by_org_list_contact_source", q =>
-    q.eq("organizationId", organizationId).eq("listId", listId).eq("contactId", c._id)).take(32);
-  if (rows.length === 32 || rows.some(r => r.source === "usaskips" && r.status !== 402)) return false;
-  const held = rows.filter(r => r.source !== "usaskips" && bundledSources.includes(r.source) && r.review && r._creationTime + lifetime > Date.now());
-  return held.length > 0 && held.every(reviewedEmpty);
-}
-
 // Reuse configuration and approval reads across a page.
 function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff = false) {
   const discovery = freeDiscoveryStatus(process.env).exa;
   const sources = [...vendors(process.env), ...personalSources(process.env)].filter(s =>
     staff || (maxMicros(s.name) ?? 0) >= (contactSource(s.name)?.micros ?? 1));
   const snapshots = new Map<Id<"outreachBudgets">, Doc<"outreachBudgets"> | null>();
-  let holds: Set<string> | undefined, cooling: boolean | undefined;
+  let holds: Set<string> | undefined;
   return async (c: Doc<"outreachContacts">) => {
     const cells = cellsOf(c);
     const offer: SourceRetries = {};
     if (isSampleRun(c)) return offer;
     const investor = discovery && c.kinds.includes("investor");
-    if (investor && !staff && listId && retryFields.every(f => reviewHold(cells[f]))) {
-      const id = cells.phone.budgetId;
-      if (id && !snapshots.has(id)) snapshots.set(id, await ctx.db.get(id));
-      const budget = id && snapshots.get(id);
-      // Only a new approval can find out whether the account was topped up.
-      // After the cooldown the worker lets one owner ask, and an answer
-      // clears the hold. The others stop unbilled and stay on offer.
-      cooling ??= ((await ctx.db.query("sourceCredit").withIndex("by_source", q =>
-        q.eq("source", "usaskips")).unique())?.probeAt ?? 0) > Date.now();
-      if (budget && budget.organizationId === c.organizationId && budget.listId === listId &&
-          heldBundle(cells, budget) && !cooling &&
-          sources.some(s => s.name === "usaskips" && s.connected && !s.free) && await reviewedOffer(ctx, c, listId))
-        return { phone: ["usaskips"], email: ["usaskips"] };
-      return offer;
-    }
     const legacy = new Set<keyof SourceRetries>();
     for (const field of retryFields) {
       const cell = cells[field];
@@ -3437,17 +3407,11 @@ const enrichDef = mutationDef({
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
-      if (open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f]) || reviewHold(cells[f])))) {
+      if (open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f])))) {
         const available = await offers(c);
         for (const f of retryFields) {
           if (!open.includes(f)) continue;
           const expected = preview?.[f];
-          // A held reply may only reopen under an explicit source-only
-          // confirmation. A missing or stale preview cannot run the full stack.
-          if (reviewHold(cells[f]) && available[f] && (!approval || expected?.length !== 1 || expected[0] !== "usaskips")) {
-            open.splice(open.indexOf(f), 1);
-            continue;
-          }
           const allowed = available[f]?.filter(name => !expected || expected.includes(name));
           if (allowed?.length) retrySources[f] = allowed;
           // A stale confirmation must never become a fresh full lookup.
@@ -4679,10 +4643,6 @@ export const contactForTrace = internalQuery({
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
-      // Source-scoped retries retain prior tries on the running cells. Bind
-      // the worker to that hold even if the archive or address changes.
-      reviewRetry: retryFields.some(f => fields.includes(f) && cells[f].tries?.some(t =>
-        t.source === "lookup" && t.outcome === "skipped" && t.note === SAVED_REPLY_HOLD)),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,

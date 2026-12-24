@@ -39,7 +39,8 @@ does not start. Provider requests use the credits already bought with each
 provider. All pages, field groups, retries, verification and screening share the
 same approval. A staff retry requires a new confirmation. Opening a preview does
 not create an approval. Standalone **Research with AI** remains a separate
-purchase. An approval made with a cap before this change keeps it. A provider
+purchase. An approval made with a cap before this change keeps it. The old
+$19.80 default is ignored if a page left open still sends it. A provider
 with no confirmed price is never called.
 
 Expand **Current lookup** or **Latest lookup** under the selected list to see
@@ -72,7 +73,7 @@ cost $2 from the separately approved wallet even if a number is blocked.
 
 Try one eligible source at a time and reconsider both missing fields after
 each reply. A positive check ends that field. An unverified mailbox stays on
-hold, a conflicting identity needs review and missing values remain blank.
+hold, a conflicting identity stays private and missing values remain blank.
 Enhanced searches need new approval.
 
 | Source in order | Minimum reservation in millionths of a dollar | Requirement |
@@ -118,14 +119,10 @@ sources are excluded. The queue only uses approved fields. A private reply
 can supply the other field during a later approved lookup for the same
 person and address. Recheck suppression, email validity and phone screening.
 
-If both fields stopped before USASkips because an older reply needed review,
-recheck that reply first. An empty, rejected EnformionGO suggestion or a
-matching Tracerfy reply without usable channels can qualify for a separate,
-explicit USASkips retry. The worker reopens the encrypted replies, checks
-the primary officer and street against the current filing, and uses only
-that person and address. Unresolved identity, prior attempts, opt-outs and
-unreadable evidence still block the retry. Rejected data stays private.
-Email checks on this retry use free sources. New phones still require DNC.
+A reply that may describe someone else stays private and rules out only its
+own source for that person and address. The lookup moves on to the next approved
+source, and a later lookup does not buy that reply again. A reply that marks the
+person deceased, opted out, suppressed or a litigator stops the lookup.
 
 When a free search reaches its limit, that source is skipped for the rest of
 the lookup and the approved paid sources continue. A field they leave empty then
@@ -137,7 +134,7 @@ still cut short shows **Try again**, never "none found" for 30 days. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
-If USASkips runs out of credit, those held owners stay available. Ten minutes
+If USASkips runs out of credit, those owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer
 clears the hold, and the rest need another approval. A 402 refusal does not
 count as a purchase. A timeout or any other reply still blocks a repeat. Each

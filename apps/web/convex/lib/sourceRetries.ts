@@ -1,7 +1,6 @@
-import { TURN_MISSED } from "./personalSources";
 import type { Doc } from "../_generated/dataModel";
 import { bundledSources, contactSource, extraSource } from "./fieldPlan";
-import { CREDIT_WAIT, isOutOfCredit, MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
+import { MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
 
 type Cell = NonNullable<Doc<"outreachContacts">["enrichment"]>["phone"];
 type Tries = NonNullable<Cell["tries"]>;
@@ -9,30 +8,6 @@ type Attempt = Tries[number];
 export type SourceRetries = NonNullable<Doc<"outreachQueue">["retrySources"]>;
 export const retryFields = ["phone", "email"] as const;
 export const SAVED_REPLY_HOLD = "Check the saved reply before buying another lookup.";
-const usaTries = (cell: Cell) => cell.tries?.filter(t => t.source === "usaskips") ?? [];
-// USASkips had no credit, or its line was too long, when this held owner's
-// turn came. No search ran, so its approval can be asked for again.
-const neverAsked = (cell: Cell) => {
-  const tries = usaTries(cell);
-  return cell.status === "failed" && tries.length > 0 &&
-    tries.every(t => t.outcome === "skipped" ? t.note === CREDIT_WAIT : t.outcome === "error" && (isOutOfCredit(t.note) || t.note === TURN_MISSED)) &&
-    !!cell.tries?.some(t => t.source === "lookup" && t.outcome === "skipped" && t.note === SAVED_REPLY_HOLD);
-};
-export const reviewHold = (cell: Cell) => cell.status === "failed" && (cell.error === SAVED_REPLY_HOLD || neverAsked(cell));
-
-// The source was connected at approval but never reached. Require both
-// halves of the same held bundle to corroborate that before offering it.
-export function heldBundle(cells: { phone: Cell; email: Cell }, budget: Doc<"outreachBudgets">) {
-  return budget.fieldPlan && budget.lookupSources?.includes("usaskips") && retryFields.every(f => {
-    const cell = cells[f];
-    const hold = cell.tries?.find(t => t.source === "lookup");
-    return reviewHold(cell) && !cell.simulated && !cell.source && !cell.chargedCents &&
-      cell.budgetId === budget._id && cell.requestedBy === budget.requestedBy &&
-      hold?.outcome === "skipped" && hold.note === SAVED_REPLY_HOLD &&
-      (!usaTries(cell).length || neverAsked(cell));
-  });
-}
-
 /** A free search's turn that its limit cut short. It was not asked, so an owner is not finished until it has been. */
 export const FREE_LIMIT = "Free search limit reached";
 export const FREE_LIMIT_ERROR = "The free searches stayed at their limit. Try again to finish them. Paid searches that already missed are not bought again.";

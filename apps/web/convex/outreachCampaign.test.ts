@@ -71,3 +71,13 @@ test("without a provider cap, a wallet that cannot cover the phones still stops 
   });
   expect(fetch).not.toHaveBeenCalled();
 });
+
+test("a page opened before the limit was removed cannot bring it back", async () => {
+  const { t, as, organizationId, listId, owner } = await fixture();
+  const enrich = async (key: string, runKey: string, capCents: number) => as.mutation(api.outreach.enrich, {
+    organizationId, listId, contactIds: [await owner(key, listId)], fields: ["email"], providerBudget: { runKey, capCents } });
+  await enrich("one", "old-page", 1980);
+  await enrich("two", "old-page", 1980); // The next page of the same approval.
+  await enrich("three", "chosen", 0); // A choice of free searches only is kept.
+  expect((await t.run(ctx => ctx.db.query("outreachBudgets").collect())).map(b => b.capCents)).toEqual([undefined, 0]);
+});

@@ -116,10 +116,11 @@ class BudgetDenied extends Error {}
 
 // Losing the receipt for a possibly billed reply is terminal for this job.
 // Never expose the underlying encryption or database error to a contact cell.
+export const IDENTITY_REVIEW = "The returned identity needs review. Check Lookup costs before retrying.";
 export class ReceiptUnavailable extends Error {
   readonly review: boolean;
   constructor(reason?: "review") {
-    super(reason === "review" ? "The returned identity needs review. Check Lookup costs before retrying."
+    super(reason === "review" ? IDENTITY_REVIEW
       : "Private lookup storage unavailable. Check the provider's billing before trying again.");
     this.review = reason === "review";
   }

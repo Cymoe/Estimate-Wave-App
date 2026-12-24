@@ -1,8 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { openBudget } from "./outreachCosts";
-import { SAVED_REPLY_HOLD } from "./lib/sourceRetries";
-import { personAttemptKey } from "./lib/personAlternatives";
 import { setup, signUp } from "./test.setup";
 
 afterEach(() => {
@@ -353,76 +351,6 @@ test.each(["legacy email", "connected snapshot", "tried", "simulated", "already 
       })).toMatchObject({ queued: 0, costCents: 0 });
     }
     expect(await snapshot()).toEqual(before);
-    expect(request).not.toHaveBeenCalled();
-  },
-);
-
-test.each(["single field", "different scope", "no approval", "prior request", "already tried", "indirect officer", "expired", "status changed", "hold"])(
-  "a held bundle needs an untried direct request and a current restricted offer, %s", async mode => {
-    const { t, owner, target, scope, snapshot, request } = await fixture();
-    const { organizationId, listId } = scope;
-    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "on");
-    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", '{"usaskips":20000}');
-    vi.stubEnv("USASKIPS_API_KEY", "usk_fixture");
-    vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "true");
-    const providerBudget = { runKey: "existing", capCents: 24 };
-    const at = new Date().toISOString();
-    const person = { name: "Dana Reyes", address: "10 Test Street, Midland, TX 79701", source: "tx-comptroller" };
-    const id = await t.run(async ctx => {
-      await ctx.db.patch(organizationId, { toolsUnlockedAt: at, walletBalanceCents: 1000 });
-      const budgetId = await openBudget(ctx, organizationId, owner.userId, listId, providerBudget);
-      const cell = { status: "failed" as const, at, requestedBy: owner.userId, budgetId, error: SAVED_REPLY_HOLD,
-        tries: [{ source: "lookup", outcome: "skipped" as const, note: SAVED_REPLY_HOLD }] };
-      await ctx.db.patch(target, { person, enrichment: {
-        person: { status: "found", source: person.source }, phone: cell, email: {
-          ...cell, tries: [...cell.tries, { source: "reoon", outcome: "miss" as const }],
-        },
-      } });
-      const queueId = await ctx.db.insert("outreachQueue", {
-        ...scope, contactId: target, at, budgetId, notBefore: 0, state: "active", fields: ["phone", "email"],
-      });
-      await ctx.db.delete(queueId);
-      const file = await ctx.storage.store(new Blob(["mock"]));
-      return ctx.db.insert("outreachReceipts", {
-        ...scope, budgetId, contactId: target, queueId, file, source: "enformion", status: 200, saved: false,
-        billed: "unknown", review: true, candidatePhones: 0, candidateEmails: 0,
-        reason: "The response did not identify a single matching person.",
-      });
-    });
-    vi.setSystemTime(Date.now() + 5000);
-    await t.run(ctx => ctx.db.patch(id, { reviewedAt: Date.now() }));
-    const view = async () => (await owner.as.query(api.outreach.contactsPage, scope)).rows.find(r => r.id === target)!.enrichment;
-    expect((await view()).email.retrySources).toEqual(["usaskips"]);
-    await t.run(async ctx => {
-      const c = (await ctx.db.get(target))!;
-      if (mode === "prior request") {
-        const key = await personAttemptKey("usaskips", { name: c.name, company: c.company, person, mailing: {} });
-        await ctx.db.insert("outreachWorkAttempts", { organizationId, fingerprint: "person:usaskips:" + key });
-      }
-      if (mode === "indirect officer") await ctx.db.patch(target, { person: { ...person, via: "Other LLC" } });
-      if (mode === "status changed") await ctx.db.patch(id, { candidatePhones: 1 });
-      if (mode === "already tried") await ctx.db.patch(target, { enrichment: { ...c.enrichment!, phone: {
-        ...c.enrichment!.phone, tries: [{ source: "usaskips", outcome: "miss" }, ...c.enrichment!.phone.tries!],
-      } } });
-    });
-    if (mode === "expired") vi.setSystemTime(Date.now() + 15 * 86400000);
-    if (mode === "hold") vi.stubEnv("OUTREACH_USASKIPS_ENABLED", "false");
-    const before = await snapshot();
-    const result = await owner.as.mutation(api.outreach.enrich, {
-      organizationId, listId: mode === "different scope" ? null : listId, contactIds: [target], fields: ["email"],
-      sourceRetries: [{ contactId: target, email: ["usaskips"] }],
-      ...(mode !== "no approval" && { providerBudget }),
-    });
-    const after = await snapshot();
-    if (mode === "single field") {
-      expect(result).toMatchObject({ queued: 1, costCents: 0 });
-      expect(after.queue).toMatchObject([{ fields: ["email"], retrySources: { email: ["usaskips"] }, budgetId: before.budgets[0]._id }]);
-      expect(after.budgets).toHaveLength(1);
-      expect(after.passes).toEqual(before.passes);
-    } else {
-      expect(result).toMatchObject({ queued: 0, costCents: 0 });
-      expect(after).toEqual(before);
-    }
     expect(request).not.toHaveBeenCalled();
   },
 );
