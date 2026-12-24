@@ -289,6 +289,8 @@ function millionPhones(env: Env, paid?: Paid) {
 // USASkips documents up to 120 seconds for one synchronous trace.
 // Leave the transport enough time to receive and archive the response.
 export const USA_TRACE_TIMEOUT_MS = 135_000;
+/** The shared one-at-a-time line was too long for this worker. Nothing was sent or reserved. */
+export const TURN_MISSED = "Too little time left to start a USASkips lookup safely.";
 
 type Bundled = "usaskips" | "skipreach" | "fastappend";
 const both = { phone: true, email: true };

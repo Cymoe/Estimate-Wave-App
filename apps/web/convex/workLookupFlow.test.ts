@@ -324,7 +324,8 @@ test.each(["approved", "no budget", "underpriced", "key added later", "free limi
     await enqueue(target, "one-approval", scenario === "no budget" ? 0 : 2);
     if (scenario === "key added later") enableSearch();
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
-    const expected = scenario === "approved";
+    // A free search at its limit must not strand the approved paid source.
+    const expected = scenario === "approved" || scenario === "free limit";
     expect(operations).toEqual(expected ? [usaTrace] : []);
     await t.run(async ctx => {
       const contact = await ctx.db.get(target.contactId);
@@ -675,3 +676,31 @@ test("held owners resume after USASkips is topped up, without buying anyone twic
   expect(asked).toHaveLength(3);
   expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
 });
+
+test.each(["reached", "never reached"])("an owner USASkips cannot get to goes back in line under the same approval, %s", async mode => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, enqueue, responses } = await fixture(person);
+  responses.pages = [];
+  enableSearch();
+  const original = fetch;
+  let asked = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    if (url !== usaTrace) throw Error("Unexpected provider");
+    asked++;
+    return Response.json({ found: false, credits_charged: 0 });
+  }));
+  // Other owners hold the one shared USASkips slot past this worker's time.
+  await t.run(ctx => ctx.db.insert("sourcePace", { source: "usaskips-trace", nextAt: Date.now() + (mode === "reached" ? 9 : 600) * 60_000 }));
+  await enqueue(target, "one-approval", 2);
+  const pulse = setInterval(() => vi.advanceTimersByTime(5_000), 1);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0), 5_000).finally(() => clearInterval(pulse));
+  expect(asked).toBe(mode === "reached" ? 1 : 0);
+  await t.run(async ctx => {
+    const cell = (await ctx.db.get(target.contactId))!.enrichment!.email;
+    expect(cell.status).toBe(mode === "reached" ? "none" : "failed");
+    expect(await ctx.db.query("outreachBudgets").collect()).toMatchObject([{ usedMicros: mode === "reached" ? 20_000 : 0, walletCents: 0 }]);
+    expect(await ctx.db.query("outreachWorkAttempts").collect()).toHaveLength(mode === "reached" ? 1 : 0);
+    expect(await ctx.db.query("outreachQueue").first()).toBeNull();
+  });
+}, 20_000);

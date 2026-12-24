@@ -128,6 +128,11 @@ that person and address. Unresolved identity, prior attempts, opt-outs and
 unreadable evidence still block the retry. Rejected data stays private.
 Email checks on this retry use free sources. New phones still require DNC.
 
+When a free search reaches its limit, that source is skipped for the rest of
+the lookup and the approved paid sources continue within the same cap. USASkips
+takes one owner at a time. An owner still in line when its worker must stop goes
+back in line under the same approval, up to six times. Nothing was sent.
+
 If USASkips runs out of credit, those held owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer
 clears the hold, and the rest need another approval. A 402 refusal does not
