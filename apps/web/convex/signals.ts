@@ -100,7 +100,7 @@ const ownedBy = (p: Doc<"parcels">, name: string) => nameOrders(name).some((n) =
  * when the name has one mailing address on the roll. The same name at several addresses may be several people, and a
  * name that only starts the same ("SMITH JOHN" for "SMITH JOHN EST") may be someone else: those are asked about.
  */
-async function placeByOwner(ctx: MutationCtx, name: string, county: string): Promise<Placed> {
+async function placeByOwner(ctx: QueryCtx, name: string, county: string): Promise<Placed> {
   const close: Doc<"parcels">[] = [];
   for (const order of nameOrders(name)) {
     const key = ownerKey(order);
@@ -124,7 +124,7 @@ async function placeByOwner(ctx: MutationCtx, name: string, county: string): Pro
 }
 
 /** The parcels at an address: the exact one, else any with the same address once directions and suffixes are dropped. */
-async function parcelsAtAddress(ctx: MutationCtx, address: string, county: string): Promise<Doc<"parcels">[]> {
+async function parcelsAtAddress(ctx: QueryCtx, address: string, county: string): Promise<Doc<"parcels">[]> {
   const key = addressKey(address);
   if (!key) return [];
   const exact = (await ctx.db.query("parcels").withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key)).take(CANDIDATES_MAX + 1)).filter((p) => !p.retiredAt);
@@ -136,7 +136,7 @@ async function parcelsAtAddress(ctx: MutationCtx, address: string, county: strin
  * The parcel a tax account number is: the district's own property number, as both the tax office and the roll may have
  * it. Offices number accounts their own way too, so it only counts when the address or the owner agrees.
  */
-async function parcelByAccount(ctx: MutationCtx, r: RecordLine, county: string): Promise<Doc<"parcels"> | undefined> {
+async function parcelByAccount(ctx: QueryCtx, r: RecordLine, county: string): Promise<Doc<"parcels"> | undefined> {
   const account = r.caseNumber?.trim().toUpperCase();
   if (!account || (!r.address && !r.owner)) return undefined;
   const ids = county === COUNTY ? [account, ...(/^R?\d{1,9}$/.test(account) ? [`R${account.replace(/^R/, "").padStart(9, "0")}`] : [])] : [`${county}:${account}`];
@@ -149,7 +149,7 @@ async function parcelByAccount(ctx: MutationCtx, r: RecordLine, county: string):
 }
 
 /** Which properties an uploaded row is about: by account, then address, then the owner's name. */
-async function place(ctx: MutationCtx, r: RecordLine, county: string, kind: RecordKind): Promise<Placed> {
+async function place(ctx: QueryCtx, r: RecordLine, county: string, kind: RecordKind): Promise<Placed> {
   if (kind === "tax_delinquent") {
     const p = await parcelByAccount(ctx, r, county);
     if (p) return { ids: [p._id], candidates: [] };
@@ -777,16 +777,19 @@ function checkCounty(county: string): asserts county is "Midland" | "Ector" {
 }
 
 /** The same record again is the same row: by its case or account number, else by what it says. */
-function recordId(county: string, kind: RecordKind, r: RecordLine): string {
+function recordId(county: string, kind: RecordKind, r: RecordLine, source?: string): string {
   // A tax roll's line has no date of its own: sent next quarter it is still the same account.
   const said = `${r.address ?? ""}|${r.owner ?? ""}${kind === "tax_delinquent" ? "" : `|${r.date ?? ""}`}`;
-  return `record:${county}:${kind}:${(r.caseNumber ?? said).toUpperCase()}`;
+  return `record:${county}:${kind}${source ? `:${source}` : ""}:${(r.caseNumber ?? said).toUpperCase()}`;
 }
 
+/** Two offices collect Midland's property taxes: each one's roll is its own, and never drops the other's owners. */
+const taxSource = v.optional(v.literal("cad"));
+
 /** Puts a record on each property it's about, or brings what's already there up to date. */
-async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKind; row: RecordLine; ids: Id<"parcels">[]; uploadId?: Id<"sellerUploads">; now: string }) {
-  const { county, kind, row, ids, uploadId, now } = a;
-  const base = recordId(county, kind, row);
+async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKind; row: RecordLine; ids: Id<"parcels">[]; uploadId?: Id<"sellerUploads">; source?: "cad"; now: string }) {
+  const { county, kind, row, ids, uploadId, source, now } = a;
+  const base = recordId(county, kind, row, source);
   // Kept before a record could be on several properties, or before undated ones were told apart from the day they came.
   const legacy = await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.eq("sourceId", base)).first();
   let added = 0;
@@ -802,6 +805,7 @@ async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKin
       ...(row.yearsOwed !== undefined ? { yearsOwed: row.yearsOwed } : {}),
       ...(row.contactName ? { contactName: row.contactName.slice(0, 120) } : {}),
       ...(uploadId ? { uploadId } : {}),
+      ...(source ? { source } : {}),
     };
     if (existing) {
       // Still owed as of this roll; a court record keeps the day it was filed.
@@ -814,13 +818,13 @@ async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKin
   return added;
 }
 
-async function placedBefore(ctx: MutationCtx, base: string): Promise<Id<"parcels">[]> {
+async function placedBefore(ctx: QueryCtx, base: string): Promise<Id<"parcels">[]> {
   const kept = await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.gte("sourceId", `${base}#`).lt("sourceId", `${base}#\uffff`)).take(NAME_MAX);
   return kept.flatMap((r) => (r.parcelId ? [r.parcelId] : []));
 }
 
 /** Places rows on the roll and keeps them. The homes touched are rescored in the background. */
-async function takeRows(ctx: MutationCtx, a: { county: string; kind: RecordKind; rows: RecordLine[]; uploadId?: Id<"sellerUploads"> }) {
+async function takeRows(ctx: MutationCtx, a: { county: string; kind: RecordKind; rows: RecordLine[]; uploadId?: Id<"sellerUploads">; source?: "cad" }) {
   const now = nowIso();
   const touched = new Set<Id<"parcels">>();
   let added = 0;
@@ -830,7 +834,7 @@ async function takeRows(ctx: MutationCtx, a: { county: string; kind: RecordKind;
     const found = await place(ctx, row, a.county, a.kind);
     const { candidates } = found;
     // Not told apart by the roll, but placed by staff the last time this record came: it's still about that property.
-    const ids = found.ids.length ? found.ids : await placedBefore(ctx, recordId(a.county, a.kind, row));
+    const ids = found.ids.length ? found.ids : await placedBefore(ctx, recordId(a.county, a.kind, row, a.source));
     if (!ids.length) {
       unmatched.push({ line: row.line, text: [row.address, row.owner, row.caseNumber].filter(Boolean).join(" · "), row, candidates });
       continue;
@@ -877,38 +881,54 @@ export const addRecords = mutation({
   },
 });
 
-/** Begins a file of `rows` rows, sent after this in steps (uploadRows) and closed with finishUpload. */
-export const startUpload = mutation({
-  args: { county: v.string(), kind: recordKind, rows: v.number() },
-  handler: async (ctx, { county, kind, rows }) => {
-    const user = await requireStaff(ctx);
-    checkCounty(county);
-    if (!Number.isInteger(rows) || rows < 1) fail("INVALID", "There are no rows to add in that file");
-    return await ctx.db.insert("sellerUploads", { county, kind, rows, received: 0, matched: 0, status: "loading", startedBy: user._id, startedAt: nowIso() });
+/** What a file would do if it were saved, a few rows of it at a time; nothing is written (recordFilesRun.ts check). */
+export const previewRows = internalQuery({
+  args: { county: v.string(), kind: recordKind, source: taxSource, rows: v.array(recordLine) },
+  handler: async (ctx, { county, kind, source, rows }) => {
+    let matched = 0;
+    let unclear = 0;
+    for (const row of rows) {
+      const { ids, candidates } = await place(ctx, row, county, kind);
+      if (ids.length || (await placedBefore(ctx, recordId(county, kind, row, source))).length) matched++;
+      else if (candidates.length) unclear++;
+    }
+    return { matched, unclear };
   },
 });
 
-export const uploadRows = mutation({
+/**
+ * Begins a checked file of `rows` rows, saved after this in steps (uploadRows) and closed with finishUpload. Internal:
+ * recordFiles.ts asks for staff before it saves a file.
+ */
+export const startUpload = internalMutation({
+  args: { county: v.string(), kind: recordKind, rows: v.number(), source: taxSource, startedBy: v.id("users") },
+  handler: async (ctx, { county, kind, rows, source, startedBy }) => {
+    checkCounty(county);
+    if (!Number.isInteger(rows) || rows < 1) fail("INVALID", "There are no rows to add in that file");
+    return await ctx.db.insert("sellerUploads", { county, kind, ...(source ? { source } : {}), rows, received: 0, matched: 0, status: "loading", startedBy, startedAt: nowIso() });
+  },
+});
+
+export const uploadRows = internalMutation({
   args: { uploadId: v.id("sellerUploads"), offset: v.number(), rows: v.array(recordLine) },
   handler: async (ctx, { uploadId, offset, rows }) => {
-    await requireStaff(ctx);
     const upload = await ctx.db.get(uploadId);
     if (!upload || upload.status !== "loading") fail("NOT_FOUND", "That upload is closed. Send the file again.");
     if (rows.length > UPLOAD_CHUNK) fail("INVALID", `Send up to ${UPLOAD_CHUNK} rows at a time`);
     // Steps arrive in order and once each, so a finished upload is known to have had every row.
     if (offset !== upload.received || upload.received + rows.length > upload.rows) fail("INVALID", "Part of the file went missing. Send it again.");
-    const r = await takeRows(ctx, { county: upload.county, kind: upload.kind, rows, uploadId });
+    const r = await takeRows(ctx, { county: upload.county, kind: upload.kind, rows, uploadId, source: upload.source });
     await ctx.db.patch(uploadId, { received: upload.received + rows.length, matched: upload.matched + r.added + r.already });
     return r;
   },
 });
 
-/** The records of a file's county and kind that weren't in it. */
+/** The records of a file's county, kind and office that weren't in it. */
 async function missingFrom(ctx: QueryCtx | MutationCtx, u: Doc<"sellerUploads">, max: number) {
   const base = () => ctx.db.query("sellerRecords");
-  const before = await base().withIndex("by_county_kind_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).lt("uploadId", u._id)).take(max);
+  const before = await base().withIndex("by_county_kind_source_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).eq("source", u.source).lt("uploadId", u._id)).take(max);
   if (before.length >= max) return before;
-  const after = await base().withIndex("by_county_kind_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).gt("uploadId", u._id)).take(max - before.length);
+  const after = await base().withIndex("by_county_kind_source_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).eq("source", u.source).gt("uploadId", u._id)).take(max - before.length);
   return [...before, ...after];
 }
 
@@ -916,10 +936,9 @@ async function missingFrom(ctx: QueryCtx | MutationCtx, u: Doc<"sellerUploads">,
  * Closes a file once every row is in. For a tax roll it also says how many on file weren't in this one: they have paid,
  * or this isn't the whole roll. Nothing is dropped until staff say so (replaceRoll).
  */
-export const finishUpload = mutation({
+export const finishUpload = internalMutation({
   args: { uploadId: v.id("sellerUploads") },
   handler: async (ctx, { uploadId }) => {
-    await requireStaff(ctx);
     const u = await ctx.db.get(uploadId);
     if (!u) fail("NOT_FOUND", "That upload isn't here");
     if (u.received !== u.rows) fail("INVALID", `Only ${u.received.toLocaleString("en-US")} of ${u.rows.toLocaleString("en-US")} rows arrived. Send the file again.`);
@@ -945,7 +964,7 @@ export const replaceRoll = mutation({
     await requireStaff(ctx);
     const u = await ctx.db.get(uploadId);
     if (!u || u.kind !== "tax_delinquent" || u.status !== "done" || !u.matched) fail("INVALID", "Only a finished tax roll can replace the last one");
-    const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", u.county).eq("kind", u.kind)).order("desc").first();
+    const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", u.county).eq("kind", u.kind)).order("desc").filter((q) => q.eq(q.field("source"), u.source)).first();
     if (newest?._id !== uploadId) fail("INVALID", "A newer tax roll has been uploaded since. Use that one.");
     const missing = (await missingFrom(ctx, u, MISSING_MAX)).length;
     if (missing > PARTIAL_SHARE * (missing + u.matched) && !mostGone) fail("INVALID", "This would remove more than half of the tax list. Check that the file is the whole roll.");
@@ -991,7 +1010,7 @@ export const placeRecords = mutation({
     for (const { row, parcelIds } of picks) {
       if (!parcelIds.length || parcelIds.length > CANDIDATES_MAX) fail("INVALID", "Pick the property each record is about");
       for (const id of parcelIds) if ((await ctx.db.get(id))?.county !== county) fail("NOT_FOUND", "That property isn't on this county's roll");
-      await keepRecord(ctx, { county, kind, row, ids: parcelIds, uploadId, now });
+      await keepRecord(ctx, { county, kind, row, ids: parcelIds, uploadId, source: upload?.source, now });
       placed++;
     }
     await restackSoon(ctx, [...new Set(picks.flatMap((p) => p.parcelIds))]);
@@ -1086,16 +1105,27 @@ export const wholesaleRecordPage = internalQuery({
     const page = await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county)).paginate({ cursor: cursor ?? null, numItems: 500 });
     const kept = page.page.filter((r) => r.parcelId && r.date >= since);
     const parcels = await Promise.all(kept.map((r) => ctx.db.get(r.parcelId!)));
+    // Owed to both tax offices, it's one debt: the newest from each, together.
+    const owed = await Promise.all(kept.map(async (r) => {
+      if (r.kind !== "tax_delinquent") return {};
+      const all = (await ctx.db.query("sellerRecords").withIndex("by_parcel", (q) => q.eq("parcelId", r.parcelId)).take(50)).filter((x) => x.kind === "tax_delinquent" && x.date >= since);
+      const offices = [...new Map(all.map((x) => [x.source ?? "", x])).values()];
+      if (offices.length < 2) return { owedCents: r.owedCents, yearsOwed: r.yearsOwed };
+      const cents = offices.flatMap((x) => x.owedCents ?? []);
+      const years = offices.flatMap((x) => x.yearsOwed ?? []);
+      return { owedCents: cents.length ? cents.reduce((a, b) => a + b) : undefined, yearsOwed: years.length ? Math.max(...years) : undefined };
+    }));
     const rows = kept.flatMap((r, i) => {
       const p = parcels[i];
+      const { owedCents, yearsOwed } = owed[i];
       if (!p || p.retiredAt) return [];
       return [{
         parcelId: p._id, address: p.siteAddress, useCode: p.useCode, ...(p.marketValueCents !== undefined ? { valueCents: p.marketValueCents } : {}),
         lists: [r.kind as string],
         // A tax roll's date is only the day it was sent.
         ...(r.kind !== "tax_delinquent" ? { date: r.date } : {}),
-        ...(r.owedCents !== undefined ? { owedCents: r.owedCents } : {}),
-        ...(r.yearsOwed !== undefined ? { yearsOwed: r.yearsOwed } : {}),
+        ...(owedCents !== undefined ? { owedCents } : {}),
+        ...(yearsOwed !== undefined ? { yearsOwed } : {}),
         ...(r.contactName ? { contactName: r.contactName } : {}),
       }];
     });

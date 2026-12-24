@@ -1404,6 +1404,67 @@ export type WholesaleCounts = {
 };
 export type PostedHome = { id: string; address: string; kind: 'mortgage' | 'tax'; saleDate: string; daysLeft: number; owner?: string; marketValueCents?: number; deedDate?: string };
 
+/** A county list that has come in: checked, and on the lists only once staff save it. */
+export type RecordFileRow = {
+  id: string;
+  county: string;
+  kind: RecordKind;
+  source?: 'cad';
+  name: string;
+  from?: string;
+  requestId?: string;
+  receivedAt: string;
+  status: 'held' | 'checking' | 'ready' | 'saving' | 'saved' | 'unreadable' | 'failed' | 'set_aside';
+  error?: string;
+  check?: { read: number; rows: number; matched: number; unclear: number; paid: number; empty: number; foreclosures: number; newest?: string; warnings: string[] };
+  progress?: number;
+  saved?: { matched: number; unclear: number; notFound: number; missing: number; partial: boolean };
+  uploadId?: string;
+  placed: number[];
+};
+export type OfficeReply = { id: string; from: string; subject: string; text: string; trusted: boolean; auto: boolean; receivedAt: string; files: number; error?: string; stuck: boolean };
+export type OfficeAsk = {
+  id: string;
+  email: string;
+  subject: string;
+  body: string;
+  repeat: boolean;
+  repliesHere: boolean;
+  status: 'sending' | 'sent' | 'failed' | 'unsure';
+  error?: string;
+  sentAt?: string;
+  answeredAt?: string;
+  wroteBackAt?: string;
+  late: boolean;
+  replies: OfficeReply[];
+};
+export type OfficeAsks = { offices: Array<{ key: string; asked?: OfficeAsk }>; signature: { name: string; phone: string } };
+
+/** County records: asking the offices for them, and the lists that come back (staff). */
+export const recordsAPI = {
+  offices: (): Promise<OfficeAsks> => run('query', api.recordRequests.offices, {}),
+  send: (args: { office: string; email: string; name: string; phone: string; subject: string; body: string; repeat: boolean }): Promise<{ ok: boolean; error?: string }> =>
+    run('action', api.recordRequests.send, args),
+  setRepeat: (id: string, repeat: boolean) => run('mutation', api.recordRequests.setRepeat, { id, repeat }),
+  writeBack: (id: string, text: string): Promise<{ ok: boolean; error?: string }> => run('action', api.recordRequests.writeBack, { id, text }),
+  retryReply: (replyId: string) => run('mutation', api.recordRequests.retryReply, { replyId }),
+  files: (): Promise<RecordFileRow[]> => run('query', api.recordFiles.list, {}),
+  /** Puts a file, or a pasted list, in private storage and has it checked. */
+  add: async (args: { file: Blob; name: string; county: string; kind: RecordKind; source?: 'cad' }): Promise<string> => {
+    const url = await run('mutation', api.recordFiles.uploadUrl, {});
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': args.file.type || 'application/octet-stream' }, body: args.file });
+    if (!res.ok) throw new Error(`the upload failed (${res.status})`);
+    const { storageId } = (await res.json()) as { storageId: string };
+    return run('mutation', api.recordFiles.fromUpload, defined({ storageId, name: args.name, county: args.county, kind: args.kind, source: args.source }));
+  },
+  check: (id: string) => run('mutation', api.recordFiles.checkNow, { id }),
+  save: (id: string) => run('mutation', api.recordFiles.save, { id }),
+  setAside: (id: string) => run('mutation', api.recordFiles.setAside, { id }),
+  original: (id: string): Promise<string | null> => run('query', api.recordFiles.original, { id }),
+  unclear: (id: string): Promise<UnplacedRecord[]> => run('action', api.recordFiles.unclear, { id }),
+  placed: (id: string, lines: number[]) => run('mutation', api.recordFiles.placed, { id, lines }),
+};
+
 /** Motivated-seller lists: Midland homes stacked by public-record signals (staff). */
 export const sellersAPI = {
   sellers: (args: { lists?: string[]; minLists?: number; limit?: number; county?: string }) => run('query', api.signals.sellers, defined(args)),
@@ -1418,11 +1479,6 @@ export const sellersAPI = {
   addRecords: (args: { county: string; kind: 'tax_delinquent' | 'probate' | 'lis_pendens' | 'divorce' | 'eviction'; text: string }) =>
     run('mutation', api.signals.addRecords, args),
   recordCounts: () => run('query', api.signals.recordCounts, {}),
-  /** A county's file, sent whole in steps so none of it is cut: begun, each step's rows matched, then closed. */
-  startUpload: (args: { county: string; kind: RecordKind; rows: number }): Promise<string> => run('mutation', api.signals.startUpload, args),
-  uploadRows: (args: { uploadId: string; offset: number; rows: RecordLine[] }): Promise<{ added: number; already: number; unmatched: UnplacedRecord[] }> =>
-    run('mutation', api.signals.uploadRows, args),
-  finishUpload: (uploadId: string): Promise<{ missing: number; partial: boolean }> => run('mutation', api.signals.finishUpload, { uploadId }),
   /** The accounts that weren't on this tax roll come off the lists: they've paid. */
   replaceRoll: (uploadId: string, mostGone?: boolean): Promise<{ missing: number }> => run('mutation', api.signals.replaceRoll, defined({ uploadId, mostGone })),
   placeRecords: (args: { county: string; kind: RecordKind; uploadId?: string; picks: Array<{ row: RecordLine; parcelIds: string[] }> }): Promise<{ placed: number }> =>

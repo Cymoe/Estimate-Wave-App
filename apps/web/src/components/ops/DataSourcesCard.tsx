@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { isStaff } from '../../lib/roles';
-import { permitsAPI, sellersAPI } from '../../lib/api';
+import { permitsAPI, recordsAPI, sellersAPI, type OfficeAsks, type RecordFileRow } from '../../lib/api';
+import { AskOffices } from './AskOffices';
 import { AuctionCard } from './AuctionCard';
+import { RecordsInbox } from './RecordsInbox';
 import { RecordsUpload } from './RecordsUpload';
 import { secondary } from './ui';
 
@@ -52,15 +54,58 @@ export function DataSourcesCard() {
   );
 }
 
-/** The letters asking the county offices for foreclosure, lis pendens, probate, divorce and tax-delinquent records. */
-const RECORDS_REQUESTS = 'https://claude.ai/artifact/5474qEqQ25TmXB2y2WPrar';
-
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : 'server error');
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 type Owners = { syncedAt: string; fetched: number; lastAppliedAt?: string; error?: string } | null | undefined;
 
 type Signals = { source: { syncedAt: string; fetched: number; added: number; updated: number; error?: string } | null; stacked: number; total: number };
+
+/** County records: lists that came in, asking for more, and adding one by hand. Looks again while the app is working on a list. */
+function CountyRecords() {
+  const [files, setFiles] = useState<RecordFileRow[]>([]);
+  const [asks, setAsks] = useState<OfficeAsks | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // Goes up when a list is saved or changed, so the counts and what's due are read again.
+  const [version, setVersion] = useState(0);
+  const load = useCallback(async () => {
+    try {
+      const [f, a] = await Promise.all([recordsAPI.files(), recordsAPI.offices()]);
+      setFiles(f);
+      setAsks(a);
+      setError(null);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const working = files.some((f) => f.status === 'checking' || f.status === 'saving');
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (wasWorking.current && !working) setVersion((v) => v + 1);
+    wasWorking.current = working;
+    const timer = setInterval(load, working ? 2500 : 60_000);
+    return () => clearInterval(timer);
+  }, [working, load]);
+  const changed = () => {
+    load();
+    setVersion((v) => v + 1);
+  };
+  return (
+    <>
+      {error && (
+        <p className="text-sm text-red-300" role="alert">
+          The county lists couldn't be read: {error}
+        </p>
+      )}
+      <RecordsInbox files={files} onChange={changed} />
+      {asks && <AskOffices asks={asks} onChange={changed} />}
+      <RecordsUpload version={version} onAdded={changed} />
+    </>
+  );
+}
 
 /** The appraisal roll and the city's records behind the lists: when each was read, and a button to read it now. */
 function SourcesCard() {
@@ -105,6 +150,7 @@ function SourcesCard() {
   const row = 'border border-[#2A2A2A] rounded p-4 flex flex-wrap items-center justify-between gap-3';
   return (
     <div className="space-y-4">
+      <CountyRecords />
       <section className={row} aria-label="Appraisal roll">
         <span className="min-w-0">
           <span className="block text-sm font-medium text-white">Owners · Midland appraisal roll</span>
@@ -137,24 +183,6 @@ function SourcesCard() {
         <button type="button" className={secondary} disabled={busy !== null} onClick={() => run('records')}>
           {busy === 'records' ? 'Starting…' : 'Sync records'}
         </button>
-      </section>
-
-      <RecordsUpload />
-
-      <section className="border border-dashed border-[#333] rounded p-4" aria-label="By hand">
-        <span className="block text-sm font-medium text-white">By hand</span>
-        <span className="block text-xs text-gray-500 mt-0.5">
-          Use Auction above to record courthouse sales. Tax-delinquent, probate, lis pendens, divorce and eviction lists go in the upload above.
-        </span>
-        <a
-          href={RECORDS_REQUESTS}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-block mt-2 text-sm text-[#7fb2e5] underline underline-offset-2"
-        >
-          Records request letters to the county
-        </a>
-        <span className="block text-xs text-gray-500 mt-0.5">Fill them in and send them; the files the offices send back are what the upload takes.</span>
       </section>
 
       {note && (

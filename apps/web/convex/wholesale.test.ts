@@ -33,20 +33,20 @@ async function parcel(t: T, site: string, owner: string, over: Record<string, un
 }
 
 type Client = Awaited<ReturnType<typeof signUp>>["as"];
-/** A file as the page sends it: read whole, then up in steps. */
-async function upload(as: Client, kind: RecordKind, text: string, county = "Midland") {
+/** A file as it is saved (recordFilesRun.ts): read whole, then in steps. */
+async function upload(as: Client, kind: RecordKind, text: string, county = "Midland", source?: "cad") {
   const file = readRecordFile(text, kind);
-  const uploadId = await as.mutation(api.signals.startUpload, { county, kind, rows: file.rows.length });
+  const uploadId = await as.mutation(internal.signals.startUpload, { county, kind, rows: file.rows.length, source, startedBy: await as.run(async (ctx) => (await ctx.db.query("users").first())!._id) });
   const unmatched = [];
   let added = 0;
   let already = 0;
   for (let offset = 0; offset < file.rows.length; offset += UPLOAD_CHUNK) {
-    const r = await as.mutation(api.signals.uploadRows, { uploadId, offset, rows: file.rows.slice(offset, offset + UPLOAD_CHUNK) });
+    const r = await as.mutation(internal.signals.uploadRows, { uploadId, offset, rows: file.rows.slice(offset, offset + UPLOAD_CHUNK) });
     added += r.added;
     already += r.already;
     unmatched.push(...r.unmatched);
   }
-  return { uploadId, added, already, unmatched, ...(await as.mutation(api.signals.finishUpload, { uploadId })) };
+  return { uploadId, added, already, unmatched, ...(await as.mutation(internal.signals.finishUpload, { uploadId })) };
 }
 
 async function staffCompany(t: T, email = "ops@webb.example") {
@@ -98,6 +98,25 @@ describe("reading what the county offices send", () => {
     expect(parseRecords("100 MAIN STREET\n200 OAK STREET").map((r) => r.address)).toEqual(["100 MAIN STREET", "200 OAK STREET"]);
   });
 
+  test("a court's list names the case: who died, both spouses, the landlord; nothing when it isn't plain", () => {
+    const read = (kind: RecordKind, style: string) => readRecordFile(`Case Number,Style,File Date\nC1,"${style}",12/1/2026`, kind).rows.map((r) => r.owner);
+    expect(read("probate", "IN THE ESTATE OF JOHN Q. DOE, DECEASED")).toEqual(["JOHN Q. DOE"]);
+    expect(read("probate", "In the Guardianship of Ann Roe, an Incapacitated Person")).toEqual([]);
+    expect(read("divorce", "IN THE MATTER OF THE MARRIAGE OF JANE DOE AND JOHN DOE AND IN THE INTEREST OF A.D., A CHILD")).toEqual(["JANE DOE", "JOHN DOE"]);
+    expect(read("divorce", "Jane Doe vs. John Doe")).toEqual(["Jane Doe", "John Doe"]);
+    expect(read("eviction", "ELM RENTALS LLC vs. RICH ROE ET AL")).toEqual(["ELM RENTALS LLC"]);
+    expect(read("eviction", "RICH ROE")).toEqual([]);
+    expect(read("lis_pendens", "FIRST BANK V. JOHN DOE, ET AL")).toEqual(["JOHN DOE"]);
+    const file = readRecordFile("Case Number,Style,File Date\nF1,IN THE MATTER OF THE MARRIAGE OF JANE DOE AND JOHN DOE,12/1/2026", "divorce");
+    expect(file).toMatchObject({ read: 1, empty: 0, rows: [{ caseNumber: "F1", date: "2026-12-01" }, { caseNumber: "F1" }] });
+  });
+
+  test("foreclosure notices in a lis pendens file are left out and counted", () => {
+    const file = readRecordFile("Instrument,Type,Grantor,Address\n1,LIS PENDENS,DOE JOHN,1 MAIN ST\n2,NOTICE OF SUBSTITUTE TRUSTEE SALE,ROE ANN,2 MAIN ST", "lis_pendens");
+    expect(file).toMatchObject({ read: 2, foreclosures: 1 });
+    expect(file.rows.map((r) => r.owner)).toEqual(["DOE JOHN"]);
+  });
+
   test("money as offices write it", () => {
     expect(["$1,234.56", "0", "(12.00)", ".5", "n/a", ""].map(moneyCents)).toEqual([123_456, 0, -1200, 50, undefined, undefined]);
   });
@@ -111,19 +130,19 @@ describe("reading what the county offices send", () => {
 describe("uploading a county file", () => {
   test("steps past the first; a lost or repeated step is refused, and an unfinished file can't be closed", async () => {
     const t = setup();
-    const { as } = await staffCompany(t);
+    const { as, userId } = await staffCompany(t);
     const n = UPLOAD_CHUNK + 5;
     for (let i = 0; i < n; i++) await parcel(t, `${i + 1} MAIN ST`, `OWNER NUMBER${i}`);
     const text = `Account,Owner,Property Address,Amount Due\n${Array.from({ length: n }, (_, i) => `A${i},OWNER NUMBER${i},${i + 1} MAIN ST,100`).join("\n")}`;
     const file = readRecordFile(text, "tax_delinquent");
-    const uploadId = await as.mutation(api.signals.startUpload, { county: "Midland", kind: "tax_delinquent", rows: n });
+    const uploadId = await as.mutation(internal.signals.startUpload, { county: "Midland", kind: "tax_delinquent", rows: n, startedBy: userId });
     const first = { uploadId, offset: 0, rows: file.rows.slice(0, UPLOAD_CHUNK) };
-    expect(await as.mutation(api.signals.uploadRows, first)).toMatchObject({ added: UPLOAD_CHUNK, unmatched: [] });
-    await expect(as.mutation(api.signals.uploadRows, first)).rejects.toThrow(/went missing/);
-    await expect(as.mutation(api.signals.finishUpload, { uploadId })).rejects.toThrow(/Only 150 of 155 rows/);
+    expect(await as.mutation(internal.signals.uploadRows, first)).toMatchObject({ added: UPLOAD_CHUNK, unmatched: [] });
+    await expect(as.mutation(internal.signals.uploadRows, first)).rejects.toThrow(/went missing/);
+    await expect(as.mutation(internal.signals.finishUpload, { uploadId })).rejects.toThrow(/Only 150 of 155 rows/);
     await expect(as.mutation(api.signals.replaceRoll, { uploadId })).rejects.toThrow(/finished tax roll/);
-    await as.mutation(api.signals.uploadRows, { uploadId, offset: UPLOAD_CHUNK, rows: file.rows.slice(UPLOAD_CHUNK) });
-    expect(await as.mutation(api.signals.finishUpload, { uploadId })).toEqual({ missing: 0, partial: false });
+    await as.mutation(internal.signals.uploadRows, { uploadId, offset: UPLOAD_CHUNK, rows: file.rows.slice(UPLOAD_CHUNK) });
+    expect(await as.mutation(internal.signals.finishUpload, { uploadId })).toEqual({ missing: 0, partial: false });
     expect(await t.run(async (ctx) => (await ctx.db.query("sellerRecords").collect()).length)).toBe(n);
     // The same file next week: nothing twice.
     vi.setSystemTime(NOW + 7 * 24 * 3600_000);
@@ -210,6 +229,26 @@ describe("uploading a county file", () => {
     expect(await upload(as, "tax_delinquent", roll)).toMatchObject({ added: 0, already: 1, unmatched: [], missing: 0 });
   });
 
+  test("two tax offices: what's owed to both is one debt, and a new roll from one never drops the other's", async () => {
+    const t = setup();
+    const co = await staffCompany(t);
+    await parcel(t, "1 MAIN ST", "ADAMS AMY");
+    await parcel(t, "2 MAIN ST", "BAKER BOB");
+    const roll = (...rows: string[]) => `Account,Owner,Property Address,Years Owed,Amount Due\n${rows.join("\n")}`;
+    await upload(co.as, "tax_delinquent", roll("A1,ADAMS AMY,1 MAIN ST,1,500", "A2,BAKER BOB,2 MAIN ST,1,100"));
+    await upload(co.as, "tax_delinquent", roll("A1,ADAMS AMY,1 MAIN ST,3,2000"), "Midland", "cad");
+    await settle(t);
+    const rows = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax") })).rows;
+    expect(rows.map((r) => r.why)).toEqual(["1 Main St: Tax-delinquent, owes $2,500 over 3 years", "2 Main St: Tax-delinquent, owes $100 over 1 year"]);
+    // The county's next roll has only Baker: Adams paid the county, and still owes the city and schools.
+    vi.setSystemTime(Date.now() + 90 * 24 * 3600_000);
+    const next = await upload(co.as, "tax_delinquent", roll("A2,BAKER BOB,2 MAIN ST,1,100"));
+    expect(next.missing).toBe(1);
+    await co.as.mutation(api.signals.replaceRoll, { uploadId: next.uploadId });
+    await settle(t);
+    expect((await t.run((ctx) => ctx.db.query("sellerRecords").collect())).map((r) => [r.caseNumber, r.source ?? "county"]).sort()).toEqual([["A1", "cad"], ["A2", "county"]]);
+  });
+
   test("a tax account is the district's property number only when the owner or the address agrees", async () => {
     const t = setup();
     const { as } = await staffCompany(t);
@@ -223,12 +262,12 @@ describe("uploading a county file", () => {
   test("only staff, for the counties that are scored", async () => {
     const t = setup();
     const customer = await signUp(t, "owner@roof.example");
-    await expect(customer.as.mutation(api.signals.startUpload, { county: "Midland", kind: "probate", rows: 1 })).rejects.toThrow(/staff/);
+    await expect(customer.as.mutation(api.signals.addRecords, { county: "Midland", kind: "probate", text: "x" })).rejects.toThrow(/staff/);
     await expect(customer.as.query(api.signals.wholesaleLists, { county: "Midland" })).rejects.toThrow(/staff/);
     await expect(customer.as.query(api.signals.recordsDue, {})).rejects.toThrow(/staff/);
     await expect(customer.as.query(api.foreclosures.upcoming, {})).rejects.toThrow(/staff/);
     const { as } = await staffCompany(t);
-    await expect(as.mutation(api.signals.startUpload, { county: "Lubbock", kind: "probate", rows: 1 })).rejects.toThrow("Midland and Ector");
+    await expect(as.mutation(api.signals.addRecords, { county: "Lubbock", kind: "probate", text: "x" })).rejects.toThrow("Midland and Ector");
   });
 });
 

@@ -14,13 +14,21 @@ const auctionAdd = jest.fn<Promise<{ added: number; skipped: number; unmatched: 
 });
 const auctionUpdate = jest.fn<Promise<null>, [Record<string, unknown>]>(async () => null);
 
-const startUpload = jest.fn<Promise<string>, [{ county: string; kind: string; rows: number }]>(async () => 'up1');
-type Sent = { uploadId: string; offset: number; rows: Array<Record<string, unknown> & { line: number }> };
-let unmatchedRows: unknown[] = [];
-const uploadRows = jest.fn(async (a: Sent) => ({ added: a.rows.length - (a.offset ? 0 : unmatchedRows.length), already: 0, unmatched: a.offset ? [] : unmatchedRows }));
-let finished = { missing: 0, partial: false };
-const replaceRoll = jest.fn<Promise<{ missing: number }>, unknown[]>(async () => ({ missing: finished.missing }));
+const replaceRoll = jest.fn<Promise<{ missing: number }>, unknown[]>(async () => ({ missing: 0 }));
 const placeRecords = jest.fn<Promise<{ placed: number }>, [unknown]>(async () => ({ placed: 1 }));
+let files: Array<Record<string, unknown>> = [];
+let asks: Record<string, unknown> = {};
+let unclearRows: unknown[] = [];
+const records = {
+  add: jest.fn<Promise<string>, [Record<string, unknown>]>(async () => 'f1'),
+  send: jest.fn<Promise<{ ok: boolean; error?: string }>, [Record<string, unknown>]>(async () => ({ ok: true })),
+  save: jest.fn<Promise<null>, [string]>(async () => null),
+  check: jest.fn<Promise<null>, [string]>(async () => null),
+  setAside: jest.fn<Promise<null>, [string]>(async () => null),
+  writeBack: jest.fn<Promise<{ ok: boolean }>, [string, string]>(async () => ({ ok: true })),
+  setRepeat: jest.fn<Promise<null>, [string, boolean]>(async () => null),
+  placed: jest.fn<Promise<null>, [string, number[]]>(async () => null),
+};
 let recordsDue: unknown = { records: [], auction: { saleDate: '2027-01-05', homes: 3, due: false } };
 let recordCounts: unknown[] = [];
 
@@ -31,13 +39,25 @@ jest.mock('../../../lib/api', () => ({
   sellersAPI: {
     status: async () => ({ source: { syncedAt: '2026-10-26T06:40:00.000Z', fetched: 47868, added: 0, updated: 12 }, stacked: 1234, total: 25000 }),
     syncNow: async () => ({ started: true, full: false }),
-    startUpload: (a: { county: string; kind: string; rows: number }) => startUpload(a),
-    uploadRows: (a: Sent) => uploadRows(a),
-    finishUpload: async () => finished,
     replaceRoll: (...a: unknown[]) => replaceRoll(...a),
     placeRecords: (a: unknown) => placeRecords(a),
     recordsDue: async () => recordsDue,
     recordCounts: async () => recordCounts,
+  },
+  recordsAPI: {
+    offices: async () => ({ offices: Object.entries(asks).map(([key, asked]) => ({ key, asked })), signature: { name: 'Sam Staff', phone: '' } }),
+    files: async () => files,
+    unclear: async () => unclearRows,
+    original: async () => null,
+    retryReply: async () => null,
+    add: (a: Record<string, unknown>) => records.add(a),
+    send: (a: Record<string, unknown>) => records.send(a),
+    save: (id: string) => records.save(id),
+    check: (id: string) => records.check(id),
+    setAside: (id: string) => records.setAside(id),
+    writeBack: (id: string, text: string) => records.writeBack(id, text),
+    setRepeat: (id: string, on: boolean) => records.setRepeat(id, on),
+    placed: (id: string, lines: number[]) => records.placed(id, lines),
   },
   foreclosuresAPI: {
     sale: async (saleDate?: string) => ({ saleDate: saleDate ?? '2026-11-03', saleDates: ['2026-11-03', '2026-10-06'], homes: auctionHomes }),
@@ -65,6 +85,10 @@ async function render(path: string) {
   return container;
 }
 
+const setText = (el: HTMLTextAreaElement, value: string) => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+};
 const find = (box: Element, text: string) => Array.from(box.querySelectorAll('button')).find((b) => b.textContent!.startsWith(text))!;
 async function press(box: Element, text: string, turns = 5) {
   await act(async () => {
@@ -82,8 +106,9 @@ const fill = (box: Element, value: string) =>
 
 afterEach(() => {
   document.body.innerHTML = '';
-  unmatchedRows = [];
-  finished = { missing: 0, partial: false };
+  files = [];
+  asks = {};
+  unclearRows = [];
   recordCounts = [];
   jest.clearAllMocks();
   role = 'staff';
@@ -124,9 +149,6 @@ describe('Ops Data Sources', () => {
     await act(async () => Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === 'Sync records')!.click());
     await flush();
     expect(document.body.textContent).toContain("Reading the city's records");
-    const letters = Array.from(document.body.querySelectorAll('a')).find((a) => a.textContent === 'Records request letters to the county')!;
-    expect(letters.getAttribute('href')).toBe('https://claude.ai/artifact/5474qEqQ25TmXB2y2WPrar');
-    expect(letters.getAttribute('target')).toBe('_blank');
   });
 
   it('the courthouse auction card: paste a sale, then mark one sold with its buyer', async () => {
@@ -173,72 +195,132 @@ describe('Ops Data Sources', () => {
     expect(auctionUpdate).toHaveBeenLastCalledWith({ id: 'f2', status: 'back_to_lender' });
   });
 
-  it('Sources: a probate list is matched to homes, and the misses come back', async () => {
-    recordCounts = [];
-    await render('/ops?tab=sources');
-    const box = document.body.querySelector('section[aria-label="Upload records"]')!;
-    const pick = (label: string, value: string) => {
-      const el = box.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
-      el.value = value;
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    };
-    await act(async () => {
-      pick('County', 'Ector');
-      pick('Kind of record', 'probate');
-      const t = box.querySelector('textarea[aria-label="Records"]') as HTMLTextAreaElement;
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(t, 'Decedent,Address\nJohn Smith,1 Main St');
-      t.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+  it('a list picked or pasted goes off to be checked, from the office it came from', async () => {
     recordCounts = [{ county: 'Ector', kind: 'probate', count: 2 }];
-    const row = { line: 2, owner: 'John Smith' };
-    unmatchedRows = [
-      { line: 2, text: 'John Smith', row, candidates: [{ parcelId: 'p1', address: '5 Oak St', owner: 'Smith John', useCode: 'A1', valueCents: 20_000_000 }, { parcelId: 'p2', address: '9 Pine St', owner: 'Smith John', useCode: 'C1' }] },
-    ];
-    await press(box, 'Add to the lists');
-    expect(startUpload).toHaveBeenCalledWith({ county: 'Ector', kind: 'probate', rows: 1 });
-    expect(uploadRows.mock.calls[0][0].rows).toMatchObject([{ line: 2, owner: 'John Smith', address: '1 Main St' }]);
-    expect(box.querySelector('[data-testid="records-result"]')!.textContent).toContain('Read 1 row: 0 added, 1 not matched to a property.');
-    expect(box.querySelector('[data-testid="records-counts"]')!.textContent).toBe('On file: Odessa (Ector) Probate 2');
-    // Two people of that name: pick, then add.
-    expect(find(box, 'Add the ones picked').disabled).toBe(true);
-    await press(box, '9 Pine St');
-    await press(box, 'Add 1');
-    expect(placeRecords).toHaveBeenCalledWith({ county: 'Ector', kind: 'probate', uploadId: 'up1', picks: [{ row, parcelIds: ['p2'] }] });
-    expect(box.textContent).toContain('Every row is matched.');
-  });
-
-  it('a whole tax roll goes up in steps, and only takes the last one\'s place when told to', async () => {
-    finished = { missing: 4000, partial: true };
     await render('/ops?tab=sources');
     const box = document.body.querySelector('[aria-label="Upload records"]') as HTMLElement;
-    const file = `Account,Owner,Property Address,Amount Due\n${Array.from({ length: 5200 }, (_, i) => `A${i},OWNER ${i},${i + 1} MAIN ST,100`).join('\n')}`;
-    await fill(box, file);
-    await press(box, 'Add to the lists', 200);
-    expect(startUpload).toHaveBeenCalledWith({ county: 'Midland', kind: 'tax_delinquent', rows: 5200 });
-    expect(uploadRows).toHaveBeenCalledTimes(35);
-    expect(uploadRows.mock.calls.map(([a]) => a.rows.length).reduce((a, b) => a + b)).toBe(5200);
-    expect(box.querySelector('[data-testid="records-result"]')!.textContent).toContain('Read 5,200 rows: 5,200 added');
+    expect(box.querySelector('[data-testid="records-counts"]')!.textContent).toBe('Saved so far: Odessa (Ector) Probate 2');
+    expect(find(box, 'Check this list').disabled).toBe(true);
+    const pick = (label: string, value: string) =>
+      act(async () => {
+        const el = box.querySelector(`select[aria-label="${label}"]`) as HTMLSelectElement;
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    await pick('Which taxes', 'cad');
+    await fill(box, 'Owner\nSMITH JOHN');
+    await press(box, 'Check this list');
+    expect(records.add).toHaveBeenCalledWith({ file: expect.any(Blob), name: 'Pasted list', county: 'Midland', kind: 'tax_delinquent', source: 'cad' });
+    await pick('County', 'Ector');
+    await pick('Kind of record', 'probate');
+    expect(box.querySelector('select[aria-label="Which taxes"]')).toBeNull();
+    await fill(box, 'x');
+    records.add.mockRejectedValueOnce(new Error('offline'));
+    await press(box, 'Check this list');
+    expect(records.add).toHaveBeenLastCalledWith({ file: expect.any(Blob), name: 'Pasted list', county: 'Ector', kind: 'probate' });
+    expect(box.querySelector('[role="alert"]')!.textContent).toBe("The list didn't go up: offline. Try it again.");
+  });
+
+  it('asks an office: the email is written, nothing goes until Send, and it needs a name, a phone and an address', async () => {
+    await render('/ops?tab=sources');
+    const row = document.body.querySelector('[data-testid="office-midland_tax"]') as HTMLElement;
+    await press(row, 'Ask');
+    expect(records.send).not.toHaveBeenCalled();
+    expect((row.querySelector('[aria-label="Office email"]') as HTMLInputElement).value).toBe('tax101@co.midland.tx.us');
+    expect(find(row, 'Send the email').disabled).toBe(true);
+    await act(async () => type(row.querySelector('[aria-label="Your phone"]') as HTMLInputElement, '432-555-0100'));
+    const body = (row.querySelector('[aria-label="Email"]') as HTMLTextAreaElement).value;
+    expect(body).toContain('vacant land and property owned by companies');
+    expect(body).toMatch(/Sam Staff\n432-555-0100$/);
+    records.send.mockResolvedValueOnce({ ok: false, error: 'domain not verified' });
+    await press(row, 'Send the email');
+    expect(row.querySelector('[role="alert"]')!.textContent).toBe("It wasn't sent: domain not verified");
+    await press(row, 'Send the email');
+    expect(records.send).toHaveBeenLastCalledWith({ office: 'midland_tax', email: 'tax101@co.midland.tx.us', name: 'Sam Staff', phone: '432-555-0100', subject: expect.stringContaining('delinquent property tax list'), body, repeat: false });
+    expect(row.querySelector('[data-testid="ask-form"]')).toBeNull();
+    // One with no email published says how to get it.
+    const divorce = document.body.querySelector('[data-testid="office-midland_divorce"]') as HTMLElement;
+    await press(divorce, 'Ask');
+    expect(divorce.textContent).toContain('Call 432-688-4500 and ask');
+    expect(divorce.textContent).toContain("Add the office's email address");
+  });
+
+  it('shows what an office said, warns of a stranger, and only repeats when told to', async () => {
+    const asked = { id: 'q1', email: 'a@b.gov', subject: 's', body: 'b', repeat: false, repliesHere: true, status: 'sent', sentAt: '2026-12-01T15:00:00.000Z', late: true, replies: [
+      { id: 'm1', from: 'x@evil.example', subject: '', text: 'Pay here', trusted: false, auto: false, receivedAt: '2026-12-05T15:00:00.000Z', files: 0, stuck: false },
+      { id: 'm2', from: 'clerk@b.gov', subject: '', text: 'It costs $45.', trusted: true, auto: false, receivedAt: '2026-12-04T15:00:00.000Z', files: 0, stuck: false },
+    ] };
+    asks = { midland_tax: asked };
+    await render('/ops?tab=sources');
+    const row = document.body.querySelector('[data-testid="office-midland_tax"]') as HTMLElement;
+    expect(row.textContent).toContain("Sent Dec 1, 2026. No list yet, and it's late. Give them a call.");
+    const [stranger, clerk] = Array.from(row.querySelectorAll('[data-testid="office-reply"]'));
+    expect(stranger.textContent).toContain("isn't from the office you asked");
+    expect(clerk.textContent).toContain('It costs $45.');
+    expect(clerk.textContent).not.toContain("isn't from");
+    await act(async () => (row.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
+    expect(records.setRepeat).toHaveBeenCalledWith('q1', true);
+    await press(row, 'Write back');
+    expect(find(row, 'Send').disabled).toBe(true);
+    await act(async () => setText(row.querySelector('[aria-label="Your reply"]') as HTMLTextAreaElement, 'Yes please'));
+    await press(row, 'Send');
+    expect(records.writeBack).toHaveBeenCalledWith('q1', 'Yes please');
+  });
+
+  const file = (over: Record<string, unknown>) => ({ id: 'f1', county: 'Midland', kind: 'tax_delinquent', name: 'roll.csv', from: 'tax101@co.midland.tx.us', requestId: 'q1', receivedAt: '2026-12-24T15:00:00.000Z', placed: [], ...over });
+  const check = { read: 4300, rows: 4200, matched: 3900, unclear: 12, paid: 0, empty: 0, foreclosures: 0, warnings: [] };
+
+  it('a list that came in: what was found, then Save', async () => {
+    files = [file({ status: 'ready', check }), file({ id: 'f2', status: 'ready', check: { ...check, warnings: ['It may be only part of the list.'] } })];
+    await render('/ops?tab=sources');
+    const [good, odd] = Array.from(document.body.querySelectorAll('[data-testid="record-file"]')) as HTMLElement[];
+    expect(good.textContent).toContain('Midland: behind on county taxes');
+    expect(good.querySelector('[data-testid="record-check"]')!.textContent).toBe('4,200 on the list. 3,900 matched to a property. 12 need your help after you save. 288 not found.');
+    expect(good.textContent).toContain('Looks right.');
+    expect(odd.textContent).not.toContain('Looks right.');
+    expect(odd.querySelector('[data-testid="record-warnings"]')!.textContent).toBe('It may be only part of the list.');
+    expect(records.save).not.toHaveBeenCalled();
+    await press(good, 'Save to my lists');
+    expect(records.save).toHaveBeenCalledWith('f1');
+    await press(odd, "Don't use it");
+    expect(records.setAside).toHaveBeenCalledWith('f2');
+  });
+
+  it('one from someone else waits; a PDF gets a reply asking for a spreadsheet', async () => {
+    files = [file({ status: 'held' }), file({ id: 'f2', name: 'roll.pdf', status: 'unreadable', error: "This is a PDF, which the app can't read." })];
+    await render('/ops?tab=sources');
+    const [held, pdf] = Array.from(document.body.querySelectorAll('[data-testid="record-file"]')) as HTMLElement[];
+    expect(held.textContent).toContain("didn't come from the office you asked");
+    expect(find(held, 'Save to my lists')).toBeUndefined();
+    await press(held, 'I know them, check it');
+    expect(records.check).toHaveBeenCalledWith('f1');
+    await press(pdf, 'Ask for a spreadsheet');
+    expect(records.writeBack).not.toHaveBeenCalled();
+    await press(pdf, 'Send');
+    expect(records.writeBack).toHaveBeenCalledWith('q1', expect.stringContaining('Excel or CSV file instead of a PDF'));
+  });
+
+  it('after saving: pick the right property, and the ones who paid come off only when told to', async () => {
+    const row = { line: 2, owner: 'John Smith' };
+    unclearRows = [
+      { line: 2, text: 'John Smith', row, candidates: [{ parcelId: 'p1', address: '5 Oak St', owner: 'Smith John', useCode: 'A1', valueCents: 20_000_000 }, { parcelId: 'p2', address: '9 Pine St', owner: 'Smith John', useCode: 'C1' }] },
+    ];
+    files = [file({ status: 'saved', uploadId: 'up1', check, saved: { matched: 3900, unclear: 1, notFound: 0, missing: 4000, partial: true } })];
+    await render('/ops?tab=sources');
+    const box = document.body.querySelector('[data-testid="record-file"]') as HTMLElement;
     const ask = box.querySelector('[data-testid="records-replace"]') as HTMLElement;
-    expect(ask.textContent).toContain("4,000 records from before aren't on this roll");
+    expect(ask.textContent).toContain("4,000 records from before aren't on this list");
     expect(find(ask, 'Remove the 4,000').disabled).toBe(true);
-    expect(replaceRoll).not.toHaveBeenCalled();
     await act(async () => (ask.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
     await press(ask, 'Remove the 4,000');
     expect(replaceRoll).toHaveBeenCalledWith('up1', true);
-    expect(box.textContent).toContain('4,000 records from the last roll are coming off the list.');
-  });
-
-  it('a file with nothing in it, or a dropped connection, says so', async () => {
-    await render('/ops?tab=sources');
-    const box = document.body.querySelector('[aria-label="Upload records"]') as HTMLElement;
-    await fill(box, 'Account,Owner,Property Address\n');
-    await press(box, 'Add to the lists');
-    expect(box.querySelector('[role="alert"]')!.textContent).toContain('No rows were found');
-    expect(startUpload).not.toHaveBeenCalled();
-    uploadRows.mockRejectedValueOnce(new Error('offline'));
-    await fill(box, 'Account,Owner,Property Address\nA1,JO,1 MAIN ST');
-    await press(box, 'Add to the lists');
-    expect(box.querySelector('[role="alert"]')!.textContent).toBe('The upload stopped: offline. Send the same file again; nothing is added twice.');
+    await press(box, 'Help with 1');
+    expect(find(box, 'Add the ones picked').disabled).toBe(true);
+    await press(box, '9 Pine St');
+    await press(box, 'Add 1');
+    expect(placeRecords).toHaveBeenCalledWith({ county: 'Midland', kind: 'tax_delinquent', uploadId: 'up1', picks: [{ row, parcelIds: ['p2'] }] });
+    expect(records.placed).toHaveBeenCalledWith('f1', [2]);
+    expect(box.textContent).toContain('Every one is matched.');
   });
 
   it('says what is due, and nothing when nothing is', async () => {

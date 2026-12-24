@@ -241,7 +241,7 @@ export type RecordLine = {
 };
 
 type Column = { want: RegExp[]; not?: RegExp };
-type ColumnKey = "contactName" | "yearsOwed" | "year" | "owed" | "address" | "owner" | "date" | "caseNumber";
+type ColumnKey = "contactName" | "style" | "yearsOwed" | "year" | "owed" | "address" | "owner" | "date" | "caseNumber";
 const OWNER_NOT = /\b(mail(ing)?|address|executor|executrix|administrator|representative|applicant|attorney|plaintiff|tenant|city|state|zip|id|number|no|phone|street|company code)\b/i;
 /**
  * The columns county offices send, best name first: "Property Address" is taken over a bare "Address", and an
@@ -249,6 +249,8 @@ const OWNER_NOT = /\b(mail(ing)?|address|executor|executrix|administrator|repres
  */
 const COLUMNS: Record<ColumnKey, Column> = {
   contactName: { want: [/\b(executor|executrix|administrator|administratrix|personal representative|representative|applicant)\b/i], not: /\b(address|phone|e-?mail|city|state|zip|attorney)\b/i },
+  // How a court names a case: "In the Estate of John Doe, Deceased". Read by namesInStyle, never as a name itself.
+  style: { want: [/^(case |cause )?(style|caption)( of (the )?(case|cause))?$/i, /^(case|cause) (name|title|description)$/i] },
   yearsOwed: { want: [/\byears? (owed|delinquent|due|past due)\b/i, /(\bnumber|\bno\.?|#)\s*(of\s+)?years\b/i] },
   year: { want: [/^(tax |delinquent )?years?$/i, /\btax years?\b/i] },
   owed: { want: [/\b(total|amount|amt|balance)\b.*\b(due|owed|owing|delinquent)\b/i, /\b(balance|owed|amount|amt|total)\b/i, /\b(due|levy|taxes)\b/i], not: /\b(dates?|years?|value|by|market|appraised)\b/i },
@@ -302,12 +304,41 @@ const cellsOfText = (text: string) => {
   return first.includes("\t") ? text.replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.split("\t").map((c) => c.replace(/^"(.*)"$/, "$1"))) : parseCsv(text);
 };
 
+/** Aliases and "et al" off a name in a case title. */
+const caseName = (s: string) =>
+  s.replace(/[,;]?\s*\b(et\s+(al|ux|vir)|a\/?k\/?a|f\/?k\/?a|also known as|formerly known as|individually|as (trustee|executor|administrator))\b.*$/i, "").replace(/^[\s,;:]+|[\s,;:.]+$/g, "").trim();
+
+/**
+ * Whose property a court case is about, from its title: who died (probate), both spouses (divorce), the landlord who
+ * filed (eviction, never the tenant), or the one sued (lis pendens). Nothing when the title doesn't say so plainly.
+ */
+export function namesInStyle(style: string, kind: RecordKind): string[] {
+  const s = style.replace(/\s+/g, " ").trim();
+  const sides = s.split(/\s+v(?:s|ersus)?\.?\s+/i);
+  let names: string[] = [];
+  if (kind === "probate") {
+    const m = s.match(/\bestate of:?\s+(.+)$/i);
+    if (m && !/\b(incapacitated|ward|minor|guardianship)\b/i.test(s)) names = [m[1].replace(/[,(]?\s*\b(deceased|decedent|dec'?d)\b.*$/i, "")];
+  } else if (kind === "divorce") {
+    const m = s.match(/\bmarriage of:?\s+(.+)$/i);
+    if (m) names = m[1].replace(/[,;]?\s*\band in the interests? of\b.*$/i, "").split(/\s+(?:and|&)\s+/i);
+    else if (sides.length === 2) names = sides;
+    if (names.length !== 2) names = [];
+  } else if (kind === "eviction" && sides.length === 2) names = [sides[0]];
+  else if (kind === "lis_pendens" && sides.length === 2) names = [sides[1]];
+  return names.map(caseName).filter((n) => n.includes(" ") && n.length <= 120);
+}
+
+/** A notice of a foreclosure sale, filed among other records: its home goes in the auction list, and its owner isn't contacted. */
+const FORECLOSURE_NOTICE = /\b(trustee'?s'? sale|pre-?foreclosure|foreclosure (sale|notice)|notice of (foreclosure|default|(substitute )?trustee|sale))\b/i;
+
 /** Which column is which, by its name in the header; undefined when this row isn't a header. */
 function columnsOf(row: string[], kind?: RecordKind): Partial<Record<ColumnKey, number>> | undefined {
   const at: Partial<Record<ColumnKey, number>> = {};
   const taken = new Set<number>();
   const heads = row.map((h) => h.replace(/[_\s]+/g, " ").trim());
   for (const key of Object.keys(COLUMNS) as ColumnKey[]) {
+    if (key === "style" && kind === "tax_delinquent") continue;
     if ((key === "contactName" && kind && kind !== "probate") || ((key === "owed" || key === "year" || key === "yearsOwed") && kind && kind !== "tax_delinquent")) continue;
     const { want, not } = key === "owner" && kind === "eviction" ? EVICTION_OWNER : COLUMNS[key];
     for (const re of want) {
@@ -319,7 +350,7 @@ function columnsOf(row: string[], kind?: RecordKind): Partial<Record<ColumnKey, 
       break;
     }
   }
-  return at.address !== undefined || at.owner !== undefined || (kind === "tax_delinquent" && at.caseNumber !== undefined && at.owed !== undefined) ? at : undefined;
+  return at.address !== undefined || at.owner !== undefined || (kind !== undefined && at.style !== undefined) || (kind === "tax_delinquent" && at.caseNumber !== undefined && at.owed !== undefined) ? at : undefined;
 }
 
 function readLines(text: string, kind?: RecordKind): ReadLine[] {
@@ -340,11 +371,15 @@ function readLines(text: string, kind?: RecordKind): ReadLine[] {
     const rest = r.filter((_, i) => !taken.has(i)).map((c) => c.trim()).filter(Boolean);
     const years = taxYears(cell(r, at.year));
     const count = Number(cell(r, at.yearsOwed));
-    return [{
+    const style = cell(r, at.style);
+    const named = cell(r, at.owner);
+    // A divorce is about both of them: a line each, the same case.
+    const owners = named ? [named] : style && kind ? namesInStyle(style, kind) : [];
+    return (owners.length ? owners : [undefined]).map((owner) => ({
       line,
       raw,
       address: cell(r, at.address),
-      owner: cell(r, at.owner),
+      owner,
       date: recordDate(cell(r, at.date)),
       caseNumber: cell(r, at.caseNumber),
       detail: rest.join(" · ").slice(0, 200) || undefined,
@@ -352,7 +387,7 @@ function readLines(text: string, kind?: RecordKind): ReadLine[] {
       ...(years.length ? { years } : {}),
       ...(Number.isInteger(count) && count > 0 && count < 100 ? { yearsOwed: count } : {}),
       ...(at.contactName !== undefined ? { contactName: cell(r, at.contactName)?.slice(0, 120) } : {}),
-    }];
+    }));
   });
 }
 
@@ -380,6 +415,8 @@ export type RecordFile = {
   empty: number;
   /** Tax accounts whose lines come to nothing owed: left out. */
   paid: number;
+  /** Notices of a foreclosure sale among the lis pendens: left out, since those owners are never contacted. */
+  foreclosures: number;
 };
 
 /**
@@ -387,10 +424,13 @@ export type RecordFile = {
  * per taxing office) each account once, with its lines added up and its years counted.
  */
 export function readRecordFile(text: string, kind: RecordKind): RecordFile {
-  const lines = readLines(text, kind);
+  const all = readLines(text, kind);
+  const lines = kind === "lis_pendens" ? all.filter((r) => !FORECLOSURE_NOTICE.test(r.raw)) : all;
+  const foreclosures = all.length - lines.length;
+  const read = new Set(all.map((r) => r.line)).size;
   const usable = lines.filter((r) => r.address || r.owner || (kind === "tax_delinquent" && r.caseNumber));
   const empty = lines.length - usable.length;
-  if (kind !== "tax_delinquent") return { rows: usable.map(asRecord), read: lines.length, empty, paid: 0 };
+  if (kind !== "tax_delinquent") return { rows: usable.map(asRecord), read, empty, paid: 0, foreclosures };
   const accounts = new Map<string, ReadLine & { allYears: Set<string> }>();
   const seen = new Set<string>();
   for (const r of usable) {
@@ -419,7 +459,7 @@ export function readRecordFile(text: string, kind: RecordKind): RecordFile {
       rows.push({ ...r, ...(yearsOwed ? { yearsOwed } : {}) });
     }
   }
-  return { rows, read: lines.length, empty, paid };
+  return { rows, read, empty, paid, foreclosures };
 }
 
 /** A person's name as written on a court list ("John A Smith") the roll's way round too ("SMITH JOHN A"). */

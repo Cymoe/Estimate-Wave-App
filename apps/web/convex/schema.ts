@@ -1453,18 +1453,22 @@ export default defineSchema({
     contactName: v.optional(v.string()),
     // The last file this record was in: a new tax roll drops the ones that weren't (signals.ts replaceRoll).
     uploadId: v.optional(v.id("sellerUploads")),
+    // Midland's city, school, college and hospital taxes are billed by the appraisal district ("cad"), the county's by
+    // the tax office: the same account can owe both, and a new roll from one never drops the other's.
+    source: v.optional(v.literal("cad")),
   })
     .index("by_source_id", ["sourceId"])
     .index("by_parcel", ["parcelId"])
     .index("by_county_and_kind", ["county", "kind"])
     .index("by_county_kind_and_date", ["county", "kind", "date"])
-    .index("by_county_kind_and_upload", ["county", "kind", "uploadId"]),
+    .index("by_county_kind_source_and_upload", ["county", "kind", "source", "uploadId"]),
 
   // One county file being uploaded, a few hundred rows at a time (signals.ts startUpload). A tax roll replaces the
   // one before only once every row has arrived and staff confirmed how many owners drop off.
   sellerUploads: defineTable({
     county: v.string(),
     kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    source: v.optional(v.literal("cad")),
     // Rows the file has, and rows received so far.
     rows: v.number(),
     received: v.number(),
@@ -1475,6 +1479,93 @@ export default defineSchema({
     startedAt: v.string(),
     finishedAt: v.optional(v.string()),
   }).index("by_county_kind_and_start", ["county", "kind", "startedAt"]),
+
+  // A records request emailed to a county office (recordRequests.ts): one row each time it's asked.
+  recordRequests: defineTable({
+    // Which office and list (lib/recordOffices.ts).
+    office: v.string(),
+    email: v.string(),
+    name: v.string(),
+    phone: v.string(),
+    subject: v.string(),
+    body: v.string(),
+    status: v.union(v.literal("sending"), v.literal("sent"), v.literal("failed")),
+    error: v.optional(v.string()),
+    // The office's answer comes to r-<token>@REPLY_DOMAIN, into the app; or to the asker's own email when replies aren't set up.
+    replyToken: v.string(),
+    repliesHere: v.optional(v.boolean()),
+    // Ask again three months on. Only ever switched on by staff.
+    repeat: v.boolean(),
+    askedBy: v.id("users"),
+    createdAt: v.string(),
+    sentAt: v.optional(v.string()),
+    answeredAt: v.optional(v.string()),
+    // When staff last wrote back on it (a PDF: "could you send a spreadsheet").
+    wroteBackAt: v.optional(v.string()),
+  })
+    .index("by_office", ["office", "createdAt"])
+    .index("by_token", ["replyToken"]),
+
+  // An email that came back on a request. Its files are recordFiles.
+  recordReplies: defineTable({
+    requestId: v.id("recordRequests"),
+    emailId: v.string(),
+    from: v.string(),
+    subject: v.string(),
+    text: v.string(),
+    // From the office that was asked, as far as the email's own checks can tell.
+    trusted: v.boolean(),
+    auto: v.boolean(),
+    receivedAt: v.string(),
+    status: v.union(v.literal("loading"), v.literal("done"), v.literal("failed")),
+    files: v.number(),
+    error: v.optional(v.string()),
+  })
+    .index("by_email_id", ["emailId"])
+    .index("by_request", ["requestId", "receivedAt"]),
+
+  // A county list, emailed back or picked by staff: kept as it came, checked, and saved to the lists only when staff
+  // say so (recordFiles.ts). The rows themselves are in private storage, not here.
+  recordFiles: defineTable({
+    county: v.string(),
+    kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    source: v.optional(v.literal("cad")),
+    requestId: v.optional(v.id("recordRequests")),
+    replyId: v.optional(v.id("recordReplies")),
+    // The email's own id for this attachment, so one read twice is one file.
+    attachmentId: v.optional(v.string()),
+    uploadedBy: v.optional(v.id("users")),
+    from: v.optional(v.string()),
+    name: v.string(),
+    receivedAt: v.string(),
+    updatedAt: v.string(),
+    originalId: v.id("_storage"),
+    rowsId: v.optional(v.id("_storage")),
+    unclearId: v.optional(v.id("_storage")),
+    status: v.union(
+      v.literal("held"), v.literal("checking"), v.literal("ready"), v.literal("saving"), v.literal("saved"), v.literal("unreadable"), v.literal("failed"), v.literal("set_aside"),
+    ),
+    error: v.optional(v.string()),
+    check: v.optional(v.object({
+      read: v.number(),
+      rows: v.number(),
+      matched: v.number(),
+      unclear: v.number(),
+      paid: v.number(),
+      empty: v.number(),
+      foreclosures: v.number(),
+      newest: v.optional(v.string()),
+      warnings: v.array(v.string()),
+    })),
+    uploadId: v.optional(v.id("sellerUploads")),
+    // Rows saved so far; then what saving did.
+    progress: v.optional(v.number()),
+    saved: v.optional(v.object({ matched: v.number(), unclear: v.number(), notFound: v.number(), missing: v.number(), partial: v.boolean() })),
+    // Lines staff have placed by hand since.
+    placed: v.optional(v.array(v.number())),
+  })
+    .index("by_received", ["receivedAt"])
+    .index("by_reply", ["replyId"]),
 
   // How many homes are on each list, refreshed after each sync.
   sellerCounts: defineTable({
