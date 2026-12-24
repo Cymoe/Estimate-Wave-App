@@ -3,7 +3,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation, type ActionCtx } from "./_generated/server";
-import { USA_TRACE_TIMEOUT_MS } from "./lib/personalSources";
+import { TURN_MISSED, USA_TRACE_TIMEOUT_MS } from "./lib/personalSources";
 import { timedFetch } from "./lib/skipTrace";
 
 const source = "usaskips-trace";
@@ -60,6 +60,6 @@ export function gateUsaTrace(
         await ctx.runMutation(internal.usaTraceGate.release, slot).catch(() => {});
       }
     }
-    throw Error("Too little time left to start a USASkips lookup safely.");
+    throw Error(TURN_MISSED);
   };
 }

@@ -2180,6 +2180,8 @@ export default defineSchema({
     phoneCents: v.optional(v.number()),
     // A lookup tried again on its own after a source said "slow down": how many times so far.
     attempt: v.optional(v.number()),
+    // How many times it went back in line because USASkips never got to it.
+    turns: v.optional(v.number()),
     // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
     skip: v.optional(v.array(v.string())),
   })

@@ -1,3 +1,4 @@
+import { TURN_MISSED } from "./personalSources";
 import type { Doc } from "../_generated/dataModel";
 import { bundledSources, contactSource, extraSource } from "./fieldPlan";
 import { CREDIT_WAIT, isOutOfCredit, MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
@@ -9,15 +10,15 @@ export type SourceRetries = NonNullable<Doc<"outreachQueue">["retrySources"]>;
 export const retryFields = ["phone", "email"] as const;
 export const SAVED_REPLY_HOLD = "Check the saved reply before buying another lookup.";
 const usaTries = (cell: Cell) => cell.tries?.filter(t => t.source === "usaskips") ?? [];
-// USASkips had no credit when this held owner's turn came, so no search
-// ran. Its approval can be asked for again once the account is topped up.
-const creditStopped = (cell: Cell) => {
+// USASkips had no credit, or its line was too long, when this held owner's
+// turn came. No search ran, so its approval can be asked for again.
+const neverAsked = (cell: Cell) => {
   const tries = usaTries(cell);
   return cell.status === "failed" && tries.length > 0 &&
-    tries.every(t => t.outcome === "skipped" ? t.note === CREDIT_WAIT : t.outcome === "error" && isOutOfCredit(t.note)) &&
+    tries.every(t => t.outcome === "skipped" ? t.note === CREDIT_WAIT : t.outcome === "error" && (isOutOfCredit(t.note) || t.note === TURN_MISSED)) &&
     !!cell.tries?.some(t => t.source === "lookup" && t.outcome === "skipped" && t.note === SAVED_REPLY_HOLD);
 };
-export const reviewHold = (cell: Cell) => cell.status === "failed" && (cell.error === SAVED_REPLY_HOLD || creditStopped(cell));
+export const reviewHold = (cell: Cell) => cell.status === "failed" && (cell.error === SAVED_REPLY_HOLD || neverAsked(cell));
 
 // The source was connected at approval but never reached. Require both
 // halves of the same held bundle to corroborate that before offering it.
@@ -28,7 +29,7 @@ export function heldBundle(cells: { phone: Cell; email: Cell }, budget: Doc<"out
     return reviewHold(cell) && !cell.simulated && !cell.source && !cell.chargedCents &&
       cell.budgetId === budget._id && cell.requestedBy === budget.requestedBy &&
       hold?.outcome === "skipped" && hold.note === SAVED_REPLY_HOLD &&
-      (!usaTries(cell).length || creditStopped(cell));
+      (!usaTries(cell).length || neverAsked(cell));
   });
 }
 

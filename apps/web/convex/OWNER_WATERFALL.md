@@ -65,7 +65,7 @@ agents and ambiguous names. Recheck matching Tracerfy, EnformionGO, USASkips,
 Skipreach and FastAppend receipts
 for the current organization, list and contact while the encrypted copies
 remain available (14 days). Existing results and public searches come first.
-A free search cooldown holds paid discovery. Keep each field with the officer
+A free search at its limit is skipped and approved paid searches carry on. Keep each field with the officer
 who matched. Check opt-outs and deliverability before saving a mailbox.
 Never release a new phone before DNC clearance. A company phone unlock may
 cost $2 from the separately approved wallet even if a number is blocked.
@@ -127,6 +127,11 @@ the primary officer and street against the current filing, and uses only
 that person and address. Unresolved identity, prior attempts, opt-outs and
 unreadable evidence still block the retry. Rejected data stays private.
 Email checks on this retry use free sources. New phones still require DNC.
+
+When a free search reaches its limit, that source is skipped for the rest of
+the lookup and the approved paid sources continue within the same cap. USASkips
+takes one owner at a time. An owner still in line when its worker must stop goes
+back in line under the same approval, up to six times. Nothing was sent.
 
 If USASkips runs out of credit, those held owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer

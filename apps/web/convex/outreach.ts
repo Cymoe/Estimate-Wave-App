@@ -3809,6 +3809,35 @@ export const exaPaused = internalQuery({
   },
 });
 
+/** Six turns of several minutes each. After that the owner stays on offer for a new approval. */
+const LAST_TURN = 6;
+/** An approved lookup USASkips never got to: the same approval, sources and price, behind the owners already in line. */
+export const backInLine = internalMutation({
+  args: { queueId: v.id("outreachQueue"), fields: v.array(outreachField) },
+  handler: async (ctx, { queueId, fields }) => {
+    const job = await ctx.db.get(queueId);
+    const c = job && await ctx.db.get(job.contactId);
+    const turns = (job?.turns ?? 0) + 1;
+    if (!job || !c || job.state !== "active" || !job.budgetId || turns > LAST_TURN) return [];
+    const cells = { ...cellsOf(c) };
+    const again = fields.filter(f => job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
+    if (!again.length) return [];
+    // Later than this turn's stamp, so its watchdog leaves the next one alone.
+    const at = new Date(Math.max(Date.now(), Date.parse(job.at) + 1)).toISOString();
+    for (const f of again) cells[f] = { ...cellFor(cells, f), at };
+    await ctx.db.patch(c._id, { enrichment: cells, updatedAt: at });
+    // Move the phone's price to the next turn. It is never held twice.
+    await ctx.db.patch(queueId, { fields: job.fields.filter(f => !again.includes(f)), ...(again.includes("phone") ? { phoneCents: undefined } : {}) });
+    const { _id, _creationTime, startedAt, screen, phoneCents: price, ...rest } = job;
+    void [_id, _creationTime, startedAt, screen];
+    const wait = 5_000;
+    await ctx.db.insert("outreachQueue", { ...rest, fields: again, at, turns, state: "queued", notBefore: Date.now() + wait,
+      ...(again.includes("phone") && price !== undefined ? { phoneCents: price } : {}) });
+    await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
+    return again;
+  },
+});
+
 export const busyNote = (source: string, ms: number) => `${source} didn't answer or asked us to slow down; trying again in ${Math.round(ms / 60_000)} min`;
 
 /**
