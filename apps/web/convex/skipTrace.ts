@@ -12,9 +12,9 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
-import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, CREDIT_WAIT, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
-import { personalSources } from "./lib/personalSources";
+import { TURN_MISSED, personalSources } from "./lib/personalSources";
 import { gateUsaTrace } from "./usaTraceGate";
 import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
@@ -161,7 +161,6 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const plan = explicit && direct && input.investor
     ? buildPersonPlan(ctx, direct, wanted, reviewedRetry) : undefined;
   let hold: string | undefined;
-  const limited = () => { if (plan) hold = "Free source rate limit. Wait before retrying. Paid lookup paused."; };
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
   const storageState = { failed: false, review: false };
@@ -235,31 +234,27 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     if (!wasConnected) external.push({ ...s, connected: false });
     else if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
-      if (s.name === "tracerfy") {
-        // Only if the free sources leave a gap, once for phone and email together.
-        let ready: Promise<boolean> | undefined;
-        external.push({ ...s, creditReady: () => (ready ??= canTraceAfterHold()) });
-      } else {
-        const ready = await ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name });
-        external.push(ready ? s : { ...s, skipNote: CREDIT_WAIT });
-      }
+      // Only when this source's turn comes, once for phone and email together.
+      // An owner who never reaches the source must not use up its one probe.
+      let ready: Promise<boolean> | undefined;
+      external.push({ ...s, creditReady: () => (ready ??= s.name === "tracerfy"
+        ? canTraceAfterHold() : ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name })) });
     } else external.push(s);
   }
   // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
-  // A source cooldown blocks escalation and further requests to that
-  // source. Independent free routes can still finish the missing field.
+  // A free source's limit stops requests to that source only. The lookup
+  // carries on to the sources in its approval, within the same cap.
   let exaPaused = false, tregPaused = false;
   const lookup = lookupSearch(ctx, direct, () => {
     exaPaused = !!plan;
-    limited();
   });
   const search: typeof lookup = query => exaPaused ? Promise.resolve([]) : lookup(query);
   const { calls, observed } = observeTreg();
   const send = memoTreg(current, async (url, init) => {
     if (tregPaused) return new Response(null, { status: 429 });
     const response = await observed(url, init);
-    if (response.status === 429) { tregPaused = !!plan; limited(); }
+    if (response.status === 429) tregPaused = !!plan;
     return response;
   });
   const free = discovery && queueId && input.company && !attempt
@@ -310,6 +305,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
       .catch(() => console.warn("Treg tracking unavailable"));
   });
   if (direct && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
+  // A free search cut short by its limit is not a miss.
+  const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregPaused ? ["treg"] : []), ...(exaPaused || tregPaused ? ["linked"] : [])]);
+  for (const o of outcomes) o.tries = o.tries.map(t => t.outcome === "miss" && cutShort.has(t.source)
+    ? { ...t, outcome: "skipped", note: "Free search limit reached" } : t);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
@@ -345,6 +344,15 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     if (waitsOn) {
       await ctx.runMutation(internal.outreach.recordEnrichment, { contactId, field, ...scope, error: creditWaitError(waitsOn), tries: o.tries, bulkDnc: field === "phone" && (spend ? bulkDnc : bulk) });
       continue;
+    }
+    // USASkips takes one owner at a time. One still in line when this worker
+    // must stop keeps its approval and goes back in line. Nothing was sent.
+    if (plan && queueId && !o.source && o.tries.some(t => t.source === "usaskips" && t.note === TURN_MISSED)) {
+      const both = field === "phone" && emailOutcome && !emailOutcome.source && wanted.includes("email") &&
+        emailOutcome.tries.some(t => t.source === "usaskips" && t.note === TURN_MISSED);
+      const again: Field[] = await ctx.runMutation(internal.outreach.backInLine, { queueId, fields: both ? ["phone", "email"] : [field] });
+      for (const f of again) retrying.add(f);
+      if (again.length) continue;
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
     // A throttled or interrupted work search may already have been

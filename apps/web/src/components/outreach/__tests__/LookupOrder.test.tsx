@@ -28,8 +28,8 @@ it('opens a read-only reference using the worker order and current connection st
     expect(text.indexOf('Free sources first')).toBeLessThan(text.indexOf('Paid sources in order'));
     expect(text).toContain('each missing field');
     expect(text).toContain('approved lookups');
-    expect(text).toContain('provider cap');
-    expect(text).toContain('one $19.80 limit across lookups, retries and screening');
+    expect(text).toContain('Your Outreach wallet is charged only for phones found.');
+    expect(text).not.toMatch(/\bcap\b|\$19\.80/);
     expect(text).toContain('only with newly available sources');
     expect(text).toContain('Verify email');
     expect(text).toContain('Do Not Call (DNC)');

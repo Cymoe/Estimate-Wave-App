@@ -27,7 +27,7 @@ import { eligible as eligibleOwner } from "./freePass";
 import { bundledSources, contactSource } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { SAVED_REPLY_HOLD, eligibleSources, heldBundle, pairBundledOffers, recentMiss, retainHistory, reviewHold, retryFields, type SourceRetries } from "./lib/sourceRetries";
-import { bindCampaign, maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
+import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
 import { HELD_TEXT, heldAmong } from "./lib/foreclosureHold";
@@ -3576,7 +3576,6 @@ const enrichDef = mutationDef({
     const place = new Map<string, number>();
     const later = new Set<number>(jobs.length ? [0] : []);
     for (const { contact, fields: open, rows, retrySources } of jobs) {
-      if (open.some(f => f !== "research")) await bindCampaign(ctx, budgetId, contact);
       const family = isCompany(contact) && open.some((f) => f === "phone" || f === "email") ? familyKey(contact.name) : undefined;
       const turn = family ? (place.get(family) ?? 0) : 0;
       if (family) place.set(family, turn + 1);
@@ -3898,6 +3897,35 @@ export const exaPaused = internalQuery({
   handler: async (ctx) => {
     const row = await ctx.db.query("sourcePace").withIndex("by_source", (q) => q.eq("source", "exa-keyless")).unique();
     return (row?.nextAt ?? 0) > Date.now() + 46_000;
+  },
+});
+
+/** Six turns of several minutes each. After that the owner stays on offer for a new approval. */
+const LAST_TURN = 6;
+/** An approved lookup USASkips never got to: the same approval, sources and price, behind the owners already in line. */
+export const backInLine = internalMutation({
+  args: { queueId: v.id("outreachQueue"), fields: v.array(outreachField) },
+  handler: async (ctx, { queueId, fields }) => {
+    const job = await ctx.db.get(queueId);
+    const c = job && await ctx.db.get(job.contactId);
+    const turns = (job?.turns ?? 0) + 1;
+    if (!job || !c || job.state !== "active" || !job.budgetId || turns > LAST_TURN) return [];
+    const cells = { ...cellsOf(c) };
+    const again = fields.filter(f => job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
+    if (!again.length) return [];
+    // Later than this turn's stamp, so its watchdog leaves the next one alone.
+    const at = new Date(Math.max(Date.now(), Date.parse(job.at) + 1)).toISOString();
+    for (const f of again) cells[f] = { ...cellFor(cells, f), at };
+    await ctx.db.patch(c._id, { enrichment: cells, updatedAt: at });
+    // Move the phone's price to the next turn. It is never held twice.
+    await ctx.db.patch(queueId, { fields: job.fields.filter(f => !again.includes(f)), ...(again.includes("phone") ? { phoneCents: undefined } : {}) });
+    const { _id, _creationTime, startedAt, screen, phoneCents: price, ...rest } = job;
+    void [_id, _creationTime, startedAt, screen];
+    const wait = 5_000;
+    await ctx.db.insert("outreachQueue", { ...rest, fields: again, at, turns, state: "queued", notBefore: Date.now() + wait,
+      ...(again.includes("phone") && price !== undefined ? { phoneCents: price } : {}) });
+    await ctx.scheduler.runAfter(wait, internal.outreach.pump, {});
+    return again;
   },
 });
 
@@ -4355,7 +4383,6 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
       for (const f of fields) for (const s of retrySources[f] ?? []) sources.add(s);
       asked++;
       if (dryRun) continue;
-      await bindCampaign(ctx, budgetId, c);
       const next = { ...cells };
       for (const f of fields) next[f] = { status: "running", at: now, budgetId, tries: cells[f].tries };
       await ctx.db.patch(c._id, { enrichment: next, updatedAt: now });
@@ -4394,7 +4421,6 @@ export const retryFailed = mutation({
       if (!open.length) continue;
       asked++;
       if (dryRun) continue;
-      await bindCampaign(ctx, budgetId, c);
       const enrichment = { ...cells };
       for (const field of open) enrichment[field] = { status: "running", at: now, budgetId };
       await ctx.db.patch(c._id, { enrichment, updatedAt: now });

@@ -1,6 +1,5 @@
 // Shared by the worker and the read-only explanation under Data sources.
 // A rate here is a minimum safe reservation, never permission to call.
-export const DEFAULT_CAP_CENTS = 1980;
 export const contactOrder = [
   { id: "leadmagic", label: "LeadMagic", needs: "Work email · verified company site", micros: 19_800 },
   { id: "usaskips", label: "USASkips", needs: "Personal phone or email", micros: 20_000 },

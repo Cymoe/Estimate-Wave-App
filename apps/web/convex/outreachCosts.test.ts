@@ -72,7 +72,7 @@ test("one $20 limit for simultaneous pages and workers, down to the last microdo
   expect(fetch).not.toHaveBeenCalled();
 });
 
-test("the server supplies the $19.80 default and isolates results by organization, list and approval", async () => {
+test("an approval has no provider cap by default and isolates results by organization, list and approval", async () => {
   const { t, as, organizationId, userId, listId, approve, report, contact, queue } = await fixture();
   const outsider = await signUp(t, "other@fixture.example");
   const id = await contact("A");
@@ -80,15 +80,16 @@ test("the server supplies the $19.80 default and isolates results by organizatio
   await as.mutation(api.outreach.enrich, { organizationId, contactIds: [id], listId, fields: ["email"] });
   const [{ budgetId }] = await queue();
   const result = await report();
-  expect(result).toMatchObject({ capCents: 1980, active: true });
+  expect(result).toMatchObject({ active: true });
+  expect(result!.capCents).toBeUndefined();
   expect(await as.query(api.outreachCosts.latest, { organizationId })).toBeNull();
   await expect(outsider.as.query(api.outreachCosts.latest, { organizationId, listId })).rejects.toThrow(/access/);
   expect(await t.run(ctx => reserveUsage(ctx, budgetId!, outsider.organizationId, "tracerfy", 1))).toMatchObject({ ok: false });
   const runKey = result!.runKey;
   await expect(approve(runKey, 2001)).rejects.toThrow(/different approval/);
-  await expect(t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey, capCents: 1980 }))).rejects.toThrow(/different approval/);
-  await expect(t.run(ctx => openBudget(ctx, organizationId, outsider.userId, listId, { runKey, capCents: 1980 }))).rejects.toThrow(/different approval/);
-  expect(await approve(runKey, 1980)).toBe(budgetId);
+  await expect(t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey }))).rejects.toThrow(/different approval/);
+  await expect(t.run(ctx => openBudget(ctx, organizationId, outsider.userId, listId, { runKey }))).rejects.toThrow(/different approval/);
+  expect(await t.run(ctx => openBudget(ctx, organizationId, userId, listId, { runKey }))).toBe(budgetId);
   expect(await report()).toEqual(result);
 });
 

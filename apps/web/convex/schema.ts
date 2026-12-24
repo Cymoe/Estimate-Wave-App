@@ -2128,8 +2128,7 @@ export default defineSchema({
   // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
   outreachBudgets: defineTable({
     fieldPlan: v.optional(v.boolean()),
-    // Running organization total for Midland 5+ company investors through
-    // this approval's last reservation. Mixed approvals bind only these owners.
+    // Retired with the shared Midland limit. Older approvals still carry them.
     midlandThroughMicros: v.optional(v.number()),
     midlandMembers: v.optional(v.array(v.id("outreachContacts"))),
     // Search adapters connected when the run was approved. No keys or credentials.
@@ -2142,7 +2141,8 @@ export default defineSchema({
     listId: v.optional(v.id("outreachLists")),
     requestedBy: v.id("users"),
     runKey: v.string(),
-    capCents: v.number(),
+    // Older approvals only. A new one is limited by the wallet and the providers' prepaid credits.
+    capCents: v.optional(v.number()),
     usedMicros: v.number(),
     blocked: v.number(),
     verifiedEmails: v.number(),
@@ -2153,7 +2153,6 @@ export default defineSchema({
     })),
   })
     .index("by_org_run", ["organizationId", "runKey"])
-    .index("by_org_midland", ["organizationId", "midlandThroughMicros"])
     .index("by_org_list", ["organizationId", "listId"]),
   // Private provider replies. Only the encrypted file holds the response and inputs.
   // Metadata survives expiry for reconciliation. No file URL is exposed to clients.
@@ -2222,6 +2221,8 @@ export default defineSchema({
     phoneCents: v.optional(v.number()),
     // A lookup tried again on its own after a source said "slow down": how many times so far.
     attempt: v.optional(v.number()),
+    // How many times it went back in line because USASkips never got to it.
+    turns: v.optional(v.number()),
     // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
     skip: v.optional(v.array(v.string())),
   })
