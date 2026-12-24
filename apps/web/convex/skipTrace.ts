@@ -12,6 +12,7 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
+import { answered, FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
 import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
@@ -39,7 +40,7 @@ import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
 
-type TraceArgs = { listId?: import("./_generated/dataModel").Id<"outreachLists">; retry?: boolean; unified?: boolean; discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[] };
+type TraceArgs = { listId?: import("./_generated/dataModel").Id<"outreachLists">; retry?: boolean; unified?: boolean; discovery?: boolean; bulk?: boolean; queueId?: import("./_generated/dataModel").Id<"outreachQueue">; contactId: import("./_generated/dataModel").Id<"outreachContacts">; fields: Field[]; attempt?: number; skip?: string[]; asked?: string[] };
 
 /** The sources' fetch: calls to a rate-limited source (the Comptroller) wait their turn in one line shared by every lookup. */
 const reserveSlot = (ctx: ActionCtx) => (source: string, gapMs: number) => ctx.runMutation(internal.outreach.paceSlot, { source, gapMs });
@@ -112,7 +113,7 @@ async function retryWhenBusy(ctx: ActionCtx, job: Omit<TraceArgs, "fields">, o: 
 export const trace = internalAction({
   /** queueId: the lookup's place in the queue (outreach.ts pump), freed when it ends so the next one waiting starts. */
   /** skip: sources not asked this time (they missed this owner before; the lookup is for a newly connected source). */
-  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), listId: v.optional(v.id("outreachLists")), retry: v.optional(v.boolean()), unified: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())) },
+  args: { contactId: v.id("outreachContacts"), fields: v.array(outreachField), queueId: v.optional(v.id("outreachQueue")), bulk: v.optional(v.boolean()), listId: v.optional(v.id("outreachLists")), retry: v.optional(v.boolean()), unified: v.optional(v.boolean()), discovery: v.optional(v.boolean()), attempt: v.optional(v.number()), skip: v.optional(v.array(v.string())), asked: v.optional(v.array(v.string())) },
   handler: async (ctx, args: TraceArgs): Promise<null> => {
     const { queueId } = args;
     try {
@@ -136,7 +137,7 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queueId, bulk, discovery, unified, listId }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked, queueId, bulk, discovery, unified, listId }: TraceArgs) {
   const startedAt = Date.now();
   const job = queueId && { contactId, queueId, listId };
   const current = async (): Promise<boolean> => !!job && ctx.runQuery(internal.outreach.lookupCurrent, job);
@@ -232,7 +233,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
     const wasConnected = approval?.lookupSources?.includes(s.name) ??
       (!extraSource(s.name) && s.name !== "leadmagic" && s.name !== "leadmagic-mobile");
     if (!wasConnected) external.push({ ...s, connected: false });
-    else if (skip?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
+    else if (skip?.includes(s.name) || asked?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
       // Only when this source's turn comes, once for phone and email together.
       // An owner who never reaches the source must not use up its one probe.
@@ -260,7 +261,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY ? [webPerson(spend)] : [])]
+  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY && !asked?.includes("claude") ? [webPerson(spend)] : [])]
     .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
       ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -308,7 +309,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   // A free search cut short by its limit is not a miss.
   const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregPaused ? ["treg"] : []), ...(exaPaused || tregPaused ? ["linked"] : [])]);
   for (const o of outcomes) o.tries = o.tries.map(t => t.outcome === "miss" && cutShort.has(t.source)
-    ? { ...t, outcome: "skipped", note: "Free search limit reached" } : t);
+    ? { ...t, outcome: "skipped", note: FREE_LIMIT } : t);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
@@ -336,6 +337,16 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, queue
   let phonesChecked = false;
   const order: Field[] = ["person", "phone", "email"];
   const retrying = new Set<Field>();
+  // The paid sources had their turn without waiting. A field they left empty
+  // goes back for the free searches once their limit clears.
+  if (plan && queueId && !retrySources && !reviewedRetry && !hold && cutShort.size) {
+    const open = outcomes.filter(o => !o.source && !o.errors.length && o.tries.some(t => t.note === FREE_LIMIT));
+    const waiting: Field[] = open.length ? await ctx.runMutation(internal.outreach.waitForFree, {
+      queueId, fields: open.map(o => ({ field: o.field, tries: o.tries })), asked: answered(outcomes.flatMap(o => o.tries)),
+    }) : [];
+    for (const o of open) if (waiting.includes(o.field)) retrying.add(o.field);
+      else o.errors.push(FREE_LIMIT_ERROR);
+  }
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;

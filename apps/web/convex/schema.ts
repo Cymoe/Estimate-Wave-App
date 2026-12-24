@@ -2181,6 +2181,10 @@ export default defineSchema({
     attempt: v.optional(v.number()),
     // How many times it went back in line because USASkips never got to it.
     turns: v.optional(v.number()),
+    // How many times it waited for the free searches' limit to clear.
+    freeWaits: v.optional(v.number()),
+    // Paid sources that already answered under an earlier turn. Unlike skip, the free searches still run in full.
+    asked: v.optional(v.array(v.string())),
     // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
     skip: v.optional(v.array(v.string())),
   })

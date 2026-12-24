@@ -49,3 +49,10 @@ it('distinguishes full parcel size from the recorded ownership share without est
   expect(parcelSize({ tractAcres: 8 })).toBe('8 acres total · share unknown');
   expect(parcelSize({ acres: 4.125, tractAcres: 8.25 })).toBe('8.25 acres total · owner’s share 4.125 acres');
 });
+
+it('opens an owner again at once when the free searches were cut short', () => {
+  const at = new Date().toISOString();
+  expect(openToLook({ status: 'none', at, tries: [{ note: 'Free search limit reached' }] })).toBe(true);
+  expect(openToLook({ status: 'none', at, tries: [{ note: 'No match' }] })).toBe(false);
+  expect(askingText('free-limit')).toBe('Finishing free searches later');
+});
