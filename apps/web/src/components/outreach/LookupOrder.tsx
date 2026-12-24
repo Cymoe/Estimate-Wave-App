@@ -15,7 +15,7 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
       <div className="space-y-3 border-t border-[#333333] p-3">
         <p>
           <strong className="text-white">Free sources first.</strong>{' '}
-          For investors, Outreach checks the officers on file, saved replies, public records and free searches for each missing field. A rate limit puts paid searches on hold.
+          For investors, Outreach checks the officers on file, saved replies, public records and free searches for each missing field. If a free search reaches its limit, the paid searches you approved carry on.
         </p>
         <p>
           <strong className="text-white">Paid sources in order.</strong>{' '}

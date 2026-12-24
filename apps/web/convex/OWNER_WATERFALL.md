@@ -65,7 +65,7 @@ agents and ambiguous names. Recheck matching Tracerfy, EnformionGO, USASkips,
 Skipreach and FastAppend receipts
 for the current organization, list and contact while the encrypted copies
 remain available (14 days). Existing results and public searches come first.
-A free search cooldown holds paid discovery. Keep each field with the officer
+A free search at its limit is skipped and approved paid searches carry on. Keep each field with the officer
 who matched. Check opt-outs and deliverability before saving a mailbox.
 Never release a new phone before DNC clearance. A company phone unlock may
 cost $2 from the separately approved wallet even if a number is blocked.
