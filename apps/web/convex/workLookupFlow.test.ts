@@ -456,116 +456,77 @@ test.each(["both", "email only", "phone only", "miss"] as const)(
   },
 );
 
-test.each(["miss", "two rejections", "suppressed", "changed ZIP", "changed street", "unreviewed", "unscoped"])(
-  "a reviewed hold permits only one independent, explicitly scoped officer lookup, %s", async mode => {
-    const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
-    const { t, target, as, organizationId, userId } = await fixture(person);
-    const { listId, contactId } = target;
-    enableSearch();
-    const providerBudget = { runKey: "prior-approval", capCents: 24 };
+test.each(["wrong person", "do not pursue"])("a doubtful saved reply is not bought again and does not block the other sources, %s", async mode => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, enqueue, responses, organizationId, userId } = await fixture(person);
+  const { listId, contactId } = target;
+  responses.pages = [];
+  enableSearch();
+  vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, tracerfy: 100_000 }));
+  await t.run(async ctx => {
     const at = new Date(Date.now() - 10_000).toISOString();
-    const reason = "Check the saved reply before buying another lookup.";
-    const selection = { organizationId, listId, contactId };
-    const receipts = await t.run(async ctx => {
-      await ctx.db.patch(organizationId, { walletBalanceCents: 1000, outreachFreeUsed: 5 });
-      const earlier = await openBudget(ctx, organizationId, userId, listId);
-      const budgetId = await openBudget(ctx, organizationId, userId, listId, providerBudget);
-      const cell = { status: "failed" as const, at, requestedBy: userId, budgetId, error: reason,
-        tries: [{ source: "lookup", outcome: "skipped" as const, note: reason }] };
-      await ctx.db.patch(contactId, { enrichment: {
-        person: { status: "found", source: person.source }, phone: cell, email: cell,
-      } });
-      const input = { name: company, company, mailing: {}, person: mode === "changed ZIP"
-        ? { ...person, address: person.address.replace("79701", "79702") }
-        : mode === "changed street" ? { ...person, address: person.address.replace("10 Test", "11 Test") } : person };
-      const ids = [];
-      for (const source of mode === "two rejections" ? ["enformion", "tracerfy"] : ["enformion"]) {
-        const queueId = await ctx.db.insert("outreachQueue", {
-          ...selection, at, budgetId: earlier, notBefore: 0, state: "active", fields: ["phone", "email"],
-        });
-        await ctx.db.delete(queueId);
-        const body = source === "tracerfy"
-          ? { hit: true, credits_deducted: 5, persons: [{ first_name: "Dana", last_name: "Reyes" }] }
-          : { isError: false, person: { firstName: "Other", lastName: "Example", suppressed: mode === "suppressed" } };
-        const payload = { queueId, contactId, source, status: 200, input, body: JSON.stringify(body) };
-        const file = await ctx.storage.store(new Blob([await seal(JSON.stringify(payload))]));
-        ids.push(await ctx.db.insert("outreachReceipts", {
-          ...selection, budgetId: earlier, source, queueId, file, status: 200, saved: false,
-          ...(source === "tracerfy" ? { billed: "hit" as const, credits: 5 } : { billed: "unknown" as const }),
-          review: true, candidatePhones: 0, candidateEmails: 0,
-        }));
-      }
-      return ids;
-    });
-    vi.setSystemTime(Date.now() + 5000);
-    if (mode !== "unreviewed") for (const id of receipts) {
-      await as.action(api.outreachReceipts.reprocess, { organizationId, listId, id });
-    }
-    const hit = mode === "two rejections";
-    const number = "4325550123";
-    vi.stubEnv("TRACERFY_API_KEY", "mock-key");
-    vi.stubEnv("TRACERFY_DNC_API_BASE", "https://mock.tracerfy.com/v2/api");
-    const network = vi.fn<typeof fetch>(async url => {
-      if (String(url).endsWith("/v2/api/dnc/scrub/")) return Response.json({ dnc_queue_id: 1 });
-      if (url !== usaTrace) throw Error("Unapproved provider");
-      if (hit) return Response.json({
-        found: true, credits_charged: 1, name: person.name, current_address: person.address,
-        phones: [{ number, line_type: "Mobile" }],
-      });
-      return Response.json({ found: false, credits_charged: 0 });
-    });
-    vi.stubGlobal("fetch", network);
-    const preview = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows[0].enrichment;
-    const retry = [{ contactId, phone: ["usaskips"], email: ["usaskips"] }];
-    if (mode === "unreviewed") {
-      expect(preview.phone.retrySources).toBeUndefined();
-      expect(preview.email.retrySources).toBeUndefined();
-    } else {
-      expect(preview.phone.retrySources).toEqual(["usaskips"]);
-      expect(preview.email.retrySources).toEqual(["usaskips"]);
-    }
-    expect(network).not.toHaveBeenCalled();
-    const submit = () => as.mutation(api.outreach.enrich, {
-      organizationId, listId, contactIds: [contactId], bulk: true, fields: ["phone", "email"],
-      ...(mode !== "unscoped" && { sourceRetries: retry }), providerBudget,
-    });
-    const allowed = mode === "miss" || mode === "two rejections";
-    const ack = await submit();
-    if (allowed) expect(ack.queued).toBe(1);
-    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
-    expect(network.mock.calls.map(([url]) => url)).toEqual(allowed ? [usaTrace] : []);
-    if (hit) {
-      expect((await t.run(ctx => ctx.db.get(contactId)))?.phones).toBeUndefined();
-      const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
-      const batchId = batch!._id;
-      await t.action(internal.outreachDnc.submit, { batchId });
-      await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number, dnc: false, litigator: false }] });
-      await t.mutation(internal.outreachDnc.settle, { batchId });
-      expect(network).toHaveBeenCalledTimes(2);
-    }
-    const rows = await t.run(ctx => ctx.db.query("outreachReceipts").collect());
-    expect(rows.filter(r => r.review && !r.saved)).toHaveLength(receipts.length);
-    expect(rows.filter(r => r.source === "usaskips")).toHaveLength(allowed ? 1 : 0);
-    const after = (await t.run(ctx => ctx.db.get(contactId)))!;
-    if (hit) expect(after.phones).toMatchObject([{ number, source: "usaskips" }]);
-    else expect(after.phones).toBeUndefined();
-    expect(after.emails).toBeUndefined();
-    if (allowed) {
-      expect(after.enrichment!.phone.status).toBe(hit ? "found" : "none");
-      expect(after.enrichment!.email.status).toBe("none");
-      expect((await submit()).queued).toBe(0);
-    }
-    const budgets = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
-    expect(budgets.find(b => b.runKey === providerBudget.runKey)).toMatchObject({
-      usedMicros: hit ? 40_000 : allowed ? 20_000 : 0, walletCents: hit ? 200 : 0,
-    });
-    expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toHaveLength(hit ? 1 : 0);
-    for (const table of ["outreachFreePasses", "outreachQueue"] as const)
-      expect(await t.run(ctx => ctx.db.query(table).first())).toBeNull();
-  },
-);
+    const budgetId = await openBudget(ctx, organizationId, userId, listId);
+    const note = "Check the saved reply before buying another lookup.";
+    const c = (await ctx.db.get(contactId))!;
+    await ctx.db.patch(contactId, { enrichment: { ...c.enrichment!, email: { status: "failed", at, requestedBy: userId, budgetId, error: note,
+      tries: [{ source: "lookup", outcome: "skipped", note }] } } });
+    const queueId = await ctx.db.insert("outreachQueue", { organizationId, listId, contactId, at, budgetId, notBefore: 0, state: "active", fields: ["email"] });
+    await ctx.db.delete(queueId);
+    const file = await ctx.storage.store(new Blob([await seal(JSON.stringify({
+      queueId, contactId, source: "tracerfy", status: 200, input: { name: company, company, mailing: {}, person },
+      body: JSON.stringify({ hit: true, credits_deducted: 5, persons: [{ first_name: "Pat", last_name: "Stone", opted_out: mode === "do not pursue" }] }),
+    }))]));
+    await ctx.db.insert("outreachReceipts", { organizationId, listId, contactId, budgetId, source: "tracerfy", queueId, file, status: 200,
+      saved: false, billed: "hit", credits: 5, review: true, candidatePhones: 0, candidateEmails: 0 });
+  });
+  const original = fetch;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    asked.push(String(url));
+    if (url !== usaTrace) throw Error("Bought twice");
+    return Response.json({ found: false, credits_charged: 0 });
+  }));
+  vi.setSystemTime(Date.now() + 5000);
+  await enqueue(target, "next", 24);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  expect(asked).toEqual(mode === "wrong person" ? [usaTrace] : []);
+  const cell = await t.run(async ctx => (await ctx.db.get(contactId))!.enrichment!.email);
+  expect(cell.status).toBe(mode === "wrong person" ? "none" : "failed");
+  if (mode === "wrong person") expect(cell.tries).toContainEqual({ source: "tracerfy", outcome: "skipped", note: "Earlier reply needs identity review" });
+});
 
-test("held owners resume after USASkips is topped up, without buying anyone twice", async () => {
+test.each([false, true])("a new reply about someone else is withheld and the next company is asked in the same lookup (do not pursue: %s)", async closed => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, enqueue, responses } = await fixture(person);
+  responses.pages = [];
+  enableSearch();
+  vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, tracerfy: 100_000 }));
+  const original = fetch;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    const usa = url === usaTrace;
+    asked.push(usa ? "usaskips" : "tracerfy");
+    return Response.json(usa
+      ? { found: true, credits_charged: 1, name: "Pat Stone", current_address: "99 Other Road, Odessa, TX 79761", emails: ["pat@fixture.example"], opted_out: closed }
+      : { hit: false, credits_deducted: 0, persons: [] });
+  }));
+  await enqueue(target, "one-approval", 24);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  expect(asked).toEqual(closed ? ["usaskips"] : ["usaskips", "tracerfy"]);
+  const c = await t.run(ctx => ctx.db.get(target.contactId));
+  expect(c?.emails).toBeUndefined();
+  expect(JSON.stringify(c)).not.toContain("pat@");
+  // Another tap buys neither of them again.
+  await enqueue(target, "second-approval", 24);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  expect(asked).toHaveLength(closed ? 1 : 2);
+});
+
+test("owners resume after USASkips is topped up, without buying anyone twice", async () => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
   const { t, target, as, organizationId, userId } = await fixture(person);
   const { listId, contactId: first } = target;
@@ -626,44 +587,35 @@ test("held owners resume after USASkips is topped up, without buying anyone twic
     if (timeout) return new Response("", { status: 504 });
     return credit ? Response.json({ found: false, credits_charged: 0 }) : Response.json({ error: "Insufficient credits" }, { status: 402 });
   }));
-  const offered = async () => (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows
-    .filter(r => r.enrichment.phone.retrySources?.includes("usaskips") && r.enrichment.email.retrySources?.includes("usaskips")).map(r => r.id);
   const holds = () => t.run(ctx => ctx.db.query("sourceCredit").collect());
   const find = async (runKey: string, ids: Id<"outreachContacts">[]) => {
     const { queued } = await as.mutation(api.outreach.enrich, {
       organizationId, listId, contactIds: ids, bulk: true, fields: ["phone", "email"], providerBudget: { runKey, capCents: 24 },
-      sourceRetries: ids.filter(id => id !== ordinary).map(contactId => ({ contactId, phone: ["usaskips"], email: ["usaskips"] })),
     });
     // Let the shared USASkips slot and its two-second gap pass while a worker waits.
     const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
     return queued;
   };
-  expect((await offered()).sort()).toEqual([first, second].sort());
-  // Out of credit: refused, held, and not offered again straight away.
+  // Out of credit: refused, and nobody asks again straight away.
   await find("no-credit", [first]);
   expect(asked).toEqual(["first"]);
   expect((await holds()).map(h => h.source)).toEqual(["usaskips"]);
-  expect(await offered()).toEqual([]);
-  expect(await find("too-soon", [first])).toBe(0);
-  // After the cooldown both are offered again. One checks the account.
+  await find("too-soon", [first]);
+  expect(asked).toHaveLength(1);
+  // After the cooldown one owner checks the account.
   vi.setSystemTime(Date.now() + 11 * 60_000);
-  expect((await offered()).sort()).toEqual([first, second].sort());
   // An owner who never reaches USASkips leaves the check for one who does.
   credit = true;
-  expect(await find("topped-up", [ordinary, first, second])).toBe(3);
-  expect(asked).toHaveLength(2);
+  expect(await find("topped-up", [ordinary, first])).toBe(2);
+  expect(asked).toEqual(["first", "first"]);
   expect(await holds()).toEqual([]);
-  const [left] = await offered();
-  expect(await offered()).toHaveLength(1);
-  expect(left).toBe(asked[1] === "first" ? second : first);
   // A timeout may have been billed, so it is never sent a second time.
   timeout = true;
-  expect(await find("rest", [left])).toBe(1);
+  expect(await find("rest", [second])).toBe(1);
   expect(asked).toHaveLength(3);
   vi.setSystemTime(Date.now() + 11 * 60_000);
-  expect(await offered()).toEqual([]);
-  expect(await find("again", [first, second])).toBe(0);
+  await find("again", [first, second]);
   expect(asked).toHaveLength(3);
   expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
 });

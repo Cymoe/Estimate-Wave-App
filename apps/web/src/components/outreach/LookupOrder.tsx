@@ -42,7 +42,7 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
         </dl>
         <p>
           <strong className="text-white">Check before outreach.</strong>{' '}
-          Verify email addresses and honor opt-outs. Screen phone numbers against Do Not Call (DNC) lists before use. Unscreened numbers stay private. Hold uncertain matches for review and leave missing fields blank. A lookup sends no messages.
+          Verify email addresses and honor opt-outs. Screen phone numbers against Do Not Call (DNC) lists before use. Unscreened numbers stay private. A reply that may be the wrong person stays hidden, and the lookup moves on to the next source. A lookup sends no messages.
         </p>
       </div>
     </details>

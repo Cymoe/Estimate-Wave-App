@@ -210,7 +210,7 @@ test("a disconnected source can be skipped, but rejected identities never enter 
   expect(result.every((r) => !r.source && !r.found.phones && !r.found.emails)).toBe(true);
 });
 
-test("a result held for identity review preserves the free phone and stops all later purchases", async () => {
+test("a result held for identity review keeps the free phone and moves on to the next source", async () => {
   const first = vendor("skipreach"),
     last = vendor("tracerfy", both);
   first.trace.mockRejectedValue(new ReceiptUnavailable("review"));
@@ -218,11 +218,11 @@ test("a result held for identity review preserves the free phone and stops all l
     ...setup([last, first], { targets: () => [{ input }, { input: alternate }] }),
     linked: async () => ({ phones: [phone] }),
   });
-  expect(first.trace).toHaveBeenCalledTimes(1);
-  expect(last.trace).not.toHaveBeenCalled();
+  // Each officer is a separate request to that source.
+  expect(first.trace).toHaveBeenCalledTimes(2);
+  expect(last.trace).toHaveBeenCalledTimes(1);
   expect(result.find((r) => r.field === "phone")).toMatchObject({ source: "linked", found: { phones: [phone] } });
-  expect(result.find((r) => r.field === "email")?.source).toBeUndefined();
-  expect(result.find((r) => r.field === "email")?.errors.join(" ")).toMatch(/review/i);
+  expect(result.find((r) => r.field === "email")?.source).toBe("tracerfy");
 });
 
 test("a free-search cooldown blocks both paid verification and contact purchases", async () => {
@@ -301,9 +301,9 @@ test("an invalid first mailbox cannot let a later unverified answer trigger more
   expect(result.find((r) => r.field === "email")?.source).toBeUndefined();
 });
 
-test("an ambiguous saved identity holds the unresolved fields before a purchase", async () => {
+test("a saved reply saying not to pursue the person stops every purchase", async () => {
   const later = vendor("tracerfy", both);
-  const options = setup([later], {review: true});
+  const options = setup([later], {stop: true});
   const results = await contactWaterfall(options);
   expect(later.trace).not.toHaveBeenCalled();
   for (const result of results) {

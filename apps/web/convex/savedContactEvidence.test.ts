@@ -128,55 +128,16 @@ test("a covered miss, a different historical address, and a wrong identity never
   expect(held.reviewKeys).toEqual([await personAttemptKey("enformion", input)]);
 });
 
-test("only rechecked rejections can allow an independent lookup, without reusing or clearing the old replies", async () => {
-  const { t, run, save, recheck, network } = await fixture();
-  const rejected = await save("enformion", { person: { ...found, first_name: "Pat" } });
-  const missing = await save("tracerfy", { ...hit, persons: [{ ...named, phones: [], emails: [] }] });
-  expect((await run()).independentRetry).toBeFalsy();
-  await recheck(rejected);
-  expect((await run()).independentRetry).toBeFalsy();
-  await recheck(missing);
+test.each([[{ person: { ...found, isDeceased: true } }, true], [{ opted_out: true, person: {} }, true],
+  [{ person: { ...found, first_name: "Pat" } }, false], [{ isError: false }, false],
+])("a doubtful reply rules out its own source, and a do-not-pursue reply stops the lookup (%#)", async (data, stop) => {
+  const { run, save, network } = await fixture();
+  await save("enformion", data);
   const result = await run();
-  expect(result).toMatchObject({ independentRetry: true, covered: ["tracerfy", "enformion"],
-    review: ["tracerfy", "enformion"], vendor: undefined });
-  expect(result.reviewKeys).toEqual(result.coveredKeys);
-  expect(JSON.stringify(result)).not.toContain(phone);
-  expect(JSON.stringify(result)).not.toContain(email);
+  expect(result.review).toEqual(["enformion"]);
+  expect(!!result.stop).toBe(stop);
+  expect(result.vendor).toBeUndefined();
   expect(network).not.toHaveBeenCalled();
-  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
-  for (const change of [
-    { name: "Dana M Reyes" }, { address: "42 MAIN STREET, MIDLAND, TX 79702" }, { source: "unverified" },
-  ]) expect((await run(["phone"], { ...input, person: { ...person, ...change } })).independentRetry).toBeFalsy();
-  await t.run(ctx => ctx.db.patch(missing, { credits: 4 }));
-  expect((await run()).independentRetry).toBeFalsy();
-});
-
-test("an available candidate on another receipt keeps the hold in place", async () => {
-  const { run, save, recheck } = await fixture();
-  await recheck(await save("enformion", { isError: false }));
-  expect((await run()).independentRetry).toBe(true);
-  await save();
-  const current = await run();
-  expect(current.independentRetry).toBeFalsy();
-  expect(current.review).toEqual(["enformion"]);
-  expect(current.vendor).toBeDefined();
-});
-
-test("an empty recheck cannot override a recovered candidate, changed reason, stale timestamp or open job", async () => {
-  const { t, run, save, job, recheck } = await fixture();
-  const id = await save("enformion", { isError: false, person: { emails: [{ email }], phones: [] } });
-  await recheck(id);
-  expect((await run()).independentRetry).toBe(true);
-  const original = (await t.run(ctx => ctx.db.get(id)))!;
-  for (const change of [
-    { recoveredBox: "private" }, { candidatePhones: 1 }, { candidateEmails: 1 }, { saved: true },
-    { reason: "Review" }, { reviewedAt: Date.now() - 10 }, { reviewedAt: Date.now() + 10 },
-    { queueId: job.queueId }, { file: undefined },
-  ]) {
-    await t.run(ctx => ctx.db.patch(id, change));
-    expect((await run()).independentRetry).toBeFalsy();
-    await t.run(ctx => ctx.db.replace(id, original));
-  }
 });
 
 test.each([
@@ -191,7 +152,6 @@ test.each([
   await recheck(await save("enformion", data));
   const result = await run();
   expect(result.review).toEqual(["enformion"]);
-  expect(result.independentRetry).toBeFalsy();
   expect(result.vendor).toBeUndefined();
 });
 
@@ -291,7 +251,8 @@ test("nameless Tracerfy responses cannot reach an individual field plan", async 
   const reply = async () => Response.json({ ...hit, persons: [{ emails: [email] }] });
   const read = receiptFetch(ctx, job.queueId, job.contactId, "tracerfy", target, reply, state);
   await expect(read("https://fixture.test")).rejects.toThrow(ReceiptUnavailable);
-  expect(state.review).toBe(true);
+  // The reply is withheld, and the other approved sources stay open.
+  expect(state.review).toBe(false);
 });
 
 test("same-source alternate replies count only the exact accepted receipt and expose no receipt on the contact", async () => {

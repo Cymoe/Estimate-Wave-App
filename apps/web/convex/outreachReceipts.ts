@@ -7,7 +7,7 @@ import { action, internalMutation, internalQuery, query, type ActionCtx, type Mu
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { forOfficer } from "./lib/emailOutreach";
 import { bundledSources } from "./lib/fieldPlan";
-import { analyzeReceipt, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
 import { ReceiptUnavailable, type TraceInput } from "./lib/skipTrace";
 
@@ -60,6 +60,7 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
     const job = { queueId, contactId, source, status };
     let file: Id<"_storage"> | undefined;
     let ambiguous = false;
+    let closed = false;
     let attributed: Response | undefined;
     try {
       const body = await response.clone().text();
@@ -90,6 +91,7 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
           attributed = Response.json(source === "enformion" ? { person } : { hit: billed === "hit", persons: [person] });
         }
       }
+      closed = (ambiguous || !!reason) && doNotPursue(body);
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
       let needsCheck = (source === "usaskips" && billed !== "miss") || source === "millionphones";
@@ -112,8 +114,11 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
     }
     // A household can contain several people with the same surname.
     // Do not pass an ambiguous result to the permissive legacy importer.
+    // A planned lookup may still ask the other approved sources, unless
+    // this reply says the person must not be pursued.
+    if (closed) storageState.review = true;
     if (ambiguous) {
-      storageState.review = true;
+      if (!input.requestedFields) storageState.review = true;
       throw new ReceiptUnavailable("review");
     }
     return attributed ?? response;

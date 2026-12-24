@@ -221,7 +221,9 @@ test("an earlier $19.80 approval admits exactly 990 bulk DNC checks, even with c
   const { t, organizationId, read, fetchMock } = await fixture();
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
   const { userId } = (await t.run(ctx => ctx.db.query("memberships").unique()))!;
-  const id = await t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey: "earlier", capCents: 1980 }));
+  const id = await t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey: "earlier" }));
+  // Approved before the default cap was retired. A new approval no longer stores it.
+  await t.run(ctx => ctx.db.patch(id, { capCents: 1980 }));
   const reserve = (units: number) => t.run(ctx => reserveUsage(ctx, id, organizationId, "tracerfy-dnc", units, true));
   expect((await t.query(internal.outreach.readiness, {})).bulkDnc).toMatchObject({
     priced: true, perNumberMicros: 20_000, screening: 0,

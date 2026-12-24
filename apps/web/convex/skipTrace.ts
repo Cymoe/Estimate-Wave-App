@@ -13,7 +13,7 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
 import { answered, FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
-import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
 import { gateUsaTrace } from "./usaTraceGate";
@@ -154,13 +154,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
-  const reviewedRetry = !!(explicit && input.investor && input.company && input.reviewRetry && wanted.every(field => {
-    if (field !== "phone" && field !== "email") return false;
-    const sources = retrySources?.[field];
-    return sources?.length === 1 && sources[0] === "usaskips";
-  }));
   const plan = explicit && direct && input.investor
-    ? buildPersonPlan(ctx, direct, wanted, reviewedRetry) : undefined;
+    ? buildPersonPlan(ctx, direct, wanted) : undefined;
   let hold: string | undefined;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
@@ -288,12 +283,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const bulkDnc = Boolean((bulk || spend) && queueId && wanted.includes("phone"));
   const requested = wanted.filter((f) => f !== "research");
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
-  const checker = verifier(reviewedRetry ? {} : process.env, undefined, paid);
+  const checker = verifier(process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
   const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
     ? work?.record : undefined;
   const execute = () => direct ? contactWaterfall({
-    prepare: plan?.prepare, hold: () => hold,
+    prepare: plan?.prepare, hold: () => hold ?? (storageState.review ? IDENTITY_REVIEW : undefined),
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
     linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send, resolveBusiness),
     ocean: listId && oceanKey(listId)
@@ -331,7 +326,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     deliverability = checked.try;
   }
   // The phone step runs before the email step: the contact check's word on the first live email rides on the first phone call.
-  const checkers = phoneCheckers(reviewedRetry ? {} : process.env, undefined, paid);
+  const checkers = phoneCheckers(process.env, undefined, paid);
   const firstEmail = emailsKept[0]?.email;
   let emailCheck: (EmailCheck & { source: string }) | undefined;
   let phonesChecked = false;
@@ -339,8 +334,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const retrying = new Set<Field>();
   // The paid sources had their turn without waiting. A field they left empty
   // goes back for the free searches once their limit clears.
-  if (plan && queueId && !retrySources && !reviewedRetry && !hold && cutShort.size) {
-    const open = outcomes.filter(o => !o.source && !o.errors.length && o.tries.some(t => t.note === FREE_LIMIT));
+  if (plan && queueId && !retrySources && !hold && cutShort.size) {
+    const open = outcomes.filter(o => !o.source && o.errors.every(e => e.endsWith(IDENTITY_REVIEW)) && o.tries.some(t => t.note === FREE_LIMIT));
     const waiting: Field[] = open.length ? await ctx.runMutation(internal.outreach.waitForFree, {
       queueId, fields: open.map(o => ({ field: o.field, tries: o.tries })), asked: answered(outcomes.flatMap(o => o.tries)),
     }) : [];

@@ -3,6 +3,7 @@
 import {
   CHECK_AT_MOST,
   CREDIT_WAIT,
+  IDENTITY_REVIEW,
   ReceiptUnavailable,
   dedupeEmails,
   waterfall,
@@ -136,8 +137,7 @@ export async function contactWaterfall(
   let who = options.input;
   let plan: ContactPlan | undefined;
   let roster: Person[] = [];
-  const hold = (source?: string) => options.hold?.() ??
-    (plan?.review && (!source || source !== plan.independentSource) ? SAVED_REPLY_HOLD : undefined);
+  const hold = () => options.hold?.() ?? (plan?.stop ? SAVED_REPLY_HOLD : undefined);
   const held = new Set<Field>();
   const outcomes = new Map<Field, Outcome>();
   const need = (f: Field) => fields.includes(f) && !held.has(f) && !outcomes.get(f)?.source;
@@ -240,9 +240,9 @@ export async function contactWaterfall(
   const initialPerson = who.person;
   // When we know the officer, try the person directly before domain-based fallbacks.
   const personFirst = Boolean(who.person || !who.company);
-  if (personFirst && !plan?.review) await extend("linked", options.linked);
-  if (who.company && !plan?.review) await stage(publicSources, fields);
-  if (!personFirst && !plan?.review) await extend("linked", options.linked);
+  if (personFirst && !plan?.stop) await extend("linked", options.linked);
+  if (who.company && !plan?.stop) await stage(publicSources, fields);
+  if (!personFirst && !plan?.stop) await extend("linked", options.linked);
   // A manager first found by the extended search can also unlock shared records.
   if (!personFirst && who.person && (need("phone") || need("email"))) await stage([], ["email", "phone"]);
   const officer = who.person;
@@ -279,7 +279,7 @@ export async function contactWaterfall(
     let stop: string | undefined;
     for (const vendor of orderedContacts(paid)) {
       const open = () => (["email","phone"] as const).filter(f => need(f) && vendor.fields.includes(f));
-      if (!open().length || hold(vendor.name) || stop) continue;
+      if (!open().length || hold() || stop) continue;
       const choices = active.targets(vendor);
       if (!vendor.connected || vendor.skipNote || !choices.length) {
         await stage([!choices.length && vendor.connected && !vendor.skipNote
@@ -289,7 +289,7 @@ export async function contactWaterfall(
       }
       for (const target of choices) {
         const missing = open();
-        if (!missing.length || hold(vendor.name) || stop) break;
+        if (!missing.length || hold() || stop) break;
         const input = {...target.input, requestedFields: missing};
         const step: Vendor = { ...vendor, skipNote: target.note, trace: async (query, field) => {
           const reply = await vendor.trace(query, field);
@@ -298,7 +298,8 @@ export async function contactWaterfall(
         await stage([step], missing, input);
         for (const field of missing) {
           const last = outcomes.get(field)?.tries.at(-1);
-          if (last?.outcome === "error" || last?.note === CREDIT_WAIT) {
+          // A reply that may be someone else rules out that source, not the ones after it.
+          if ((last?.outcome === "error" && last.note !== IDENTITY_REVIEW) || last?.note === CREDIT_WAIT) {
             stop = last.note ?? "Review this lookup before continuing.";
           }
         }
@@ -306,9 +307,8 @@ export async function contactWaterfall(
     }
     for (const f of ["email","phone"] as const) {
       const outcome = outcomes.get(f);
-      const checked = outcome?.tries.some(t => t.source === active.independentSource && t.outcome !== "skipped");
       const reason = held.has(f) ? (outcome?.errors[0] ?? "Check the saved mailbox before continuing.")
-        : (hold(checked ? active.independentSource : undefined) ?? stop);
+        : (hold() ?? stop);
       if (outcome && !outcome.source && reason && !outcome.errors.length) {
         outcome.errors.push(reason);
         outcome.tries.push({source:"lookup", outcome:"skipped", note:reason});
