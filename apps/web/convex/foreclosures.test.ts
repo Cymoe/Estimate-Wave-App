@@ -150,7 +150,7 @@ describe("the auction in the Report and on the call lists", () => {
     expect(text).toContain("2 home(s) were bought at auction in the last 4 months; the Pro report lists them");
     expect(text).not.toContain("Basin Flips");
 
-    await t.run(async (ctx) => ctx.db.patch(roofer.organizationId, { plan: proPlan() }));
+    await t.run(async (ctx) => ctx.db.patch(roofer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" }));
     const pro = await roofer.as.query(api.report.report, { organizationId: roofer.organizationId, county: "Midland" });
     expect(pro.auction!.bought).toEqual([
       { address: "2709 HOWDY DR", saleDate: "2026-10-06", priceCents: 14_500_000, buyer: "Basin Flips LLC", phone: "(432) 555-0142" },

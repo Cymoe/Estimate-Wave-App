@@ -1,0 +1,83 @@
+name: Check Outreach provider settings
+
+# Read-only settings. Only an explicit dispatch may also ask Convex for
+# Tracerfy's free account balance. No owner lookups or provider keys here.
+on:
+  workflow_dispatch:
+    inputs:
+      balance_public_key:
+        description: "Optional RSA public key (base64 DER SPKI) for a sealed, free Tracerfy balance report"
+        required: false
+        type: string
+        default: ''
+  push:
+    branches: [main]
+    paths: ['.github/workflows/outreach-readiness.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read production provider flags
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          BALANCE_PUBLIC_KEY: ${{ inputs.balance_public_key }}
+        run: |
+          node <<'NODE'
+          const { spawnSync } = require("node:child_process");
+          const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
+          const deployment = key?.match(/^(?:dev|prod|preview):([a-z0-9-]+)\|.+$/)?.[1];
+          // Match the live web app, regardless of the Convex environment label.
+          if (deployment !== "basic-owl-573") throw new Error("Expected the Webb Leads deployment");
+          function read(name) {
+            const result = spawnSync("../../node_modules/.bin/convex", ["run", name], {
+              encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key },
+            });
+            if (result.status !== 0) throw new Error("Convex check failed");
+            try { return JSON.parse(result.stdout); } catch { throw new Error("Invalid check response"); }
+          }
+          const config = read("outreach:readiness");
+          const { exa, treg } = config?.freeDiscovery ?? {};
+          const { connected, creditHold, screening } = config?.bulkDnc ?? {};
+          if (![exa, treg, connected, creditHold].every(v => typeof v === "boolean") || !Number.isSafeInteger(screening)) {
+            throw new Error("Missing provider settings");
+          }
+          console.log("Deployment", deployment);
+          console.log("Free discovery enabled", { exa, treg });
+          console.log("Bulk DNC", { connected, creditHold, screening });
+          if (process.env.BALANCE_PUBLIC_KEY) {
+            // Public logs must not disclose the account balance. Only the
+            // operator holding the corresponding private key can read it.
+            const { createPublicKey, publicEncrypt } = require("node:crypto");
+            const recipient = createPublicKey({
+              key: Buffer.from(process.env.BALANCE_PUBLIC_KEY, "base64"), type: "spki", format: "der",
+            });
+            if (recipient.asymmetricKeyType !== "rsa" || !(recipient.asymmetricKeyDetails?.modulusLength >= 2048)) {
+              throw new Error("Expected an RSA public key of at least 2048 bits");
+            }
+            const { status, credits, checkedAt, issues } = read("tracerfyBalance:inspect");
+            if (["missing", "unauthorized", "unavailable"].includes(status)) {
+              const codes = (issues ?? []).filter(s => /^(sandbox|v[12]-(http-\d{3}|request|json|invalid-(number|object|undefined|string|boolean)))$/.test(s));
+              throw new Error(["Tracerfy balance", status, ...codes].join(" "));
+            }
+            if (status !== "ok" || !Number.isSafeInteger(credits) || !Number.isFinite(Date.parse(checkedAt))) {
+              throw new Error("Invalid balance response");
+            }
+            const report = JSON.stringify({ credits, checkedAt: new Date(checkedAt).toISOString() });
+            console.log("Sealed balance", publicEncrypt({ key: recipient, oaepHash: "sha256" }, Buffer.from(report)).toString("base64"));
+          }
+          NODE

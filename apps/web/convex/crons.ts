@@ -7,14 +7,6 @@ const crons = cronJobs();
 // until someone claims them.
 crons.hourly("age leads", { minuteUTC: 7 }, internal.marketplace.ageLeads, {});
 
-// Monthly plan fees come out of lead balances as they fall due.
-crons.daily(
-  "charge plans",
-  { hourUTC: 9, minuteUTC: 12 },
-  internal.marketplace.chargePlans,
-  {},
-);
-
 // A sold lead with no "Got it" after 15 minutes during hours gets staff an email, once.
 crons.interval("chase Got it", { minutes: 5 }, internal.delivery.escalateOverdue, {});
 
@@ -49,9 +41,6 @@ crons.weekly(
   {},
 );
 
-// Which Midland parcels touch a flood zone or a wetland (landHazards.ts), weekly, after the roll and the owners built from it.
-crons.weekly("check Midland land for flood zones and wetlands", { dayOfWeek: "sunday", hourUTC: 9, minuteUTC: 40 }, internal.landHazards.sync, {});
-
 // Odessa's and Lubbock's agents and brokers, then their owners (each roll read rebuilds its county's Outreach owners), weekly.
 crons.weekly("sync Ector realtors", { dayOfWeek: "sunday", hourUTC: 7, minuteUTC: 35 }, internal.realtors.syncCounty, { county: "Ector" });
 crons.weekly("sync Lubbock realtors", { dayOfWeek: "sunday", hourUTC: 7, minuteUTC: 37 }, internal.realtors.syncCounty, { county: "Lubbock" });
@@ -81,12 +70,8 @@ crons.interval("send outreach emails", { minutes: 5 }, internal.emailOutreach.se
 // The lookup queue starts itself (after a request, when a lookup ends); this
 // is the safety net should that chain ever break. One small read when empty.
 crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, {});
-// A paid source out of credit: every 10 minutes one waiting lookup checks whether it has been topped up; once it has,
-// every lookup waiting on it starts again (outreach.probeCreditHolds).
-crons.interval("outreach credit check", { minutes: 10 }, internal.outreach.probeCreditHolds, {});
-// A source newly connected (its key added on the deployment): the owners who came back empty while it wasn't are asked
-// by it alone, the sources that missed them not again (outreach.tryNewSources). Nothing to do costs one small read.
-crons.interval("outreach new sources", { hours: 1 }, internal.outreach.tryNewSources, {});
+// A new key or a credit refill never authorizes an owner lookup. Retry runs
+// start from the staff review actions in Outreach, not a periodic scanner.
 
 // Reminder emails to clients who haven't signed their estimate (followUps.ts).
 crons.hourly("remind clients about estimates", { minuteUTC: 23 }, internal.followUps.send, {});

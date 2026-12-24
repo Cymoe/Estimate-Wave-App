@@ -10,10 +10,11 @@ import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
+import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
+import type { LandMap } from '../../convex/lib/landMap';
 import type { FunctionReference } from 'convex/server';
 import { api } from '../../convex/_generated/api';
 import type { Id } from '../../convex/_generated/dataModel';
-import type { PlanSummary } from '../components/market/wallet';
 import { convex } from './convex';
 import { withId } from './withId';
 
@@ -1001,10 +1002,8 @@ export const marketplaceAPI = {
   setCompanyOwner: (organizationId: string, email: string) => run('mutation', api.marketplace.setCompanyOwner, { organizationId, email }),
   setCompanyTrades: (organizationId: string, leadTrades: string[]) =>
     run('mutation', api.marketplace.setCompanyTrades, { organizationId, leadTrades }),
-  setPlan: (
-    organizationId: string,
-    changes: { status?: 'trial' | 'active' | 'past_due' | 'cancelled'; monthlyCents?: number; claimsIncluded?: number; extraClaimCents?: number },
-  ) => run('mutation', api.marketplace.setPlan, defined({ organizationId, ...changes })),
+  /** The owner gives a company the tools by hand, or takes them back. */
+  setToolsUnlocked: (organizationId: string, on: boolean) => run('mutation', api.marketplace.setToolsUnlocked, { organizationId, on }),
   recordTopUp: (organizationId: string, payment: { amount: number; bonus?: number; method?: string; note?: string }) =>
     run('mutation', api.marketplace.recordTopUp, defined({ organizationId, ...payment })),
   prices: () => run('query', api.marketplace.listLeadPrices, {}),
@@ -1026,14 +1025,9 @@ export const walletAPI = {
   cancelBid: (bidId: string) => run('mutation', api.marketplace.cancelBid, { bidId }),
   bids: (organizationId: string) => run('query', api.marketplace.bids, { organizationId }),
   requestCredit: (leadId: string, reason: string, note?: string) => run('mutation', api.marketplace.requestCredit, defined({ leadId, reason, note })),
-  /** Older leads: Marketplace leads nobody bought in a week, for companies on the plan. */
+  /** Older leads: Marketplace leads nobody bought in a week, for companies with the tools. */
   olderLeads: (organizationId: string) => run('query', api.marketplace.olderLeads, { organizationId }),
   claim: (leadId: string, organizationId: string) => run('mutation', api.marketplace.claim, { leadId, organizationId }),
-  /** The monthly plan, paid from the lead balance. */
-  ensurePlan: (organizationId: string) => run('mutation', api.marketplace.ensurePlan, { organizationId }),
-  startPlan: (organizationId: string): Promise<PlanSummary & { chargedCents: number }> =>
-    run('mutation', api.marketplace.startPlan, { organizationId }),
-  cancelPlan: (organizationId: string) => run('mutation', api.marketplace.cancelPlan, { organizationId }),
 };
 
 /** The intake queue: leads on their way in, before staff confirm and list them. */
@@ -1437,8 +1431,17 @@ export type OutreachDefinition = {
   /** Land lists: only vacant lots, or only farm, ranch and rural land; and at least this many acres. */
   land?: 'lot' | 'rural';
   minAcres?: number;
-  /** Land lists: only owners with land that was checked and touches no flood zone or wetland. */
-  clearLand?: boolean;
+  sellerLists?: string[];
+  minSellerLists?: number;
+  /** Land filters apply to each parcel before the qualifying holdings are counted. */
+  minParcelAcres?: number;
+  maxParcelAcres?: number;
+  maxParcels?: number;
+  landOwner?: 'individual' | 'company' | 'trust';
+  landMail?: 'local' | 'texas' | 'outside';
+  landArea?: string;
+  unimproved?: boolean;
+  exclusiveLand?: boolean;
   trades?: string[];
   withinDays?: number;
   limit?: number;
@@ -1450,26 +1453,29 @@ export type OutreachPhoneType = 'mobile' | 'landline' | 'voip' | 'unknown';
 /** Whose line: the person's own, or the business's. */
 export type OutreachPhoneLine = 'personal' | 'work';
 /** line: personal or work, from the source and the carrier; litigator: the subscriber is a known TCPA litigator; grade: the checker's A to F for reaching someone on the line. */
-export type OutreachPhone = { number: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
+export type OutreachPhone = { number: string; matchedOfficer?: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
 /** A reason some owners can't be emailed ("2 asked not to be emailed"), and who they are; note says more, like which address failed. */
 export type EmailLeftOut = { why: string; count: number; owners: Array<{ id: string; name: string; note?: string }> };
 /** nameMatch: whether the address belongs to the named person, by the contact check; grade: its A to F. */
-export type OutreachEmail = { email: string; source: string; verified?: boolean; nameMatch?: boolean; grade?: string };
+export type OutreachEmail = { email: string; matchedOfficer?: string; source: string; verified?: boolean; nameMatch?: boolean; grade?: string };
 /** confirmedBy: other free sources that named the same person. via: the sister company whose filing names them, when the owner's own names nobody. */
 export type OutreachPerson = { name: string; title?: string; address?: string; source: string; confirmedBy?: string[]; via?: string };
 export type OutreachField = 'phone' | 'email' | 'person' | 'research';
 /** One enrichment cell: locked until asked for; running through the stack; found (phone: charged), none (free) or failed (free). */
 /** One source's turn in a cell's waterfall, for the sheet's "How we found it". */
 export type OutreachTry = { source: string; outcome: 'hit' | 'miss' | 'error' | 'skipped'; note?: string };
+export type OutreachTregActivity = { provider: string; route: string; hit: number; miss: number; unknown: number; error: number };
 /** A running lookup's narration, kept apart from the owner: merged into its running cell on the page. */
 export type OutreachProgress = { contactId: string; field: OutreachField; asking?: string; tries: OutreachTry[] };
-export type OutreachCell = { status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean };
+export type OutreachCell = { retrySources?: string[]; status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; tregActivity?: OutreachTregActivity[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean };
 export type OutreachEnrichment = Record<OutreachField, OutreachCell>;
 /** What the AI found on the web about an owner, with where it read it. */
 export type OutreachResearch = { question: string; answer: string; sources: Array<{ title: string; url: string }>; at: string };
 export type OutreachSignal = { kind: 'code_violation' | 'dilapidated' | 'demolition' | 'stalled_permit'; date: string; detail: string; /** First seen in the last week. */ fresh?: boolean };
 /** One owner in a company's CRM: pulled by one or more lists, with what the company has paid to learn. */
 export type OutreachContact = {
+  ageHints?: import('../../convex/lib/ownerAge').AgeHints;
+  ownerAge?: import('../../convex/lib/ownerAge').OwnerAge;
   id: string;
   key: string;
   name: string;
@@ -1485,6 +1491,7 @@ export type OutreachContact = {
   /** A storage owner's name on the sign ("KO Storage"), when the roll's name is only the LLC behind it. */
   brand?: string;
   kinds: OutreachWho[];
+  hasLandDeal?: boolean;
   listIds: string[];
   status: OutreachRowStatus;
   note?: string;
@@ -1511,7 +1518,21 @@ export type OutreachContact = {
 /** An Outreach owner behind a lead, for the lead's drawer. */
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
+export type ScoutWeeklyConfig = {
+  sourceId?: string;
+  target: number;
+  active: boolean;
+  revision: number;
+};
+export type ScoutWeeklyStatus = ScoutWeeklyConfig & {
+  nextDate?: string;
+  issue?: string;
+  runs: { date: string; count: number; listId?: string; title: string }[];
+};
 export type OutreachListSummary = {
+  scoutSearch?: { prompt: string; criteria: string };
+  researchCampaignId?: string;
+  scout?: { prompt: string; criteria: string; offer: string };
   id: string;
   title: string;
   who: OutreachWho;
@@ -1521,6 +1542,8 @@ export type OutreachListSummary = {
   truncated: boolean;
   /** How many owners the list's ask reaches (a floor when truncated); missing on lists saved before it was counted. */
   total?: number;
+  /** Matching land records across the search, including owners yet to load. */
+  parcelCount?: number;
   /** What the list has turned into in Leads: owners sent, leads with an estimate, jobs sold; and in money, the estimates' totals and the sold jobs'. */
   results?: { sent: number; estimates: number; sold: number; estimateCents?: number; soldCents?: number };
   /** What looking up this list's owners has cost so far (phones found, research answered). */
@@ -1547,6 +1570,9 @@ export type OutreachContacts = {
   balanceCents: number;
   /** Phones the company can still find free: its first five found are on the house. */
   freeLookups?: number;
+  /** Bulk Do Not Call screening is connected for live lookups. */
+  bulkDnc?: boolean;
+  screeningPriced?: boolean;
   unlockCents: number;
   /** A company owner's phone: the decision maker is found first, so it costs more. */
   companyUnlockCents?: number;
@@ -1619,16 +1645,18 @@ async function readContacts(organizationId: string, listId: string | undefined, 
 }
 /** A source in the stack, as staff see it: connected or not, and how it has done for this company. */
 export type OutreachSource = {
+  tregActivity?: OutreachTregActivity[];
   name: string;
   fields: OutreachField[];
   connected: boolean;
-  /** When it ran out of credit: its lookups wait, and start again by themselves once it's topped up. */
+  /** When the credit hold started. The provider's current balance may have changed. */
   outOfCredit?: string;
   /** problem: the source's last answer that needs a hand (a refused key, no credits), until it answers properly again. */
   stats: Array<{ field: OutreachField; attempts: number; hits: number; chargedCents: number; lastAt?: string; problem?: string; problemAt?: string }>;
 };
+export type TracerfyBalance = import('convex/server').FunctionReturnType<typeof api.tracerfyBalance.check>;
 /** count: what one list holds; total: how many owners the ask reaches (a floor when truncated). */
-export type OutreachPreview = { count: number; total: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
+export type OutreachPreview = { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
 export type OutreachInterpreted =
   | ({ ok: true; definition: OutreachDefinition; title: string; explanation: string; note?: string; preview: OutreachPreviewRow[] } & Omit<OutreachPreview, 'rows'>)
   | { ok: false; explanation: string; suggestion?: { definition: OutreachDefinition; title: string } };
@@ -1641,7 +1669,7 @@ export type OwnerProperties = {
    * `sold`: on a past owner's list, who they sold it to and when.
    * `cash`: the owner paid cash for it, where the property data says.
    */
-  rows: Array<{ id: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; hazard?: string; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
+  rows: Array<{ id: string; cadId?: string; address: string; useCode: string; valueCents?: number; deedDate?: string; acres?: number; tractAcres?: number; owner?: string; kind?: 'storage' | 'industrial'; deeds?: Array<{ seller: string; date?: string }>; sold?: { to: string; date?: string; heldMonths?: number }; cash?: boolean }>;
   total: number;
   /** There are more than the list holds. */
   more: boolean;
@@ -1663,7 +1691,10 @@ export type OwnerConnections = {
 export type OwnerPerson = { name: string; holds: OwnerProperties['rows']; holdsTotal: number; sold: OwnerProperties['rows']; city: string; deals: boolean };
 export type OwnerEmailState = 'drafted' | 'scheduled' | 'emailed' | 'replied' | 'opted_out';
 export type MailboxInfo = {
-  connected: { email: string; name?: string; dailyCap: number; connectedAt: string } | null;
+  supportsTestEmail?: boolean;
+  connected: { email: string; name?: string; dailyCap: number; connectedAt: string;
+    warmup?: { limit: number; cleanDays: number; issue?: 'error' | 'unsubscribe' };
+  } | null;
   lost: { email: string; why: string } | null;
   /** What the server still needs before anyone can connect, in words. */
   setupMissing: string[];
@@ -1679,7 +1710,7 @@ export type EmailCampaign = {
   id: string;
   status: 'drafting' | 'review' | 'sending' | 'done' | 'cancelled';
   followUps: number[];
-  owners: Array<{ contactId: string; name: string; company?: string; property?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
+  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
   writing: number;
   mailbox: { email: string; dailyCap: number } | null;
   postal: string | null;
@@ -1693,10 +1724,15 @@ export type OwnerEmails = {
   emails: Array<{ id: string; step: number; to: string; subject: string; body: string; status: EmailStatus; sendAt?: number; sentAt?: string; sample: boolean; error?: string }>;
 };
 
-export type EmailTemplate = { subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
+type CampaignTemplate = { subject: string; body: string; followUps: string[] };
+export type EmailTemplate = { land?: CampaignTemplate; subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
 
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
+  previewImport: (organizationId: string, csv: string): Promise<{ready: {name:string;to:string;subject:string;body:string;why:string}[];skipped:string[]}> => run('query', api.emailOutreach.previewImport, {organizationId,csv}),
+  saveImport: (organizationId: string, csv: string): Promise<{campaignId:string;skipped:string[]}> => run('mutation', api.emailOutreach.saveImport, {organizationId,csv}),
+  savedImports: (organizationId:string): Promise<{id:string;first:string;createdAt:string}[]> => run('query',api.emailOutreach.savedImports,{organizationId}),
+  sendTest: (organizationId: string, to: string, expectedFrom: string): Promise<null> => run('action', api.emailOutreach.sendTest, { organizationId, to, expectedFrom }),
   mailbox: (organizationId: string): Promise<MailboxInfo> => run('query', api.emailOutreach.mailbox, { organizationId }),
   watchMailbox: (organizationId: string, onUpdate: (m: MailboxInfo) => void, onError?: (e: APIError) => void) => watchOn(api.emailOutreach.mailbox, { organizationId }, onUpdate, onError),
   connect: (organizationId: string, returnTo: string): Promise<string> => run('mutation', api.emailOutreach.connectGmail, { organizationId, returnTo }),
@@ -1704,8 +1740,8 @@ export const emailAPI = {
   setDailyCap: (organizationId: string, dailyCap: number): Promise<null> => run('mutation', api.emailOutreach.setDailyCap, { organizationId, dailyCap }),
   check: (organizationId: string, contactIds: string[]): Promise<{ count: number; sample: number; skipped: string[]; left?: EmailLeftOut[] }> => run('query', api.emailOutreach.check, { organizationId, contactIds }),
   /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
-  start: (organizationId: string, contactIds: string[], followUps: boolean, useTemplate = false): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
-    run('mutation', api.emailOutreach.start, defined({ organizationId, contactIds, followUps, useTemplate: useTemplate || undefined })),
+  start: (organizationId: string, contactIds: string[], followUps: boolean, useTemplate = false, campaignTemplate?: CampaignTemplate, listId?: string): Promise<{ campaignId: string | null; count: number; skipped: string[]; more: number }> =>
+    run('mutation', api.emailOutreach.start, defined({ organizationId, contactIds, followUps, campaignTemplate, listId, useTemplate: useTemplate || undefined })),
   /** The company's own email with fill-ins: the one it saved, or the starter it begins as. */
   template: (organizationId: string): Promise<EmailTemplate> => run('query', api.emailOutreach.template, { organizationId }),
   saveTemplate: (organizationId: string, t: { subject: string; body: string; followUps: string[] }): Promise<null> => run('mutation', api.emailOutreach.saveTemplate, { organizationId, ...t }),
@@ -1734,13 +1770,73 @@ export type ToolPush = {
 export const sendingToolAPI = {
   status: (organizationId: string): Promise<ToolStatus> => run('query', api.sendingTool.status, { organizationId }),
   campaigns: (organizationId: string): Promise<ToolCampaign[]> => run('action', api.sendingTool.campaigns, { organizationId }),
-  newCampaign: (organizationId: string, name: string): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, { organizationId, name }),
+  newCampaign: (organizationId: string, name: string, land = false): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, defined({ organizationId, name, land: land || undefined })),
   check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
-  push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean }): Promise<ToolPush> =>
+  push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean; listId?: string }): Promise<ToolPush> =>
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
 };
 
+export type LandTarget = { organizationId: string; contactId: string; parcelId: string };
+export type LandTract = {
+  cadId: string; address: string; acres?: number; tractAcres?: number; deedDate?: string; legal?: string;
+  owner: string; mailing: OutreachMailing; returnedMail?: boolean; phone?: string;
+};
+
+export const landAPI = {
+  get: (target: LandTarget): Promise<LandDeal | null> => run('query', api.landDeals.get, target),
+  tract: (target: LandTarget): Promise<LandTract> => run('query', api.landDeals.tract, target),
+  map: (target: LandTarget): Promise<LandMap> => run('action', api.landScreening.map, target),
+  save: (target: LandTarget, version: number, input: LandDealInput, note?: string): Promise<LandDeal> =>
+    run('mutation', api.landDeals.save, defined({ ...target, version, input: defined(input), note })),
+  list: (organizationId: string, cursor?: string): Promise<{ rows: LandDealSummary[]; cursor: string | null }> =>
+    run('query', api.landDeals.list, defined({ organizationId, cursor })),
+};
+
+export type IndividualStatus = import('convex/server').FunctionReturnType<typeof api.individualPass.status>;
+type PeopleContext = {organizationId:string; passId:string};
+type BatchContext = PeopleContext & {batchId:string};
+export const individualAPI = {
+  watch: (ctx:PeopleContext, update:(v:IndividualStatus)=>void, error:(e:Error)=>void) =>
+    watchOn(api.individualPass.status,ctx,update,error),
+  prepare: (ctx:PeopleContext,provider:string,freeUnits:number,limit:number):Promise<string> =>
+    run('mutation',api.individualPass.prepare,{...ctx,provider,freeUnits,limit,confirmedFreeOnly:true}),
+  rows: (ctx:BatchContext):Promise<import('../../convex/lib/individualProviders').IndividualRow[]> =>
+    run('query',api.individualPass.rows,ctx),
+  reconcile: (ctx:BatchContext,results:import('../../convex/lib/individualProviders').ReturnedContact[]) =>
+    run('mutation',api.individualPass.reconcile,{...ctx,results,confirmed:true}),
+  manage: (ctx:BatchContext,action:'retry'|'close') => run('mutation',api.individualPass.manage,{...ctx,action}),
+};
+
+export type AgeCheckStatus = import('convex/server').FunctionReturnType<typeof api.ageChecks.status>;
+export type FreePassStatus = NonNullable<import('convex/server').FunctionReturnType<typeof api.freePass.status>>;
+export type SourceRetry = { contactId: string; phone?: string[]; email?: string[]; repeatRecent?: boolean };
+export type ProviderBudget = { runKey: string; capCents: number };
+export type OutreachCosts = import('convex/server').FunctionReturnType<typeof api.outreachCosts.latest>;
 export const outreachAPI = {
+  watchCampaignCosts: (organizationId: string, listId: string, update: (costs: { capMicros: number; usedMicros: number; remainingMicros: number } | null) => void, error: (e: Error) => void) =>
+    watchOn(api.outreachCosts.campaign, { organizationId, listId }, update, error),
+  watchCosts: (organizationId: string, listId: string | undefined, update: (costs: OutreachCosts) => void, error: (e: Error) => void) =>
+    watchOn(api.outreachCosts.latest, defined({ organizationId, listId }), update, error),
+  reviewReceipts: (organizationId: string, listId: string | undefined, cursor?: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.outreachReceipts.review>> =>
+    run('query', api.outreachReceipts.review, defined({ organizationId, listId, cursor })),
+  reprocessReceipt: (organizationId: string, listId: string | undefined, id: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.outreachReceipts.reprocess>> =>
+    run('action', api.outreachReceipts.reprocess, defined({ organizationId, listId, id })),
+  watchAgeChecks: (organizationId:string, update:(s:AgeCheckStatus)=>void, error:(e:Error)=>void) =>
+    watchOn(api.ageChecks.status,{organizationId},update,error),
+  checkAges:(organizationId:string,contactIds:string[],useTrial:boolean):Promise<string> =>
+    run('mutation',api.ageChecks.start,{organizationId,contactIds,useTrial}),
+  stopAgeCheck:(organizationId:string,id:string):Promise<void> =>
+    run('mutation',api.ageChecks.stop,{organizationId,id}),
+  reviewSavedOcean: (organizationId: string, companyListId: string, after?: string):
+    Promise<import('convex/server').FunctionReturnType<typeof api.skipTrace.reviewSavedOcean>> =>
+    run('action', api.skipTrace.reviewSavedOcean, {organizationId, companyListId, ...(after ? {after} : {})}),
+  fieldReview: (organizationId:string, companyListId:string, contactId:string): Promise<{stats:Record<string,number>;result:string;at:number}|null> =>
+    run('query',api.freePass.fieldReview,{organizationId,companyListId,contactId}),
+  // Only read a saved company report when staff open Data sources for its specific list.
+  watchCompanyReport: (organizationId: string, companyListId: string, update: (report: { stats: Record<string, number>; evidence: boolean } | null) => void, error: (e: Error) => void) =>
+    watchOn(api.freePass.savedReport, { organizationId, companyListId }, update, error),
   lists: (organizationId: string): Promise<OutreachListSummary[]> => run('query', api.outreach.lists, { organizationId }),
   /**
    * Every contact, or those on one list, with the balance for unlocks. Read a page at a time, so a view of any size
@@ -1751,8 +1847,8 @@ export const outreachAPI = {
   watchContacts: (organizationId: string, listId: string | undefined, onUpdate: (c: OutreachContacts) => void, onError?: (e: APIError) => void): (() => void) =>
     watchOn(api.outreach.contacts, contactsArgs(organizationId, listId), onUpdate, onError),
   /** The owners changed since a moment, now and on every change: the page reads its view once, then listens here. Returns a stop function. */
-  watchChanges: (organizationId: string, since: string, onUpdate: (c: OutreachChanges) => void, onError?: (e: APIError) => void): (() => void) =>
-    watchOn(api.outreach.changes, { organizationId, since }, onUpdate, onError),
+  watchChanges: (organizationId: string, since: string, onUpdate: (c: OutreachChanges) => void, onError?: (e: APIError) => void, listId?: string): (() => void) =>
+    watchOn(api.outreach.changes, defined({ organizationId, since, listId }), onUpdate, onError),
   /** The company's running lookups as they go (the source asked now, the turns so far), now and on every change. Returns a stop function. */
   watchProgress: (organizationId: string, onUpdate: (p: OutreachProgress[]) => void, onError?: (e: APIError) => void): (() => void) =>
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
@@ -1763,7 +1859,7 @@ export const outreachAPI = {
     return blocked;
   },
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
-  properties: (organizationId: string, contactId: string): Promise<OwnerProperties> => run('query', api.outreach.properties, { organizationId, contactId }),
+  properties: (organizationId: string, contactId: string, listId?: string): Promise<OwnerProperties> => run('query', api.outreach.properties, defined({ organizationId, contactId, listId })),
   /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */
   person: (organizationId: string, contactId: string, name: string): Promise<OwnerPerson> => run('query', api.outreach.person, { organizationId, contactId, name }),
   /** The connections map around this owner, or around a name on it. */
@@ -1780,20 +1876,28 @@ export const outreachAPI = {
   setCounty: (organizationId: string, county: string) => run('mutation', api.outreach.setCounty, { organizationId, county }),
   preview: (organizationId: string, definition: OutreachDefinition): Promise<OutreachPreview> =>
     run('query', api.outreach.preview, { organizationId, definition }),
-  create: (organizationId: string, definition: OutreachDefinition, title?: string): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
-    run('mutation', api.outreach.create, defined({ organizationId, definition, title })),
+  scoutCounties: (organizationId: string): Promise<{ county: string; readyCounties: string[] }> =>
+    run('query', api.outreach.scoutCounties, { organizationId }),
+  watchScoutWeekly: (organizationId: string, onUpdate: (s: ScoutWeeklyStatus | null) => void, onError: (e: APIError) => void): (() => void) =>
+    watchOn(api.scoutWeekly.status, { organizationId }, onUpdate, onError),
+  configureScoutWeekly: (organizationId: string, settings: ScoutWeeklyConfig): Promise<null> =>
+    run('mutation', api.scoutWeekly.configure, defined({ organizationId, ...settings })),
+  create: (organizationId: string, definition: OutreachDefinition, title?: string, scoutSearch?: { prompt: string; criteria: string; requestId: string }): Promise<{ listId: string; rowCount: number; added: number; truncated: boolean }> =>
+    run('mutation', api.outreach.create, defined({ organizationId, definition, title, scoutSearch })),
+  setBirthYear: (organizationId:string,contactId:string,key:string,year:number|null): Promise<OutreachContact['ownerAge']|null> =>
+    run('mutation', api.outreach.setBirthYear, {organizationId, contactId, key, year}),
   /** Skip or un-skip, and the note; no note sent keeps the one there. */
   setStatus: (organizationId: string, contactId: string, status: OutreachRowStatus, note?: string) =>
     run('mutation', api.outreach.setStatus, defined({ organizationId, contactId, status, note })),
   /** Sends many owners to Leads at once (up to 500); owners run by the same people share one lead. */
   /** alongside: owners already in Leads that the page shows as run by the same people; the server checks, and the ones sent join their lead. */
-  sendManyToLeads: (organizationId: string, contactIds: string[], alongside?: string[]): Promise<{ sent: number; leads: number; joined: number }> =>
-    run('mutation', api.outreach.sendManyToLeads, defined({ organizationId, contactIds, alongside: alongside?.length ? alongside : undefined })),
+  sendManyToLeads: (organizationId: string, contactIds: string[], alongside?: string[], listId?: string): Promise<{ sent: number; leads: number; joined: number }> =>
+    run('mutation', api.outreach.sendManyToLeads, defined({ organizationId, contactIds, listId, alongside: alongside?.length ? alongside : undefined })),
   /** Takes back one send to Leads: its leads still at New go, and their owners are New again here. */
   undoSend: (organizationId: string, at: string): Promise<{ removed: number; kept: number }> => run('mutation', api.outreach.undoSend, { organizationId, at }),
   /** Sends an owner to Leads (once); returns the lead's id. */
-  sendToLeads: (organizationId: string, contactId: string, alongside?: string[]): Promise<string> =>
-    run('mutation', api.outreach.sendToLeads, defined({ organizationId, contactId, alongside: alongside?.length ? alongside : undefined })),
+  sendToLeads: (organizationId: string, contactId: string, alongside?: string[], listId?: string): Promise<string> =>
+    run('mutation', api.outreach.sendToLeads, defined({ organizationId, contactId, listId, alongside: alongside?.length ? alongside : undefined })),
   /** The Outreach owners a lead came from: who, what they own and why they were picked. */
   ownersOfLead: (organizationId: string, leadId: string): Promise<OutreachOwnerOfLead[]> => run('query', api.outreach.ownersOfLead, { organizationId, leadId }),
   /** alsoWorked: the worked owners only this list holds go too (all but leads and clients). */
@@ -1809,17 +1913,18 @@ export const outreachAPI = {
   extend: (organizationId: string, listId: string): Promise<{ loaded: number; added: number; rowCount: number; total: number; truncated: boolean }> =>
     run('mutation', api.outreach.extend, { organizationId, listId }),
   /** Queues the stack for each contact and field (all three unless given); $1 a phone from the balance, charged only when found. */
-  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string): Promise<{ queued: number; costCents: number; at?: string }> =>
-    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question })),
+  enrich: (organizationId: string, contactIds: string[], fields?: OutreachField[], question?: string, bulk?: boolean, listId?: string | null, providerBudget?: ProviderBudget, sourceRetries?: SourceRetry[]): Promise<{ queued: number; costCents: number; at?: string }> =>
+    run('mutation', api.outreach.enrich, defined({ organizationId, contactIds, fields, question, bulk, listId: listId ?? null, providerBudget, sourceRetries })),
   /** Takes the company's lookups still waiting their turn out of line (nothing charged); the ones running finish. */
   stopLookups: (organizationId: string): Promise<{ stopped: number; more: boolean }> => run('mutation', api.outreach.stopMyLookups, { organizationId }),
   /** Staff: the stack in order, with this company's hit rates and spend. */
-  retryFailed: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
-    run('mutation', api.outreach.retryFailed, { organizationId, dryRun }),
+  retryFailed: (organizationId: string, dryRun = false, listId?: string, providerBudget?: ProviderBudget): Promise<{ asked: number; dryRun: boolean; more: boolean }> =>
+    run('mutation', api.outreach.retryFailed, defined({ organizationId, dryRun, listId, providerBudget: dryRun ? undefined : providerBudget })),
   /** Staff: owners who came back empty before a source now connected was, asked again by the new sources only. */
-  retryNewSources: (organizationId: string, dryRun = false): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
-    run('mutation', api.outreach.retryNewSources, { organizationId, dryRun }),
+  retryNewSources: (organizationId: string, dryRun = false, listId?: string, providerBudget?: ProviderBudget): Promise<{ asked: number; dryRun: boolean; more: boolean; sources: string[] }> =>
+    run('mutation', api.outreach.retryNewSources, defined({ organizationId, dryRun, listId, providerBudget: dryRun ? undefined : providerBudget })),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
+  tracerfyBalance: (): Promise<TracerfyBalance> => run('action', api.tracerfyBalance.check, {}),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),
   rebuild: (): Promise<{ fetched: number; added: number; updated: number; error?: string }> => run('action', api.outreachRebuild.rebuildNow, {}),
@@ -1847,6 +1952,12 @@ export const fundingAPI = {
 };
 
 /** Applications from the landing page: companies that want to buy leads. */
+/** The one-tap sign-in link in a lead buyer's approval email. */
+export const signInLinksAPI = {
+  /** Asks for a new link to replace a used or expired one. Always answers the same. */
+  resend: (token: string): Promise<{ sent: true }> => run('mutation', api.signInLinks.resend, { token }),
+};
+
 export const applicationsAPI = {
   options: (): Promise<{ trades: Array<{ slug: string; name: string }>; counties: string[]; westTexas: string[] }> =>
     run('query', api.applications.options, {}),

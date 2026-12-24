@@ -3,7 +3,7 @@ import { AppDialogs } from './components/common/AppDialogsHost';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { landingFor, isCaller, isStaff } from './lib/roles';
+import { landingFor, isCaller, isSellerResearch, isStaff } from './lib/roles';
 import { ScrollRestoration } from './components/ScrollRestoration';
 import { PriceBook as PriceBookPage } from './pages/PriceBook';
 // Invoices removed - contractors use QuickBooks for invoicing
@@ -18,6 +18,8 @@ import { EstimateContractView } from './components/contracts/EstimateContractVie
 import { SharedServiceOption } from './pages/SharedServiceOption';
 // Packages page removed as part of simplification
 import LeadsLanding from './pages/LeadsLanding';
+import EnterPage from './pages/EnterPage';
+import SignInPage from './pages/SignInPage';
 import GrowthPage from './pages/GrowthPage';
 import { SiteByHost, SitePreview, isSiteHost } from './site/SiteRoot';
 import ConnectAssistant from './pages/ConnectAssistant';
@@ -30,16 +32,16 @@ import { FEATURES } from './config/features';
 import LeadsPage from './pages/LeadsPage';
 import LeadMarketPage from './pages/LeadMarketPage';
 import CallsPage from './pages/CallsPage';
-import RealEstateOpsPage from './pages/RealEstateOpsPage';
+import { LegacyRealEstateRedirect } from './components/ops/DataSourcesCard';
 import RecruitingOpsPage from './pages/RecruitingOpsPage';
 import BidsPage from './pages/BidsPage';
 import MarketplacePage from './pages/MarketplacePage';
-import PlanPage from './pages/PlanPage';
 import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
+import ScoutPage from './pages/ScoutPage';
 import ConnectionsPage from './pages/ConnectionsPage';
-import { PlanGate, PlanLockPreview } from './components/market/plan';
+import { ToolsGate } from './components/market/tools';
 import FundAccountPage from './pages/FundAccountPage';
 import JobApplyPage from './pages/JobApplyPage';
 import HiresPage from './pages/HiresPage';
@@ -119,11 +121,11 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   if (!session || !user) {
     // Remember where they were going, so sign-in brings them back to it.
     const here = `${location.pathname}${location.search}`;
-    return <Navigate to={here === '/' ? '/' : `/?next=${encodeURIComponent(here)}`} replace />;
+    return <Navigate to={here === '/' ? '/' : `/sign-in?next=${encodeURIComponent(here)}`} replace />;
   }
 
-  // Staff have no company of their own: Ops is their whole app (and Calls, to make calls).
-  if (user.role === 'staff' && !user.organizationId && !location.pathname.startsWith('/ops') && location.pathname !== '/calls') {
+  // Staff without a company can still work in Ops, make calls and research sellers.
+  if (user.role === 'staff' && !user.organizationId && !location.pathname.startsWith('/ops') && location.pathname !== '/calls' && !isSellerResearch(user, location)) {
     return <Navigate to="/ops" replace />;
   }
   // Callers: the Calls page is all there is.
@@ -173,6 +175,19 @@ function ProjectEditRedirect() {
   return <Navigate to={`/projects/${id}`} replace />;
 }
 
+function OutreachRoute() {
+  const { user } = useAuth();
+  const research = isSellerResearch(user, useLocation());
+  if (research && !user?.organizationId) {
+    return <OpsLayout><OutreachPage /></OpsLayout>;
+  }
+  return (
+    <DashboardLayout fullWidth={true}>
+      {research ? <OutreachPage /> : <ToolsGate><OutreachPage /></ToolsGate>}
+    </DashboardLayout>
+  );
+}
+
 function AppRoutes() {
   const { user, session, isLoading } = useAuth();
 
@@ -181,12 +196,14 @@ function AppRoutes() {
     if (user && session && !isLoading) {
       return <HomeRedirect />;
     }
-    // A sign-in on its way (a protected page sent them here with ?next=, or sign-in came back with an error): the
-    // Webb Leads page, which opens sign-in and says what went wrong. Otherwise the crew page (GrowthPage); the lead
-    // marketplace page is also at /lead-buyers.
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('next') || params.has('error') || params.has('error_description')) return <LeadsLanding />;
+    // A sign-in on its way (an older link with ?next=, or sign-in came back with an error): the sign-in page, which
+    // says what went wrong. Otherwise the crew page (GrowthPage); the lead marketplace page is at /lead-buyers.
+    if (signInBound()) return <Navigate to={{ pathname: '/sign-in', search: window.location.search }} replace />;
     return <GrowthPage />;
+  };
+  const signInBound = () => {
+    const params = new URLSearchParams(window.location.search);
+    return params.has('next') || params.has('error') || params.has('error_description');
   };
 
   return (
@@ -202,7 +219,11 @@ function AppRoutes() {
       {/* A company website's preview, before its domain points here. */}
       <Route path="/site/:slug/*" element={<SitePreview />} />
       {/* The Webb Leads lead marketplace page, with its sign-in: moved here from / (Dec 2026). /leads is the app's own Leads page. */}
-      <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : <LeadsLanding />} />
+      <Route path="/lead-buyers" element={user && session && !isLoading ? <HomeRedirect /> : signInBound() ? <Navigate to={{ pathname: '/sign-in', search: window.location.search }} replace /> : <LeadsLanding />} />
+      {/* The one place to sign in: Google, or an email and a 6-digit code. */}
+      <Route path="/sign-in" element={<SignInPage />} />
+      {/* The one-tap sign-in link in a lead buyer's approval email. */}
+      <Route path="/enter" element={<EnterPage />} />
       <Route path="/auth/callback" element={<Callback />} />
       <Route path="/terms" element={<TermsPage />} />
       <Route path="/privacy" element={<PrivacyPage />} />
@@ -279,13 +300,23 @@ function AppRoutes() {
         }
       />
       <Route
+        path="/scout"
+        element={
+          <ProtectedRoute>
+            <DashboardLayout fullWidth={true}>
+              <ToolsGate><ScoutPage /></ToolsGate>
+            </DashboardLayout>
+          </ProtectedRoute>
+        }
+      />
+      <Route
         path="/outreach/connections/:contactId"
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate>
+              <ToolsGate>
                 <ConnectionsPage />
-              </PlanGate>
+              </ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -296,35 +327,14 @@ function AppRoutes() {
           path={path}
           element={
             <ProtectedRoute>
-              <DashboardLayout fullWidth={true}>
-                <PlanGate>
-                  <OutreachPage />
-                </PlanGate>
-              </DashboardLayout>
+              <OutreachRoute />
             </ProtectedRoute>
           }
         />
       ))}
-      <Route
-        path="/plan"
-        element={
-          <ProtectedRoute>
-            <DashboardLayout fullWidth={true}>
-              <PlanPage />
-            </DashboardLayout>
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/plan/lock-preview"
-        element={
-          <ProtectedRoute>
-            <DashboardLayout fullWidth={true}>
-              <PlanLockPreview />
-            </DashboardLayout>
-          </ProtectedRoute>
-        }
-      />
+      {/* The old monthly plan's pages: there is no plan any more, so old links land on Leads. */}
+      <Route path="/plan" element={<Navigate to="/leads" replace />} />
+      <Route path="/plan/lock-preview" element={<Navigate to="/leads" replace />} />
       <Route
         path="/marketplace"
         element={
@@ -350,9 +360,7 @@ function AppRoutes() {
         path="/ops/real-estate"
         element={
           <StaffRoute>
-            <OpsLayout>
-              <RealEstateOpsPage />
-            </OpsLayout>
+            <LegacyRealEstateRedirect />
           </StaffRoute>
         }
       />
@@ -384,7 +392,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><Work /></PlanGate>
+              <ToolsGate><Work /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -421,7 +429,7 @@ function AppRoutes() {
           <ProtectedRoute>
             {FEATURES.projects ? (
               <DashboardLayout fullWidth={true}>
-                <PlanGate><ProjectsPage /></PlanGate>
+                <ToolsGate><ProjectsPage /></ToolsGate>
               </DashboardLayout>
             ) : (
               <HomeRedirect />
@@ -455,7 +463,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout>
-              <PlanGate><EditEstimatePage /></PlanGate>
+              <ToolsGate><EditEstimatePage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -516,7 +524,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -526,7 +534,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }
@@ -536,7 +544,7 @@ function AppRoutes() {
         element={
           <ProtectedRoute>
             <DashboardLayout fullWidth={true}>
-              <PlanGate><PriceBookPage /></PlanGate>
+              <ToolsGate><PriceBookPage /></ToolsGate>
             </DashboardLayout>
           </ProtectedRoute>
         }

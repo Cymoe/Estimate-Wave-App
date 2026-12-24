@@ -4,10 +4,13 @@ import { useAuth } from "../../contexts/AuthContext";
 import { convex, convexConfigured, convexHost } from "../../lib/convex";
 
 /** Turns a Convex Auth failure into a message the user can act on. */
-function describeAuthError(err: unknown): string {
+export function describeAuthError(err: unknown): string {
   if (!convexConfigured) {
     return 'This site was built without its backend address (VITE_CONVEX_URL). Add it in Vercel for this environment and redeploy.';
   }
+  // The server's own words, when it sent some (a ConvexError carries them in data).
+  const said = (err as { data?: { message?: unknown } } | null)?.data?.message;
+  if (typeof said === 'string' && said) return said;
   const raw = err instanceof Error ? err.message : String(err);
   if (/already exists/i.test(raw)) return 'An account with this email already exists. Use "Sign in" instead.';
   if (/InvalidAccountId/.test(raw)) return 'No account for that email yet. Create an account with it.';
@@ -111,13 +114,14 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
     }
   };
 
-  const inputClass = 'w-full px-3 py-2 bg-white border border-gray-300 rounded-md text-sm text-gray-900 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500';
+  const inputClass = 'w-full rounded-lg border border-white/15 bg-white/5 px-3 py-3 text-base text-white placeholder-white/40 focus:outline-none focus:ring-2 focus:ring-emerald-400/60 focus:border-emerald-400';
+  const buttonClass = 'w-full rounded-lg bg-emerald-400 px-4 py-3 text-base font-semibold text-black hover:bg-emerald-300 disabled:opacity-50';
 
   if (step === 'code') {
     return (
       <form onSubmit={handleCode} className="space-y-3" data-testid="email-code-form">
-        <p className="text-sm text-gray-700">
-          We emailed a 6-digit code to <span className="font-medium">{codeSent}</span>. Type it here to finish.
+        <p className="text-sm text-white/70">
+          We emailed a 6-digit code to <span className="font-medium text-white">{codeSent}</span>. Type it here to finish.
         </p>
         <input
           className={inputClass}
@@ -131,15 +135,15 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
           value={code}
           onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
         />
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        <button type="submit" disabled={isSubmitting || code.length !== 6} className="w-full px-4 py-2 text-white rounded-md disabled:opacity-50" style={{ backgroundColor: '#336699' }}>
+        {error && <p className="text-sm text-red-300">{error}</p>}
+        <button type="submit" disabled={isSubmitting || code.length !== 6} className={buttonClass}>
           {isSubmitting ? 'Checking…' : 'Confirm code'}
         </button>
         <div className="flex justify-between text-sm">
-          <button type="button" onClick={handleSubmit} disabled={isSubmitting} className="text-gray-600 hover:text-gray-900">
+          <button type="button" onClick={handleSubmit} disabled={isSubmitting} className="text-white/60 hover:text-white">
             Send a new code
           </button>
-          <button type="button" onClick={() => { setStep('credentials'); setError(null); }} className="text-gray-600 hover:text-gray-900">
+          <button type="button" onClick={() => { setStep('credentials'); setError(null); }} className="text-white/60 hover:text-white">
             Use a different email
           </button>
         </div>
@@ -178,7 +182,7 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
         onChange={(e) => setPassword(e.target.value)}
       />
       {error && (
-        <p className="text-sm text-red-600">
+        <p className="text-sm text-red-300">
           {error}
           {flow === 'signIn' && error.startsWith('No account for that email') && (
             <>
@@ -190,7 +194,7 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
           )}
         </p>
       )}
-      <p className="text-xs text-gray-500">
+      <p className="text-xs text-white/50">
         By continuing you agree to the{' '}
         <Link to="/terms" className="underline">
           Terms
@@ -204,13 +208,12 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
       <button
         type="submit"
         disabled={isSubmitting}
-        className="w-full px-4 py-2 text-white rounded-md disabled:opacity-50"
-        style={{ backgroundColor: '#336699' }}
+        className={buttonClass}
       >
         {isSubmitting ? 'Please wait…' : flow === 'signIn' ? 'Sign in' : 'Create account'}
       </button>
       {slow && (
-        <p role="status" className="text-sm text-amber-700">
+        <p role="status" className="text-sm text-amber-300">
           {slow}
         </p>
       )}
@@ -220,7 +223,7 @@ export const EmailSignInForm = ({ onDone }: { onDone?: () => void }) => {
           setFlow(flow === 'signIn' ? 'signUp' : 'signIn');
           setError(null);
         }}
-        className="w-full text-sm text-gray-600 hover:text-gray-900"
+        className="w-full text-sm text-white/60 hover:text-white"
       >
         {flow === 'signIn' ? "New here? Create an account" : 'Already have an account? Sign in'}
       </button>

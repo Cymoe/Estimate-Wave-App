@@ -766,7 +766,7 @@ describe("delivery", () => {
     expect(email.text).toContain("Wrong number or not a real job? Tell Webb Leads within 3 days: leads@webbleads.com");
   });
 
-  test("a company hears by email when its balance cost it a lead (once per lead) and when its plan pauses", async () => {
+  test("a company hears by email when its balance cost it a lead (once per lead) and nothing about a plan", async () => {
     vi.useFakeTimers();
     const sent: Array<{ to: string[]; subject: string; text: string }> = [];
     vi.stubGlobal(
@@ -797,30 +797,6 @@ describe("delivery", () => {
       expect(missed[0].to).toEqual(["owner@peak.example"]);
       expect(missed[0].text).toContain("your $250.00 bid was the one to win it, but your balance was $100.00");
       expect(missed[0].text).toContain("Add funds: https://app.example/bids");
-
-      // The plan can't be paid: one email when it pauses, none on the daily retries.
-      await t.run(async (ctx) => {
-        const org = (await ctx.db.get(co.organizationId))!;
-        await ctx.db.patch(co.organizationId, {
-          plan: {
-            monthlyCents: 9900,
-            claimsIncluded: 10,
-            extraClaimCents: 1500,
-            status: "active",
-            periodStart: "2026-09-01T00:00:00.000Z",
-            nextChargeAt: new Date(Date.now() - 1000).toISOString(),
-            claimsThisPeriod: 0,
-          },
-          walletBalanceCents: 5000,
-          updatedAt: org.updatedAt,
-        });
-      });
-      await t.mutation(internal.marketplace.chargePlans, {});
-      await t.mutation(internal.marketplace.chargePlans, {});
-      await t.finishAllScheduledFunctions(vi.runAllTimers);
-      const paused = sent.filter((m) => m.subject === "Webb Leads: Your Pro plan is paused");
-      expect(paused).toHaveLength(1);
-      expect(paused[0].text).toContain("$99.00 could not come off your lead balance ($50.00)");
     } finally {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
@@ -929,6 +905,12 @@ describe("delivery", () => {
     let rows = await va.as.query(api.delivery.recent, {});
     expect(rows[0]).toMatchObject({ name: "Dana Reyes", companyName: "Peak Roofing", priceCents: 25000, wonVia: "bid", credited: false });
     expect(rows[0].acknowledgedAt).toBeUndefined();
+    // The setup card's "Get your first lead" ticks off now; "book the visit" once an appointment is set on it.
+    const work = async () => (await co.as.query(api.marketplace.wallet, { organizationId: co.organizationId })).work;
+    expect(await work()).toMatchObject({ lead: true, visit: false, estimate: false });
+    await t.run((ctx) => ctx.db.patch(rows[0].orgLeadId!, { appointmentAt: "2026-12-20T15:00:00.000Z" }));
+    expect(await work()).toMatchObject({ lead: true, visit: true });
+    await t.run((ctx) => ctx.db.patch(rows[0].orgLeadId!, { appointmentAt: undefined }));
     expect(rows[0].deliveries.map((d) => [d.channel, d.status])).toEqual([
       ["email", "skipped"],
       ["sms", "skipped"],
@@ -3337,12 +3319,12 @@ describe("smoke tests and demo data", () => {
       companies: 6,
       leads: 10,
     });
-    // Half the demo companies are on the plan, half let it lapse, so both looks show.
-    const planStatuses = (await admin.as.query(api.marketplace.companiesOverview, {}))
+    // Half the demo companies have the tools, half don't, so both looks show.
+    const unlocked = (await admin.as.query(api.marketplace.companiesOverview, {}))
       .filter((c) => c.isSample)
-      .map((c) => `${c.plan?.status}:${c.plan?.active}`)
+      .map((c) => c.tools.unlocked)
       .sort();
-    expect(planStatuses).toEqual(["active:true", "active:true", "active:true", "cancelled:false", "cancelled:false", "cancelled:false"]);
+    expect(unlocked).toEqual([false, false, false, true, true, true]);
     await expect(admin.as.mutation(api.marketplace.addDemoData, {})).rejects.toThrow(/already/);
 
     const companies = await admin.as.query(api.marketplace.companiesOverview, {});
@@ -4056,6 +4038,9 @@ describe("funding links and the lead feed", () => {
       } finally {
         vi.useRealTimers();
       }
+      // Each payment that landed told the company so; the lost one reached staff.
+      expect(emails.filter((e) => e.subject === "Webb Leads: Your lead balance is loaded")).toHaveLength(3);
+      emails.splice(0, emails.length, ...emails.filter((e) => e.subject.startsWith("Webb Leads Ops")));
       expect(emails).toHaveLength(1);
       expect(emails[0].subject).toBe("Webb Leads Ops: A Stripe payment matched no payment link: cs_lost");
       expect(emails[0].text).toContain("$5,000.00");
@@ -4527,17 +4512,44 @@ describe("standing bids and instant awards", () => {
   const results = (who: { as: any; organizationId: any }) => who.as.query(api.bids.results, { organizationId: who.organizationId });
 
   test("a standing bid needs a real county, a trade, $200 or more and a balance that covers it", async () => {
-    const { admin, mio, soco, broke } = await market();
+    const { t, admin, mio, soco, broke } = await market();
     await expect(standing(mio, "Narnia", "landscaping", 250)).rejects.toThrow(/isn't a Texas county/);
     await expect(standing(mio, "Midland", "", 250)).rejects.toThrow(/service type/);
     await expect(standing(mio, "Midland", "landscaping", 150)).rejects.toThrow(/start at \$200/);
-    // No balance: the bid isn't placed at all.
-    await expect(standing(broke, "Midland", "landscaping", 250)).rejects.toThrow("Your balance is $0.00. Add funds to bid $250.00.");
+    // A company that has never loaded money sets its bids first: they're saved, but can't win until money lands.
+    await standing(broke, "Howard", "landscaping", 250);
     expect(
-      await broke.as.query(api.bids.listStanding, {
-        organizationId: broke.organizationId,
-      }),
-    ).toEqual([]);
+      (await broke.as.query(api.bids.listStanding, { organizationId: broke.organizationId })).map((x) => [x.county, x.amountCents, x.funded]),
+    ).toEqual([["Howard", 25000, false]]);
+    expect(await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).toMatchObject({ everFunded: false, standingBids: 1 });
+    await admin.as.mutation(api.marketplace.recordTopUp, { organizationId: broke.organizationId, amount: 500 });
+    expect((await broke.as.query(api.bids.listStanding, { organizationId: broke.organizationId }))[0]).toMatchObject({ funded: true });
+    expect(await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).toMatchObject({ everFunded: true });
+    // The second half of the setup card reads what the company has really done with the tools: nothing yet,
+    // then a price of its own, an estimate built, one sent, and a job won.
+    const work = async () => (await broke.as.query(api.marketplace.wallet, { organizationId: broke.organizationId })).work;
+    expect(await work()).toEqual({ prices: false, lead: false, visit: false, estimate: false, sent: false, won: false });
+    const stamp = new Date().toISOString();
+    const estimateId = await t.run(async (ctx) => {
+      const code = await ctx.db.insert("costCodes", { code: "LS200", name: "Landscape Installation", industry_id: "landscaping", is_active: true, created_at: stamp, updated_at: stamp });
+      // A shared catalog price is not the company's own.
+      await ctx.db.insert("lineItems", { cost_code_id: code, is_active: true, created_at: stamp, updated_at: stamp, name: "Sod", unit: "sqft", base_price: 2 });
+      return await ctx.db.insert("estimates", {
+        organizationId: broke.organizationId, userId: broke.userId, estimateNumber: "EST-1", status: "draft", issueDate: "2026-12-02",
+        subtotal: 900, taxRate: 0, taxAmount: 0, totalAmount: 900, items: [], createdAt: stamp, updatedAt: stamp,
+      });
+    });
+    expect(await work()).toEqual({ prices: false, lead: false, visit: false, estimate: true, sent: false, won: false });
+    await t.run(async (ctx) => {
+      const code = (await ctx.db.query("costCodes").collect())[0]._id;
+      await ctx.db.insert("lineItems", { cost_code_id: code, organization_id: broke.organizationId, is_active: true, created_at: stamp, updated_at: stamp, name: "Sod, ours", unit: "sqft", base_price: 3 });
+      await ctx.db.patch(estimateId, { status: "sent", sentAt: stamp });
+    });
+    expect(await work()).toEqual({ prices: true, lead: false, visit: false, estimate: true, sent: true, won: false });
+    await t.run((ctx) => ctx.db.patch(estimateId, { status: "accepted" }));
+    expect(await work()).toEqual({ prices: true, lead: false, visit: false, estimate: true, sent: true, won: true });
+    // Once money has landed, a bid still has to fit the balance.
+    await expect(standing(broke, "Ector", "landscaping", 600)).rejects.toThrow("Your balance is $500.00. Add funds to bid $600.00.");
     await expect(
       soco.as.mutation(api.bids.setStanding, {
         organizationId: mio.organizationId,
@@ -4879,8 +4891,8 @@ describe("standing bids and instant awards", () => {
     await expect(admin.as.mutation(api.marketplace.verifyLead, { id: lead!._id })).rejects.toThrow(/for sale or in the Vault/);
   });
 
-  test("Midland's permits land in the Vault for companies on the plan, mapped to their trades", async () => {
-    const { t, mio } = await market();
+  test("Midland's permits land in the Vault for companies with the tools, mapped to their trades", async () => {
+    const { t, admin, mio } = await market();
     const { rowsToPermits, tradesForPermit } = await import("./lib/permits");
     expect(tradesForPermit("Residential - Building", "Single Family")).toEqual(
       expect.arrayContaining(["general-construction", "roofing", "concrete"]),
@@ -4929,10 +4941,10 @@ describe("standing bids and instant awards", () => {
         feature("ELC-1", "Electrical - Construction", "Commercial Electrical", 40),
       ]),
     });
-    // Without the plan the counts show but not the permits.
+    // Without the tools the counts show but not the permits.
     const near = (days: number) => mio.as.query(api.permits.near, { organizationId: mio.organizationId, days });
     expect(await near(30)).toMatchObject({ locked: true, permits: [], summary: { total: 3, singleFamily: 1, inMyTrades: 1 } });
-    await mio.as.mutation(api.marketplace.startPlan, { organizationId: mio.organizationId });
+    await admin.as.mutation(api.marketplace.setToolsUnlocked, { organizationId: mio.organizationId, on: true });
     const open = await near(30);
     expect(open.locked).toBe(false);
     expect(open.permits.map((p) => p.permitNumber)).toEqual(["MEC-1", "RES-1", "RES-2"]);
@@ -5070,7 +5082,7 @@ describe("standing bids and instant awards", () => {
   });
 });
 
-describe("older leads and the monthly plan", () => {
+describe("older leads and the tools that come with the leads", () => {
   const DAY = 24 * 3_600_000;
   async function market() {
     vi.useFakeTimers();
@@ -5221,276 +5233,58 @@ describe("older leads and the monthly plan", () => {
     }
   });
 
-  test("the pool is locked without the plan; the trial opens it; claims are exclusive, included, then $15", async () => {
+  test("the Vault and the tools unlock once $5,000 has been loaded, for good; claims are exclusive and $15; the owner can unlock by hand", async () => {
     try {
       const { t, admin, roofer, rival, leadId } = await market();
       vi.setSystemTime(new Date("2026-10-09T12:00:00.000Z"));
       await t.mutation(internal.marketplace.ageLeads, {});
-      // No plan yet: just the count.
-      expect(await older(roofer)).toMatchObject({
-        locked: true,
-        count: 1,
-        plan: null,
-        leads: [],
-      });
-      await expect(
-        roofer.as.mutation(api.marketplace.claim, {
-          leadId,
-          organizationId: roofer.organizationId,
-        }),
-      ).rejects.toThrow(/Pro plan/);
-
-      // Opening a plan area starts the 30-day trial.
-      expect(
-        await roofer.as.mutation(api.marketplace.ensurePlan, {
-          organizationId: roofer.organizationId,
-        }),
-      ).toMatchObject({
-        status: "trial",
-        active: true,
-        claimsLeft: 10,
-        nextClaimCents: 0,
-        nextChargeAt: "2026-11-08T12:00:00.000Z",
-      });
+      const claim = (who: typeof roofer, id = leadId) => who.as.mutation(api.marketplace.claim, { leadId: id, organizationId: who.organizationId });
+      const top = (who: typeof roofer, amount: number) => admin.as.mutation(api.marketplace.recordTopUp, { organizationId: who.organizationId, amount });
+      // $300 loaded: just the count, no claims, and no trial to open it.
+      expect(await older(roofer)).toMatchObject({ locked: true, count: 1, tools: { unlocked: false, minimumCents: 500000 }, leads: [] });
+      expect(await wallet(roofer)).toMatchObject({ loadedCents: 30000, tools: { unlocked: false } });
+      await expect(claim(roofer)).rejects.toThrow(/funded Webb Leads account/);
+      // $4,999 in total is still short; the dollar that reaches $5,000 unlocks everything.
+      await top(roofer, 4699);
+      expect((await wallet(roofer)).tools.unlocked).toBe(false);
+      await top(roofer, 1);
+      expect(await wallet(roofer)).toMatchObject({ loadedCents: 500000, tools: { unlocked: true, by: "funded", claimCents: 1500 } });
       const pool = await older(roofer);
       expect(pool.locked).toBe(false);
-      expect(pool.leads[0]).toMatchObject({
-        id: leadId,
-        city: "Midland",
-        summary: "Hail damage",
-        ageDays: 8,
-        matchesTrades: true,
-      });
+      expect(pool.leads[0]).toMatchObject({ id: leadId, city: "Midland", summary: "Hail damage", ageDays: 8, matchesTrades: true });
       expect(JSON.stringify(pool)).not.toMatch(/Jane|Cole/);
 
-      // Claiming is free while the allowance lasts, and the lead is theirs alone.
-      expect(
-        await roofer.as.mutation(api.marketplace.claim, {
-          leadId,
-          organizationId: roofer.organizationId,
-        }),
-      ).toMatchObject({ priceCents: 0, claimsLeft: 9 });
-      expect((await wallet(roofer)).balanceCents).toBe(30000);
-      const mine = await roofer.as.query(api.leads.list, {
-        organizationId: roofer.organizationId,
-      });
-      expect(mine[0]).toMatchObject({
-        name: "Jane Cole",
-        pricePaidCents: 0,
-        wonVia: "claim",
-      });
-      // Crediting a bad claimed lead: nothing to refund, but the claim goes back to the allowance.
-      const before = (await wallet(roofer)).transactions.length;
-      expect(
-        await admin.as.mutation(api.marketplace.creditLead, { orgLeadId: (mine[0] as any)._id ?? (mine[0] as any).id, reason: "wrong_number" }),
-      ).toEqual({ amountCents: 0 });
-      expect((await wallet(roofer)).transactions.length).toBe(before);
-      expect((await wallet(roofer)).balanceCents).toBe(30000);
-      expect((await older(roofer)).plan).toMatchObject({ claimsLeft: 10 });
-      await rival.as.mutation(api.marketplace.ensurePlan, {
-        organizationId: rival.organizationId,
-      });
-      await expect(
-        rival.as.mutation(api.marketplace.claim, {
-          leadId,
-          organizationId: rival.organizationId,
-        }),
-      ).rejects.toThrow(/just claimed/);
+      // A claim is $15 from the balance, and the lead is theirs alone.
+      expect(await claim(roofer)).toMatchObject({ priceCents: 1500 });
+      expect((await wallet(roofer)).balanceCents).toBe(500000 - 1500);
+      const mine = await roofer.as.query(api.leads.list, { organizationId: roofer.organizationId });
+      expect(mine[0]).toMatchObject({ name: "Jane Cole", pricePaidCents: 1500, wonVia: "claim" });
+      // The rival has loaded $300: refused. The owner unlocks it by hand; the lead is already gone.
+      await expect(claim(rival)).rejects.toThrow(/funded Webb Leads account/);
+      await expect(rival.as.mutation(api.marketplace.setToolsUnlocked, { organizationId: rival.organizationId, on: true })).rejects.toThrow();
+      expect(await admin.as.mutation(api.marketplace.setToolsUnlocked, { organizationId: rival.organizationId, on: true })).toMatchObject({ unlocked: true, by: "owner" });
+      await expect(claim(rival)).rejects.toThrow(/just claimed/);
+      // A bad claimed lead is credited back.
+      expect(await admin.as.mutation(api.marketplace.creditLead, { orgLeadId: (mine[0] as any)._id ?? (mine[0] as any).id, reason: "wrong_number" })).toEqual({ amountCents: 1500 });
+      expect((await wallet(roofer)).balanceCents).toBe(500000);
 
-      // Past the allowance each claim costs the extra price (the credited claim was given back, so none are used).
-      await admin.as.mutation(api.marketplace.setPlan, {
-        organizationId: roofer.organizationId,
-        claimsIncluded: 0,
-      });
-      const another = await admin.as.mutation(api.marketplace.createLead, {
-        data: { name: "Omar Haddad", city: "Odessa", jobType: "roofing" },
-      });
-      vi.setSystemTime(new Date("2026-10-17T12:00:00.000Z"));
-      await t.mutation(internal.marketplace.ageLeads, {});
-      expect((await older(roofer)).plan).toMatchObject({
-        claimsLeft: 0,
-        nextClaimCents: 1500,
-      });
-      expect(
-        await roofer.as.mutation(api.marketplace.claim, {
-          leadId: another!._id,
-          organizationId: roofer.organizationId,
-        }),
-      ).toMatchObject({ priceCents: 1500 });
-      expect((await wallet(roofer)).balanceCents).toBe(30000 - 1500);
+      // Spending the balance down to nothing, a year on: the tools stay.
+      await t.run((ctx) => ctx.db.patch(roofer.organizationId, { walletBalanceCents: 0 }));
+      vi.setSystemTime(new Date("2027-10-09T12:00:00.000Z"));
+      expect(await older(roofer)).toMatchObject({ locked: false });
+      // Nothing is ever charged for them: the old monthly fee is gone.
+      expect((await wallet(roofer)).transactions.filter((x: { type: string }) => x.type === "plan")).toEqual([]);
 
-      // When the trial runs out the pool locks again.
-      vi.setSystemTime(new Date("2026-11-09T12:00:00.000Z"));
-      expect(await older(roofer)).toMatchObject({
-        locked: true,
-        plan: { status: "trial", active: false },
+      // Play money and demo funds never unlock; the owner can take a hand-given unlock back.
+      const { unlockIfFunded } = await import("./lib/tools");
+      const walkIn = await signUp(t, "walkin@example.com");
+      await t.run(async (ctx) => {
+        await ctx.db.insert("walletTransactions", { organizationId: walkIn.organizationId, type: "top_up", amountCents: 500000, balanceAfterCents: 500000, method: "Demo", note: "Play money", createdBy: walkIn.userId, createdAt: new Date().toISOString() });
+        expect(await unlockIfFunded(ctx, walkIn.organizationId)).toBe(false);
       });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("starting the plan from a running trial or a paid month charges nothing until that period ends", async () => {
-    try {
-      const { admin, roofer } = await market();
-      const trial = await roofer.as.mutation(api.marketplace.ensurePlan, { organizationId: roofer.organizationId });
-      expect(trial).toMatchObject({ status: "trial", active: true });
-      const before = (await wallet(roofer)).balanceCents;
-      const planCharges = async () => ((await wallet(roofer)).transactions as { type: string }[]).filter((x) => x.type === "plan").length;
-
-      // On the trial: the plan turns on now, the first fee waits for the trial's end.
-      expect(await roofer.as.mutation(api.marketplace.startPlan, { organizationId: roofer.organizationId })).toMatchObject({
-        status: "active",
-        active: true,
-        nextChargeAt: trial.nextChargeAt,
-        chargedCents: 0,
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(before);
-      expect(await planCharges()).toBe(0);
-
-      // Cancel and come back inside the paid period: nothing to pay, the date stands.
-      await roofer.as.mutation(api.marketplace.cancelPlan, { organizationId: roofer.organizationId });
-      expect(await roofer.as.mutation(api.marketplace.startPlan, { organizationId: roofer.organizationId })).toMatchObject({
-        status: "active",
-        nextChargeAt: trial.nextChargeAt,
-        chargedCents: 0,
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(before);
-      expect(await planCharges()).toBe(0);
-      // Starting an active plan again is a no-op too.
-      expect(await roofer.as.mutation(api.marketplace.startPlan, { organizationId: roofer.organizationId })).toMatchObject({ chargedCents: 0 });
-      expect(await planCharges()).toBe(0);
-
-      // Once the period is over, starting charges the month and opens a fresh one.
-      await roofer.as.mutation(api.marketplace.cancelPlan, { organizationId: roofer.organizationId });
-      vi.setSystemTime(new Date(Date.parse(trial.nextChargeAt) + 24 * 60 * 60 * 1000));
-      const now = new Date().toISOString();
-      expect(await roofer.as.mutation(api.marketplace.startPlan, { organizationId: roofer.organizationId })).toMatchObject({
-        status: "active",
-        chargedCents: 9900,
-        nextChargeAt: nextMonth(now),
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(before - 9900);
-      expect(await planCharges()).toBe(1);
-      void admin;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("starting the plan charges the month from the balance, and the fee recurs until the balance runs dry", async () => {
-    try {
-      const { t, admin, roofer, rival } = await market();
-      // Both trials have run out, so starting pays for the month now.
-      const endTrial = (organizationId: any) =>
-        t.run(async (ctx) => {
-          const org = (await ctx.db.get(organizationId)) as any;
-          await ctx.db.patch(organizationId, { plan: { ...org.plan, nextChargeAt: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() } });
-        });
-      // $300 covers a $120 fee twice; a company that can't cover it can't start.
-      await admin.as.mutation(api.marketplace.setPlan, {
-        organizationId: roofer.organizationId,
-        monthlyCents: 12000,
-      });
-      await endTrial(roofer.organizationId);
-      expect(
-        await roofer.as.mutation(api.marketplace.startPlan, {
-          organizationId: roofer.organizationId,
-        }),
-      ).toMatchObject({
-        status: "active",
-        active: true,
-        monthlyCents: 12000,
-        nextChargeAt: "2026-11-01T12:00:00.000Z",
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(30000 - 12000);
-      expect((await wallet(roofer)).transactions[0]).toMatchObject({
-        type: "plan",
-        amountCents: -12000,
-        note: "Pro plan",
-      });
-      await admin.as.mutation(api.marketplace.setPlan, {
-        organizationId: rival.organizationId,
-        monthlyCents: 40000,
-      });
-      await endTrial(rival.organizationId);
-      await expect(
-        rival.as.mutation(api.marketplace.startPlan, {
-          organizationId: rival.organizationId,
-        }),
-      ).rejects.toThrow(/Balance too low/);
-
-      // Not due yet, then due: the daily charge posts and resets the allowance.
-      await admin.as.mutation(api.marketplace.setPlan, {
-        organizationId: roofer.organizationId,
-        claimsIncluded: 10,
-      });
-      vi.setSystemTime(new Date("2026-10-31T12:00:00.000Z"));
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 0,
-        pastDue: 0,
-      });
-      vi.setSystemTime(new Date("2026-11-01T12:30:00.000Z"));
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 1,
-        pastDue: 0,
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(30000 - 2 * 12000);
-      expect((await wallet(roofer)).plan).toMatchObject({
-        status: "active",
-        nextChargeAt: "2026-12-01T12:30:00.000Z",
-      });
-
-      // The third month can't be covered: past due, locked, and it retries daily.
-      vi.setSystemTime(new Date("2026-12-01T13:00:00.000Z"));
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 0,
-        pastDue: 1,
-      });
-      expect((await wallet(roofer)).balanceCents).toBe(30000 - 2 * 12000);
-      expect((await older(roofer)).locked).toBe(true);
-      await admin.as.mutation(api.marketplace.recordTopUp, {
-        organizationId: roofer.organizationId,
-        amount: 100,
-      });
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 1,
-        pastDue: 0,
-      });
-      expect((await wallet(roofer)).plan).toMatchObject({ status: "active" });
-
-      // Cancelling keeps the plan to the end of the paid month.
-      expect(
-        await roofer.as.mutation(api.marketplace.cancelPlan, {
-          organizationId: roofer.organizationId,
-        }),
-      ).toMatchObject({ status: "cancelled", active: true });
-      vi.setSystemTime(new Date("2027-01-02T12:00:00.000Z"));
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 0,
-        pastDue: 0,
-      });
-      expect((await wallet(roofer)).plan).toMatchObject({
-        status: "cancelled",
-        active: false,
-      });
-
-      // The admin can comp a company: active at $0, no charge ever.
-      expect(
-        await admin.as.mutation(api.marketplace.setPlan, {
-          organizationId: rival.organizationId,
-          status: "active",
-          monthlyCents: 0,
-        }),
-      ).toMatchObject({ status: "active", active: true });
-      const companies = await admin.as.query(api.marketplace.companiesOverview, {});
-      expect(companies.find((c) => c.id === rival.organizationId)?.plan).toMatchObject({ status: "active", monthlyCents: 0 });
-      vi.setSystemTime(new Date("2027-02-03T12:00:00.000Z"));
-      expect(await t.mutation(internal.marketplace.chargePlans, {})).toEqual({
-        charged: 1,
-        pastDue: 0,
-      });
-      expect((await wallet(rival)).balanceCents).toBe(30000);
+      expect((await wallet(walkIn)).tools.unlocked).toBe(false);
+      expect(await admin.as.mutation(api.marketplace.setToolsUnlocked, { organizationId: rival.organizationId, on: false })).toMatchObject({ unlocked: false });
+      expect(await older(rival)).toMatchObject({ locked: true });
     } finally {
       vi.useRealTimers();
     }
@@ -5714,9 +5508,11 @@ describe("landing page applications", () => {
     const toAna = emails.find((e) => e.subject.startsWith("Basin Paint Co. is approved"))!;
     expect(toAna.to).toEqual(["ana@basinpaint.example"]);
     expect(toAna.text).toContain("Ana, Basin Paint Co. is approved to buy painting leads in Midland County.");
-    expect(toAna.text).toContain("Sign in with this address (ana@basinpaint.example): Continue with Google, or have us email you a code.");
-    // Sign in lands on the lead buyers' page with sign-in open; no Stripe yet, so no pay link and a call instead.
-    expect(toAna.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    // A new buyer's Sign in button is a one-tap link: no password, no code, good once for a week.
+    expect(toAna.text).toContain("Tap Sign in below and you're in. No password needed. The button works once, for 7 days.");
+    expect(toAna.text).toMatch(/Sign in: https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect(toAna.text).not.toContain("email you a code");
+    // No Stripe yet, so no pay link and a call instead.
     expect(toAna.text).toContain("We'll call you about loading your lead balance");
     expect(toAna.text).not.toContain("/fund/");
     const company = await t.run((ctx) => ctx.db.get(organizationId));

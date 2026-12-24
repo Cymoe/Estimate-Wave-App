@@ -366,7 +366,7 @@ describe("the connector", () => {
     const company = await tool(t, accessToken, "my_company");
     expect(company.text).toContain("Peak Roofing: balance $0.00");
     expect(company.text).toContain("Buying and bidding are off for this assistant");
-    expect((await tool(t, accessToken, "browse_vault")).text).toContain("The Vault needs the Pro plan");
+    expect((await tool(t, accessToken, "browse_vault")).text).toContain("The Vault comes with a funded Webb Leads account");
     expect((await tool(t, accessToken, "add_funds_link")).text).toMatch(new RegExp(`^Add funds here: ${SITE}/fund/[a-f0-9]{32}$`));
     expect((await tool(t, accessToken, "my_bids")).text).toContain("No standing bids.");
   });
@@ -677,7 +677,7 @@ describe("the Webb Report", () => {
     expect(report.text).toContain("1 lead(s) sold, none last week.");
     expect(report.text).toContain("2 street(s) with several new homes going up this month; the Pro report names them.");
     expect(report.text).toContain("3 of them are in your trades.");
-    expect(report.text).toContain(`comes with the Pro plan: ${SITE}/vault`);
+    expect(report.text).toContain(`comes with a funded Webb Leads account: ${SITE}/vault`);
     expect(report.text).not.toContain("Rolling Plains");
     expect(report.data.permits.list).toBeUndefined();
     expect(report.data.mine).toBeUndefined();
@@ -688,7 +688,7 @@ describe("the Webb Report", () => {
   test("Pro: where homes are going up, this week's permits in the company's trades, and its own week", async () => {
     const { t, roofer } = await market();
     await t.run(async (ctx) => {
-      await ctx.db.patch(roofer.organizationId, { plan: proPlan() });
+      await ctx.db.patch(roofer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" });
     });
     const { accessToken } = await connect(t, roofer);
     const report = await tool(t, accessToken, "webb_report");
@@ -698,7 +698,7 @@ describe("the Webb Report", () => {
     expect(report.text).toContain("YOUR WEEK");
     expect(report.text).toContain("3 permit(s) in your trades; 1 new lead(s) from Webb Leads.");
     expect(report.text).toContain("No standing bids in Midland County.");
-    expect(report.text).not.toContain("Pro plan:");
+    expect(report.text).not.toContain("funded Webb Leads account:");
     expect(JSON.stringify(report)).not.toContain("Rival");
 
     // One trade: only its permits; an electrical company would see the panel upgrade.
@@ -754,7 +754,7 @@ describe("the Webb Report", () => {
     expect(JSON.stringify(free.data)).not.toContain("Betenbough");
 
     await t.run(async (ctx) => {
-      await ctx.db.patch(roofer.organizationId, { plan: proPlan() });
+      await ctx.db.patch(roofer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" });
     });
     const pro = await tool(t, accessToken, "webb_report");
     expect(pro.text).toContain("Who's building new homes (last 30 days):");

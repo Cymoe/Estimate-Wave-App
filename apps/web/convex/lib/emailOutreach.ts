@@ -14,10 +14,10 @@ export const GAP_MS = 3 * 60 * 1000;
 export const JITTER_MS = 3 * 60 * 1000;
 
 const ZONE = "America/Chicago";
+const centralFormatter = new Intl.DateTimeFormat("en-US", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hour12: false, weekday: "short" });
 const parts = (ms: number) => {
   const p = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hour12: false, weekday: "short" })
-      .formatToParts(ms)
+    centralFormatter.formatToParts(ms)
       .map((x) => [x.type, x.value]),
   ) as Record<string, string>;
   return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) % 24, weekday: p.weekday };
@@ -42,14 +42,14 @@ export function nextOpen(ms: number): number {
  * few minutes apart and never in lockstep. `after` is the earliest moment,
  * e.g. the mailbox's last booked send. Pure: `rand` is passed for tests.
  */
-export function plan(count: number, opts: { now: number; cap: number; booked?: Record<string, number>; after?: number; rand?: () => number }): number[] {
+export function plan(count: number, opts: { now: number; cap: number; booked?: Record<string, number>; after?: number; earliest?: number[]; rand?: () => number }): number[] {
   const rand = opts.rand ?? Math.random;
   const booked = { ...(opts.booked ?? {}) };
   const times: number[] = [];
   let t = Math.max(opts.now, opts.after ?? 0);
   for (let i = 0; i < count; i++) {
     if (times.length > 0 || (opts.after ?? 0) > opts.now) t += GAP_MS + Math.floor(rand() * JITTER_MS);
-    t = nextOpen(t);
+    t = nextOpen(Math.max(t, opts.earliest?.[i] ?? 0));
     // A full day moves the send to the next day's opening.
     for (let guard = 0; guard < 400 && (booked[centralDay(t)] ?? 0) >= opts.cap; guard++) t = nextOpen(startOfNextDay(t));
     booked[centralDay(t)] = (booked[centralDay(t)] ?? 0) + 1;
@@ -67,23 +67,50 @@ const startOfNextDay = (ms: number) => {
 
 // ---- Who can be emailed ----
 
-export type EmailLike = { email: string; verified?: boolean; nameMatch?: boolean; grade?: string };
+export type EmailLike = { email: string; matchedOfficer?: string; verified?: boolean; nameMatch?: boolean; grade?: string };
 /** A made-up address from a sample run: example.com and the like are never sent to for real. */
 export const isSampleAddress = (email: string) => /@(example\.(com|org|net)|sample\.|test\.)/i.test(email);
 
-/**
- * The address an owner is emailed at: one that belongs to the person named
- * and wasn't flagged undeliverable, a verified one first. Undefined when
- * there's none.
- */
-export function addressFor(emails: EmailLike[] | undefined): string | undefined {
-  const ok = (emails ?? []).filter((e) => e.nameMatch !== false && e.verified !== false && e.grade !== "F");
-  return (ok.find((e) => e.verified) ?? ok[0])?.email.trim().toLowerCase();
+// A second officer at the same LLC is not the primary recipient. Keep
+// middle names, initials and suffixes. Never infer a match from surname.
+export function forOfficer(detail: { matchedOfficer?: string }, primary?: string) {
+  if (detail.matchedOfficer === undefined) return true;
+  const normalize = (name: string) => {
+    const text = name.trim().replace(/\s+/g, " ").toLowerCase();
+    const generation = /(?:, ?| )(jr|sr|ii|iii|iv|v)\.?$/.exec(text);
+    const parts = text.slice(0, generation?.index).split(/\s*,\s*/);
+    if (parts.length > 2 || parts.some(p => !p)) return "";
+    return parts.reverse().join(" ").replace(/\b([a-z])\.(?= |$)/g, "$1") +
+      (generation ? " " + generation[1] : "");
+  };
+  const target = normalize(primary ?? "");
+  return !!target && normalize(detail.matchedOfficer) === target;
 }
 
-export type NotEmailed = "no_email" | "bad_email" | "opted_out" | "emailed" | "in_progress";
+type Channel = { matchedOfficer?: string } & ({ email: string } | { number: string });
+const channelKey = (c: Channel) => "email" in c ? c.email.trim().toLowerCase() : c.number.replace(/\D/g, "").slice(-10);
+/** An unlabelled duplicate cannot override an explicit match to another officer. */
+export function primaryChannels<T extends Channel>(channels: T[] | undefined, primary?: string): T[] {
+  if (!channels) return [];
+  const conflicts = new Set(channels.filter(c => !forOfficer(c, primary)).map(channelKey));
+  return conflicts.size ? channels.filter(c => !conflicts.has(channelKey(c))) : channels;
+}
+
+export function addressFor(emails: EmailLike[] | undefined, primary?: string): string | undefined {
+  const ok = primaryChannels(emails, primary).filter(e => e.nameMatch !== false && e.verified !== false && e.grade !== "F");
+  return (ok.find(e => e.verified) ?? ok[0])?.email.trim().toLowerCase();
+}
+
+/** Recheck planned recipients after a new lookup or a decision-maker change. */
+export function recipientStillMatches(contact: { emails?: EmailLike[]; person?: { name: string } }, to: string) {
+  if (!contact.emails?.some(e => e.matchedOfficer !== undefined)) return true;
+  return primaryChannels(contact.emails, contact.person?.name).some(e => channelKey(e) === to.trim().toLowerCase());
+}
+
+export type NotEmailed = "no_email" | "bad_email" | "other_officer" | "opted_out" | "emailed" | "in_progress";
 export const NOT_EMAILED_TEXT: Record<NotEmailed, (n: number) => string> = {
   no_email: (n) => `${n} ${n === 1 ? "has" : "have"} no email yet: find phones & emails first`,
+  other_officer: (n) => n + (n === 1 ? " has" : " have") + " an email for a different decision maker",
   bad_email: (n) => `${n} ${n === 1 ? "has" : "have"} only an address that failed the check or belongs to someone else`,
   opted_out: (n) => `${n} asked not to be emailed`,
   emailed: (n) => `${n} already emailed`,
@@ -150,4 +177,36 @@ export async function svixOk(secret: string, headers: { id?: string | null; time
   for (const b of mac) expected += String.fromCharCode(b);
   expected = btoa(expected);
   return headers.signature.split(" ").some((s) => s.split(",")[1] === expected);
+}
+
+// Only real campaign activity earns progress. Gmail send-only access cannot
+// measure inbox placement, asynchronous bounces or spam reports.
+export type Warmup = {
+  day: string;
+  limit: number;
+  cleanDays: number;
+  accepted: boolean;
+  issue?: "error" | "unsubscribe";
+};
+
+export function warmupFor(box: { dailyCap: number; warmup?: Warmup }, now: number): Warmup {
+  const day = centralDay(now);
+  const previous = box.warmup;
+  const limit = Math.min(box.dailyCap, previous?.limit ?? 5);
+  if (previous?.day === day) return { ...previous, limit };
+  const advance = previous?.accepted && !previous.issue && limit < box.dailyCap;
+  const days = limit >= box.dailyCap ? 0 : (previous?.cleanDays ?? 0) + (advance ? 1 : 0);
+  return {
+    day, accepted: false,
+    limit: days >= 5 ? Math.min(limit + 5, box.dailyCap) : limit,
+    cleanDays: days >= 5 ? 0 : days,
+  };
+}
+
+export function recordHealth(box: { dailyCap: number; warmup?: Warmup }, now: number, event: "accepted" | "error" | "unsubscribe"): Warmup {
+  const state = warmupFor(box, now);
+  if (event === "accepted") return { ...state, accepted: true };
+  // Multiple failures in a single batch cost one step, never more.
+  const limit = state.issue ? state.limit : Math.min(box.dailyCap, Math.max(5, state.limit - 5));
+  return { ...state, limit, cleanDays: 0, issue: event };
 }

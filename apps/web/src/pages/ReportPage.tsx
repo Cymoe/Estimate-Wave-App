@@ -33,7 +33,7 @@ function Reach({ phone, email }: { phone?: string; email?: string }) {
   );
 }
 
-/** What a Pro section would hold, for companies without the plan. */
+/** What a section would hold, for companies whose tools are still locked. */
 function Locked({ children }: { children: React.ReactNode }) {
   return (
     <p className="text-sm text-gray-400 flex items-start gap-2" data-testid="report-locked">
@@ -41,7 +41,7 @@ function Locked({ children }: { children: React.ReactNode }) {
       <span>
         {children}{' '}
         <Link to="/vault" className="text-[#7fb0e0] underline underline-offset-2">
-          Get Pro
+          How to unlock
         </Link>
       </span>
     </p>
@@ -51,7 +51,7 @@ function Locked({ children }: { children: React.ReactNode }) {
 /**
  * The Webb Report: a county's last 7 days in building permits, who's
  * building, lead demand and what sold. The same report Claude and ChatGPT
- * read; without the Pro plan the names and addresses are held back.
+ * read; until the tools are unlocked the names and addresses are held back.
  */
 const ReportPage: React.FC = () => {
   const { selectedOrg } = useContext(OrganizationContext);
@@ -127,10 +127,10 @@ const ReportPage: React.FC = () => {
           {!r.pro && (
             <div className={`${card} border-amber-400/30`} data-testid="report-pro-teaser">
               <p className="text-sm text-gray-200">
-                You're seeing the free report. Pro adds who's building and how to reach them, the address of every permit in your trades, the
+                You're seeing the short report. A funded Webb Leads account adds who's building and how to reach them, the address of every permit in your trades, the
                 streets where homes are going up, and your own week.{' '}
                 <Link to="/vault" className="text-[#7fb0e0] underline underline-offset-2">
-                  Start Pro in the Vault
+                  See how to unlock it
                 </Link>
               </p>
             </div>
@@ -201,7 +201,7 @@ const ReportPage: React.FC = () => {
             <section className={card} aria-label="Who's building">
               <h2 className="text-base font-semibold text-white mb-3">Who's building (last 30 days)</h2>
               {!r.pro ? (
-                <Locked>{r.permits.builderCount} builders and contractors pulled permits; Pro names them, with their phone and email.</Locked>
+                <Locked>{r.permits.builderCount} builders and contractors pulled permits; the full report names them, with their phone and email.</Locked>
               ) : !r.permits.builders?.length && !r.permits.tradeContractors?.length ? (
                 <p className="text-sm text-gray-500">Builders show here as Webb Leads reads them from the city's permit portal, within a day of a permit being filed.</p>
               ) : (
@@ -261,7 +261,7 @@ const ReportPage: React.FC = () => {
                 r.auction.boughtCount > 0 && (
                   <div className="mt-3">
                     <Locked>
-                      {r.auction.boughtCount} home{r.auction.boughtCount === 1 ? ' was' : 's were'} bought at auction in the last 4 months; Pro lists them with who bought.
+                      {r.auction.boughtCount} home{r.auction.boughtCount === 1 ? ' was' : 's were'} bought at auction in the last 4 months; the full report lists them with who bought.
                     </Locked>
                   </div>
                 )

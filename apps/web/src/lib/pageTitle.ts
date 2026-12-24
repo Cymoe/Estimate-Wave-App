@@ -50,6 +50,7 @@ export function titleForPath(pathname: string): string | null {
     [/^\/marketplace/, 'Marketplace'],
     [/^\/vault/, 'The Vault'],
     [/^\/report/, 'Webb Report'],
+    [/^\/scout\/?$/, 'Scout'],
     [/^\/plan/, 'Plan'],
     [/^\/(work|estimates)/, 'Estimates'],
     [/^\/projects/, 'Projects'],

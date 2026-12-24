@@ -16,6 +16,7 @@ const api = {
   approve: jest.fn(async () => ({ count: 2, first: Date.parse('2026-11-10T20:10:00Z'), last: Date.parse('2026-11-10T20:14:00Z') })),
   connect: jest.fn(async () => 'https://accounts.google.com/o/oauth2/v2/auth?x=1'),
   disconnect: jest.fn(async () => null),
+  sendTest: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
   template: jest.fn(async () => ({ subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
   saveTemplate: jest.fn(async () => null),
@@ -36,6 +37,9 @@ jest.mock('../../../lib/api', () => ({
     push: (...a: unknown[]) => toolApi.push(...(a as [])),
   },
   emailAPI: {
+    savedImports: async () => [],
+    previewImport: async () => ({ ready: [{name:'Shop',to:'shop@office.biz',subject:'Repair bid',body:'Hello'}], skipped:['duplicate'] }),
+    saveImport: async () => ({campaignId:'c1',skipped:[]}),
     check: (...a: unknown[]) => api.check(...(a as [])),
     start: (...a: unknown[]) => api.start(...(a as [])),
     edit: (...a: unknown[]) => api.edit(...(a as [])),
@@ -44,6 +48,7 @@ jest.mock('../../../lib/api', () => ({
     approve: (...a: unknown[]) => api.approve(...(a as [])),
     connect: (...a: unknown[]) => api.connect(...(a as [])),
     disconnect: (...a: unknown[]) => api.disconnect(...(a as [])),
+    sendTest: (...a: unknown[]) => api.sendTest(...(a as [])),
     setDailyCap: (...a: unknown[]) => api.setDailyCap(...(a as [])),
     template: (...a: unknown[]) => api.template(...(a as [])),
     saveTemplate: (...a: unknown[]) => api.saveTemplate(...(a as [])),
@@ -59,6 +64,7 @@ jest.mock('../../../lib/api', () => ({
   },
 }));
 
+import { CampaignImport } from '../CampaignImport';
 import { EmailSheet } from '../EmailSheet';
 import { EmailSetting } from '../../settings/EmailSetting';
 
@@ -90,6 +96,41 @@ afterEach(() => {
 });
 
 describe('emailing owners', () => {
+  it('opens the saved research campaign directly without starting or approving one', async () => {
+    mailbox = connected;
+    await show(<CampaignImport researchCampaignId="c1" organizationId="o1" onScheduled={jest.fn()} />);
+    await act(async () => button('Review research emails').click());
+    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.start).not.toHaveBeenCalled();
+  });
+  it('previews a CSV and saves to review without approving', async () => {
+    mailbox = connected;
+    await show(<CampaignImport organizationId="o1" companyName="Demo" onScheduled={jest.fn()} />);
+    await act(async () => button('Import campaign').click());
+    const input = document.body.querySelector('input[type=file]')!;
+    Object.defineProperty(input, 'files', {value:[{size:90,text:async ()=>'csv'}]});
+    await act(async () => {input.dispatchEvent(new Event('change',{bubbles:true}));});
+    expect(document.body.textContent).toContain('1 ready for review · 1 skipped');
+    expect(document.body.textContent).toContain('Repair bid');
+    await act(async () => button('Save drafts for review').click());
+    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.start).not.toHaveBeenCalled();
+  });
+  it('keeps imported Gmail drafts when closed, even with a sending tool connected', async () => {
+    mailbox = connected;
+    toolStatus.connected = true;
+    const close = jest.fn();
+    await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={close} onScheduled={jest.fn()} />);
+    await act(async () => pushCampaign!({ id: 'c1', status: 'review', followUps: [], owners: owners(), writing: 0, mailbox: { email: 'jo@gmail.com', dailyCap: 30 }, postal: 'x', footer: 'f', schedule: null }));
+    expect(document.body.textContent).toContain('Close to keep these drafts');
+    await act(async () => (document.body.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click());
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+    expect(close).toHaveBeenCalled();
+    expect(api.approve).not.toHaveBeenCalled();
+    expect(api.discard).not.toHaveBeenCalled();
+  });
   it('says who was left out and why, a tap away under each reason', async () => {
     mailbox = connected;
     api.check.mockResolvedValueOnce({
@@ -125,8 +166,9 @@ describe('emailing owners', () => {
     mailbox = connected;
     const scheduled = jest.fn();
     const close = jest.fn();
-    await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
+    await show(<EmailSheet open organizationId="o1" companyName="Webb Roofing" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
     const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
+    expect(sheet.textContent).toContain('Webb Roofing sends from jo@gmail.com');
     expect(sheet.textContent).toContain('2 owners can be emailed');
     expect(sheet.textContent).toContain('1 has no email yet: find phones & emails first');
     expect(api.check).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3']);
@@ -172,11 +214,28 @@ describe('emailing owners', () => {
     expect(close).toHaveBeenCalled();
   });
 
+  it('uses a land inquiry only for this batch and passes its saved list to the draft writer', async () => {
+    mailbox = connected;
+    await show(<EmailSheet open organizationId="o1" senderName="Jo Webb" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots?email=1" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    expect(button('Land inquiry').getAttribute('aria-checked')).toBe('true');
+    expect(document.querySelectorAll('[role=radio]')).toHaveLength(3);
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.saveTemplate).not.toHaveBeenCalled();
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], true, true, expect.objectContaining({
+      subject: 'Question about {{property_address}}',
+      body: expect.stringContaining('land at {{property_address}}'),
+    }), 'lots');
+    await act(async () => button('AI writes each one').click());
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.start).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], true, false, undefined, 'lots');
+  });
+
   it('without Gmail: Connect comes first, and Approve says what is missing', async () => {
     mailbox = { ...connected, connected: null };
     const assign = jest.fn();
     Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign } });
-    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach?email=1" onClose={() => {}} onScheduled={() => {}} />);
+    await show(<EmailSheet open organizationId="o1" companyName="Webb Roofing" contactIds={['r1']} returnTo="/outreach?email=1" onClose={() => {}} onScheduled={() => {}} />);
+    expect(document.body.textContent).toContain('Choose the Gmail sender for Webb Roofing');
     expect(document.body.querySelector('[data-testid="email-connect"]')!.textContent).toContain('it never reads your inbox');
     await act(async () => button('Connect Gmail').click());
     expect(api.connect).toHaveBeenCalledWith('o1', '/outreach?email=1');
@@ -229,7 +288,6 @@ describe('writing from your own template', () => {
     mailbox = connected;
     api.template.mockResolvedValueOnce({ subject: 'Hello', body: 'Hi {{first_name}}', followUps: ['One', 'Two'], saved: true, fillIns: ['first_name'] });
     await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
-    const sheet = document.body.querySelector('[data-testid="email-sheet"]')!;
     await act(async () => button('Write 2 drafts').click());
     expect(api.saveTemplate).not.toHaveBeenCalled();
     expect(api.start).toHaveBeenCalledWith('o1', ['r1'], true, true);
@@ -248,11 +306,36 @@ describe('writing from your own template', () => {
 });
 
 describe('the Email settings', () => {
+  it('shows the warm-up allowance separately from the daily maximum and explains setbacks', async () => {
+    mailbox = { ...connected, connected: { ...connected.connected!, warmup: { limit: 5, cleanDays: 0, issue: 'error' } } };
+    await show(<EmailSetting organizationId="o1" />);
+    expect(document.body.textContent).toContain("Today's limit is 5 of 30");
+    expect(document.body.textContent).toContain('Next limit is 10');
+    expect(document.body.textContent).toContain('Gmail reported a send error');
+    expect((document.querySelector('input[type=number]') as HTMLInputElement).value).toBe('30');
+  });
+
+  it('sends a single test from the displayed mailbox and reports acceptance', async () => {
+    mailbox = { ...connected, supportsTestEmail: true };
+    await show(<EmailSetting organizationId="o1" />);
+    const input = document.querySelector('#test-recipient') as HTMLInputElement;
+    expect(button('Send Test Email').disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'test@example.org');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button('Send Test Email').click());
+    expect(api.sendTest).toHaveBeenCalledTimes(1);
+    expect(api.sendTest).toHaveBeenCalledWith('o1', 'test@example.org', 'jo@gmail.com');
+    expect(document.body.textContent).toContain('Gmail accepted the test');
+  });
+
   it('connected: the address, the daily limit saved, Disconnect; the footer address shown', async () => {
     mailbox = connected;
-    await show(<EmailSetting organizationId="o1" result="connected" />);
+    await show(<EmailSetting organizationId="o1" companyName="Webb Roofing" result="connected" />);
     const box = document.body.querySelector('[data-testid="email-setting"]')!;
     expect(box.textContent).toContain('Gmail connected. Emails from Outreach go out from it.');
+    expect(box.textContent).toContain('Email for Webb Roofing');
     expect(box.textContent).toContain('Connected as jo@gmail.com');
     expect(box.textContent).toContain('replies come back to Outreach and go to Leads');
     expect(box.textContent).toContain('1 Main St, Midland, TX');
@@ -323,6 +406,21 @@ describe('sending owners to a campaign in the sending tool', () => {
     expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2', 'r3'], { id: 6, name: 'Shopping centers' }, { includeUnsure: true, openingLines: true });
     expect(scheduled).toHaveBeenCalledWith('2 owners sent to "Shopping centers" in Smartlead. Emails go once the campaign is started there. Smartlead left out 1 it already had or had blocked.');
     expect(close).toHaveBeenCalled();
+  });
+
+  it('requires choosing a campaign for land and keeps the list when sending to it', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSheet open organizationId="o1" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(button('Send 2 to campaign').disabled).toBe(true);
+    await pick(select, 'new');
+    await type(document.querySelector('[data-testid="new-campaign"] input')!, 'Midland vacant lots');
+    await act(async () => button('Create').click());
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland vacant lots', true);
+    await act(async () => button('Send 2 to campaign').click());
+    expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2'], expect.objectContaining({ id: 77 }), { includeUnsure: false, openingLines: false, listId: 'lots' });
   });
 
   it('Settings says owners go out through the tool', async () => {

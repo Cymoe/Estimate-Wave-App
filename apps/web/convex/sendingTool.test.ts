@@ -5,8 +5,6 @@ import { setup, signUp } from "./test.setup";
 import { eventOf, greetingName, leadFor, starterSequence } from "./lib/smartlead";
 
 const KEY = btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => i + 1)));
-const PLAN = { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active" as const, periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2099-12-01T00:00:00.000Z", claimsThisPeriod: 0 };
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -15,7 +13,7 @@ afterEach(() => {
 async function company(t: ReturnType<typeof setup>, email = "jo@webbroofing.example", role: "staff" | null = "staff") {
   const co = await signUp(t, email, role ? { role } : {});
   await t.run(async (ctx) => {
-    await ctx.db.patch(co.organizationId, { plan: PLAN, name: "Webb Roofing", phone: "432-555-0100", address: "1 Main St", city: "Midland", state: "TX", zip: "79701" });
+    await ctx.db.patch(co.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z", name: "Webb Roofing", phone: "432-555-0100", address: "1 Main St", city: "Midland", state: "TX", zip: "79701" });
     await ctx.db.patch(co.userId, { name: "Jo Webb" });
   });
   return co;
@@ -92,6 +90,13 @@ describe("the sending tool's rules", () => {
     expect(greetingName({ name: "VANCE ROBERT" })).toBe("Robert");
     // A written opening replaces the plain one.
     expect(leadFor({ email: "c@x.com", name: "X", city: "Midland", openingLine: "I saw the\n permit." }).custom_fields.opening_line).toBe("I saw the permit.");
+  });
+
+  test("a land campaign includes the matching parcel in every step", () => {
+    const steps = starterSequence({ name: "Jo Webb", company: "Webb", trades: [], city: "Midland", postal: "1 Main St" }, true);
+    expect(steps[0].subject).toBe("Question about {{property_address}}");
+    expect(steps.every((step) => step.body.includes("{{property_address}}") && step.body.includes("1 Main St"))).toBe(true);
+    expect(steps[0].body).not.toMatch(/tenant|building|contractor|painting/i);
   });
 
   test("the starter emails: three steps, the fill-ins, the sender and the postal address", () => {

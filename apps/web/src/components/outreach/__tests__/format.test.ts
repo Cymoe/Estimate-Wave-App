@@ -1,4 +1,26 @@
-import { mailingLine, oneLineAddress } from '../format';
+import { askingText, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, sourceName } from '../format';
+
+it('limits recent misses to untried sources until the exact monthly refresh boundary', () => {
+  const miss = { status: 'none', at: '2026-01-01T00:00:00Z' };
+  const refresh = Date.parse('2026-01-31T00:00:00Z');
+  const eligible = { ...miss, retrySources: ['usaskips', 'skipreach'] };
+  expect(openToLook(miss, refresh - 1)).toBe(false);
+  expect(openToLook({ ...miss, retrySources: [] }, refresh - 1)).toBe(false);
+  expect(openToLook(eligible, refresh - 1)).toBe(true);
+  expect(newSourcesOnly(eligible, refresh - 1)).toEqual(eligible.retrySources);
+  expect(openToLook(miss, refresh)).toBe(true);
+  expect(newSourcesOnly(eligible, refresh)).toEqual([]);
+  expect(newSourcesOnly({ ...eligible, at: undefined }, refresh)).toEqual([]);
+  for (const status of ['found', 'running']) {
+    expect(openToLook({ ...eligible, status }, refresh - 1)).toBe(false);
+    expect(newSourcesOnly({ ...eligible, status }, refresh - 1)).toEqual([]);
+  }
+});
+
+it.each([['exa', 'Exa'], ['treg', 'Treg']])('names %s in results and live progress', (key, name) => {
+  expect(sourceName(key)).toBe(name);
+  expect(askingText(key)).toBe(`Searching with ${name}`);
+});
 
 describe('addresses on one line', () => {
   it('writes a mailing address as an envelope has it: no comma between the state and the zip', () => {
@@ -18,4 +40,12 @@ describe('addresses on one line', () => {
     expect(oneLineAddress('PO BOX 9')).toBe('PO Box 9');
     expect(oneLineAddress(undefined)).toBeUndefined();
   });
+});
+
+it('distinguishes full parcel size from the recorded ownership share without estimating a missing share', () => {
+  expect(parcelSize({})).toBe('');
+  expect(parcelSize({ acres: 1 })).toBe('1 acre');
+  expect(parcelSize({ acres: 4, tractAcres: 4 })).toBe('4 acres');
+  expect(parcelSize({ tractAcres: 8 })).toBe('8 acres total · share unknown');
+  expect(parcelSize({ acres: 4.125, tractAcres: 8.25 })).toBe('8.25 acres total · owner’s share 4.125 acres');
 });

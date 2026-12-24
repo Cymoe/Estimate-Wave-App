@@ -498,12 +498,60 @@ export const outreachDefinition = v.object({
   // who land: only lots, or only rural land; and at least this many acres of land in all.
   land: v.optional(v.union(v.literal("lot"), v.literal("rural"))),
   minAcres: v.optional(v.number()),
-  clearLand: v.optional(v.boolean()),
+  sellerLists: v.optional(v.array(v.string())),
+  minSellerLists: v.optional(v.number()),
+  minParcelAcres: v.optional(v.number()),
+  maxParcelAcres: v.optional(v.number()),
+  maxParcels: v.optional(v.number()),
+  landOwner: v.optional(v.union(v.literal("individual"), v.literal("company"), v.literal("trust"))),
+  landMail: v.optional(v.union(v.literal("local"), v.literal("texas"), v.literal("outside"))),
+  landArea: v.optional(v.string()),
+  unimproved: v.optional(v.boolean()),
+  exclusiveLand: v.optional(v.boolean()),
   trades: v.optional(v.array(v.string())),
   withinDays: v.optional(v.number()),
   limit: v.optional(v.number()),
 });
 
+/** The appraisal fields needed to match several filters on the same tract. */
+export const landParcel = v.object({
+  parcelId: v.id("parcels"),
+  address: v.string(),
+  useCode: v.string(),
+  valueCents: v.optional(v.number()),
+  acres: v.optional(v.number()),
+  tractAcres: v.optional(v.number()),
+  deedDate: v.optional(v.string()),
+  improved: v.optional(v.boolean()),
+  legal: v.optional(v.string()),
+});
+// An owner can be negotiating several tracts at once. A deal follows its tract across lists.
+const landDealTerms = {
+  stage: v.union(v.literal("new"), v.literal("contacted"), v.literal("interested"), v.literal("negotiating"),
+    v.literal("offered"), v.literal("contract"), v.literal("passed")),
+  askingCents: v.optional(v.number()),
+  offerCents: v.optional(v.number()),
+  followUp: v.optional(v.string()),
+};
+
+export const landDealInput = v.object({
+  ...landDealTerms,
+  notes: v.optional(v.string()),
+  comps: v.array(v.object({
+    address: v.string(), acres: v.number(), priceCents: v.number(), soldOn: v.string(), source: v.string(),
+  })),
+  resaleCents: v.optional(v.number()),
+  costsCents: v.optional(v.number()),
+  profitCents: v.optional(v.number()),
+});
+
+export const landDealEvent = v.object({
+  ...landDealTerms,
+  at: v.string(),
+  note: v.optional(v.string()),
+});
+
+export const ageBand = v.object({min:v.number(),max:v.number(),asOf:v.number(),source:v.string()});
 export const outreachProperty = v.object({
   parcelId: v.id("parcels"),
   address: v.string(),
@@ -511,6 +559,16 @@ export const outreachProperty = v.object({
   valueCents: v.optional(v.number()),
   // The deed holder, kept only on a tenant's location (the landlord).
   owner: v.optional(v.string()),
+});
+/** The list's property at the time a campaign was drafted. */
+export const outreachListContext = v.object({
+  listId: v.id("outreachLists"),
+  property: v.optional(outreachProperty),
+  why: v.string(),
+  county: v.string(),
+  land: v.boolean(),
+  properties: v.number(),
+  totalValueCents: v.number(),
 });
 /** A public record on an owner's property, as the owners rebuild keeps it. */
 export const ownerSignal = v.object({
@@ -569,6 +627,8 @@ export const outreachTouch = v.object({
 });
 /** A phone a skip trace found, ranked by the vendor's score then by type; DNC numbers are kept but never dialled from the app. */
 export const outreachPhone = v.object({
+  receiptId: v.optional(v.id("outreachReceipts")),
+  matchedOfficer: v.optional(v.string()),
   number: v.string(),
   type: v.union(v.literal("mobile"), v.literal("landline"), v.literal("voip"), v.literal("unknown")),
   /** Whose line: the person's own, or the business's. From the source, then the carrier's word. */
@@ -585,6 +645,8 @@ export const outreachPhone = v.object({
   grade: v.optional(v.string()),
 });
 export const outreachEmail = v.object({
+  receiptId: v.optional(v.id("outreachReceipts")),
+  matchedOfficer: v.optional(v.string()),
   email: v.string(),
   source: v.string(),
   verified: v.optional(v.boolean()),
@@ -606,6 +668,8 @@ export const outreachPerson = v.object({
   /** Where the person was filed, when not on the owner itself: a sister company of the same family. */
   via: v.optional(v.string()),
 });
+export const scoutBrief = v.object({ prompt: v.string(), criteria: v.string(), offer: v.string() });
+export const scoutSearch = v.object({ prompt: v.string(), criteria: v.string(), requestId: v.string() });
 /** What a contact can be enriched with. */
 export const outreachField = v.union(v.literal("phone"), v.literal("email"), v.literal("person"), v.literal("research"));
 /** One enrichment cell: locked until asked for; running through the stack; found (phone: charged), none (free) or failed (free). */
@@ -615,7 +679,23 @@ export const outreachTry = v.object({
   outcome: v.union(v.literal("hit"), v.literal("miss"), v.literal("error"), v.literal("skipped")),
   note: v.optional(v.string()),
 });
+// Candidate phones stay off the contact (and out of exports) until screening succeeds.
+export const dncCandidates = v.object({
+  phones: v.array(outreachPhone),
+  source: v.optional(v.string()),
+  tries: v.array(outreachTry),
+});
+export const dncResult = v.object({ number: v.string(), dnc: v.boolean(), litigator: v.boolean() });
+const tregCounts = {
+  provider: v.string(), route: v.string(),
+  hit: v.number(), miss: v.number(), unknown: v.number(), error: v.number(),
+};
 export const outreachCell = v.object({
+  tregActivity: v.optional(v.array(v.object(tregCounts))),
+  // Keep the original authorization across delays, including credit recovery.
+  budgetId: v.optional(v.id("outreachBudgets")),
+  /** Preserve list screening if an empty source account delays the lookup. */
+  bulkDnc: v.optional(v.boolean()),
   status: v.union(v.literal("locked"), v.literal("running"), v.literal("found"), v.literal("none"), v.literal("failed")),
   at: v.optional(v.string()),
   requestedBy: v.optional(v.id("users")),
@@ -769,13 +849,21 @@ export default defineSchema({
     // The one list bids, the Marketplace, the Vault and the Price Book read;
     // the company sets it (industries.setForOrganization).
     leadTrades: v.optional(v.array(v.string())),
+    // A lead buyer approved from an application: the county it applied for (its bids start there), and that it
+    // only buys leads, so the app shows it Webb Leads and not the FieldQuote tools.
+    leadCounty: v.optional(v.string()),
+    buyerOnly: v.optional(v.boolean()),
+    // The tools that come with the leads (Estimates, Price Book, Projects, Outreach, the Vault): unlocked for good
+    // once the company has loaded the lead minimum, or by the owner by hand (lib/tools.ts).
+    toolsUnlockedAt: v.optional(v.string()),
+    toolsUnlockedBy: v.optional(v.union(v.literal("funded"), v.literal("owner"))),
     // The county the company's Outreach lists are of (outreach.setCounty); absent means Midland.
     outreachCounty: v.optional(v.string()),
     // How many of the company's free Outreach phone lookups (lib/outreach.ts FREE_LOOKUPS) it has used.
     outreachFreeUsed: v.optional(v.number()),
     // When owners were last removed from the company's Outreach (a list deleted, leftovers cleared): an open page reads its view again.
     outreachRemovedAt: v.optional(v.string()),
-    // The monthly plan (Estimates, Price Book, Projects, Older leads).
+    // The old $99 monthly plan. Retired: nothing reads it (lib/tools.ts decides access); kept so old rows validate.
     plan: v.optional(planFields),
     // Demo company added from the Lead Market; removable in one click.
     isSample: v.optional(v.boolean()),
@@ -1011,12 +1099,9 @@ export default defineSchema({
     deedDate: v.optional(v.string()),
     // Land only (use codes C, D, E, O; Midland's district roll): its acres, this owner's share where it is split.
     acres: v.optional(v.number()),
-    // Midland: what the parcel touches on the city's flood map and the national wetlands map (landHazards.ts), and
-    // when it was last checked. Never checked (no shape on the city's map) is not the same as clear.
-    flood: v.optional(v.union(v.literal("floodway"), v.literal("100"), v.literal("500"))),
-    playa: v.optional(v.boolean()),
-    wetland: v.optional(v.boolean()),
-    hazardAt: v.optional(v.string()),
+    // Full legal size of a shared tract when separately recorded by the district.
+    tractAcres: v.optional(v.number()),
+    legal: v.optional(v.string()),
     // Whose it is, as Outreach groups the roll (lib/outreach.ts OwnerGrouper.keyFor: the owner's name and where their tax
     // bill goes), and that mailing address's own key (an office that gets several owners' bills). Kept on the parcel so
     // everything an owner holds can be listed. "" when there is none; absent until filed (parcels:fileOwners).
@@ -1279,6 +1364,7 @@ export default defineSchema({
   })
     .index("by_license", ["licenseNumber"])
     .index("by_county_and_seen", ["county", "seenAt"])
+    .index("by_county_and_last", ["county", "last"])
     .index("by_county_and_type", ["county", "type"]),
 
   // Owners with 5 or more Midland homes on the roll ("tired landlords").
@@ -1392,12 +1478,10 @@ export default defineSchema({
     rural: v.optional(v.number()),
     landValueCents: v.optional(v.number()),
     landAcres: v.optional(v.number()),
+    landParcels: v.optional(v.array(landParcel)),
     ruralAcres: v.optional(v.number()),
     landDeed: v.optional(v.string()),
     landSince: v.optional(v.string()),
-    landClear: v.optional(v.number()),
-    lotsClear: v.optional(v.number()),
-    landWet: v.optional(v.number()),
     // Who they bought those buildings from, the newest purchases first, where the deed history has been read.
     storageFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),
     industrialFrom: v.optional(v.array(v.object({ name: v.string(), date: v.optional(v.string()) }))),
@@ -1458,19 +1542,58 @@ export default defineSchema({
     facet: v.string(),
     ownerId: v.id("owners"),
     sort: v.number(),
+    // landFacts marks a complete set of filterable tracts, even those without recorded acres.
+    // Old acreage-only indexes omit addresses and landFacts until the next rebuild.
+    landFacts: v.optional(v.object({
+      company: v.boolean(), exclusive: v.boolean(),
+      owner: v.union(v.literal("individual"), v.literal("company"), v.literal("trust")),
+      region: v.optional(v.union(v.literal("local"), v.literal("texas"), v.literal("outside"))),
+      zip: v.optional(v.string()),
+    })),
+    tracts: v.optional(v.array(v.object({
+      acres: v.optional(v.number()), tractAcres: v.optional(v.number()),
+      useCode: v.string(), improved: v.optional(v.boolean()),
+      address: v.optional(v.string()), legal: v.optional(v.string()),
+      valueCents: v.optional(v.number()), deedDate: v.optional(v.string()),
+    }))),
     buildId: v.string(),
   })
     .index("by_facet_and_sort", ["county", "facet", "sort"])
     .index("by_owner", ["ownerId"]),
 
+  // A private agent handles one saved research brief per connected company.
+  // Keep completion receipts even if someone later archives a result list.
+  scoutWeeklyPlans: defineTable({
+    organizationId: v.id("organizations"),
+    userId: v.id("users"),
+    mailboxId: v.id("mailboxes"),
+    company: v.string(),
+    sourceId: v.id("outreachLists"),
+    active: v.boolean(),
+    target: v.number(),
+    revision: v.number(),
+    startsOn: v.string(),
+    runs: v.array(v.object({
+      date: v.string(), revision: v.number(), title: v.string(), count: v.number(),
+      listId: v.optional(v.id("outreachLists")),
+    })),
+  }).index("by_organization", ["organizationId"]),
+
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
+    // County searches keep their original filters and normal list refresh behavior.
+    scoutSearch: v.optional(scoutSearch),
+    research: v.optional(v.object({
+      campaignId: v.id("emailCampaigns"), digest: v.string(), scout: v.optional(scoutBrief),
+    })),
     organizationId: v.id("organizations"),
     title: v.string(),
     definition: outreachDefinition,
     rowCount: v.number(),
     /** How many owners the definition reaches, so the cap is never mistaken for the count; a floor when truncated. */
     total: v.optional(v.number()),
+    // Land only, matching parcel records across all pages, before grouping by owner.
+    parcelCount: v.optional(v.number()),
     done: v.number(),
     truncated: v.boolean(),
     createdBy: v.id("users"),
@@ -1503,7 +1626,8 @@ export default defineSchema({
      * gone from the lists already. `alsoWorked` is how the delete was asked for.
      */
     removing: v.optional(v.object({ alsoWorked: v.boolean() })),
-  }).index("by_organization", ["organizationId"]),
+  }).index("by_organization", ["organizationId"])
+    .index("by_scout_request", ["organizationId", "createdBy", "scoutSearch.requestId"]),
 
   // The lists' rows before contacts (outreach:migrateRows moves them over on deploy; drop the table once it has run clean).
   outreachRows: defineTable({
@@ -1527,10 +1651,32 @@ export default defineSchema({
     updatedAt: v.optional(v.string()),
   }).index("by_list", ["listId"]),
 
+  landDeals: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    parcelId: v.id("parcels"),
+    input: landDealInput,
+    version: v.number(),
+    history: v.array(landDealEvent),
+    followUpOrder: v.string(),
+    updatedAt: v.string(),
+    updatedBy: v.id("users"),
+  })
+    .index("by_owner_parcel", ["organizationId", "contactId", "parcelId"])
+    .index("by_follow_up", ["organizationId", "followUpOrder"]),
+
   // A company's CRM: one row per owner it has pulled, whichever lists put
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
   outreachContacts: defineTable({
+    // The same contact can appear on many lists. Cache completed public
+    // searches, including no match, without storing snippets or dates of birth.
+    freeSearch: v.optional(v.object({identity: v.string(), age: v.boolean()})),
+    ageHints: v.optional(v.object({identity:v.string(),band:v.optional(ageBand),conflict:v.optional(v.boolean()),seniorRoll:v.optional(v.string())})),
+    // No full DOB. A manual dismissal blocks reimport for this identity.
+    ownerBirth: v.optional(v.object({
+      identity: v.string(), year: v.union(v.number(), v.null()), recordedAt: v.string(), domain: v.optional(v.string()),
+    })),
     organizationId: v.id("organizations"),
     key: v.string(),
     name: v.string(),
@@ -1550,6 +1696,8 @@ export default defineSchema({
     why: v.string(),
     kinds: v.array(outreachWho),
     listIds: v.array(v.id("outreachLists")),
+    // Keep the contact when its last list goes. Land deals are shared across lists.
+    hasLandDeal: v.optional(v.boolean()),
     // Kept with listIds, the name and the mailing address (outreach.ts filing): how many lists the owner is on, its
     // company family ("NUKA HIVA ALPHA") and its mailing address's key, each indexed.
     onLists: v.optional(v.number()),
@@ -1614,9 +1762,17 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     listId: v.id("outreachLists"),
     contactId: v.id("outreachContacts"),
+    // A list's own property and totals, separate from an owner's shared contact and lookup history.
+    snapshot: v.optional(v.object({
+      property: outreachProperty,
+      properties: v.number(),
+      totalValueCents: v.number(),
+      why: v.string(),
+    })),
   })
     .index("by_list", ["listId"])
-    .index("by_contact", ["contactId"]),
+    .index("by_contact", ["contactId"])
+    .index("by_list_contact", ["listId", "contactId"]),
 
   // Email outreach (emailOutreach.ts). A company's own Gmail, connected
   // once with Google's send-only permission; the refresh token is sealed
@@ -1632,6 +1788,14 @@ export default defineSchema({
     accessExpiresAt: v.optional(v.number()),
     /** How many it sends a working day. */
     dailyCap: v.number(),
+    warmup: v.optional(v.object({
+      day: v.string(),
+      limit: v.number(),
+      cleanDays: v.number(),
+      accepted: v.boolean(),
+      issue: v.optional(v.union(v.literal("error"), v.literal("unsubscribe"))),
+    })),
+    testAttempts: v.optional(v.array(v.number())),
     connectedAt: v.string(),
     /** Disconnected, or Google took the permission back (lastError says which). */
     revokedAt: v.optional(v.string()),
@@ -1693,6 +1857,7 @@ export default defineSchema({
 
   // One batch of emails written together: the owners picked, the follow-up days, and how far it's got.
   emailCampaigns: defineTable({
+    imported: v.optional(v.boolean()),
     organizationId: v.id("organizations"),
     createdBy: v.id("users"),
     createdAt: v.string(),
@@ -1702,7 +1867,7 @@ export default defineSchema({
     approvedAt: v.optional(v.string()),
     /** The company's template as it stood when the batch was started: each draft is it, filled in for the owner. Absent when the AI writes each one. */
     template: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })),
-  }).index("by_organization", ["organizationId"]),
+  }).index("by_org_import_status", ["organizationId", "imported", "status"]).index("by_organization", ["organizationId"]),
 
   // A company's own outreach email, written once with fill-ins ({{first_name}}, {{property_address}}…): the first email
   // and its two follow-ups. One a company.
@@ -1722,9 +1887,11 @@ export default defineSchema({
     campaignId: v.id("emailCampaigns"),
     contactId: v.id("outreachContacts"),
     step: v.number(),
+    listContext: v.optional(outreachListContext),
     to: v.string(),
     subject: v.string(),
     body: v.string(),
+    senderMailboxId: v.optional(v.id("mailboxes")),
     /** A made-up address from a sample run: it goes through the steps without being sent for real. */
     sample: v.optional(v.boolean()),
     /** Being written: the card shows a placeholder until the draft lands. */
@@ -1741,8 +1908,10 @@ export default defineSchema({
     /** In the reply address and the unsubscribe link; shared by an owner's emails in one campaign. */
     replyToken: v.string(),
   })
+    .index("by_org_to", ["organizationId", "to"])
     .index("by_campaign", ["campaignId"])
     .index("by_contact", ["contactId"])
+    .index("by_org_sent", ["organizationId", "sentAt"])
     .index("by_status_and_send_at", ["status", "sendAt"])
     .index("by_organization_and_status", ["organizationId", "status"])
     .index("by_reply_token", ["replyToken"]),
@@ -1764,6 +1933,7 @@ export default defineSchema({
 
   // One owner sent to a campaign in the sending tool, and how far they've got: what its webhook events are matched to.
   sendLeads: defineTable({
+    listContext: v.optional(outreachListContext),
     organizationId: v.id("organizations"),
     contactId: v.id("outreachContacts"),
     campaignId: v.number(),
@@ -1798,11 +1968,172 @@ export default defineSchema({
     .index("by_organization", ["organizationId"])
     .index("by_contact_and_field", ["contactId", "field"]),
 
+  // An opt-in pass has no wallet holds and no place in the paid worker queue.
+  // Deployment-wide reservation before each Lite request, including failed attempts.
+  outreachAgeChecks: defineTable({
+    organizationId:v.id("organizations"), requestedBy:v.id("users"),
+    ids:v.array(v.id("outreachContacts")), cursor:v.number(), checked:v.number(),
+    seniors:v.number(), leadMatches:v.number(), usaMatches:v.number(),
+    state:v.union(v.literal("running"),v.literal("done"),v.literal("stopped")),
+    lead:v.string(), usa:v.string(), updated:v.number(), job:v.optional(v.string()),
+    trial:v.optional(v.array(v.object({ref:v.string(),id:v.id("outreachContacts"),identity:v.string()}))),
+    attempts:v.optional(v.number()),
+  }).index("by_org",["organizationId"]),
+  outreachAgeTrials: defineTable({checkId:v.id("outreachAgeChecks")}),
+  outreachOceanUsage: defineTable({ reserved: v.number() }),
+  outreachLiteUsage: defineTable({
+    month: v.string(), reserved: v.number(),
+  }).index("by_month", ["month"]),
+
+  // One row per verifier across all organizations sharing the server account.
+  outreachFreeVerifierUsage: defineTable({
+    provider: v.string(), period: v.string(), used: v.number(), instant: v.number(),
+    lease: v.number(), reserved: v.boolean(), nextAt: v.number(), lastBalance: v.optional(v.number()),
+    lastInstant: v.optional(v.number()),
+  }).index("by_provider", ["provider"]),
+
+  // Encrypted identity facts for short-lived, local LeadOcean reassessments.
+  // Never exposed through contacts, reports, exports or messaging.
+  outreachOceanEvidence: defineTable({
+    organizationId: v.id("organizations"), listId: v.id("outreachLists"),
+    contactId: v.id("outreachContacts"), box: v.string(),
+  }).index("by_list_contact", ["listId", "contactId"]),
+  outreachFreeReviews: defineTable({
+    organizationId:v.id("organizations"), listId:v.id("outreachLists"), contactId:v.id("outreachContacts"),
+    passId:v.id("outreachFreePasses"), cycle:v.number(), stats:v.record(v.string(),v.number()),
+    result:v.string(), at:v.number(),
+  }).index("by_contact_list",["contactId","listId"]),
+  outreachFreePasses: defineTable({
+    peopleFirst: v.optional(v.boolean()),
+    useOcean: v.optional(v.boolean()),
+    oceanIssue: v.optional(v.string()),
+    oceanRemaining: v.optional(v.array(v.array(v.id("outreachContacts")))),
+    officers: v.optional(v.object({
+      ocean: v.optional(v.union(v.literal("only"), v.literal("first"))),
+      groups: v.array(v.array(v.id("outreachContacts"))), index: v.number(),
+      resumeAt: v.optional(v.number()), reason: v.optional(v.string()), started: v.number(),
+      verifyPaused: v.optional(v.boolean()), searchPaused: v.optional(v.boolean()),
+    })),
+    cycle:v.optional(v.number()),
+    stats:v.optional(v.record(v.string(),v.number())),
+    rechecks:v.optional(v.object({total:v.number(),valid:v.number(),invalid:v.number(),unsure:v.number(),skipped:v.number()})),
+    managerSearches: v.optional(v.number()),
+    searchOnlyFrom: v.optional(v.number()),
+    // Isolated company-list runs never replace the general or individual queues.
+    companyListId: v.optional(v.id("outreachLists")),
+    savedChecks: v.optional(v.object({
+      queue: v.array(v.object({ email: v.string(), contacts: v.array(v.id("outreachContacts")), recheck:v.optional(v.boolean()) })),
+      total: v.number(), valid: v.number(), invalid: v.number(), unsure: v.number(), skipped: v.number(),
+      byVerifier: v.optional(v.record(v.string(), v.number())),
+      deferred: v.optional(v.number()), consecutiveErrors: v.optional(v.number()), prioritized: v.optional(v.boolean()),
+      attempts: v.number(), lastRemaining: v.optional(v.number()), reason: v.optional(v.string()),
+    })),
+    includeAge: v.optional(v.boolean()),
+    agesAdded: v.optional(v.number()),
+    automatic: v.optional(v.boolean()),
+    starter: v.optional(v.boolean()),
+    searches: v.optional(v.number()),
+    waitReason: v.optional(v.string()),
+    failures: v.optional(v.number()),
+    organizationId: v.id("organizations"), requestedBy: v.id("users"), title: v.string(),
+    ids: v.array(v.id("outreachContacts")), total: v.number(), cursor: v.number(),
+    deferred: v.array(v.id("outreachContacts")), blocked: v.array(v.string()),
+    generation: v.number(), updated: v.number(), round: v.number(), wake: v.optional(v.number()),
+    state: v.union(v.literal("running"), v.literal("waiting"), v.literal("stopped"), v.literal("done")),
+    skipped: v.number(), errors: v.number(), emails: v.number(), people: v.number(),
+    // Snapshot of the work left. These IDs never contain private phone values.
+    individualScreens: v.optional(v.array(v.id("outreachContacts"))),
+    screen: v.array(v.id("outreachContacts")), missing: v.array(v.id("outreachContacts")),
+    missingCompanies: v.number(), noEmail: v.number(), neither: v.number(), emailOnly: v.array(v.id("outreachContacts")),
+    screened: v.number(), submitted: v.number(),
+  }).index("by_org", ["organizationId"]),
+
+  // Per-organization reservations survive new passes. Drop identity snapshots
+  // as soon as the return file is reconciled. Results stay in the private vault.
+  outreachIndividualBatches: defineTable({
+    organizationId: v.id("organizations"), requestedBy: v.id("users"), passId: v.id("outreachFreePasses"),
+    provider: v.string(), period: v.string(), units: v.number(), count: v.number(),
+    state: v.union(v.literal("open"), v.literal("verifying"), v.literal("paused"), v.literal("closed")),
+    items: v.array(v.object({ contactId: v.id("outreachContacts"), identity: v.string(), ref: v.string() })),
+    attempted: v.array(v.id("outreachContacts")), pending: v.array(v.id("outreachContacts")),
+    phones: v.number(), emails: v.number(), rejected: v.number(), skipped: v.number(),
+    version: v.number(), updated: v.number(),
+  }).index("by_org", ["organizationId"]).index("by_pass", ["passId"]),
+
+  outreachFreeCandidates: defineTable({
+    organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), identity: v.string(),
+    phone: v.optional(outreachPhone), pending: v.optional(outreachEmail),
+  }).index("by_contact", ["contactId"]),
+
+  // One authorization for all pages and fields of a single confirmed lookup.
+  // Store provider amounts in millionths of a dollar, including sub-cent scrubs.
+  outreachBudgets: defineTable({
+    fieldPlan: v.optional(v.boolean()),
+    // Running organization total for Midland 5+ company investors through
+    // this approval's last reservation. Mixed approvals bind only these owners.
+    midlandThroughMicros: v.optional(v.number()),
+    midlandMembers: v.optional(v.array(v.id("outreachContacts"))),
+    // Search adapters connected when the run was approved. No keys or credentials.
+    lookupSources: v.optional(v.array(v.string())),
+    // Actual responses are independent of the conservative pre-call reservations.
+    receipts: v.optional(v.object({
+      responses: v.number(), billedHits: v.number(), credits: v.number(), saved: v.number(), review: v.number(),
+    })),
+    organizationId: v.id("organizations"),
+    listId: v.optional(v.id("outreachLists")),
+    requestedBy: v.id("users"),
+    runKey: v.string(),
+    capCents: v.number(),
+    usedMicros: v.number(),
+    blocked: v.number(),
+    verifiedEmails: v.number(),
+    callablePhones: v.number(),
+    walletCents: v.number(),
+    providers: v.array(v.object({
+      source: v.string(), units: v.number(), usedMicros: v.number(), blocked: v.number(),
+    })),
+  })
+    .index("by_org_run", ["organizationId", "runKey"])
+    .index("by_org_midland", ["organizationId", "midlandThroughMicros"])
+    .index("by_org_list", ["organizationId", "listId"]),
+  // Private provider replies. Only the encrypted file holds the response and inputs.
+  // Metadata survives expiry for reconciliation. No file URL is exposed to clients.
+  outreachReceipts: defineTable({
+    organizationId: v.id("organizations"), budgetId: v.id("outreachBudgets"),
+    listId: v.optional(v.id("outreachLists")), contactId: v.id("outreachContacts"),
+    queueId: v.id("outreachQueue"), source: v.string(), status: v.number(),
+    file: v.optional(v.id("_storage")), requestId: v.optional(v.string()),
+    billed: v.union(v.literal("hit"), v.literal("miss"), v.literal("unknown")), credits: v.optional(v.number()),
+    saved: v.boolean(), review: v.boolean(), reason: v.optional(v.string()),
+    candidatePhones: v.number(), candidateEmails: v.number(), reviewedAt: v.optional(v.number()),
+    recoveredBox: v.optional(v.string()),
+  })
+    .index("by_review", ["organizationId", "listId", "review"])
+    .index("by_org_list_contact_source", ["organizationId", "listId", "contactId", "source"])
+    .index("by_result", ["budgetId", "contactId", "source"]),
+  // Scoped to the organization so two lists cannot buy the same work
+  // email search. No profile, domain, address or provider reply lives here.
+  outreachWorkAttempts: defineTable({
+    organizationId: v.id("organizations"), fingerprint: v.string(),
+  }).index("by_request", ["organizationId", "fingerprint"]),
+
+  // Run-scoped fingerprints keep shared results from inflating the yield.
+  outreachBudgetResults: defineTable({
+    budgetId: v.id("outreachBudgets"),
+    fingerprint: v.string(),
+  }).index("by_result", ["budgetId", "fingerprint"]),
+
   // Lookups waiting their turn and the ones running now (outreach.ts pump):
   // only so many run at once across every company, shared out in turn, so
   // a big batch neither floods the sources nor times out waiting in line.
   // `fields` are the ones still to land; the row goes when the lookup ends.
   outreachQueue: defineTable({
+    // A recent miss may reopen for specific new sources, never the whole stack.
+    retrySources: v.optional(v.object({
+      phone: v.optional(v.array(v.string())), email: v.optional(v.array(v.string())),
+    })),
+    tregRecorded: v.optional(v.boolean()),
+    budgetId: v.optional(v.id("outreachBudgets")),
     organizationId: v.id("organizations"),
     contactId: v.id("outreachContacts"),
     fields: v.array(outreachField),
@@ -1810,7 +2141,21 @@ export default defineSchema({
     at: v.string(),
     // Not started before this (ms): sister companies wait behind the first.
     notBefore: v.number(),
-    state: v.union(v.literal("queued"), v.literal("active")),
+    state: v.union(v.literal("queued"), v.literal("active"), v.literal("screening")),
+    bulk: v.optional(v.boolean()),
+    // Only an explicit lookup can authorize new discovery. Old jobs cannot inherit it.
+    listId: v.optional(v.id("outreachLists")),
+    unified: v.optional(v.boolean()),
+    // Staff retries are explicit but have no customer wallet payer. Keep the
+    // approving user separate from the chargeable requestedBy on a field.
+    staffRetryBy: v.optional(v.id("users")),
+    // Restore only these failed fields if a pause wins the race with dispatch.
+    retryCells: v.optional(v.object({
+      phone: v.optional(outreachCell), email: v.optional(outreachCell), person: v.optional(outreachCell),
+    })),
+    oceanClaimed: v.optional(v.boolean()),
+    discovery: v.optional(v.boolean()),
+    screen: v.optional(dncCandidates),
     startedAt: v.optional(v.number()),
     // A sample run: free, so it holds none of the balance.
     free: v.optional(v.boolean()),
@@ -1821,13 +2166,35 @@ export default defineSchema({
     // Sources not asked this time: they missed this owner before, and it's tried again for a newly connected one.
     skip: v.optional(v.array(v.string())),
   })
+    .index("by_budget", ["budgetId"])
     .index("by_state_and_organization", ["state", "organizationId", "notBefore"])
     .index("by_contact", ["contactId"]),
 
+  // One in-flight DNC job per company. Queue rows keep the phone holds while the vendor works.
+  outreachDncBatches: defineTable({
+    organizationId: v.id("organizations"),
+    phase: v.union(v.literal("gathering"), v.literal("submitting"), v.literal("polling"), v.literal("settling")),
+    queueIds: v.array(v.id("outreachQueue")),
+    numbers: v.array(v.string()),
+    results: v.array(dncResult),
+    jobId: v.optional(v.number()),
+    error: v.optional(v.string()),
+  }).index("by_organization", ["organizationId"]),
+  // Short-lived, company-scoped answers. Only a new vendor result starts a fresh lifetime.
+  outreachDncResults: defineTable({
+    organizationId: v.id("organizations"),
+    results: v.array(dncResult),
+  }).index("by_organization", ["organizationId"]),
+  // After a failed scrub a manual retry can reuse the paid trace without publishing its numbers.
+  outreachDncRetries: defineTable({
+    contactId: v.id("outreachContacts"),
+    screen: dncCandidates,
+  }).index("by_contact", ["contactId"]),
+
   // When a rate-limited source may next be called, shared by every lookup running at once (the Texas Comptroller turns
   // away a crowd of searches at once): each call takes the next free moment.
-  // A paid source whose account ran out of credit: its lookups wait instead of failing, and one lookup every few minutes
-  // (probeAt) asks it again to see whether it has been topped up. Removed once it answers properly.
+  // A credit hold limits the next approved lookup until probeAt.
+  // A successful response clears this hold without restarting prior work.
   sourceCredit: defineTable({
     source: v.string(),
     since: v.string(),
@@ -1839,6 +2206,11 @@ export default defineSchema({
     source: v.string(),
     nextAt: v.number(),
   }).index("by_source", ["source"]),
+
+  // Counts only, never queries, contact data or provider responses.
+  outreachTregStats: defineTable({
+    organizationId: v.id("organizations"), ...tregCounts,
+  }).index("by_organization_route", ["organizationId", "route", "provider"]),
 
   // How each data source has done for a company, per field: the hit rate
   // on the Data sources panel and behind the "about $136" estimate is the
@@ -1973,6 +2345,29 @@ export default defineSchema({
     createdAt: v.string(),
     acceptedAt: v.optional(v.string()),
   }).index("by_email", ["email"]),
+
+  // A one-tap sign-in link sent to an approved lead buyer (signInLinks.ts). Only the hash is kept; works once.
+  signInLinks: defineTable({
+    tokenHash: v.string(),
+    email: v.string(),
+    expiresAt: v.string(),
+    createdAt: v.string(),
+    usedAt: v.optional(v.string()),
+    // Asked for from the "expired" page, which is limited per day.
+    resent: v.optional(v.boolean()),
+  })
+    .index("by_token", ["tokenHash"])
+    .index("by_email", ["email", "createdAt"]),
+
+  // A 6-digit sign-in code emailed to an address (signInCodes.ts). Only the hash is kept; works once, for 15 minutes.
+  signInCodes: defineTable({
+    email: v.string(),
+    hash: v.string(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    tries: v.number(),
+    usedAt: v.optional(v.number()),
+  }).index("by_email", ["email", "createdAt"]),
 
   // A lead on its way in: from a Facebook form, a call or a staff entry.
   // Nothing is listed (and sold) until staff confirm it with the homeowner.

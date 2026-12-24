@@ -9,8 +9,8 @@
 // The roll also carries each owner's date of birth. It is never read here.
 import { addressKey, codeFromBuildings, isCommercialUse, isCompanyOwner, isLandUse, isMultifamilyUse, isResidentialUse, looseKey, ownerOccupied, ownerOf, streetKey, type DeedRow, type ParcelRow } from "./parcels";
 
-/** Bumped when what the import keeps from the files changes (2: land, with its acres): the same files are then read again. */
-export const ROLL_VERSION = 2;
+/** Re-read even unchanged files to separate ownership shares from tract size and clear prior assessments. */
+export const ROLL_VERSION = 4;
 
 export const DISTRICT_ROLL = {
   source: "midland-district-roll",
@@ -81,7 +81,10 @@ export type RollAccount = {
   stateCode: string;
   /** Land only: this account's acres (its share of them, where the ownership is split) and how the district describes where it is. */
   acres?: number;
+  tractAcres?: number;
   legal?: string;
+  /** Keep the complete description for matching fractional accounts, even when the display line is shortened. */
+  shareLegal?: string;
   marketCents?: number;
   buildingCents?: number;
   deedDate?: string;
@@ -97,8 +100,11 @@ export type RollAccount = {
 
 /** The roll's columns by name, from its first line ("collector_id|collector_yr|…"). */
 export function rollColumns(header: string): Record<string, number> {
-  return Object.fromEntries(header.split("|").map((name, i) => [name.trim().replace(/^collector_/, ""), i]));
+  return Object.fromEntries(header.split("|").map((name, i) => [name.trim().toLowerCase().replace(/^collector_/, ""), i]));
 }
+
+const roundAcres = (value: number) => Math.round(value * 1000) / 1000;
+const positive = (value: number) => Number.isFinite(value) && value > 0 ? value : 0;
 
 /**
  * One line of the roll as an account. Only real property ("R…" ids; the roll also lists minerals, equipment and
@@ -131,10 +137,19 @@ export function rollAccount(line: string, columns: Record<string, number>, now =
   const building = dollars("imphs") + dollars("impnonhs");
   const second = [ownerOf(get("xname").toUpperCase()) ?? also].map((x) => (x ? own(x) : x))[0];
   const ownerId = get("ownerid");
-  // Farm and ranch land has its code under the productivity value, and often no other.
-  const stateCode = [get("ptdimpnonhs"), get("ptdimphs"), get("ptdlndnonhs"), get("ptdlndhs"), get("ptdprd")].find(Boolean)?.toUpperCase() ?? "";
-  const acres = isLandUse(stateCode) ? Math.round((Number(get("divacres")) || Number(get("legalacres")) || 0) * 1000) / 1000 : 0;
-  const legal = isLandUse(stateCode) ? legalLine(get("legal")) : "";
+  // A zero or null placeholder in the improvement columns must not hide a land or productivity code.
+  const stateCode = [get("ptdimpnonhs"), get("ptdimphs"), get("ptdlndnonhs"), get("ptdlndhs"), get("ptdprd")]
+    .find((code) => /^[a-z]/i.test(code) && !/^null$/i.test(code))?.toUpperCase() ?? "";
+  const land = isLandUse(stateCode);
+  const interest = positive(Number(get("interest"))) || 1;
+  const divided = land ? positive(Number(get("divacres"))) : 0;
+  const whole = land ? positive(Number(get("legalacres"))) : 0;
+  // Each fractional account can repeat the entire tract's legal acres. If a share
+  // has no divided acres, apply only its recorded fraction to that total.
+  const acres = roundAcres(divided || whole * Math.min(interest, 1));
+  const tractAcres = interest < 1 && whole >= divided ? roundAcres(whole) : 0;
+  const description = land ? get("legal") : "";
+  const legal = description && legalLine(description);
   return {
     cadId,
     ...(ownerId ? { ownerId } : {}),
@@ -146,11 +161,13 @@ export function rollAccount(line: string, columns: Record<string, number>, now =
     numbered: Boolean(site && number),
     stateCode,
     ...(acres > 0 ? { acres } : {}),
+    ...(tractAcres > 0 ? { tractAcres } : {}),
     ...(legal ? { legal } : {}),
+    ...(interest < 1 && description.length > LEGAL_KEEP ? { shareLegal: description.toUpperCase() } : {}),
     ...(cents(building + dollars("lndhs") + dollars("lndnonhs") + dollars("prdmkt")) ? { marketCents: cents(building + dollars("lndhs") + dollars("lndnonhs") + dollars("prdmkt")) } : {}),
     ...(cents(building) ? { buildingCents: cents(building) } : {}),
     ...(rollDate(get("deeddate"), now) ? { deedDate: rollDate(get("deeddate"), now) } : {}),
-    interest: Number(get("interest")) > 0 ? Number(get("interest")) : 1,
+    interest,
     returnedMail: Boolean(get("undelcd")),
     homestead: Boolean(get("hscode")),
     over65: get("hscode").toUpperCase() === "S",
@@ -239,13 +256,18 @@ export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string
     if (!useCode || (!a.site && !land)) continue;
     const site = land ? landSite(a) : a.site!;
     const keyed = !land || a.numbered;
-    const share = a.interest < 1 ? `${a.ownerId ?? a.owner}|${land ? `land|${a.legal ?? a.cadId}` : addressKey(site)}` : undefined;
+    const share = a.interest < 1
+      ? `${a.ownerId ?? a.owner}|${land ? `land|${a.shareLegal ?? a.legal ?? a.cadId}|${a.tractAcres ?? ""}` : addressKey(site)}`
+      : undefined;
     const first = share ? shared.get(share) : undefined;
     if (first) {
       first.accounts.push(a.cadId);
       first.row.marketValueCents = (first.row.marketValueCents ?? 0) + (a.marketCents ?? 0) || undefined;
       first.row.buildingValueCents = (first.row.buildingValueCents ?? 0) + (a.buildingCents ?? 0) || undefined;
-      if (land) first.row.acres = Math.round(((first.row.acres ?? 0) + (a.acres ?? 0)) * 1000) / 1000 || undefined;
+      if (land) {
+        const sum = roundAcres((first.row.acres ?? 0) + (a.acres ?? 0));
+        first.row.acres = Math.min(sum, first.row.tractAcres ?? sum) || undefined;
+      }
       first.buildings = [...new Set([...first.buildings, ...buildings])].sort().slice(0, BUILDINGS_KEEP);
       continue;
     }
@@ -267,6 +289,8 @@ export function rollParcels(accounts: RollAccount[], buildingsOf: (cadId: string
         ...(a.buildingCents ? { buildingValueCents: a.buildingCents } : {}),
         ...(a.deedDate ? { deedDate: a.deedDate } : {}),
         ...(land && a.acres ? { acres: a.acres } : {}),
+        ...(land && a.tractAcres ? { tractAcres: a.tractAcres } : {}),
+        ...(land && a.legal && a.legal !== site ? { legal: a.legal } : {}),
         homestead: !land && a.homestead,
         ...(a.over65 && !land ? { over65: true } : {}),
       },

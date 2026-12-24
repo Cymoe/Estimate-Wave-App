@@ -83,3 +83,17 @@ export function starterTemplate(s: Sender): Template {
     ],
   };
 }
+
+/** A land inquiry specific to the matching parcel, independent of the company's usual service template. */
+export function landInquiry(s: Pick<Sender, "name" | "company" | "phone">): Template {
+  const me = s.name.trim().split(/\s+/)[0];
+  const sign = [s.name, s.company !== s.name ? s.company : "", s.phone].filter(Boolean).join("\n");
+  return {
+    subject: "Question about {{property_address}}",
+    body: `Hi {{first_name}},\n\nI'm reaching out about the land at {{property_address}}. Are you the right person to talk to about it?\n\nThanks,\n${sign}`,
+    followUps: [
+      `Hi {{first_name}},\n\nJust following up about {{property_address}}. If someone else handles questions about the land, could you point me their way?\n\n${me}`,
+      `Hi {{first_name}},\n\nI'll leave it here. If you'd like to talk about {{property_address}}, you can reply to this email.\n\n${me}`,
+    ],
+  };
+}

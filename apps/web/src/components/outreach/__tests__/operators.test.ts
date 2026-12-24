@@ -1,5 +1,5 @@
 import type { OutreachContact } from '../../../lib/api';
-import { operatorBasis, operatorHolding, operatorList, operatorPhones, operatorsOf, operatorWaiting, ownerItems, sortByOperator } from '../operators';
+import { operatorEmails, operatorBasis, operatorHolding, operatorList, operatorPhones, operatorsOf, operatorWaiting, ownerItems, sortByOperator } from '../operators';
 
 const locked = { status: 'locked' as const };
 const found = { status: 'found' as const, at: '2026-11-05T15:01:00Z', source: 'tx-comptroller' };
@@ -102,4 +102,18 @@ describe('the person behind the owners on the page', () => {
     expect(sortByOperator(rows, ops, 'name').map((r) => r.id)).toEqual(['a', 'b', 'd', 'e', 'c']);
     expect(sortByOperator(rows, ops, 'parcels').map((r) => r.id)).toEqual(['e', 'b', 'd', 'a', 'c']);
   });
+});
+
+it('keeps other named officers out of company grouping and the primary contact actions', () => {
+  const other = { matchedOfficer: 'Pat Lane', source: 'tracerfy' };
+  const phones = [{ ...other, number: '4325550191', type: 'mobile' }];
+  const emails = [{ ...other, email: 'pat@host.test' }];
+  const a = owner('a', 'Bluebonnet Holdings LLC', { person: karen, phones, emails, ...office });
+  const b = owner('b', 'Permian Storage LP', { person: karen, ...office });
+  const c = owner('c', 'Wall Street Lofts LLC', { phones: [{ number: phones[0].number }], emails: [{ email: emails[0].email }] });
+  const ops = operatorsOf([a, b, c]);
+  expect(ops.get('a')).toBe(ops.get('b'));
+  expect(ops.get('c')).toBeUndefined();
+  expect(operatorPhones(ops.get('a')!)).toEqual([]);
+  expect(operatorEmails(ops.get('a')!)).toEqual([]);
 });

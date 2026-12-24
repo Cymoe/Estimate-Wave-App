@@ -1,9 +1,13 @@
 import Google from "@auth/core/providers/google";
 import { Password } from "@convex-dev/auth/providers/Password";
-import { convexAuth } from "@convex-dev/auth/server";
+import { ConvexCredentials } from "@convex-dev/auth/providers/ConvexCredentials";
+import { convexAuth, createAccount } from "@convex-dev/auth/server";
+import { internal } from "./_generated/api";
 import type { MutationCtx } from "./_generated/server";
 import { claimInvites } from "./lib/organizations";
-import { ResendOTP } from "./lib/resendOtp";
+import { ResendOTP, sendCodeEmail, sixDigits } from "./lib/resendOtp";
+import { fail } from "./lib/access";
+import { cleanEmail, codeHash } from "./signInCodes";
 
 export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
   providers: [
@@ -18,6 +22,54 @@ export const { auth, signIn, signOut, store, isAuthenticated } = convexAuth({
         };
       },
       verify: ResendOTP,
+    }),
+    // Email and a 6-digit code, no password: the sign-in page's default (signInCodes.ts). Without a code it emails
+    // one; with the right code it signs the address in. No account is made until the code is right.
+    ConvexCredentials({
+      id: "email-code",
+      authorize: async (params, ctx) => {
+        const email = typeof params.email === "string" ? cleanEmail(params.email) : "";
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail("INVALID", "Enter a valid email address.");
+        const typed = typeof params.code === "string" ? params.code.replace(/\D/g, "") : "";
+        if (!typed) {
+          const code = sixDigits();
+          await ctx.runMutation(internal.signInCodes.issue, { email, hash: await codeHash(email, code) });
+          const sent = await sendCodeEmail(email, code);
+          if (sent.status !== "sent") fail("INVALID", "We can't email a code right now. Try again in a minute, or sign in another way.");
+          return null;
+        }
+        const right: boolean = await ctx.runMutation(internal.signInCodes.redeem, { email, hash: await codeHash(email, typed) });
+        if (!right) return null;
+        // An address that already signs in another way (Google, a password, the buyer link) lands in that same user.
+        const { user } = await createAccount(ctx, {
+          provider: "email-code",
+          account: { id: email },
+          profile: { email, emailVerified: true } as never,
+          shouldLinkViaEmail: true,
+        });
+        await ctx.runMutation(internal.signInLinks.finish, { userId: user._id });
+        return { userId: user._id };
+      },
+    }),
+    // The one-tap link in a lead buyer's approval email (signInLinks.ts). The link was sent to the address, so
+    // opening it proves the address: no password, no code. It works once.
+    ConvexCredentials({
+      id: "buyer-link",
+      authorize: async (params, ctx) => {
+        const token = typeof params.token === "string" ? params.token : "";
+        if (!token) return null;
+        const email: string | null = await ctx.runMutation(internal.signInLinks.redeem, { token });
+        if (email === null) return null;
+        // An address that already signs in another way (Google, a password) lands in that same user.
+        const { user } = await createAccount(ctx, {
+          provider: "buyer-link",
+          account: { id: email },
+          profile: { email, emailVerified: true } as never,
+          shouldLinkViaEmail: true,
+        });
+        await ctx.runMutation(internal.signInLinks.finish, { userId: user._id });
+        return { userId: user._id };
+      },
     }),
   ],
   callbacks: {

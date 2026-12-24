@@ -1,3 +1,4 @@
+import { landInquiry } from '../../../convex/lib/fillIns';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
@@ -18,34 +19,48 @@ type Checked = { count: number; sample: number; skipped: string[]; left?: EmailL
  * within its daily limit. Closing before approving throws the drafts away.
  */
 export const EmailSheet: React.FC<{
+  importedId?: string;
+  senderName?: string;
+  listId?: string;
+  isLand?: boolean;
   open: boolean;
   organizationId: string;
+  companyName?: string;
   /** The owners on the page now; the ones that can't be emailed are counted and left out. */
   contactIds: string[];
   /** Where Connect Gmail comes back to. */
   returnTo: string;
   onClose: () => void;
   onScheduled: (line: string) => void;
-}> = ({ open, organizationId, contactIds, returnTo, onClose, onScheduled }) => {
+}> = ({ open, importedId, senderName, listId, isLand = false, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
   // Who writes: the company's own template, filled in for each owner, or the AI, one email at a time.
-  const [mode, setMode] = useState<'template' | 'ai'>('template');
+  const [mode, setMode] = useState<'template' | 'land' | 'ai'>('template');
   const [saved, setSaved] = useState<EmailTemplate | null>(null);
-  const [tpl, setTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
-  const [campaignId, setCampaignId] = useState<string | null>(null);
+  const [companyTpl, setCompanyTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
+  const [campaignId, setCampaignId] = useState<string | null>(importedId ?? null);
   const [campaign, setCampaign] = useState<EmailCampaign | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirm, dialog] = useConfirm();
   // undefined while it's being asked; null when it couldn't be read (the Gmail route stands in).
+  const [landTpl, setLandTpl] = useState<typeof companyTpl>(null);
+  const [tpl, setTpl] = mode === 'land' ? [landTpl, setLandTpl] as const : [companyTpl, setCompanyTpl] as const;
   const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
 
   useEffect(() => {
     if (!open) return;
+    if (importedId) {
+      setTool(null);
+      return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
+    }
+    setMode(isLand ? 'land' : 'template');
+    setCompanyTpl(null);
+    setLandTpl(null);
     setTool(undefined);
     let live = true;
     sendingToolAPI.status(organizationId).then(
@@ -55,28 +70,36 @@ export const EmailSheet: React.FC<{
     return () => {
       live = false;
     };
-  }, [open, organizationId]);
+  }, [open, organizationId, listId, isLand, importedId]);
 
   const viaTool = tool === undefined ? undefined : Boolean(tool?.connected);
   useEffect(() => {
     // The Gmail route's own checks wait until it's known the sending tool isn't the route.
-    if (!open || viaTool !== false) return;
+    if (importedId || !open || viaTool !== false) return;
     setChecked(null);
     setCampaignId(null);
     setCampaign(null);
     setError(null);
-    emailAPI.check(organizationId, ids).then(setChecked, (err) => setError(errorText(err)));
+    let live = true;
+    emailAPI.check(organizationId, ids).then((result) => live && setChecked(result), (err) => live && setError(errorText(err)));
     emailAPI.template(organizationId).then(
       (t) => {
+        if (!live) return;
         setSaved(t);
-        setTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
+        const m = isLand ? (t.land ?? landInquiry({ name: senderName ?? '', company: '' })) : null;
+        setLandTpl(m ? { subject: m.subject, body: m.body, first: m.followUps[0], second: m.followUps[1] } : null);
+        setCompanyTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
       },
       // Without it, the AI route still works.
-      () => setMode('ai'),
+      () => live && setMode('ai'),
     );
-    return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
+    const stop = emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
+    return () => {
+      live = false;
+      stop();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, organizationId, key, viaTool]);
+  }, [open, organizationId, listId, isLand, key, viaTool]);
   useEffect(() => (campaignId ? emailAPI.watchCampaign(organizationId, campaignId, setCampaign, (err) => setError(errorText(err))) : undefined), [organizationId, campaignId]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -100,7 +123,10 @@ export const EmailSheet: React.FC<{
           setSaved({ ...(saved ?? { fillIns: [] }), subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second], saved: true });
         }
       }
-      const r = await emailAPI.start(organizationId, ids, followUps, mine);
+      const batch = mode === 'land' && tpl ? { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] } : undefined;
+      const r = listId
+        ? await emailAPI.start(organizationId, ids, followUps, mine || Boolean(batch), batch, listId)
+        : batch ? await emailAPI.start(organizationId, ids, followUps, true, batch) : await emailAPI.start(organizationId, ids, followUps, mine);
       if (r.campaignId) setCampaignId(r.campaignId);
       else setError('None of these owners can be emailed.');
     });
@@ -112,6 +138,7 @@ export const EmailSheet: React.FC<{
       onClose();
     });
   const close = async () => {
+    if (importedId) return onClose();
     const drafts = campaign && (campaign.status === 'review' || campaign.status === 'drafting') ? campaign.owners.length : 0;
     if (drafts > 0) {
       const ok = await confirm({ title: 'Throw away these drafts?', message: `The ${drafts} ${drafts === 1 ? 'draft' : 'drafts'} won't be sent. You can write new ones any time.`, confirmLabel: 'Throw away', tone: 'danger' });
@@ -135,6 +162,8 @@ export const EmailSheet: React.FC<{
           <SendToCampaign
             organizationId={organizationId}
             contactIds={ids}
+            listId={listId}
+            isLand={isLand}
             tool={tool}
             onDone={(line) => {
               onScheduled(line);
@@ -147,17 +176,22 @@ export const EmailSheet: React.FC<{
   }
 
   return (
-    <SlideOutDrawer isOpen={open} onClose={() => void close()} title="Email owners" width="lg">
+    <SlideOutDrawer isOpen={open} onClose={() => void close()} title={importedId ? "Saved Gmail drafts" : "Email owners"} width="lg">
       <div className="p-6 space-y-5 min-h-full flex flex-col" data-testid="email-sheet">
         {error && (
           <p className="text-sm text-red-300" role="alert">
             {error}
           </p>
         )}
+        {connected && (
+          <p className="text-sm text-gray-300 break-words">
+            {companyName || 'This company'} sends from <strong>{connected.email}</strong>
+          </p>
+        )}
         {!connected && mailbox && (
           <div className="border border-[#333333] bg-[#1A1A1A] p-4 space-y-2" data-testid="email-connect">
-            <p className="text-white">Emails go out from your own Gmail, in your name.</p>
-            <p className="text-sm text-gray-400">Connect it once. Webb Leads asks Google only for permission to send; it never reads your inbox.</p>
+            <p className="text-white">Choose the Gmail sender for {companyName || 'this company'}.</p>
+            <p className="text-sm text-gray-400">It can differ from your Webb Leads login. Webb Leads can send email and it never reads your inbox.</p>
             {mailbox.lost && <p className="text-sm text-amber-300">{mailbox.lost.email} isn&apos;t connected any more: {mailbox.lost.why}</p>}
             <button
               type="button"
@@ -172,7 +206,7 @@ export const EmailSheet: React.FC<{
         )}
         {!reviewing ? (
           checked === null ? (
-            <p className="text-sm text-gray-500">Counting who can be emailed…</p>
+            <p className="text-sm text-gray-500">{importedId ? 'Loading saved drafts…' : 'Counting who can be emailed…'}</p>
           ) : (
             <div className="space-y-4" data-testid="email-intro">
               <p className="text-lg font-semibold text-white">
@@ -196,22 +230,22 @@ export const EmailSheet: React.FC<{
               {checked.sample > 0 && <p className="text-sm text-gray-500">{checked.sample} have sample addresses: their emails go through the steps but aren&apos;t really sent.</p>}
               {checked.count > 0 && (
                 <>
-                  <div className="grid grid-cols-2 border border-[#333333]" role="radiogroup" aria-label="Who writes the emails">
-                    {(['template', 'ai'] as const).map((m) => (
+                  <div className={`grid ${isLand ? 'grid-cols-3' : 'grid-cols-2'} border border-[#333333]`} role="radiogroup" aria-label="Who writes the emails">
+                    {(isLand ? ['template', 'land', 'ai'] as const : ['template', 'ai'] as const).map((m) => (
                       <button
                         key={m}
                         type="button"
                         role="radio"
                         aria-checked={mode === m}
-                        disabled={m === 'template' && tpl === null}
+                        disabled={(m === 'template' && !companyTpl) || (m === 'land' && !landTpl)}
                         onClick={() => setMode(m)}
                         className={`min-h-[44px] px-3 text-sm ${mode === m ? 'bg-[#336699] text-white font-medium' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'} disabled:opacity-40`}
                       >
-                        {m === 'template' ? 'Your template' : 'AI writes each one'}
+                        {m === 'template' ? 'Your template' : m === 'land' ? 'Land inquiry' : 'AI writes each one'}
                       </button>
                     ))}
                   </div>
-                  {mode === 'template' && tpl && (
+                  {mode !== 'ai' && tpl && (
                     <div className="space-y-3" data-testid="email-template">
                       <TemplateField label="Subject" value={tpl.subject} onChange={(subject) => setTpl({ ...tpl, subject })} />
                       <TemplateField label="Email" rows={9} value={tpl.body} onChange={(body) => setTpl({ ...tpl, body })} />
@@ -233,11 +267,11 @@ export const EmailSheet: React.FC<{
                       <span className="block text-xs text-gray-500">They stop as soon as the owner replies.</span>
                     </span>
                   </label>
-                  <button type="button" disabled={busy} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
+                  <button type="button" disabled={busy || (mode !== 'ai' && !tpl)} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
                     {busy ? 'Starting…' : `Write ${Math.min(checked.count, 100)} ${checked.count === 1 ? 'draft' : 'drafts'}`}
                   </button>
                   <p className="text-xs text-gray-500">
-                    {mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
+                    {mode === 'land' ? 'Each draft uses a matching land parcel. Edits apply only to this batch. Review drafts before sending.' : mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
                   </p>
                 </>
               )}
@@ -248,6 +282,7 @@ export const EmailSheet: React.FC<{
             <p className="text-sm text-gray-400">
               {campaign!.writing > 0 ? `Writing ${campaign!.writing} of ${campaign!.owners.length}…` : `${campaign!.owners.length} ${campaign!.owners.length === 1 ? 'email' : 'emails'} to read over. Edit anything, or take an owner out.`}
             </p>
+            {importedId && <p className="text-sm text-amber-200">Close to keep these drafts. Confirm the mailing address and recipient list before approving. No automatic follow-ups.</p>}
             <ul className="space-y-3">
               {campaign!.owners.map((o) => (
                 <OwnerDraft key={o.contactId} owner={o} footer={campaign!.footer} onEdit={(id, change) => emailAPI.edit(organizationId, id, change)} onRemove={() => void act(() => emailAPI.removeOwner(organizationId, campaignId!, o.contactId))} />
@@ -259,7 +294,7 @@ export const EmailSheet: React.FC<{
           <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] space-y-2" data-testid="email-approve">
             <p className="text-xs text-gray-400" data-testid="email-schedule">
               {connected && campaign!.schedule
-                ? `Sends up to ${connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
+                ? `Sends up to ${campaign!.mailbox?.dailyCap ?? connected.warmup?.limit ?? connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
                 : blocker}
             </p>
             <button type="button" disabled={busy || Boolean(blocker) || firsts === 0} onClick={() => void approve()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40" data-testid="approve-emails">
@@ -292,14 +327,15 @@ const NEW = 'new';
  * the rest can't, and send them with their fill-ins. The tool does the
  * sending once the campaign is started there.
  */
-const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; tool: ToolStatus; onDone: (line: string) => void }> = ({ organizationId, contactIds, tool, onDone }) => {
+const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand: boolean; contactIds: string[]; tool: ToolStatus; onDone: (line: string) => void }> = ({ organizationId, listId, isLand, contactIds, tool, onDone }) => {
   const [checked, setChecked] = useState<ToolCheck | null>(null);
   const [campaigns, setCampaigns] = useState<ToolCampaign[] | null>(null);
   const [picked, setPicked] = useState('');
   const [name, setName] = useState('');
   const [made, setMade] = useState<{ name: string; mailboxes: number; todo: string[] } | null>(null);
   const [includeUnsure, setIncludeUnsure] = useState(false);
-  const [openingLines, setOpeningLines] = useState(true);
+  // The land starter names the parcel directly and doesn't use an AI opening line.
+  const [openingLines, setOpeningLines] = useState(!isLand);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const key = contactIds.join(',');
@@ -310,14 +346,14 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
       (list) => {
         if (!live) return;
         setCampaigns(list);
-        setPicked((p) => p || (list[0] ? String(list[0].id) : NEW));
+        setPicked(isLand ? (list.length ? '' : NEW) : (list[0] ? String(list[0].id) : NEW));
       },
       (err) => live && setError(errorText(err)),
     );
     return () => {
       live = false;
     };
-  }, [organizationId]);
+  }, [organizationId, isLand, listId]);
   useEffect(() => {
     let live = true;
     setChecked(null);
@@ -344,7 +380,7 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
   };
   const create = () =>
     act(async () => {
-      const c = await sendingToolAPI.newCampaign(organizationId, name);
+      const c = isLand ? await sendingToolAPI.newCampaign(organizationId, name, true) : await sendingToolAPI.newCampaign(organizationId, name);
       setCampaigns((list) => [{ id: c.id, name: c.name, status: 'DRAFTED' }, ...(list ?? [])]);
       setPicked(String(c.id));
       setMade({ name: c.name, mailboxes: c.mailboxes, todo: c.todo ?? [] });
@@ -353,7 +389,7 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
   const campaign = campaigns?.find((c) => String(c.id) === picked);
   const send = () =>
     act(async () => {
-      const r = await sendingToolAPI.push(organizationId, contactIds, { id: campaign!.id, name: campaign!.name }, { includeUnsure, openingLines });
+      const r = await sendingToolAPI.push(organizationId, contactIds, { id: campaign!.id, name: campaign!.name }, { includeUnsure, openingLines, ...(listId ? { listId } : {}) });
       if (r.sent === 0) {
         setError('None of these owners could be sent.');
         return;
@@ -401,6 +437,7 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
           <p className="text-sm text-gray-500">Loading campaigns…</p>
         ) : (
           <select id="tool-campaign" value={picked} onChange={(e) => setPicked(e.target.value)} className={field} data-testid="tool-campaign">
+            {isLand && <option value="" disabled>Choose a land campaign</option>}
             {campaigns.map((c) => (
               <option key={c.id} value={String(c.id)}>
                 {c.name}
@@ -412,7 +449,7 @@ const SendToCampaign: React.FC<{ organizationId: string; contactIds: string[]; t
         )}
         {picked === NEW && campaigns !== null && (
           <div className="flex gap-2" data-testid="new-campaign">
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name, like Midland shopping centers" aria-label="Campaign name" className={field} />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={isLand ? "Name, like Midland vacant lots" : "Name, like Midland shopping centers"} aria-label="Campaign name" className={field} />
             <button type="button" disabled={busy || !name.trim()} onClick={() => void create()} className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40 whitespace-nowrap">
               {busy ? 'Creating…' : 'Create'}
             </button>
@@ -483,6 +520,7 @@ const OwnerDraft: React.FC<{
             {owner.property ? ` · ${owner.property}` : ''}
             {owner.sample ? ' · sample address, not really sent' : ''}
           </p>
+          {owner.researchNote && <p className="mt-2 break-words text-xs text-gray-300">{owner.researchNote}</p>}
         </div>
         {first.status === 'draft' && (
           <button type="button" onClick={onRemove} aria-label={`Take ${owner.name} out`} className="w-9 h-9 -mr-2 inline-flex items-center justify-center text-gray-500 hover:text-white">

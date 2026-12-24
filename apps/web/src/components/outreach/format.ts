@@ -1,4 +1,19 @@
+import type { OutreachContact, OutreachField } from '../../lib/api';
 import { tidyCase } from '../../../convex/lib/addressCase';
+import { acresText } from '../../../convex/lib/outreach';
+import { contactSource } from '../../../convex/lib/fieldPlan';
+
+type ParcelSize = { acres?: number; tractAcres?: number };
+export const sharedTract = (p: ParcelSize): p is ParcelSize & { tractAcres: number } =>
+  p.tractAcres !== undefined && p.tractAcres !== p.acres;
+export function parcelSize(p: ParcelSize) {
+  if (sharedTract(p)) {
+    const share = p.acres !== undefined ? `owner’s share ${acresText(p.acres)}` : 'share unknown';
+    return `${acresText(p.tractAcres)} total · ${share}`;
+  }
+  return p.acres !== undefined ? acresText(p.acres) : '';
+}
+
 /** The mailing line as a letter would carry it: "1 Main St, Dallas, TX, 75201" (the roll's capitals tidied). */
 export const mailingLine = (m: { address?: string; city?: string; state?: string; zip?: string }) =>
   [tidyCase(m.address), [[tidyCase(m.city), m.state].filter(Boolean).join(', '), m.zip?.slice(0, 5)].filter(Boolean).join(' ')].filter(Boolean).join(', ');
@@ -18,15 +33,27 @@ export const phoneKind = (p: { type: string; line?: string }) => [PHONE_TYPE[p.t
 
 /** "batchdata" → "BatchData", "tx-comptroller" → "Texas Comptroller". */
 export const sourceName = (s: string) =>
-  ({
+  contactSource(s)?.label ?? ({
     roll: 'the appraisal roll',
     district: 'the appraisal district',
     permits: 'city permits',
+    leadpost: 'LeadPost',
+    spur: 'Spur',
+    propwire: 'PropWire',
+    leadsbyalex: 'Leads by Alex',
+    exa: 'Exa',
+    treg: 'Treg',
+    quickenrich: 'QuickEnrich',
+    'treg-company': 'Treg company lookup',
+    'treg-verify': 'Treg email verification',
+    linked: 'Owner and portfolio search',
+    leadocean: 'LeadOcean',
+    emailvalidation: 'EmailValidation',
+    bouncelayer: 'BounceLayer',
+    reoon: 'Reoon',
+    'zerobounce-free': 'ZeroBounce (free allowance)',
     batchdata: 'BatchData',
-    tracerfy: 'Tracerfy',
-    enformion: 'EnformionGO',
     hunter: 'Hunter',
-    leadmagic: 'LeadMagic',
     'leadmagic-mobile': 'the LeadMagic mobile finder',
     'tx-comptroller': 'Texas Comptroller',
     cobalt: 'State registry (Cobalt)',
@@ -36,6 +63,8 @@ export const sourceName = (s: string) =>
     'tracerfy-dnc': 'the Do Not Call scrub (Tracerfy)',
     claude: 'the web',
     shared: 'a related owner (no charge)',
+    'saved-contact': 'Saved contact results',
+    'officer-records': 'Related officer records',
   })[s] ?? s;
 
 /** A number worth calling: not on the Do Not Call list and not a known litigator. */
@@ -48,8 +77,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status === 'none' && c.at ? new Date(Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS) : undefined);
 /** A "none found" old enough to try again (one with no date is). */
 export const dueAgain = (c: { status: string; at?: string }, now = Date.now()) => c.status === 'none' && (!c.at || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
-/** A cell a lookup would run: never asked, failed, or a "none found" due another try. */
-export const openToLook = (c: { status: string; at?: string }) => c.status === 'locked' || c.status === 'failed' || dueAgain(c);
+type LookupCell = { status: string; at?: string; retrySources?: string[] };
+/** During the monthly wait, only the sources offered by the server for this field may run. */
+export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>
+  (c.status === 'none' || c.status === 'failed') && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
+/** Include recent misses only if this field has an untried source. */
+export const openToLook = (c: LookupCell, now = Date.now()) =>
+  c.status === 'locked' || c.status === 'failed' || dueAgain(c, now) || newSourcesOnly(c, now).length > 0;
+/** Only request unanswered fields, preserving each field's own refresh window. */
+export function lookupFields(row: OutreachContact): OutreachField[] {
+  const fields: OutreachField[] = [];
+  if (row.company && openToLook(row.enrichment.person)) fields.push('person');
+  if (openToLook(row.enrichment.phone)) fields.push('phone');
+  if (openToLook(row.enrichment.email)) fields.push('email');
+  return fields;
+}
 /** Nobody to call: no phone found, or every number found is Do Not Call or a litigator. The mailing address is always there. */
 export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean }>; enrichment: { phone: { status: string } } }) =>
   r.enrichment.phone.status === 'none' || (r.enrichment.phone.status === 'found' && r.phones.length > 0 && !r.phones.some(callOk));
@@ -99,6 +141,12 @@ export const askingText = (s?: string, since?: string) =>
         roll: 'Reading the appraisal roll',
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
+        linked: 'Checking related owner records',
+        'saved-contact': 'Checking saved contact results',
+        'officer-records': 'Checking related officer records',
+        leadocean: 'Searching with LeadOcean',
+        exa: 'Searching with Exa',
+        treg: 'Searching with Treg',
         'tx-comptroller': 'Asking the Texas Comptroller',
         cobalt: 'Asking the state registry',
         batchdata: 'Asking BatchData',
@@ -112,7 +160,7 @@ export const askingText = (s?: string, since?: string) =>
         'tracerfy-dnc': 'Do Not Call scrub',
         zerobounce: 'Checking the email',
         claude: 'Reading the web',
-      }[s] ?? `Asking ${s}`)
+      }[s] ?? `Asking ${sourceName(s)}`)
     : since && Date.now() - Date.parse(since) > QUEUED_AFTER_MS
       ? 'Waiting its turn'
       : 'Starting';

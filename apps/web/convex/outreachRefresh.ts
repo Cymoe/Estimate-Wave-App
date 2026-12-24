@@ -7,9 +7,13 @@
 // alone, are remade from the last CONTRACTOR_DAYS of permits. A few hundred
 // rows a day instead of tens of thousands.
 import { internal } from "./_generated/api";
+import type { FunctionArgs } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { ContractorGrouper, OWNERS_SOURCE, OccupantGrouper, REFRESH_SOURCE, newBuildId, occupantsSince, permitsSince, type CondensedOccupant, type CondensedPermit, type Property } from "./lib/outreach";
 
+// Grouping works on plain strings. The original parcel IDs are verified
+// by the upsert validator before these rows are written to Convex.
+type IndexedRows = FunctionArgs<typeof internal.outreach.upsertOwners>["rows"];
 const UPSERT_BATCH = 200;
 /** Records imported this long before the last pass are read again: the pass and the sync overlap, and a repeat changes nothing. */
 const OVERLAP_MS = 2 * 3600_000;
@@ -75,7 +79,7 @@ async function refreshRecords(ctx: ActionCtx): Promise<RefreshResult> {
       const rows = await grouper.grouped(lookup);
       set[grouper.kind] = rows.filter((r) => r.facets.some((f) => f.facet === grouper.kind)).length;
       for (let i = 0; i < rows.length; i += UPSERT_BATCH) {
-        const result = await ctx.runMutation(internal.outreach.upsertOwners, { rows: rows.slice(i, i + UPSERT_BATCH), buildId });
+        const result = await ctx.runMutation(internal.outreach.upsertOwners, { rows: rows.slice(i, i + UPSERT_BATCH) as IndexedRows, buildId });
         added += result.added;
         updated += result.updated;
       }

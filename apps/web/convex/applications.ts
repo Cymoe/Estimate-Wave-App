@@ -12,6 +12,7 @@ import { computeSlots } from "./demand";
 import { stripeOn, textsOn } from "./lib/keys";
 import { FUNDING_TIERS, bonusFor } from "./lib/funding";
 import { signInLink } from "./funnel";
+import { LINK_DAYS } from "./signInLinks";
 
 // Applications from the landing page. A company that wants to buy leads
 // fills in a short form; the owner approves it from Ops, which sets the
@@ -200,7 +201,8 @@ export const notifyApplicant = internalAction({
     const notice = await ctx.runQuery(internal.applications.forNotice, { id });
     if (!notice || notice.application.status !== "approved" || !notice.application.organizationId) return { status: "skipped" as const };
     const a = notice.application;
-    const signIn = signInLink();
+    // A new buyer gets a link that signs them straight in; one with an account signs in as usual.
+    const signIn: string = notice.hasAccount ? signInLink() : await ctx.runMutation(internal.signInLinks.create, { email: a.email });
     const pay = notice.payments
       ? `${siteUrl()}/fund/${await ctx.runMutation(internal.funding.linkFor, { organizationId: a.organizationId!, createdBy: notice.decidedBy })}`
       : null;
@@ -209,9 +211,9 @@ export const notifyApplicant = internalAction({
       `${a.contactName.trim().split(/\s+/)[0]}, ${a.companyName} is approved to buy ${notice.tradeNames.join(" and ").toLowerCase()} leads in ${a.county} County.`,
       notice.hasAccount
         ? `It's already in your Webb Leads account: sign in as usual and pick ${a.companyName} in the company list.`
-        : `Sign in with this address (${a.email}): Continue with Google, or have us email you a code. Your company is set up and waiting.`,
+        : `Tap Sign in below and you're in. No password needed. The button works once, for ${LINK_DAYS} days. Your company is set up and waiting.`,
       pay
-        ? `Then load your lead balance so the next confirmed lead in ${a.county} County can be yours: ${tiers}. It never expires.`
+        ? `Then load your lead balance so the next confirmed lead in ${a.county} County can be yours: ${tiers}. It never expires, and it includes the tools to work your leads: Estimates, Price Book, Projects, Outreach and the Vault.`
         : "We'll call you about loading your lead balance, so the next confirmed lead in your county can be yours.",
       `When a lead is yours it is ${notice.texts ? "texted and emailed" : "emailed"} to you right away.`,
     ];
@@ -295,6 +297,8 @@ export const approve = mutation({
       ownerEmail: row.email,
       phone: row.phone,
       leadTrades: row.trades,
+      leadCounty: row.county,
+      buyerOnly: true,
     });
     await ctx.db.patch(id, { status: "approved", decidedAt: nowIso(), decidedBy: user._id, organizationId });
     await ctx.scheduler.runAfter(0, internal.applications.notifyApplicant, { id });

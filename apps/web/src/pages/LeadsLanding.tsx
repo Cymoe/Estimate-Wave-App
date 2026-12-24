@@ -1,12 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { SUPPORT_EMAIL } from '../../convex/lib/support';
 import { ArrowDown, ArrowRight, Check, PhoneCall, Megaphone, Smartphone } from 'lucide-react';
 import { applicationsAPI } from '../lib/api';
 import { useLeadChannels } from '../lib/live';
-import { AuthButtons } from '../components/auth/AuthButtons';
-import { Dialog } from '../components/ops/ui';
-import { DEFAULT_PLAN } from '../../convex/lib/plan';
 import { FUNDING_TIERS, MIN_FUNDING_CENTS, bonusFor } from '../../convex/lib/funding';
 
 /**
@@ -39,16 +36,17 @@ const WAYS = [
     id: 'vault',
     n: '03',
     name: 'The Vault',
-    short: 'Leads a week old or more, included with the Pro plan.',
+    short: 'Leads a week old or more, $15 each, once your account is funded.',
     long:
-      'A lead that sits unsold for a week moves to the Vault. They are not fresh, and we say so, but a homeowner who asked for a quote last week is still a homeowner who wants the work done. Pro plan companies claim them from their included claims.',
+      'A lead that sits unsold for a week moves to the Vault. They are not fresh, and we say so, but a homeowner who asked for a quote last week is still a homeowner who wants the work done. Once you have loaded $5,000 the Vault is open to you, at $15 a claim from your balance.',
   },
   {
-    id: 'plan',
+    id: 'tools',
     n: '04',
-    name: 'Pro plan',
-    short: `${money(DEFAULT_PLAN.monthlyCents)} a month from your balance, ${DEFAULT_PLAN.claimsIncluded} Vault claims included.`,
-    long: `${money(DEFAULT_PLAN.monthlyCents)} a month, paid from your lead balance, opens the Vault: ${DEFAULT_PLAN.claimsIncluded} claims included every month and ${money(DEFAULT_PLAN.extraClaimCents)} each after that. Bids and the Marketplace work the same with or without it.`,
+    name: 'The tools',
+    short: 'Estimates, Price Book, Projects and Outreach, included with a funded account.',
+    long:
+      'Winning the lead is half the job. Once you have loaded $5,000, your account includes the tools to work it: write and send estimates, keep your prices in the Price Book, track the job in Projects and reach builders with Outreach. No monthly fee, and they stay yours after the balance is spent.',
   },
 ] as const;
 
@@ -58,18 +56,11 @@ const field =
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
 const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) => {
-  // A signed-out tap on an alert link lands here with ?next=: open sign-in straight away.
-  const [searchParams] = useSearchParams();
-  const next = searchParams.get('next');
-  const [signIn, setSignIn] = useState(Boolean(next));
   // Lead alerts are texted only once texting is set up; until then the page says email.
   const texts = useLeadChannels<{ texts: boolean }>()?.texts ?? false;
   useEffect(() => {
     if (target) document.getElementById(target)?.scrollIntoView();
   }, [target]);
-  // Sign-in sent back an error (Google refused, a link expired): say it instead of a blank page.
-  const authError = searchParams.get('error') ?? searchParams.get('error_description');
-  const signInTitle = !next ? 'Sign in' : /^\/leads\?(.*&)?lead=/.test(next) ? 'Sign in to see your lead' : 'Sign in to get back where you were';
 
   return (
     <div className="min-h-screen bg-[#0a0a0a] text-white">
@@ -86,9 +77,9 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
             ))}
           </nav>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => setSignIn(true)} className="text-sm text-white/70 hover:text-white px-3 py-1.5">
+            <Link to="/sign-in" className="text-sm text-white/70 hover:text-white px-3 py-1.5">
               Sign in
-            </button>
+            </Link>
             <button type="button" onClick={() => scrollTo('apply')} className="text-sm font-medium bg-emerald-400 text-black rounded-full px-4 py-1.5 hover:bg-emerald-300">
               Apply
             </button>
@@ -230,19 +221,6 @@ const LeadsLanding: React.FC<{ scrollTo?: 'apply' }> = ({ scrollTo: target }) =>
         </div>
       </footer>
 
-      {authError && (
-        <p role="alert" className="fixed top-3 left-1/2 -translate-x-1/2 z-[10050] max-w-[calc(100%-2rem)] px-4 py-2 rounded bg-red-600 text-white text-sm shadow-lg">
-          Sign-in didn't work: {authError.replace(/[_+]/g, ' ')}. Try again, or continue with Google.
-        </p>
-      )}
-      {signIn && (
-        <Dialog title={signInTitle} onClose={() => setSignIn(false)}>
-          <p className="text-sm text-gray-400 mb-4">For companies Webb Leads has set up. Use the email we approved: continue with Google, or create an account with it. New here? Apply below instead.</p>
-          <div className="bg-white rounded-lg p-4">
-            <AuthButtons />
-          </div>
-        </Dialog>
-      )}
     </div>
   );
 };
@@ -304,7 +282,7 @@ function ApplySection() {
           <p className="font-mono text-xs text-emerald-400 mb-2">Join the Webb Leads Network</p>
           <h2 className="font-condensed font-bold uppercase text-3xl md:text-5xl tracking-tight">Get leads in your county</h2>
           <p className="mt-3 text-white/70">
-            Tell us your trade and county. We call you within one business day, set up your account and send a link to load your balance. No contract, no monthly fee unless you want the Pro plan.
+            Tell us your trade and county. We call you within one business day, set up your account and send a link to load your balance. No contract and no monthly fee. A funded account includes the estimating tools.
           </p>
         </div>
 

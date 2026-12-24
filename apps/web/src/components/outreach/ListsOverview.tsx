@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Pencil, Pin, Search, Trash2 } from 'lucide-react';
 import type { OutreachListSummary } from '../../lib/api';
-import { inMoney, ownerTotal } from './listsStore';
+import { inMoney, landTotals, ownerTotal } from './listsStore';
 import { WHO_LABEL } from '../../../convex/lib/outreach';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -68,6 +68,7 @@ export function ListsOverview({
       {shown.length === 0 && <p className="text-sm text-gray-400">{q ? `No list matches “${q}”.` : 'No lists yet: ask for one with the + button.'}</p>}
       <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {shown.map((l) => {
+          const landMatches = l.who === 'land' ? landTotals(l) : undefined;
           const pct = l.rowCount ? Math.round((l.done / l.rowCount) * 100) : 0;
           return (
             <li key={l.id} className="border border-[#333333] bg-[#121212] p-4 flex flex-col gap-3" data-testid="list-card">
@@ -96,10 +97,11 @@ export function ListsOverview({
                 </button>
               )}
               <div>
+                {landMatches && <p className="text-sm text-gray-300 mb-1">{landMatches}</p>}
                 <div className="flex justify-between text-xs text-gray-400">
                   <span>
                     {l.done} of {l.rowCount.toLocaleString('en-US')} worked
-                    {(l.total ?? 0) > l.rowCount && <span className="text-gray-500"> · {ownerTotal(l)} in all</span>}
+                    {!landMatches && (l.total ?? 0) > l.rowCount && <span className="text-gray-500"> · {ownerTotal(l)} in all</span>}
                   </span>
                   <span>{pct}%</span>
                 </div>

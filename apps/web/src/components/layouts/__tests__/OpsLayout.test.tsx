@@ -26,7 +26,7 @@ async function render(page: ReactNode = <p>the page</p>, path = '/ops') {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/ops" element={<OpsLayout>{page}</OpsLayout>} />
-          <Route path="/ops/real-estate" element={<OpsLayout><p>real estate lists</p></OpsLayout>} />
+          <Route path="/ops/recruiting" element={<OpsLayout><p>recruiting jobs</p></OpsLayout>} />
           <Route path="/calls" element={<OpsLayout><p>calls</p></OpsLayout>} />
           <Route path="/leads" element={<p>company leads</p>} />
           <Route path="/profit-tracker" element={<p>old dashboard, sends staff back to Ops</p>} />
@@ -43,15 +43,16 @@ afterEach(() => {
 });
 
 describe('the Ops frame', () => {
-  it('switches between the Leads and Real estate sides, for staff on Ops only', async () => {
+  it('switches between the Leads and Recruiting sides, for staff on Ops only', async () => {
     await render();
     const nav = () => document.body.querySelector('nav[aria-label="Ops workspace"]')!;
     const link = (label: string) => Array.from(nav().querySelectorAll('a')).find((a) => a.textContent === label)!;
+    expect(Array.from(nav().querySelectorAll('a'), (a) => a.textContent)).toEqual(['Leads', 'Recruiting']);
     expect(link('Leads').getAttribute('aria-current')).toBe('page');
-    await act(async () => link('Real estate').click());
+    await act(async () => link('Recruiting').click());
     await flush();
-    expect(document.body.textContent).toContain('real estate lists');
-    expect(link('Real estate').getAttribute('aria-current')).toBe('page');
+    expect(document.body.textContent).toContain('recruiting jobs');
+    expect(link('Recruiting').getAttribute('aria-current')).toBe('page');
     expect(link('Leads').getAttribute('aria-current')).toBeNull();
     // Callers on the Calls page don't get the switch.
     document.body.innerHTML = '';

@@ -25,6 +25,21 @@ function check(condition, message) {
   console.log(`ok - ${message}`);
 }
 
+// Read-only configuration check. Never run a lookup or print owner data during deploy.
+const { bulkDnc, freeDiscovery, freePassHasRuns, individualBatchesExist, automaticPassExists, starterSearch, passStatus } = JSON.parse(execFileSync("npx", ["convex", "run", "outreach:readiness"], { encoding: "utf8" }));
+for (const { mode, state, total, screened, submitted, inQueue } of passStatus ?? []) {
+  console.log(`Outreach pass mode=${mode} state=${state} total=${total} inQueue=${inQueue ?? "unknown"} screened=${screened} submitted=${submitted}`);
+}
+check(typeof freeDiscovery?.exa === "boolean" && typeof freeDiscovery.treg === "boolean", "free discovery configuration is available");
+console.log(`Free pass has runs=${freePassHasRuns}`);
+check(typeof individualBatchesExist === "boolean", "individual owner batches are available");
+check(typeof automaticPassExists === "boolean", "automatic waterfall is available");
+console.log("Waterfall launched=" + automaticPassExists + " Starter configured=" + starterSearch);
+console.log(`Individual batches exist=${individualBatchesExist}`);
+console.log(`Free discovery enabled exa=${freeDiscovery.exa} treg=${freeDiscovery.treg}`);
+check(typeof bulkDnc?.connected === "boolean", "bulk DNC configuration is available");
+console.log(`Bulk DNC configured=${bulkDnc.connected} creditHold=${bulkDnc.creditHold} screening=${bulkDnc.screening} priced=${bulkDnc.priced} twoCentsPerNumber=${bulkDnc.perNumberMicros === 20_000}`);
+
 // Signed out: data functions must refuse.
 let refused = false;
 try {

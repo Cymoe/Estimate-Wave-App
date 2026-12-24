@@ -7,25 +7,32 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
+import { scoutBrief } from "./schema";
+import { completeRun, currentRun, priorBusinesses, registerPlan, weeklyDuplicates, weeklyKey, weeklyPlan } from "./scoutWeekly";
+import { toolsUnlocked } from "./lib/tools";
+import { parseCsv } from "./lib/ads";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, nowIso, requireMember } from "./lib/access";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { fail, isSuperAdmin, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
-import { FILL_INS, badFillIns, fill, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
+import { FILL_INS, badFillIns, fill, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
+  warmupFor,
+  recordHealth,
+  isOpen,
   DEFAULT_DAILY_CAP,
   FOLLOW_UP_DAYS,
   MAX_DAILY_CAP,
   NOT_EMAILED_TEXT,
   addressFor,
+  recipientStillMatches,
   centralDay,
   footerOf,
   isAutoReply,
   isSampleAddress,
-  nextOpen,
   plan,
   postalOf,
   replyAddress,
@@ -38,7 +45,7 @@ import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
 import { verifier, type Verdict } from "./lib/skipTrace";
-import { cellFor, cellsOf, isSampleRun, leadFromReply, requirePro } from "./outreach";
+import { roomFor, cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
 import { siteUrl } from "./delivery";
 
 /** How many owners one batch drafts. */
@@ -64,13 +71,18 @@ const optedOut = async (ctx: QueryCtx | MutationCtx, organizationId: Id<"organiz
   Boolean(await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email", (q) => q.eq("organizationId", organizationId).eq("email", email.toLowerCase())).first());
 
 /** How many emails each Central day already has from the company: what's booked and what went. */
-async function bookedDays(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+async function bookedDays(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, includeScheduled = true) {
   const booked: Record<string, number> = {};
   let last = 0;
   for (const status of ["scheduled", "sending", "sent"] as const) {
-    const rows = await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", status)).collect();
+    if (!includeScheduled && status === "scheduled") continue;
+    const since = new Date(Date.now() - DAY_MS).toISOString();
+    const rows = status === "sent"
+      ? await ctx.db.query("outreachEmails").withIndex("by_org_sent", q => q.eq("organizationId", organizationId).gte("sentAt", since)).collect()
+      : await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", status)).collect();
     for (const r of rows) {
-      const at = status === "sent" ? (r.sentAt ? Date.parse(r.sentAt) : 0) : (r.sendAt ?? 0);
+      if (r.sample || r.status !== status) continue;
+      const at = status === "sending" ? Date.now() : status === "sent" ? (r.sentAt ? Date.parse(r.sentAt) : 0) : (r.sendAt ?? 0);
       if (!at || at < Date.now() - DAY_MS) continue;
       booked[centralDay(at)] = (booked[centralDay(at)] ?? 0) + 1;
       if (status !== "sent") last = Math.max(last, at);
@@ -90,7 +102,8 @@ export const mailbox = query({
     const last = live ?? (await lastMailbox(ctx, organizationId));
     const { booked } = await bookedDays(ctx, organizationId);
     return {
-      connected: live ? { email: live.email, name: live.name, dailyCap: live.dailyCap, connectedAt: live.connectedAt } : null,
+      supportsTestEmail: true,
+      connected: live ? { email: live.email, name: live.name, warmup: warmupFor(live, Date.now()), dailyCap: live.dailyCap, connectedAt: live.connectedAt } : null,
       /** Disconnected, or Google took the permission back: what happened, to say so. */
       lost: !live && last?.revokedAt ? { email: last.email, why: last.lastError ?? "Disconnected" } : null,
       setupMissing: setupMissing(),
@@ -116,7 +129,7 @@ export const connectGmail = mutation({
       returnTo: returnTo && returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : "/settings/organization?tab=email",
       expiresAt: Date.now() + STATE_TTL_MS,
     });
-    return authUrl(state, user.email);
+    return authUrl(state);
   },
 });
 
@@ -147,8 +160,9 @@ export const saveMailbox = internalMutation({
     const now = nowIso();
     const earlier = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", args.organizationId)).collect();
     const cap = earlier.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0]?.dailyCap ?? DEFAULT_DAILY_CAP;
+    const warmup = earlier.find(m => m.email === args.email.toLowerCase())?.warmup;
     for (const m of earlier) if (!m.revokedAt) await ctx.db.patch(m._id, { revokedAt: now, lastError: "Another Gmail was connected" });
-    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, connectedAt: now });
+    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, warmup, connectedAt: now });
     await replan(ctx, args.organizationId, "paused");
     return id;
   },
@@ -162,9 +176,15 @@ async function replan(ctx: MutationCtx, organizationId: Id<"organizations">, sta
     (a, b) => (a.sendAt ?? 0) - (b.sendAt ?? 0),
   );
   if (rows.length === 0) return 0;
-  const { booked, last } = await bookedDays(ctx, organizationId);
-  const times = plan(rows.length, { now: Date.now(), cap: mailbox.dailyCap, booked, after: status === "paused" ? last : undefined });
-  for (const [i, r] of rows.entries()) await ctx.db.patch(r._id, { status: "scheduled", sendAt: Math.max(times[i], r.sendAt && status === "paused" ? r.sendAt : 0) });
+  // Remove the old reservations before booking replacements. Follow-ups
+  // keep their earliest date even when a higher limit frees earlier slots.
+  const { booked } = await bookedDays(ctx, organizationId, status === "paused");
+  const cap = warmupFor(mailbox, Date.now()).limit;
+  const earliest = rows.map(r => r.step > 0 || r.tries ? r.sendAt ?? 0 : 0);
+  const times = plan(rows.length, { now: Date.now(), cap, booked, earliest });
+  for (const [i, row] of rows.entries()) {
+    await ctx.db.patch(row._id, { status: "scheduled", sendAt: times[i] });
+  }
   return rows.length;
 }
 
@@ -195,7 +215,9 @@ export const setDailyCap = mutation({
     if (!live) fail("NOT_FOUND", "Connect Gmail first");
     const cap = Math.round(dailyCap);
     if (!(cap >= 1 && cap <= MAX_DAILY_CAP)) fail("INVALID", `Pick 1 to ${MAX_DAILY_CAP} a day`);
-    await ctx.db.patch(live._id, { dailyCap: cap });
+    if (cap === live.dailyCap) return null;
+    const state = warmupFor(live, Date.now());
+    await ctx.db.patch(live._id, { dailyCap: cap, warmup: { ...state, limit: Math.min(state.limit, cap), cleanDays: 0 } });
     await replan(ctx, organizationId, "scheduled");
     return null;
   },
@@ -222,26 +244,32 @@ export const template = query({
   handler: async (ctx, { organizationId }) => {
     const { user, organization } = await requireMember(ctx, organizationId);
     const saved = await savedTemplate(ctx, organizationId);
-    const t = saved ?? starterTemplate(await senderOf(ctx, organization, user));
-    return { subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+    const sender = await senderOf(ctx, organization, user);
+    const t = saved ?? starterTemplate(sender);
+    return { land: landInquiry(sender), subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
   },
 });
 
 const TEMPLATE_MAX = { subject: 150, body: 4000, followUp: 2000 };
+
+function validateTemplate(t: TemplateText): TemplateText {
+  const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
+  const body = t.body.trim();
+  const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
+  if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
+  if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
+  if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
+  const bad = badFillIns([subject, body, ...followUps].join("\n"));
+  if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+  return { subject, body, followUps };
+}
 
 /** Saves the company's template. A fill-in that doesn't exist is refused by name, so no email goes out with "{{frist_name}}" in it. */
 export const saveTemplate = mutation({
   args: { organizationId: v.id("organizations"), subject: v.string(), body: v.string(), followUps: v.array(v.string()) },
   handler: async (ctx, { organizationId, ...t }) => {
     const { user } = await requireMember(ctx, organizationId, "admin");
-    const subject = t.subject.trim().replace(/^(re|fwd?):\s*/i, "");
-    const body = t.body.trim();
-    const followUps = t.followUps.slice(0, FOLLOW_UP_DAYS.length).map((f) => f.trim());
-    if (!subject || !body) fail("INVALID", "A template needs a subject and an email");
-    if (followUps.length < FOLLOW_UP_DAYS.length || followUps.some((f) => !f)) fail("INVALID", "Write both follow-ups: they're only sent when follow-ups are on");
-    if (subject.length > TEMPLATE_MAX.subject || body.length > TEMPLATE_MAX.body || followUps.some((f) => f.length > TEMPLATE_MAX.followUp)) fail("INVALID", "That's too long for an email");
-    const bad = badFillIns([subject, body, ...followUps].join("\n"));
-    if (bad.length) fail("INVALID", `${bad.join(", ")} isn't a fill-in. Use ${FILL_INS.map((f) => `{{${f}}}`).join(", ")}`);
+    const { subject, body, followUps } = validateTemplate(t);
     const row = await savedTemplate(ctx, organizationId);
     const next = { subject, body, followUps, updatedBy: user._id, updatedAt: nowIso() };
     if (row) await ctx.db.patch(row._id, next);
@@ -265,12 +293,204 @@ async function fromTemplate(t: TemplateText, to: string, d: DraftInput): Promise
     company: d.owner.company,
     person: d.owner.person?.name,
     property: d.owner.property?.address,
-    city: d.sender.city,
+    city: d.owner.property?.city ?? d.sender.city,
     why: d.why,
     openingLine: uses(all, "opening_line") ? await openingLine(d) : undefined,
   });
   return { subject: fill(t.subject, values).slice(0, 150), body: fill(t.body, values), followUps: t.followUps.slice(0, d.followUps).map((f) => fill(f, values)), by: "template" };
 }
+
+function validRecipient(recipient: string) {
+  const [local, domain, ...extra] = recipient.split("@");
+  return !(
+    recipient.length > 254 ||
+    extra.length ||
+    !domain?.includes(".") ||
+    local.length > 64 ||
+    !/^[a-z0-9_%+'-]+(?:\.[a-z0-9_%+'-]+)*$/.test(local) ||
+    !domain.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(part))
+  );
+}
+/** Only the four content columns can influence a draft. Never accept status, footer or timing from CSV. */
+function campaignRows(csv: string, requireEvidence = false) {
+  if (csv.length > 500000) fail("INVALID", "Choose a CSV under 500,000 characters.");
+  // The shared ad importer tolerates unfinished quotes. Reject them here to avoid joining recipients.
+  if (!/^(?:"(?:[^"]|"")*"|[^",\r\n]*)(?:[,\r\n](?:"(?:[^"]|"")*"|[^",\r\n]*))*$/.test(csv.replace(/^\uFEFF/, "")))
+    fail("INVALID", "Check the quotation marks in the CSV.");
+  const [header, ...rows] = parseCsv(csv).filter((row) => row.some((cell) => cell.trim()));
+  const fields = header?.map((cell) => cell.trim().toLowerCase()) ?? [];
+  if (!["prospect", "email", "subject", "body"].every((key) => fields.filter((field) => field === key).length === 1))
+    fail("INVALID", "Include Prospect, Email, Subject and Body exactly once.");
+  if (!rows.length || rows.length > BATCH_MAX) fail("INVALID", "Choose a CSV with 1 to 100 prospects.");
+  return rows.map((row, i) => {
+    const get = (key: string) => row[fields.indexOf(key)]?.trim() ?? "";
+    const name = get("prospect"),
+      to = get("email").toLowerCase(),
+      subject = get("subject"),
+      body = get("body");
+    if (
+      row.length !== fields.length ||
+      !name ||
+      name.length > 180 ||
+      !validRecipient(to) ||
+      isSampleAddress(to) ||
+      !subject ||
+      subject.length > 120 ||
+      /[\r\n]/.test(name + subject) ||
+      !body ||
+      body.length > 4000 ||
+      Array.from(name + subject + body).some((c) => c.charCodeAt(0) < 32 && !"\r\n\t".includes(c))
+    )
+      fail(
+        "INVALID",
+        `Check prospect ${i + 1}. Use one real email address, a name, a single-line subject up to 120 characters and a body up to 4,000 characters.`,
+      );
+    if (requireEvidence && (!get("fit") || !/^https?:\/\/[^\s/]+/i.test(get("source")) ||
+        get("fit").length + get("source").length + 3 > 1000))
+      fail("INVALID", "Each Scout prospect needs a reason and a source link.");
+    return { name, to, subject, body, why: [get("fit"), get("source")].filter(Boolean).join(" · ").slice(0, 1000) || "Imported campaign" };
+  });
+}
+
+async function checkImport(ctx: QueryCtx, organizationId: Id<"organizations">, csv: string) {
+  const seen = new Set<string>();
+  const ready = [];
+  const skipped: string[] = [];
+  for (const row of campaignRows(csv)) {
+    const { to } = row;
+    if (seen.has(to)) {
+      skipped.push(to + " — repeated in file");
+      continue;
+    }
+    seen.add(to);
+    if (await optedOut(ctx, organizationId, to)) {
+      skipped.push(to + " — opted out");
+      continue;
+    }
+    const previous = await ctx.db
+      .query("outreachEmails")
+      .withIndex("by_org_to", (q) => q.eq("organizationId", organizationId).eq("to", to))
+      .filter((q) => q.neq(q.field("status"), "cancelled"))
+      .first();
+    if (previous) {
+      skipped.push(to + " — already in Outreach email history");
+      continue;
+    }
+    const key = "csv:" + to;
+    const contact = await ctx.db
+      .query("outreachContacts")
+      .withIndex("by_organization_and_key", (q) => q.eq("organizationId", organizationId).eq("key", key))
+      .first();
+    if (contact && (contact.email || contact.status !== "new" || contact.name !== row.name || addressFor(contact.emails, contact.person?.name) !== to)) {
+      skipped.push(to + " — check existing contact");
+      continue;
+    }
+    ready.push({ ...row, key, contactId: contact?._id });
+  }
+  return { ready, skipped };
+}
+
+const importArgs = { organizationId: v.id("organizations"), csv: v.string() };
+export const previewImport = query({
+  args: importArgs,
+  handler: async (ctx, { organizationId, csv }) => {
+    await requirePro(ctx, organizationId);
+    await requireMember(ctx, organizationId, "admin");
+    return checkImport(ctx, organizationId, csv);
+  },
+});
+
+export const saveImport = mutation({
+  args: importArgs,
+  handler: async (ctx, { organizationId, csv }) => {
+    const { user } = await requirePro(ctx, organizationId);
+    await requireMember(ctx, organizationId, "admin");
+    const { ready, skipped } = await checkImport(ctx, organizationId, csv);
+    if (!ready.length) fail("INVALID", "No new recipients left. Check saved drafts and email history.");
+    const { campaignId } = await storeDrafts(ctx, organizationId, user._id, ready);
+    return { campaignId, skipped };
+  },
+});
+
+async function storeDrafts(ctx: MutationCtx, organizationId: Id<"organizations">, createdBy: Id<"users">,
+  ready: Awaited<ReturnType<typeof checkImport>>["ready"],
+  research?: { title: string; county: string; digest: string; scout?: Scout }) {
+    const now = nowIso();
+    const campaignId = await ctx.db.insert("emailCampaigns", {
+      organizationId,
+      createdBy,
+      createdAt: now,
+      followUps: [],
+      status: "review",
+      imported: true,
+    });
+    const listId = research && await ctx.db.insert("outreachLists", {
+      organizationId, createdBy, createdAt: now, title: research.title,
+      definition: { county: research.county, who: "custom" },
+      research: { campaignId, digest: research.digest, scout: research.scout },
+      rowCount: ready.length, total: ready.length, done: 0, truncated: false,
+    });
+    for (const row of ready) {
+      const contactId =
+        row.contactId ??
+        (await ctx.db.insert("outreachContacts", {
+          organizationId,
+          key: row.key,
+          name: row.name,
+          mailing: {},
+          properties: 0,
+          totalValueCents: 0,
+          why: row.why,
+          kinds: listId ? ["custom"] : [],
+          listIds: listId ? [listId] : [],
+          onLists: listId ? 1 : 0,
+          status: "new",
+          emails: [{ email: row.to, source: "csv" }],
+          createdAt: now,
+        }));
+      if (listId) {
+        if (row.contactId) fail("INVALID", "Research requires a new contact.");
+        await ctx.db.insert("outreachMembers", { organizationId, listId, contactId });
+      }
+      await ctx.db.insert("outreachEmails", {
+        organizationId,
+        campaignId,
+        contactId,
+        step: 0,
+        to: row.to,
+        subject: row.subject,
+        body: row.body,
+        status: "draft",
+        replyToken: randomToken(18),
+      });
+      await ctx.db.patch(contactId, { email: { state: "drafted", at: now }, updatedAt: now });
+    }
+    return { campaignId, listId };
+}
+
+export const savedImports = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    await requireMember(ctx, organizationId, "admin");
+    const batches = await ctx.db
+      .query("emailCampaigns")
+      .withIndex("by_org_import_status", (q) => q.eq("organizationId", organizationId).eq("imported", true).eq("status", "review"))
+      .order("desc")
+      .take(50);
+    return (
+      await Promise.all(
+        batches.map(async (b) => {
+          const first = await ctx.db
+            .query("outreachEmails")
+            .withIndex("by_campaign", (q) => q.eq("campaignId", b._id))
+            .filter((q) => q.eq(q.field("status"), "draft"))
+            .first();
+          return first ? [{ id: b._id, first: first.to, createdAt: b.createdAt }] : [];
+        }),
+      )
+    ).flat();
+  },
+});
 
 // ---- Drafting ----
 
@@ -288,7 +508,7 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
   for (const id of new Set(contactIds)) {
     const contact = await ctx.db.get(id);
     if (!contact || contact.organizationId !== organizationId) continue;
-    const to = addressFor(contact.emails);
+    const to = addressFor(contact.emails, contact.person?.name);
     const state = contact.email?.state;
     if (state === "opted_out") skip("opted_out", contact);
     else if (state === "emailed" || state === "replied") skip("emailed", contact, state === "replied" ? "replied" : undefined);
@@ -296,6 +516,7 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
     else if (!to) {
       const emails = contact.emails ?? [];
       if (emails.length === 0) skip("no_email", contact);
+      else if (emails.some(e => !recipientStillMatches(contact, e.email))) skip("other_officer", contact);
       else skip("bad_email", contact, emails.map((e) => `${e.email}: ${e.nameMatch === false ? "belongs to someone else" : "failed the check"}`).join(", "));
     } else if (await optedOut(ctx, organizationId, to)) skip("opted_out", contact);
     else picks.push({ contact, to, sample: isSampleRun(contact) || Boolean(cellFor(cellsOf(contact), "email").simulated) || isSampleAddress(to) });
@@ -320,17 +541,78 @@ export const check = query({
   },
 });
 
+type ListContext = NonNullable<Doc<"outreachEmails">["listContext"]>;
+
+/** Recheck the selected list on the server before making drafts or handing owners to a sending tool.
+ * Keep the parcel on the draft so later edits to the shared contact cannot change what the email is about. */
+export async function draftContexts(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, listId: Id<"outreachLists"> | undefined, picks: Array<{ contact: Doc<"outreachContacts"> }>) {
+  const contexts = new Map<Id<"outreachContacts">, ListContext>();
+  if (!listId) return contexts;
+  const list = await requireList(ctx, organizationId, listId);
+  const land = list.definition.who === "land";
+  await Promise.all(picks.map(async ({ contact }) => {
+    const scoped = await contactForList(ctx, contact, list);
+    if (!scoped || (land && (!scoped.property?.address || !(await matchingLandParcel(ctx, scoped, list))))) {
+      fail("INVALID", `${contact.name} no longer matches this list. Refresh the list and try again.`);
+    }
+    if (land || scoped.property?.parcelId !== contact.property?.parcelId || scoped.why !== contact.why) {
+      contexts.set(contact._id, {
+        listId, land, county: list.definition.county, property: scoped.property, why: scoped.why,
+        properties: scoped.properties, totalValueCents: scoped.totalValueCents,
+      });
+    }
+  }));
+  return contexts;
+}
+
+/** Project only onto the draft or new lead. The shared contact keeps its original property. */
+function withListContext(contact: Doc<"outreachContacts">, context?: ListContext): Doc<"outreachContacts"> {
+  if (!context) return contact;
+  const { property, why, properties, totalValueCents } = context;
+  return { ...contact, property, why, properties, totalValueCents };
+}
+
+/** A parcel might change hands, be developed or leave the list while a draft or follow-up waits. */
+async function stillLand(ctx: QueryCtx, email: Doc<"outreachEmails">, contact?: Doc<"outreachContacts">) {
+  const context = email.listContext;
+  if (!context?.land) return true;
+  const list = await ctx.db.get(context.listId);
+  if (!list || list.organizationId !== email.organizationId) return false;
+  const c = contact ?? await ctx.db.get(email.contactId);
+  if (!c) return false;
+  return matchingLandParcel(ctx, withListContext(c, context), list);
+}
+
+/** Research, mailing addresses and code cases can describe another property owned by this contact. */
+export function draftFacts(c: Doc<"outreachContacts">, context: ListContext | undefined, city: string): Omit<DraftInput, "sender" | "followUps"> {
+  const address = tidyCase(context ? context.property?.address : c.property?.address);
+  return {
+    owner: {
+      name: c.name,
+      company: c.company,
+      person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: c.person.title, source: c.person.source } : undefined,
+      property: address ? { address, city: context ? cityOf(context.county) : city, state: "TX" } : undefined,
+      mailing: context ? {} : { ...c.mailing, address: tidyCase(c.mailing.address), city: tidyCase(c.mailing.city) },
+    },
+    land: context?.land,
+    why: context?.why ?? c.why,
+    signals: context ? [] : (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
+    research: !context && c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined,
+  };
+}
+
 /** "Email these": a batch of drafts, written in the background; the drawer watches them land. */
 export const start = mutation({
   /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
-  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()) },
-  handler: async (ctx, { organizationId, contactIds, followUps = true, useTemplate = false }) => {
+  args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), listId: v.optional(v.id("outreachLists")), followUps: v.optional(v.boolean()), useTemplate: v.optional(v.boolean()), campaignTemplate: v.optional(v.object({ subject: v.string(), body: v.string(), followUps: v.array(v.string()) })) },
+  handler: async (ctx, { organizationId, contactIds, listId, followUps = true, useTemplate = false, campaignTemplate }) => {
     const { user } = await requirePro(ctx, organizationId);
     await requireMember(ctx, organizationId, "admin");
-    const saved = useTemplate ? await savedTemplate(ctx, organizationId) : null;
+    const saved = campaignTemplate ? validateTemplate(campaignTemplate) : useTemplate ? await savedTemplate(ctx, organizationId) : null;
     if (useTemplate && !saved) fail("INVALID", "Save your template first");
     const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
     const picks = all.slice(0, BATCH_MAX);
+    const contexts = await draftContexts(ctx, organizationId, listId, picks);
     if (picks.length === 0) return { campaignId: null, count: 0, skipped: skippedText(skipped), more: 0 };
     const now = nowIso();
     const campaignId = await ctx.db.insert("emailCampaigns", {
@@ -348,6 +630,7 @@ export const start = mutation({
         organizationId,
         campaignId,
         contactId: p.contact._id,
+        listContext: contexts.get(p.contact._id),
         step: 0,
         to: p.to,
         subject: "",
@@ -377,23 +660,12 @@ export const draftJobs = internalQuery({
     const jobs: Array<{ emailId: Id<"outreachEmails">; to: string; input: DraftInput }> = [];
     for (const e of emails) {
       const c = await ctx.db.get(e.contactId);
-      if (!c) continue;
-      const research = c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined;
+      if (!c || !recipientStillMatches(c, e.to)) continue;
       jobs.push({
         emailId: e._id,
         to: e.to,
         input: {
-          owner: {
-            name: c.name,
-            company: c.company,
-            person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: c.person.title, source: c.person.source } : undefined,
-            // The roll's capitals tidied, so a draft says "About 1200 N Garfield St".
-            property: c.property ? { address: tidyCase(c.property.address), city, state: "TX" } : undefined,
-            mailing: { ...c.mailing, address: tidyCase(c.mailing.address), city: tidyCase(c.mailing.city) },
-          },
-          why: c.why,
-          signals: (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
-          research,
+          ...draftFacts(c, e.listContext, city),
           sender: { name: who.name, company: who.company, trades, phone: who.phone, city },
           followUps: campaign.followUps.length,
         },
@@ -449,7 +721,15 @@ export const doneDrafting = internalMutation({
   args: { campaignId: v.id("emailCampaigns") },
   handler: async (ctx, { campaignId }) => {
     const c = await ctx.db.get(campaignId);
-    if (c?.status === "drafting") await ctx.db.patch(campaignId, { status: "review" });
+    if (c?.status !== "drafting") return;
+    // A new lookup may have changed the recipient while drafts were written.
+    const drafts = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
+    for (const e of drafts) {
+      if (e.step || e.status !== "draft") continue;
+      const contact = await ctx.db.get(e.contactId);
+      if (!contact || !recipientStillMatches(contact, e.to)) await dropFromCampaign(ctx, campaignId, e.contactId);
+    }
+    await ctx.db.patch(campaignId, { status: "review" });
   },
 });
 
@@ -472,12 +752,14 @@ export const campaign = query({
     for (const [contactId, list] of byContact) {
       const c = await ctx.db.get(contactId);
       if (!c) continue;
+      const context = list.find((e) => e.step === 0)?.listContext;
       owners.push({
         contactId,
-        name: c.person?.name ?? c.name,
+        name: recipientStillMatches(c, list[0].to) ? c.person?.name ?? c.name : c.name,
         company: c.company,
-        property: tidyCase(c.property?.address),
+        property: tidyCase(context ? context.property?.address : c.property?.address),
         to: list[0].to,
+        researchNote: campaign.imported ? c.why : undefined,
         sample: Boolean(list[0].sample),
         replied: c.email?.state === "replied",
         emails: list.sort((a, b) => a.step - b.step).map((e) => ({ id: e._id, step: e.step, subject: e.subject, body: e.body, status: e.status, writing: Boolean(e.writing), sendAt: e.sendAt, sentAt: e.sentAt, error: e.error })),
@@ -488,7 +770,7 @@ export const campaign = query({
     let schedule: { first: number; last: number; days: number } | null = null;
     if (mailbox && firsts > 0) {
       const { booked, last } = await bookedDays(ctx, organizationId);
-      const times = plan(firsts, { now: Date.now(), cap: mailbox.dailyCap, booked, after: last, rand: () => 0.5 });
+      const times = plan(firsts, { now: Date.now(), cap: warmupFor(mailbox, Date.now()).limit, booked, after: last, rand: () => 0.5 });
       schedule = { first: times[0], last: times[times.length - 1], days: new Set(times.map(centralDay)).size };
     }
     return {
@@ -497,7 +779,7 @@ export const campaign = query({
       followUps: campaign.followUps,
       owners,
       writing: owners.filter((o) => o.emails[0]?.writing).length,
-      mailbox: mailbox ? { email: mailbox.email, dailyCap: mailbox.dailyCap } : null,
+      mailbox: mailbox ? { email: mailbox.email, dailyCap: warmupFor(mailbox, Date.now()).limit } : null,
       postal: postalOf(organization) ?? null,
       footer: footerOf(organization),
       schedule,
@@ -576,8 +858,20 @@ export const approve = mutation({
     if (emails.some((e) => e.writing)) fail("INVALID", "Still writing; one moment");
     const firsts = emails.filter((e) => e.step === 0);
     if (firsts.length === 0) fail("INVALID", "No emails left in this batch");
+    for (const e of firsts) {
+      const contact = await ctx.db.get(e.contactId);
+      if (!contact || contact.organizationId !== organizationId || !recipientStillMatches(contact, e.to))
+        fail("INVALID", "A recipient changed. Remove that recipient before approval.");
+      if (campaign.imported) {
+        if (contact.email?.state !== "drafted" ||
+            contact.status !== "new" || addressFor(contact.emails, contact.person?.name) !== e.to || await optedOut(ctx, organizationId, e.to)) {
+          fail("INVALID", "A recipient changed or opted out. Remove that recipient before approval.");
+        }
+      }
+      if (!(await stillLand(ctx, e))) fail("INVALID", `The parcel ${e.listContext?.property?.address ?? "on this draft"} no longer matches. Remove its owner from this batch before approving.`);
+    }
     const { booked, last } = await bookedDays(ctx, organizationId);
-    const times = plan(firsts.length, { now: Date.now(), cap: mailbox.dailyCap, booked, after: last });
+    const times = plan(firsts.length, { now: Date.now(), cap: warmupFor(mailbox, Date.now()).limit, booked, after: last });
     const now = nowIso();
     for (const [i, e] of firsts.entries()) {
       await ctx.db.patch(e._id, { status: "scheduled", sendAt: times[i] });
@@ -613,6 +907,11 @@ export const claim = internalMutation({
       await ctx.db.patch(emailId, { status: "cancelled" });
       return null;
     }
+    const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
+    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact))) {
+      await dropFromCampaign(ctx, e.campaignId, e.contactId);
+      return null;
+    }
     const mailbox = await liveMailbox(ctx, e.organizationId);
     if (!mailbox) {
       await ctx.db.patch(emailId, { status: "paused" });
@@ -627,8 +926,21 @@ export const claim = internalMutation({
       await sent(ctx, e, { gmailId: undefined, threadId: undefined, messageId: undefined });
       return null;
     }
-    await ctx.db.patch(emailId, { status: "sending" });
-    const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
+    // Recheck inside the atomic claim. Old schedules, retries and concurrent
+    // workers all share today's allowance, including sends already in flight.
+    const now = Date.now();
+    if ((e.sendAt ?? 0) > now) return null;
+    const state = warmupFor(mailbox, now);
+    const { booked } = await bookedDays(ctx, e.organizationId, false);
+    if (!isOpen(now) || (booked[state.day] ?? 0) >= state.limit) {
+      await replan(ctx, e.organizationId, "scheduled");
+      return null;
+    }
+    await ctx.db.patch(emailId, { status: "sending", senderMailboxId: mailbox._id });
+    if (state.limit !== (mailbox.warmup?.limit ?? 5)) {
+      await ctx.db.patch(mailbox._id, { warmup: state });
+      await replan(ctx, e.organizationId, "scheduled");
+    }
     const domain = process.env.REPLY_DOMAIN ?? "webbleads.com";
     return {
       mailbox: { id: mailbox._id, email: mailbox.email, name: mailbox.name, refreshTokenEnc: mailbox.refreshTokenEnc, accessToken: mailbox.accessToken, accessExpiresAt: mailbox.accessExpiresAt },
@@ -660,16 +972,29 @@ async function sent(ctx: MutationCtx, e: Doc<"outreachEmails">, ids: { gmailId?:
     const after = days[f.step - 1];
     if (after === undefined) continue;
     const { booked } = await bookedDays(ctx, e.organizationId);
-    const [at] = plan(1, { now: Date.now() + after * DAY_MS, cap: mailbox?.dailyCap ?? DEFAULT_DAILY_CAP, booked });
+    const [at] = plan(1, { now: Date.now() + after * DAY_MS, cap: mailbox ? warmupFor(mailbox, Date.now()).limit : 5, booked });
     await ctx.db.patch(f._id, { status: "scheduled", sendAt: at, ...(ids.threadId ? { threadId: ids.threadId } : {}) });
   }
+}
+
+async function noteHealth(ctx: MutationCtx, e: Doc<"outreachEmails">, event: "accepted" | "error" | "unsubscribe") {
+  if (!e.senderMailboxId || e.sample) return;
+  const box = await liveMailbox(ctx, e.organizationId);
+  if (!box) return;
+  const sender = box._id === e.senderMailboxId ? box : await ctx.db.get(e.senderMailboxId);
+  if (sender?.email !== box.email) return;
+  const warmup = recordHealth(box, Date.now(), event);
+  await ctx.db.patch(box._id, { warmup });
+  if (warmup.limit !== (box.warmup?.limit ?? 5)) await replan(ctx, e.organizationId, "scheduled");
 }
 
 export const markSent = internalMutation({
   args: { emailId: v.id("outreachEmails"), gmailId: v.string(), threadId: v.string(), messageId: v.string() },
   handler: async (ctx, { emailId, ...ids }) => {
     const e = await ctx.db.get(emailId);
-    if (e) await sent(ctx, e, ids);
+    if (!e || e.status === "sent") return;
+    await noteHealth(ctx, e, "accepted");
+    await sent(ctx, e, ids);
   },
 });
 
@@ -680,8 +1005,18 @@ export const markFailed = internalMutation({
     const e = await ctx.db.get(emailId);
     if (!e) return;
     const tries = (e.tries ?? 0) + 1;
-    if (tries < 2) await ctx.db.patch(emailId, { status: "scheduled", sendAt: nextOpen(Date.now() + RETRY_MS), tries, error });
-    else await ctx.db.patch(emailId, { status: "failed", tries, error });
+    // Release the in-flight slot before reserving the retry at the reduced limit.
+    await ctx.db.patch(emailId, { status: "failed", tries, error });
+    await noteHealth(ctx, e, "error");
+    if (tries >= 2) return;
+    const mailbox = await liveMailbox(ctx, e.organizationId);
+    if (!mailbox) {
+      await ctx.db.patch(emailId, { status: "paused" });
+      return;
+    }
+    const { booked } = await bookedDays(ctx, e.organizationId);
+    const [sendAt] = plan(1, { now: Date.now() + RETRY_MS, cap: warmupFor(mailbox, Date.now()).limit, booked });
+    await ctx.db.patch(emailId, { status: "scheduled", sendAt });
   },
 });
 
@@ -700,6 +1035,54 @@ export const saveAccess = internalMutation({
   args: { mailboxId: v.id("mailboxes"), accessToken: v.string(), accessExpiresAt: v.number() },
   handler: async (ctx, { mailboxId, ...access }) => {
     await ctx.db.patch(mailboxId, access);
+  },
+});
+
+const testArgs = { organizationId: v.id("organizations"), to: v.string(), expectedFrom: v.string() };
+
+// Reserve before contacting Google so concurrent taps cannot send twice.
+export const reserveTest = internalMutation({
+  args: testArgs,
+  handler: async (ctx, { organizationId, to, expectedFrom }) => {
+    const { organization } = await requireMember(ctx, organizationId, "admin");
+    const box = await liveMailbox(ctx, organizationId);
+    if (!box || box.email !== expectedFrom) fail("INVALID", "Check the connected Gmail address and try again.");
+    if (!postalOf(organization)) fail("INVALID", "Add your company's street address under General first.");
+    const recipient = to.trim().toLowerCase();
+    if (!validRecipient(recipient)) {
+      fail("INVALID", "Enter one valid email address.");
+    }
+    if (await optedOut(ctx, organizationId, recipient)) fail("INVALID", "That address has opted out.");
+    const now = Date.now();
+    const attempts = (box.testAttempts ?? []).filter(at => now - at < 86_400_000);
+    if (attempts.length >= 5) fail("INVALID", "Only five tests are allowed in 24 hours.");
+    if (attempts.some(at => now - at < 60_000)) fail("INVALID", "Wait a minute between tests.");
+    await ctx.db.patch(box._id, { testAttempts: [...attempts, now] });
+    return {
+      recipient, refreshTokenEnc: box.refreshTokenEnc, footer: footerOf(organization),
+      from: { email: box.email, name: box.name ? `${box.name} (${organization.name})` : organization.name },
+    };
+  },
+});
+
+export const sendTest = action({
+  args: testArgs,
+  handler: async (ctx, args): Promise<null> => {
+    const job = await ctx.runMutation(internal.emailOutreach.reserveTest, args);
+    try {
+      const token = await refreshAccess(await open(job.refreshTokenEnc));
+      await sendRaw(token.access, rawMessage({
+        from: job.from, to: job.recipient, footer: job.footer,
+        subject: "Webb Leads delivery test",
+        body: "This is a one-time test of your Outreach Gmail connection. No reply is needed.",
+        messageId: `<${randomToken()}@webbleads.com>`,
+        unsubscribeUrl: null,
+      }));
+    } catch (err) {
+      if (isRevoked(err)) fail("INVALID", "Reconnect Gmail before sending another test.");
+      fail("INVALID", "Gmail did not confirm the send. Check the inbox and spam before trying again.");
+    }
+    return null;
   },
 });
 
@@ -756,7 +1139,10 @@ export const optOut = internalMutation({
     const e = await ctx.db.query("outreachEmails").withIndex("by_reply_token", (q) => q.eq("replyToken", token)).first();
     if (!e) return null;
     const org = await ctx.db.get(e.organizationId);
-    if (!(await optedOut(ctx, e.organizationId, e.to))) await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: nowIso(), how });
+    if (!(await optedOut(ctx, e.organizationId, e.to))) {
+      await ctx.db.insert("emailOptOuts", { organizationId: e.organizationId, email: e.to.toLowerCase(), at: nowIso(), how });
+      await noteHealth(ctx, e, "unsubscribe");
+    }
     await stopFor(ctx, e.contactId);
     const c = await ctx.db.get(e.contactId);
     if (c && c.email?.state !== "replied") await ctx.db.patch(e.contactId, { email: { state: "opted_out", at: nowIso() }, updatedAt: nowIso() });
@@ -777,19 +1163,20 @@ async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
  * Replied with their words, sent to Leads with the reply, and the contractor
  * is told by email. "Remove me" also opts the address out.
  */
-export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
+export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreachContacts">; listContext?: ListContext; to: string; by: Id<"users">; from: string; subject: string; words: string }): Promise<Id<"leads">> {
   const { contact, words } = a;
   const now = nowIso();
   await stopFor(ctx, contact._id);
   if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
   await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
-  const leadId = await leadFromReply(ctx, (await ctx.db.get(contact._id))!, a.by, words);
+  const current = (await ctx.db.get(contact._id))!;
+  const leadId = await leadFromReply(ctx, withListContext(current, a.listContext), a.by, words);
   // The contractor hears at their connected Gmail, or at their own login's address.
   const tell = (await lastMailbox(ctx, contact.organizationId))?.email ?? (await ctx.db.get(a.by))?.email;
   if (tell) {
     await ctx.scheduler.runAfter(0, internal.emailOutreach.tellContractor, {
       to: tell,
-      owner: contact.person?.name ?? contact.name,
+      owner: recipientStillMatches(contact, a.to) ? contact.person?.name ?? contact.name : contact.name,
       company: contact.company,
       from: a.from,
       subject: a.subject,
@@ -823,7 +1210,8 @@ export const recordReply = internalMutation({
     if (!contact) return { ok: false as const, why: "owner gone" };
     const words = replyText(text) || "(no text)";
     const campaign = await ctx.db.get(e.campaignId);
-    const leadId = await ownerReplied(ctx, { contact, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
+    if (STOP_WORDS.test(words) && !(await optedOut(ctx, e.organizationId, e.to))) await noteHealth(ctx, e, "unsubscribe");
+    const leadId = await ownerReplied(ctx, { contact, listContext: e.listContext, to: e.to, by: campaign!.createdBy, from, subject: subject ?? e.subject, words });
     return { ok: true as const, leadId };
   },
 });
@@ -882,7 +1270,7 @@ export const readinessPage = internalQuery({
         continue;
       }
       add("withEmail");
-      const to = addressFor(c.emails);
+      const to = addressFor(c.emails, c.person?.name);
       const state = c.email?.state;
       if (state === "opted_out") add("opted_out");
       else if (state === "emailed" || state === "replied") add("emailed");
@@ -901,9 +1289,7 @@ export const readinessPage = internalQuery({
 });
 
 /** The company's mailbox and the server's email setup: what's missing before sending. */
-export const readinessSetup = internalQuery({
-  args: { organizationId: v.optional(v.id("organizations")) },
-  handler: async (ctx, { organizationId }) => {
+async function loadReadiness(ctx: QueryCtx, { organizationId }: { organizationId?: Id<"organizations"> }) {
     const orgs = organizationId ? [organizationId] : (await ctx.db.query("organizations").take(50)).map((o) => o._id);
     const companies = [];
     for (const id of orgs) {
@@ -916,7 +1302,7 @@ export const readinessSetup = internalQuery({
         organizationId: id,
         gmailConnected: Boolean(live),
         gmailLost: !live && Boolean(last?.revokedAt),
-        dailyCap: live?.dailyCap ?? null,
+        dailyCap: live ? warmupFor(live, Date.now()).limit : null,
         postalAddress: Boolean(org && postalOf(org)),
       });
     }
@@ -929,14 +1315,18 @@ export const readinessSetup = internalQuery({
       sendingTool: Boolean(process.env.SMARTLEAD_API_KEY),
       companies,
     };
-  },
+}
+
+export const readinessSetup = internalQuery({
+  args: { organizationId: v.optional(v.id("organizations")) },
+  handler: loadReadiness,
 });
 
 /** Where email outreach stands for each company with owners: setup, mailbox, and owners ready to email. Counts only. */
 export const readiness = internalAction({
   args: { organizationId: v.optional(v.id("organizations")) },
   handler: async (ctx, { organizationId }) => {
-    const setup = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
+    const setup: Awaited<ReturnType<typeof loadReadiness>> = await ctx.runQuery(internal.emailOutreach.readinessSetup, { organizationId });
     const companies = [];
     for (const co of setup.companies) {
       const owners: Record<string, number> = {};
@@ -1052,5 +1442,240 @@ export const checkAddresses = internalAction({
       counts.left--;
     }
     return { ...counts, ...(stopped ? { stopped } : {}) };
+  },
+});
+
+// Only reachable with deployment credentials. The agent runner accepts no user,
+// organization ID, schedule, approval, verification status or function name.
+const researchArgs = {
+  sender: v.string(), company: v.string(), title: v.string(), county: v.string(), csv: v.string(),
+};
+type ResearchRequest = { sender: string; company: string; title: string; county: string; csv: string };
+async function researchAccount(ctx: QueryCtx, { sender, company }: { sender: string; company: string }) {
+  if (!validRecipient(sender) || !company.trim()) fail("INVALID", "Check research account.");
+  const mailbox = await ctx.db.query("mailboxes").filter(q =>
+    q.and(q.eq(q.field("email"), sender.toLowerCase()), q.eq(q.field("revokedAt"), undefined))).unique();
+  if (!mailbox) fail("FORBIDDEN", "Missing mailbox.");
+  const { organizationId, userId } = mailbox;
+  const org = await ctx.db.get(organizationId);
+  const member = await ctx.db.query("memberships").withIndex("by_organization_and_user", q =>
+    q.eq("organizationId", organizationId).eq("userId", userId)).unique();
+  // Same admin rule as requireMember(ctx, organizationId, "admin") for
+  // the verified mailbox connector. Never accept a caller-supplied user.
+  const connector = await ctx.db.get(userId);
+  const admin = connector && (isSuperAdmin(connector) || member?.role === "owner" || member?.role === "admin");
+  if (!org?.isActive || org.name !== company || !toolsUnlocked(org) || !admin ||
+      (await liveMailbox(ctx, organizationId))?._id !== mailbox._id) fail("FORBIDDEN", "Check company and mailbox admin.");
+  return { organizationId, userId, mailboxId: mailbox._id };
+}
+async function researchTarget(ctx: QueryCtx, request: ResearchRequest) {
+  const { sender, company, title, county, csv } = request;
+  if (!title.trim() || title.length > 100 || !county.trim() || county.length > 60 ||
+      /[\r\n]/.test(title + county)) fail("INVALID", "Check list details.");
+  const account = await researchAccount(ctx, request);
+  const { organizationId } = account;
+  const digest = await sha256(JSON.stringify([sender, company, title, county, csv]));
+  const lists = await ctx.db.query("outreachLists").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect();
+  const existing = lists.find(l => l.research?.digest === digest);
+  return { ...account, digest, existing, titleTaken: lists.some(l => l.title.trim().toLowerCase() === title.trim().toLowerCase()) };
+}
+
+type Scout = NonNullable<NonNullable<Doc<"outreachLists">["research"]>["scout"]>;
+function checkScout(scout: Scout, csv: string) {
+  if (Object.values(scout).some(value => !value.trim() || value.length > 2000))
+    fail("INVALID", "Provide a search, criteria and offer up to 2,000 characters each.");
+  campaignRows(csv, true);
+}
+function sameScout(a: Scout | undefined, b: Scout) {
+  return a?.prompt === b.prompt && a.criteria === b.criteria && a.offer === b.offer;
+}
+
+async function saveNewResearch(ctx: MutationCtx, request: ResearchRequest & { scout?: Scout },
+  target: Awaited<ReturnType<typeof researchTarget>>, weekly = false) {
+  const { organizationId, userId, digest, titleTaken } = target;
+  if (titleTaken) fail("INVALID", "A list already uses this title.");
+  const { ready, skipped } = await checkImport(ctx, organizationId, request.csv);
+  // All or nothing. Never drop a recipient silently or refile an existing contact.
+  if (skipped.length || ready.some(r => r.contactId)) fail("INVALID", "Check duplicate, suppressed or existing recipients.");
+  await roomFor(ctx, organizationId, ready.length);
+  const recipients = new Set(ready.map(r => r.to));
+  const duplicate = weekly ? await weeklyDuplicates(ctx, organizationId, ready) : undefined;
+  for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
+    if (duplicate?.(c) || c.emails?.some(e => recipients.has(e.email.trim().toLowerCase()))) fail("INVALID", "Existing contact needs review.");
+  }
+  const { listId } = await storeDrafts(ctx, organizationId, userId, ready,
+    { title: request.title, county: request.county, digest, scout: request.scout });
+  if (!listId) fail("INVALID", "Research list missing.");
+  return { listId, count: ready.length };
+}
+
+export const createResearchList = internalMutation({
+  args: { ...researchArgs, scout: v.optional(scoutBrief) },
+  handler: async (ctx, request) => {
+    const target = await researchTarget(ctx, request);
+    if (request.scout) {
+      checkScout(request.scout, request.csv);
+      if (target.existing && !sameScout(target.existing.research?.scout, request.scout))
+        fail("INVALID", "Search differs from the saved list.");
+    }
+    if (target.existing) return { state: "existing" };
+    await saveNewResearch(ctx, request, target);
+    return { state: "created" };
+  },
+});
+
+// The exact original input identifies the list and guards against overwriting manual edits.
+// Validate every row before patching any of them, including on a retry.
+async function researchReview(ctx: QueryCtx, request: ResearchRequest, editCsv?: string) {
+  const { existing: list, organizationId, userId } = await researchTarget(ctx, request);
+  if (!list?.research || list.removing || list.archivedAt) fail("NOT_FOUND", "Missing research list.");
+  const { campaignId } = list.research;
+  const batch = await ctx.db.get(campaignId);
+  const rows = campaignRows(request.csv);
+  const emails = await ctx.db.query("outreachEmails").withIndex("by_campaign", q => q.eq("campaignId", campaignId)).collect();
+  const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", list._id)).collect();
+  if (batch?.status !== "review" || batch.organizationId !== organizationId || batch.followUps.length || batch.approvedAt ||
+      members.length !== rows.length || list.rowCount !== rows.length || emails.length !== rows.length ||
+      new Set(emails.map(e => e.contactId)).size !== rows.length) fail("INVALID", "Check saved campaign.");
+  const patches = [];
+  const edits = editCsv === undefined ? [] : campaignRows(editCsv);
+  const byRecipient = new Map(edits.map(e => [e.to, e]));
+  if (byRecipient.size !== edits.length) fail("INVALID", "Duplicate draft edit.");
+  for (const row of rows) {
+    const email = emails.find(e => e.to === row.to);
+    if (!email || email.organizationId !== organizationId || email.status !== "draft" || email.sendAt != null || email.sentAt != null ||
+        email.step !== 0 ||
+        !members.some(m => m.contactId === email.contactId && m.organizationId === organizationId)) fail("INVALID", "Check saved drafts.");
+    const contact = await ctx.db.get(email.contactId);
+    if (!contact || contact.organizationId !== organizationId || !contact.listIds.includes(list._id) ||
+        contact.name !== row.name || contact.why !== row.why) fail("INVALID", "Check saved contact.");
+    const edit = byRecipient.get(row.to);
+    const original = email.subject === row.subject && email.body === row.body;
+    if (!edit) {
+      if (!original) fail("INVALID", "An unselected draft changed.");
+      continue;
+    }
+    byRecipient.delete(row.to);
+    if (!batch.imported || batch.createdBy !== userId || row.name !== edit.name ||
+        contact.status !== "new" || contact.email?.state !== "drafted" || addressFor(contact.emails, contact.person?.name) !== row.to ||
+        await optedOut(ctx, organizationId, row.to)) fail("INVALID", "Check draft recipient.");
+    if (email.subject === edit.subject && email.body === edit.body) continue;
+    if (!original) fail("INVALID", "A draft changed since import.");
+    patches.push({ id: email._id, subject: edit.subject, body: edit.body });
+  }
+  if (byRecipient.size) fail("INVALID", "Recipient outside the saved list.");
+  return { members: members.length, drafts: emails.length, scheduled: 0, patches, list };
+}
+
+export const editResearchDrafts = internalMutation({
+  args: { ...researchArgs, editCsv: v.string() },
+  handler: async (ctx, { editCsv, ...request }) => {
+    const { patches } = await researchReview(ctx, request, editCsv);
+    for (const { id, subject, body } of patches) await ctx.db.patch(id, { subject, body });
+    return { state: patches.length ? "edited" : "existing" };
+  },
+});
+
+// Attach only to the exact existing review. editCsv describes already saved text,
+// never edits to apply. A missing list or stale draft must not create a second campaign.
+export const attachScout = internalMutation({
+  args: { ...researchArgs, scout: scoutBrief, editCsv: v.optional(v.string()) },
+  handler: async (ctx, { scout, editCsv, ...request }) => {
+    checkScout(scout, request.csv);
+    const { patches, list } = await researchReview(ctx, request, editCsv);
+    if (patches.length || !list.research) fail("INVALID", "Check current drafts.");
+    if (list.research.scout) {
+      if (!sameScout(list.research.scout, scout)) fail("INVALID", "Search already saved.");
+      return { state: "existing" };
+    }
+    await ctx.db.patch(list._id, { research: { ...list.research, scout } });
+    return { state: "attached" };
+  },
+});
+
+// Separate read after commit. No recipient information in the runner log.
+export const verifyResearchList = internalQuery({
+  args: { ...researchArgs, editCsv: v.optional(v.string()), scout: v.optional(scoutBrief) },
+  handler: async (ctx, { editCsv, scout, ...request }) => {
+    const { patches, list, ...counts } = await researchReview(ctx, request, editCsv);
+    if (scout && !sameScout(list.research?.scout, scout)) fail("INVALID", "Search not confirmed.");
+    if (patches.length) fail("INVALID", "Draft changes not confirmed.");
+    return counts;
+  },
+});
+
+// Weekly Scout goes through the same owner-only sealed channel. Browsers can
+// pause a plan but cannot provision an agent, complete runs or submit drafts.
+const ownerArgs = { company: v.string(), sender: v.string() };
+const weeklyArgs = { ...researchArgs, scout: scoutBrief, weekly: weeklyKey };
+export const registerWeekly = internalMutation({
+  args: { ...ownerArgs, sourceTitle: v.string(), target: v.number(), active: v.boolean() },
+  handler: async (ctx, input) => registerPlan(ctx, await researchAccount(ctx, input),
+    input.company, input.sourceTitle, input.target, input.active),
+});
+
+export const weeklyDue = internalQuery({
+  args: ownerArgs,
+  handler: async (ctx, input) => {
+    const account = await researchAccount(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (!run.due) return run;
+    const { due, title, county, scout, target, weekly } = run;
+    const brief = { due, title, county, scout, target, weekly };
+    const budget = 22000 - new TextEncoder().encode(JSON.stringify(brief)).length;
+    return { ...brief, ...await priorBusinesses(ctx, account.organizationId, budget) };
+  },
+});
+
+function sameWeek(a: { date: string; revision: number }, b: { date: string; revision: number }) {
+  return a.date === b.date && a.revision === b.revision;
+}
+
+export const emptyWeekly = internalMutation({
+  args: { ...ownerArgs, weekly: weeklyKey },
+  handler: async (ctx, input) => {
+    const account = await researchAccount(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (!run.due) {
+      const last = (await weeklyPlan(ctx, account.organizationId))?.runs[0];
+      if (last && sameWeek(last, input.weekly) && last.count === 0) return { empty: true };
+      fail("INVALID", "This search is no longer due.");
+    }
+    if (!sameWeek(run.weekly, input.weekly)) fail("INVALID", "Check the research date and settings.");
+    await completeRun(ctx, run.plan, run.weekly.date, run.title, 0);
+    return { empty: true };
+  },
+});
+
+export const createWeeklyResearchList = internalMutation({
+  args: weeklyArgs,
+  handler: async (ctx, input) => {
+    const account = await researchTarget(ctx, input);
+    const run = await currentRun(ctx, account, input.company);
+    if (account.existing) {
+      const previous = (await weeklyPlan(ctx, account.organizationId))?.runs.find(r => sameWeek(r, input.weekly));
+      if (previous?.listId !== account.existing._id || !sameScout(account.existing.research?.scout, input.scout))
+        fail("INVALID", "Check the existing run.");
+      return { state: "existing" };
+    }
+    if (!run.due || !sameWeek(run.weekly, input.weekly) || run.title !== input.title ||
+        run.county !== input.county || !sameScout(input.scout, run.scout))
+      fail("INVALID", "Weekly research changed or is no longer due.");
+    checkScout(input.scout, input.csv);
+    if (campaignRows(input.csv).length > run.target) fail("INVALID", "Check the weekly limit.");
+    const saved = await saveNewResearch(ctx, input, account, true);
+    await completeRun(ctx, run.plan, run.weekly.date, run.title, saved.count, saved.listId);
+    return { state: "created" };
+  },
+});
+
+export const verifyWeeklyResearchList = internalQuery({
+  args: weeklyArgs,
+  handler: async (ctx, input) => {
+    const { members, drafts, scheduled, list } = await researchReview(ctx, input);
+    const receipt = (await weeklyPlan(ctx, list.organizationId))?.runs.find(r => sameWeek(r, input.weekly));
+    if (receipt?.listId !== list._id || receipt.count !== drafts || !sameScout(list.research?.scout, input.scout))
+      fail("INVALID", "Weekly save could not be verified.");
+    return { members, drafts, scheduled };
   },
 });

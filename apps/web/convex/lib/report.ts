@@ -235,7 +235,7 @@ export function reportText(r: Report, links: { pro: string; web: string }): stri
       out.push(`- Your ${b.name} bid, ${dollars(b.amountCents)}: ${b.paused ? "paused, the balance is below it" : b.winning ? "winning" : "not winning: another company bids more"}`);
     if (!r.mine.bids.length) out.push(`No standing bids in ${r.county} County.`);
   } else if (!r.pro) {
-    out.push("", `The full report (permit addresses, where homes are going up, and your own week) comes with the Pro plan: ${links.pro}`);
+    out.push("", `The full report (permit addresses, where homes are going up, and your own week) comes with a funded Webb Leads account: ${links.pro}`);
   }
   return out.join("\n");
 }

@@ -8,7 +8,10 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { fail, nowIso, requireStaff, requireSuperAdmin } from "./lib/access";
 import { keysRow, stripeOn, textVia, textsOn } from "./lib/keys";
 import { hasKey, seal } from "./lib/secretBox";
+import { MIN_FUNDING_CENTS } from "./lib/funding";
+import { loadedCents, toolsUnlocked } from "./lib/tools";
 import { sendEmail, siteUrl } from "./delivery";
+import { LINK_DAYS } from "./signInLinks";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -18,8 +21,8 @@ export const NUDGE_DAYS: Record<Exclude<Stage, "live">, number> = { sign_in: 2, 
 /** The reminders for a step go out this many days after the company reached it: two at most. */
 export const REMIND_AT_DAYS = [2, 5];
 
-/** Where an approved company's applicant signs in: the lead buyers' page, with the sign-in open. */
-export const signInLink = (site = siteUrl()) => `${site}/lead-buyers?next=%2Fleads`;
+/** Where an approved company's applicant signs in: the sign-in page, then their leads. */
+export const signInLink = (site = siteUrl()) => `${site}/sign-in?next=%2Fleads`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Keys
@@ -52,7 +55,15 @@ export const keys = query({
 });
 
 /** For the public pages: whether lead alerts are texted as well as emailed. */
-export const channels = query({ args: {}, handler: async (ctx) => ({ texts: await textsOn(ctx), payments: await stripeOn(ctx) }) });
+export const channels = query({
+  args: {},
+  handler: async (ctx) => ({
+    texts: await textsOn(ctx),
+    payments: await stripeOn(ctx),
+    // Whether "Sign in with Google" can work: its client ID and secret are saved on the deployment.
+    google: Boolean(process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET),
+  }),
+});
 
 export const ownerOnly = internalQuery({
   args: {},
@@ -335,9 +346,9 @@ export function reminderFor(stage: Exclude<Stage, "live">, r: { firstName: strin
   if (stage === "sign_in")
     return {
       subject: `${r.companyName}'s Webb Leads account is ready`,
-      lines: [`${r.firstName}, ${r.companyName} is set up on Webb Leads and waiting for you.`, `Sign in with ${r.email}: Continue with Google, or have us email you a code.`],
+      lines: [`${r.firstName}, ${r.companyName} is set up on Webb Leads and waiting for you.`, `Tap Sign in below and you're in. No password needed. The button works once, for ${LINK_DAYS} days.`],
       label: "Sign in",
-      text: `Webb Leads: ${r.companyName} is set up and waiting. Sign in with ${r.email}: ${link}`,
+      text: `Webb Leads: ${r.companyName} is set up and waiting. Check your email (${r.email}) for your sign-in link, or sign in here: ${signInLink()}`,
     };
   if (stage === "fund")
     return {
@@ -364,7 +375,8 @@ export const remind = internalAction({
       const stage = r.stage as Exclude<Stage, "live">;
       const link =
         stage === "sign_in"
-          ? signInLink()
+          ? // One tap and they're in. The text keeps the plain page: a one-time link is easily burned by a preview.
+            await ctx.runMutation(internal.signInLinks.create, { email: r.email })
           : stage === "fund"
             ? `${siteUrl()}/fund/${await ctx.runMutation(internal.funding.linkFor, { organizationId: r.organizationId, createdBy: r.decidedBy })}`
             : `${siteUrl()}/bids`;
@@ -413,6 +425,45 @@ export const testCompany = internalQuery({
  * Run from the deploy workflow: takes a test company out of the numbers. Its money, payment links, application,
  * memberships and invites go; the company is switched off. Refuses any company not named "TEST …".
  */
+/**
+ * The one-off move to "the tools come with the leads". Run with dry: true first to see the counts.
+ * - Companies approved from an application get the county they applied for and the buyer mark.
+ * - The tools are unlocked for every company that already earned them: it has loaded the lead minimum in real
+ *   money, the owner comped it on the old plan (active at $0, e.g. the owner's own shop), or it was paying the old
+ *   $99 plan (kept, and named in the result so the owner sees who).
+ */
+export const backfillTools = internalMutation({
+  args: { dry: v.optional(v.boolean()) },
+  handler: async (ctx, { dry }) => {
+    const approved = (await ctx.db.query("companyApplications").collect()).filter((a) => a.status === "approved" && a.organizationId);
+    let buyers = 0;
+    for (const a of approved) {
+      const organization = await ctx.db.get(a.organizationId!);
+      if (!organization || (organization.buyerOnly && organization.leadCounty)) continue;
+      if (!dry) await ctx.db.patch(organization._id, { buyerOnly: true, leadCounty: organization.leadCounty ?? a.county });
+      buyers++;
+    }
+    const now = nowIso();
+    const unlocked = { funded: [] as string[], comped: [] as string[], paying: [] as string[] };
+    for (const organization of await ctx.db.query("organizations").collect()) {
+      if (!organization.isActive || organization.isSample || toolsUnlocked(organization)) continue;
+      const plan = organization.plan;
+      const why =
+        (await loadedCents(ctx, organization)) >= MIN_FUNDING_CENTS
+          ? ("funded" as const)
+          : plan?.status === "active" && plan.monthlyCents === 0
+            ? ("comped" as const)
+            : plan?.status === "active"
+              ? ("paying" as const)
+              : null;
+      if (!why) continue;
+      unlocked[why].push(organization.name);
+      if (!dry) await ctx.db.patch(organization._id, { toolsUnlockedAt: now, toolsUnlockedBy: why === "funded" ? "funded" : "owner" });
+    }
+    return { dry: Boolean(dry), buyers, unlocked };
+  },
+});
+
 export const clearTestCompany = internalMutation({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {

@@ -5,6 +5,7 @@
 // each: a name to go by, how many entities, and what they hold in all.
 
 import type { OutreachContact, OutreachEmail, OutreachPhone } from '../../lib/api';
+import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { operatorGroups, operatorName, type OperatorOwner, type OperatorTie } from '../../../convex/lib/operators';
 import { displayName, familyKey, mailKey, shortMoney } from '../../../convex/lib/outreach';
 import { callOk } from './format';
@@ -34,9 +35,9 @@ function asOwner(r: OutreachContact, realOnly: boolean): OperatorOwner {
     name: r.name,
     company: isCompany(r),
     person: real('person') ? operatorName(r.person) : undefined,
-    phones: real('phone') ? r.phones.map((p) => p.number) : [],
+    phones: real('phone') ? primaryChannels(r.phones, r.person?.name).map((p) => p.number) : [],
     // An address the contact check says is someone else's ties nobody to it.
-    emails: real('email') ? r.emails.filter((e) => e.nameMatch !== false).map((e) => e.email) : [],
+    emails: real('email') ? primaryChannels(r.emails, r.person?.name).filter((e) => e.nameMatch !== false).map((e) => e.email) : [],
     mailing: mailKey(r.mailing),
   };
 }
@@ -91,14 +92,14 @@ export function operatorBasis(op: Operator): string {
 /** Every number the group's owners have, each once, the ones worth calling first. */
 export function operatorPhones(op: Operator): OutreachPhone[] {
   const seen = new Set<string>();
-  const all = op.members.flatMap((m) => m.phones).filter((p) => !seen.has(p.number) && seen.add(p.number));
+  const all = op.members.flatMap((m) => primaryChannels(m.phones, m.person?.name)).filter((p) => forOfficer(p, op.label) && !seen.has(p.number) && seen.add(p.number));
   return [...all.filter(callOk), ...all.filter((p) => !callOk(p))];
 }
 
 /** Every email the group's owners have, each once, the person's own first. */
 export function operatorEmails(op: Operator): OutreachEmail[] {
   const seen = new Set<string>();
-  const all = op.members.flatMap((m) => m.emails).filter((e) => !seen.has(e.email) && seen.add(e.email));
+  const all = op.members.flatMap((m) => primaryChannels(m.emails, m.person?.name)).filter((e) => forOfficer(e, op.label) && !seen.has(e.email) && seen.add(e.email));
   return [...all.filter((e) => e.nameMatch !== false), ...all.filter((e) => e.nameMatch === false)];
 }
 

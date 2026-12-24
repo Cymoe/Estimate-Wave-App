@@ -71,7 +71,8 @@ describe("approval", () => {
     await t.finishAllScheduledFunctions(vi.runAllTimers);
     const email = calls.map((c) => c.body as { subject?: string; text?: string; html?: string }).find((b) => b?.subject === "Basin Paint Co. is approved on Webb Leads")!;
     const token = await t.run(async (ctx) => (await ctx.db.query("fundingRequests").collect()).find((r) => r.organizationId === organizationId)!.token);
-    expect(email.text).toContain("Sign in: https://app.example/lead-buyers?next=%2Fleads");
+    expect(email.text).toMatch(/Sign in: https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect(email.text).not.toContain("Sign in: https://app.example/sign-in?next=%2Fleads");
     expect(email.text).toContain(`Load your balance: https://app.example/fund/${token}`);
     expect(email.text).toContain("$5,000, $7,500 (+$375 bonus), $10,000 (+$1,000 bonus)");
     expect(email.text).toContain("it is emailed to you right away");
@@ -139,9 +140,13 @@ describe("the funnel", () => {
     await t.run((ctx) => ctx.db.patch(id, { decidedAt: ago(2) }));
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 1, sent: 1 });
     const mail = calls.find((c) => (c.body as { subject?: string })?.subject === "Basin Paint Co.'s Webb Leads account is ready")!;
-    expect((mail.body as { text: string }).text).toContain("https://app.example/lead-buyers?next=%2Fleads");
+    // The email carries a one-tap sign-in link; the text keeps the plain sign-in page.
+    expect((mail.body as { text: string }).text).toMatch(/https:\/\/app\.example\/enter\?t=[\w-]+&next=%2Fleads/);
+    expect((mail.body as { text: string }).text).toContain("No password needed.");
     const text = calls.find((c) => c.url.includes("twilio.com"))!;
     expect(String(text.body)).toContain("To=%2B14325550199");
+    expect(decodeURIComponent(String(text.body).replace(/\+/g, " "))).toContain("or sign in here: https://app.example/sign-in?next=%2Fleads");
+    expect(String(text.body)).not.toContain("enter%3Ft");
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 0, sent: 0 }); // same day: once
     await t.run((ctx) => ctx.db.patch(id, { decidedAt: ago(5) }));
     expect(await t.action(internal.funnel.remind, {})).toEqual({ due: 1, sent: 1 });
@@ -178,7 +183,7 @@ describe("payments and texts keys", () => {
     expect(JSON.stringify(row)).not.toContain("sk_test_1234567890abcdef");
     expect(JSON.stringify(row)).not.toContain("whsec_test");
     expect(await owner.as.query(api.funnel.keys, {})).toMatchObject({ stripe: { on: true, hint: "cdef", webhook: true }, twilio: { on: false } });
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: true });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: true, google: false });
 
     // A real company's pay link now opens Stripe Checkout with the stored key.
     const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
@@ -191,7 +196,7 @@ describe("payments and texts keys", () => {
     await owner.as.action(api.funnel.saveStripeKey, { key: "sk_test_1234567890abcdef" });
     expect(calls.some((c) => c.url.endsWith("/webhook_endpoints/we_1") && c.init?.method === "DELETE")).toBe(true);
     await owner.as.mutation(api.funnel.removeStripeKey, {});
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: false });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: false, payments: false, google: false });
     const company = await signUp(t, "painter@elsewhere.example");
     await expect(company.as.action(api.funnel.saveStripeKey, { key: "sk_test_1234567890abcdef" })).rejects.toThrow();
   });
@@ -205,7 +210,12 @@ describe("payments and texts keys", () => {
     await expect(owner.as.action(api.funnel.saveTwilio, { sid: "nope", token: "b".repeat(32), from: "432 555 0000" })).rejects.toThrow(/Account SID/);
     await owner.as.action(api.funnel.saveTwilio, { sid, token: "b".repeat(32), from: "(432) 555-0000" });
     expect(calls[0].url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${sid}.json`);
-    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: true, payments: false });
+    expect(await t.query(api.funnel.channels, {})).toEqual({ texts: true, payments: false, google: false });
+    // Google sign-in only counts as on with both of its keys saved.
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    expect((await t.query(api.funnel.channels, {})).google).toBe(false);
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    expect((await t.query(api.funnel.channels, {})).google).toBe(true);
     const { textVia } = await import("./lib/keys");
     const result = await t.action(async (ctx) => await textVia(ctx, "+14325550199", "hello"));
     expect(result.status).toBe("sent");
@@ -233,5 +243,65 @@ describe("test companies", () => {
     const [d30] = await owner.as.query(api.funnel.counts, {});
     expect(d30.applied).toBe(0);
     await expect(t.mutation(internal.funnel.clearTestCompany, { organizationId: owner.organizationId })).rejects.toThrow(/TEST/);
+  });
+});
+
+describe("a lead buyer's first run", () => {
+  test("approval keeps the county and marks the company a lead buyer; bids wait for money; the payment email says what's next", async () => {
+    const { t, owner, id } = await world();
+    const calls: Call[] = [];
+    fakeFetch(calls);
+    vi.stubEnv("RESEND_API_KEY", "re_test");
+    vi.stubEnv("SITE_URL", "https://app.example");
+    const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
+    expect(await t.run((ctx) => ctx.db.get(organizationId))).toMatchObject({ leadCounty: "Midland", buyerOnly: true });
+    const ana = await signIn(t, organizationId);
+    const asAna = t.withIdentity({ subject: `${ana}|s` });
+    expect(await asAna.query(api.marketplace.wallet, { organizationId })).toMatchObject({ leadCounty: "Midland", buyerOnly: true, everFunded: false, standingBids: 0 });
+    // Bids before money: saved, waiting.
+    await asAna.mutation(api.bids.setStanding, { organizationId, county: "Midland", jobType: "painting", amount: 300 });
+    expect((await asAna.query(api.bids.listStanding, { organizationId }))[0]).toMatchObject({ county: "Midland", funded: false });
+    // The card payment lands: the email says the Midland bid is live.
+    const token = await owner.as.mutation(api.funding.createLink, { organizationId });
+    const request = await t.run(async (ctx) => (await ctx.db.query("fundingRequests").collect()).find((r) => r.token === token)!);
+    await t.run((ctx) => ctx.db.patch(request._id, { status: "submitted", stripeSessionId: "cs_first", amountCents: 500000 }));
+    calls.length = 0;
+    vi.useFakeTimers();
+    expect(await t.mutation(internal.funding.fulfill, { sessionId: "cs_first", amountTotal: 500000 })).toMatchObject({ credited: true });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    const email = calls.map((c) => c.body as { subject?: string; text?: string }).find((b) => b?.subject === "Webb Leads: Your lead balance is loaded")!;
+    expect(email.text).toContain("$5,000.00 is now on your lead balance.");
+    expect(email.text).toContain("Your bids in Midland County are live");
+    expect(email.text).toContain("Open your leads: https://app.example/leads");
+    expect((await asAna.query(api.bids.listStanding, { organizationId }))[0]).toMatchObject({ funded: true, leading: true });
+  });
+
+  test("the move to tools-with-leads: the backfill marks buyers and unlocks funded, comped and paying companies, dry first, once", async () => {
+    const { t, owner, id } = await world();
+    const { organizationId } = await owner.as.mutation(api.applications.approve, { id });
+    await t.run((ctx) => ctx.db.patch(organizationId, { leadCounty: undefined, buyerOnly: undefined }));
+    const plan = (monthlyCents: number, status: "active" | "trial") => ({ monthlyCents, claimsIncluded: 10, extraClaimCents: 1500, status, periodStart: ago(5), nextChargeAt: ago(-25), claimsThisPeriod: 0 });
+    const make = async (email: string, name: string, patch: Record<string, unknown>) => {
+      const who = await signUp(t, email);
+      await t.run((ctx) => ctx.db.patch(who.organizationId, { name, ...patch }));
+      return who;
+    };
+    const comped = await make("goodfit@example.com", "GoodFit Painting", { plan: plan(0, "active") });
+    const paying = await make("pays@example.com", "Pays Monthly", { plan: plan(9900, "active") });
+    const trial = await make("trial@example.com", "On Trial", { plan: plan(9900, "trial") });
+    const funded = await make("funded@example.com", "Funded Roofing", {});
+    await t.run((ctx) => ctx.db.insert("walletTransactions", { organizationId: funded.organizationId, type: "top_up", amountCents: 500000, balanceAfterCents: 500000, method: "Check", createdBy: funded.userId, createdAt: ago(40) }));
+
+    // Dry: says what it would do, writes nothing.
+    const expected = { buyers: 1, unlocked: { funded: ["Funded Roofing"], comped: ["GoodFit Painting"], paying: ["Pays Monthly"] } };
+    expect(await t.mutation(internal.funnel.backfillTools, { dry: true })).toEqual({ dry: true, ...expected });
+    expect(await t.run((ctx) => ctx.db.get(comped.organizationId))).not.toHaveProperty("toolsUnlockedAt");
+    expect(await t.mutation(internal.funnel.backfillTools, {})).toEqual({ dry: false, ...expected });
+    expect(await t.run((ctx) => ctx.db.get(organizationId))).toMatchObject({ leadCounty: "Midland", buyerOnly: true });
+    const by = async (who: typeof comped) => (await t.run((ctx) => ctx.db.get(who.organizationId)))?.toolsUnlockedBy;
+    expect([await by(funded), await by(comped), await by(paying), await by(trial)]).toEqual(["funded", "owner", "owner", undefined]);
+    // The approved company itself has loaded nothing: a buyer, tools still locked.
+    expect((await t.run((ctx) => ctx.db.get(organizationId)))?.toolsUnlockedAt).toBeUndefined();
+    expect(await t.mutation(internal.funnel.backfillTools, {})).toEqual({ dry: false, buyers: 0, unlocked: { funded: [], comped: [], paying: [] } });
   });
 });

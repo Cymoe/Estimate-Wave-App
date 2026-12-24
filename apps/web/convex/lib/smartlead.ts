@@ -6,7 +6,7 @@
 // The API (api.smartlead.ai, read Dec 2026): https://server.smartlead.ai/api/v1,
 // the key as ?api_key=. An error never carries the address, which holds the key.
 
-import { starterTemplate, valuesFor, type OwnerFacts, type Sender } from "./fillIns";
+import { landInquiry, starterTemplate, valuesFor, type OwnerFacts, type Sender } from "./fillIns";
 
 type Fetch = typeof fetch;
 const BASE = "https://server.smartlead.ai/api/v1";
@@ -136,8 +136,8 @@ const html = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").repla
  * company's postal address ends each one (the law asks for it); Smartlead
  * adds the unsubscribe line.
  */
-export function starterSequence(s: Sender): Step[] {
-  const t = starterTemplate(s);
+export function starterSequence(s: Sender, land = false): Step[] {
+  const t = land ? landInquiry(s) : starterTemplate(s);
   const foot = s.postal ? `\n\n${s.company} · ${s.postal}` : "";
   return [
     { subject: t.subject, delayDays: 0, body: html(t.body + foot) },

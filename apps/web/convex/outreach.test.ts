@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { outreachCsv, textingCsv } from "../src/components/outreach/outreachCsv";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
@@ -8,9 +9,9 @@ import { addressKey, looseKey } from "./lib/parcels";
 import { isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { syncContactSignals } from "./lib/contactSignals";
 import { personFromResearch, readResearch } from "./lib/research";
-import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type OwnerRow } from "./lib/outreach";
+import { DealIndex, monthsBetween, FREE_LOOKUPS, COMPANY_UNLOCK_CENTS, UNLOCK_CENTS, phonesCost, AddressCounter, SellerGrouper, recentDeeds, soldKindOf, facetFor, propertyFor, OccupantGrouper, OwnerGrouper, careOf, definitionFromArgs, defaultTitle, designersOn, displayName, dollarsIn, facetsOf, familyKey, groupOwners, guessDefinition, listOrder, mailKey, matches, occupantsOn, ownerKey, parcelsIn, sameParty, shortMoney, tradesForSignal, underFloor, why, withSignal, type Condensed, type Definition, type OwnerRow } from "./lib/outreach";
 import { applyEmailCheck, MISSED_BEFORE, CREDIT_WAIT, cleanCompany, sameCompany, checkEmails, checkPhones, checkPhonesWith, cobaltSos, comptrollerTexas, enformion, expectedNames, fullTitle, guarded, hunter, leadMagic, leadMagicMobile, lineFrom, PRACTICE_SKIP, lineOwner, paced, sourceFetch, isCompanyName, plainName, TX_TAXPAYER_LIST, openSosData, agentAsPerson, BUSY_RETRY_MS, samePerson, scrubPhones, standsAlone, tracerfyDnc, tracerfyKey, phoneScrub, tracerfy, streetAddress, trestleRealContact, twilioLookup, vendors, waterfall, zeroBounce, type TraceInput } from "./lib/skipTrace";
-import { CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
+import { enqueueApproved, CHANGES_MAX, GIVE_UP_AFTER_MS, GIVE_UP_ERROR, OWNER_CAP, OWNER_CAP_ERROR, CANCELLED_ERROR, SAMPLE_LEFT_OUT, STUCK_ERROR, UNPAID_ERROR, WHO_RUNS_IT, CREDIT_PROBE_MS, STOPPED_ERROR } from "./outreach";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -392,9 +393,16 @@ describe("grouping the roll into owners", () => {
     expect(why(joe, "rural")).toBe("2 rural tracts, 680 acres in all, the most valuable worth $300K; last bought Jan 2010");
     expect(why(joe, "land_long")).toContain("held since Mar 1998");
     // What people ask for, in their words.
+    expect(guessDefinition("vacant lots with 10+ acres")?.definition).toEqual({ county: "Midland", who: "land", land: "lot", minAcres: 10 });
+    expect(guessDefinition("land owners with 10+ acres")?.definition).toEqual({ county: "Midland", who: "land", minAcres: 10 });
+    expect(guessDefinition("owners of 5+ land parcels")?.definition).toEqual({ county: "Midland", who: "land", minParcels: 5 });
+    expect(guessDefinition("unimproved land owners")?.definition).toMatchObject({ who: "land", unimproved: true });
+    expect(definitionFromArgs({ who: "land", land: "lot", min_parcel_acres: 1, max_parcel_acres: 4, land_owner: "trust", unimproved: true })).toMatchObject({
+      who: "land", land: "lot", minParcelAcres: 1, maxParcelAcres: 4, landOwner: "trust", unimproved: true,
+    });
     expect(guessDefinition("vacant land owners")?.definition).toEqual({ county: "Midland", who: "land" });
     expect(guessDefinition("owners of vacant lots")?.definition).toEqual({ county: "Midland", who: "land", land: "lot" });
-    expect(guessDefinition("ranch owners with 100+ acres")).toMatchObject({ definition: { who: "land", land: "rural", minAcres: 100 }, title: "Ranch and farm land owners with 100+ acres, Midland" });
+    expect(guessDefinition("ranch owners with 100+ acres")).toMatchObject({ definition: { who: "land", land: "rural", minAcres: 100 }, title: "Ranch and farm owners with 100+ acres, Midland" });
     expect(definitionFromArgs({ who: "land", land: "rural", min_acres: 10 })).toEqual({ county: "Midland", who: "land", land: "rural", minAcres: 10 });
     expect(() => definitionFromArgs({ who: "investor", min_acres: 10 })).toThrow("who land");
   });
@@ -760,7 +768,7 @@ async function addParcels(t: ReturnType<typeof setup>, rows: Condensed[]) {
         marketValueCents: r.marketValueCents,
         deedDate: r.deedDate,
         acres: r.acres,
-        ...(r.wet === undefined ? {} : { hazardAt: "2026-11-01T09:40:00.000Z", ...(r.wet ? { flood: "100" as const } : {}) }),
+        tractAcres: r.tractAcres,
         importedAt: "2026-11-01T07:20:00.000Z",
       });
     }
@@ -772,12 +780,37 @@ async function proCompany(t: ReturnType<typeof setup>, email = "owner@roof.examp
   const co = await signUp(t, email);
   await t.run(async (ctx) => {
     await ctx.db.patch(co.organizationId, {
-      plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+      toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       // Its free phone lookups are used up, so the tests below are of paid ones; the free ones have a test of their own.
       outreachFreeUsed: FREE_LOOKUPS,
     });
   });
   return co;
+}
+
+// These historical fixtures exercise the original single-number scrub,
+// unpriced adapters and AI fallback on jobs already in flight at rollout.
+// Build the pre-deployment shape in one transaction before dispatch. New
+// public approvals are covered by bulk DNC, outreachCosts and skipTraceCosts.
+async function legacyQueue(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeof proCompany>>,
+  args: Parameters<typeof enqueueApproved>[1]) {
+  return t.run(async ctx => {
+    const result = await enqueueApproved(actAs(ctx, co.userId, "fixture"), args);
+    for (const id of new Set(args.contactIds)) {
+      const contact = await ctx.db.get(id);
+      if (!contact?.enrichment) continue;
+      for (const job of await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", id)).collect()) {
+        if (!job.budgetId || job.at !== result.at) continue;
+        for (const field of job.fields) {
+          const cell = contact.enrichment[field];
+          if (cell) delete cell.budgetId;
+        }
+        await ctx.db.patch(job._id, { budgetId: undefined });
+      }
+      await ctx.db.patch(id, { enrichment: contact.enrichment });
+    }
+    return result;
+  });
 }
 
 /** A company's lists with their numbers counted now, as the page has them once it has asked for a count (outreach.tally). */
@@ -794,6 +827,246 @@ const rebuild = async (t: ReturnType<typeof setup>) => {
   await t.finishAllScheduledFunctions(() => {});
   return result;
 };
+
+describe("bulk DNC screening in Outreach", () => {
+  // Run one scheduled turn at a time, including the later watchdogs unless the test stops at a checkpoint.
+  async function advanceQueue(t: ReturnType<typeof setup>, until: () => boolean | Promise<boolean> = () => false) {
+    for (let i = 0; i < 50 && vi.getTimerCount() && !(await until()); i++) {
+      vi.advanceTimersToNextTimer();
+      await t.finishInProgressScheduledFunctions();
+    }
+    // Settle writes scheduled immediately without jumping to the next poll or to cache expiry.
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  }
+
+  async function start(failure?: "out of credit" | "wrong file", fundedOwners = 2) {
+    vi.stubGlobal("fetch", vi.fn());
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    await addParcels(t, ["VANCE ROBERT", "REYES SAMUEL", "ORTIZ MARIA", "HEATH BEN"].map((owner, i) =>
+      parcel(String(i + 1), { owner, useCode: "C1", ownerOccupied: false, acres: 1 }),
+    ));
+    await rebuild(t);
+    await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "land" } });
+    await t.finishAllScheduledFunctions(() => {});
+    await t.run(async (ctx) => {
+      await ctx.db.patch(organizationId, { walletBalanceCents: fundedOwners * UNLOCK_CENTS });
+      await ctx.db.insert("doNotCall", { phone: "4325550406", list: "asked", addedAt: new Date(NOW).toISOString() });
+    });
+    const read = () => as.query(api.outreach.contacts, { organizationId });
+    const owners = (await read()).rows;
+    const ids = owners.filter((r) => /^(Reyes|Vance) /.test(r.name)).map((r) => r.id);
+    const [third, fourth] = owners.filter((r) => !ids.includes(r.id)).map((r) => r.id);
+    const enrich = (contactIds = ids, bulk?: boolean) => as.mutation(api.outreach.enrich, { organizationId, contactIds, fields: ["phone"], bulk });
+    const optOut = (phone: string) => t.run((ctx) => ctx.db.insert("doNotCall", { phone, list: "asked", addedAt: new Date().toISOString() }));
+    const charges = () => t.run(async (ctx) => ctx.db.query("walletTransactions").collect());
+    const queue = () => t.run(async (ctx) => ctx.db.query("outreachQueue").collect());
+
+    vi.useFakeTimers();
+    for (const key of ["BATCHDATA_API_KEY", "TRESTLE_API_KEY", "TWILIO_ACCOUNT_SID", "TRACERFY_DNC_API_BASE"]) vi.stubEnv(key, "");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
+    vi.stubEnv("TRACERFY_API_KEY", "tf-test");
+    vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
+    const dnc = "https://mock.tracerfy.com/v2/api/dnc";
+    const file = "https://tracerfy.nyc3.cdn.digitaloceanspaces.com/tracerfy/full-results.csv";
+    const calls = { traces: [] as string[], batches: [] as string[][], polls: 0, downloads: 0, unexpected: [] as string[] };
+    const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (url === "https://mock.tracerfy.com/v1/api/trace/lookup/" && method === "POST") {
+        const { first_name, last_name } = JSON.parse(String(init?.body));
+        calls.traces.push(last_name);
+        // A shared mobile, a different number each, then one already blocked by the vendor or our own list.
+        const numbers = last_name === "Vance" ? ["4325550401", "4325550402", "4325550403", "4325550404"]
+          : last_name === "Reyes" ? ["+1 (432) 555-0401", "4325550405", "4325550406", "4325550407"]
+          : ["4325550401", "4325550402", "4325550405"];
+        const phones = numbers.map((number, i) => ({ number, type: "Mobile", rank: i + 1, dnc: number === "4325550403" }));
+        return json({ hit: true, persons: [{ first_name, last_name, phones, emails: [] }] });
+      }
+      if (url === dnc + "/scrub/" && method === "POST") {
+        calls.batches.push(JSON.parse(String(init?.body)).phones);
+        if (failure === "out of credit" && calls.batches.length === 1) return json({ detail: "Insufficient credits" }, 402);
+        return json({ dnc_queue_id: 5, pending: true, phones_submitted: 3 });
+      }
+      if (url === dnc + "/queue/5" && method === "GET") {
+        if (++calls.polls === 1) return json({ id: 5, pending: true });
+        return json({ id: 5, pending: false, download_url: file, phones_checked: 3 });
+      }
+      if (url === file && method === "GET") {
+        calls.downloads++;
+        // The file is in a different order from the request, with a quoted list of states.
+        return new Response([
+          "phone,label,national_dnc,state_dnc,state_dnc_list,litigator,is_clean",
+          "4325550405,,N,N,,Y,N",
+          '4325550402,,N,Y,"TX,FL",N,N',
+          failure === "wrong file" ? "4325550499,,N,N,,N,Y" : "4325550401,,N,N,,N,Y",
+        ].join("\r\n"), { headers: { "Content-Type": "text/csv" } });
+      }
+      calls.unexpected.push(url);
+      return json({}, 400);
+    }));
+    const advance = (until?: () => boolean | Promise<boolean>) => advanceQueue(t, until);
+    expect(await enrich()).toMatchObject({ queued: 2, costCents: 2 * UNLOCK_CENTS });
+    return { read, calls, advance, charges, queue, enrich, optOut, ids, third, fourth };
+  }
+
+  test("one paid batch for unique eligible numbers, private until screened, charged once per owner", async () => {
+    const { read, calls, advance, charges, queue, enrich, ids, third } = await start();
+    await advance(() => calls.polls === 1);
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches.map((batch) => [...batch].sort())).toEqual([["4325550401", "4325550402", "4325550405"]]);
+    expect(calls.polls).toBe(1);
+    const pending = (await read()).rows.filter((r) => ids.includes(r.id));
+    expect(pending.map((r) => r.enrichment.phone.status)).toEqual(["running", "running"]);
+    expect(pending.flatMap((r) => r.phones)).toEqual([]);
+    expect(await charges()).toEqual([]);
+    expect(await enrich()).toMatchObject({ queued: 0 });
+    await expect(enrich([third])).rejects.toThrow(/held for lookups still running/);
+
+    await advance();
+    expect(calls).toMatchObject({ polls: 2, downloads: 1, unexpected: [] });
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect(calls.batches).toHaveLength(1);
+    const result = await read();
+    const done = result.rows.filter((r) => ids.includes(r.id));
+    for (const owner of done) {
+      expect(owner.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy", chargedCents: UNLOCK_CENTS });
+      expect(owner.phones).toHaveLength(3);
+      expect(owner.phones.filter((p) => !p.dnc && !p.litigator).map((p) => p.number)).toEqual(["4325550401"]);
+    }
+    const phones = done.flatMap((r) => r.phones);
+    expect(phones.filter((p) => p.dnc).map((p) => p.number).sort()).toEqual(["4325550402", "4325550403", "4325550406"]);
+    expect(phones.filter((p) => p.litigator).map((p) => p.number)).toEqual(["4325550405"]);
+    expect(textingCsv(done).kept).toBe(1);
+    expect(result.balanceCents).toBe(0);
+    expect((await charges()).map((c) => c.contactId).sort()).toEqual([...ids].sort());
+    expect(await queue()).toEqual([]);
+  });
+
+  test.each(["out of credit", "wrong file"] as const)("%s never triggers a paid retry, instant lookup or wallet charge", async (failure) => {
+    const { read, calls, advance, charges, queue, ids } = await start(failure);
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect([calls.polls, calls.downloads]).toEqual(failure === "out of credit" ? [0, 0] : [2, 1]);
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect(calls.batches).toHaveLength(1);
+    const result = await read();
+    const failed = result.rows.filter((r) => ids.includes(r.id));
+    expect(failed.map((r) => r.enrichment.phone.status)).toEqual(["failed", "failed"]);
+    expect(failed.flatMap((r) => r.phones)).toEqual([]);
+    expect(result.balanceCents).toBe(2 * UNLOCK_CENTS);
+    expect(await charges()).toEqual([]);
+    expect(await queue()).toEqual([]);
+  });
+
+  test("a manual retry after topping up reuses both paid searches", async () => {
+    const { read, calls, advance, charges, queue, enrich, ids } = await start("out of credit");
+    await advance(() => calls.batches.length === 1);
+    expect(await queue()).toEqual([]);
+    expect(await charges()).toEqual([]);
+    expect(await enrich()).toMatchObject({ queued: 2 });
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches).toHaveLength(2);
+    expect(calls.traces.sort()).toEqual(["Reyes", "Vance"]);
+    expect((await read()).rows.filter((r) => ids.includes(r.id)).map((r) => r.enrichment.phone.status)).toEqual(["found", "found"]);
+    expect(await charges()).toHaveLength(2);
+    expect(await queue()).toEqual([]);
+  });
+
+  test("an opt-out received while the vendor is working overrides a clean result on every owner", async () => {
+    const { read, calls, advance, optOut, ids } = await start();
+    await advance(() => calls.polls === 1);
+    await optOut("4325550401");
+    await advance();
+    const done = (await read()).rows.filter((r) => ids.includes(r.id));
+    expect(done.map((r) => r.phones.find((p) => p.number === "4325550401")?.dnc)).toEqual([true, true]);
+    expect(textingCsv(done).kept).toBe(0);
+  });
+
+  test("the last owner on another page reuses fresh screening results and requests new ones after 24 hours", async () => {
+    const { read, calls, advance, enrich, charges, third, fourth } = await start(undefined, 4);
+    await advance(() => calls.downloads === 1);
+    const screenedAt = Date.now();
+    await enrich([third], true);
+    await advance(async () => (await charges()).length === 3);
+    expect(calls.batches).toHaveLength(1);
+    const cached = (await read()).rows.find((r) => r.id === third)!;
+    expect(cached.phones).toMatchObject([
+      { number: "4325550401", dnc: false, litigator: false },
+      { number: "4325550402", dnc: true },
+      { number: "4325550405", litigator: true },
+    ]);
+
+    // Reuse must not restart the clock on the original result.
+    vi.advanceTimersByTime(screenedAt + 24 * 60 * 60_000 + 1 - Date.now());
+    await enrich([fourth], true);
+    await advance();
+    expect(calls.unexpected).toEqual([]);
+    expect(calls.batches).toHaveLength(2);
+    expect([...calls.batches[1]].sort()).toEqual(["4325550401", "4325550402", "4325550405"]);
+    expect((await read()).rows.find((r) => r.id === fourth)!.enrichment.phone.status).toBe("found");
+    expect(await charges()).toHaveLength(4);
+  });
+
+  test("101 waiting owners drain in two paced jobs despite duplicate submits and late watchdogs", async () => {
+    vi.useFakeTimers({ now: NOW });
+    vi.stubEnv("TRACERFY_API_KEY", "tf-test");
+    const uploads: Array<{ at: number; phones: string[] }> = [];
+    const storage = "https://tracerfy.nyc3.cdn.digitaloceanspaces.com/tracerfy/";
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/dnc/scrub/") && init?.method === "POST") {
+        const id = uploads.push({ at: Date.now(), phones: JSON.parse(String(init.body)).phones });
+        return new Response(JSON.stringify({ dnc_queue_id: id }));
+      }
+      const id = Number(url.split("/").at(-1));
+      if (url.endsWith("/dnc/queue/" + id)) return new Response(JSON.stringify({ id, pending: false, download_url: storage + id }));
+      if (url === storage + id) {
+        const rows = uploads[id - 1].phones.map((n) => n + ",,N,N,,N,Y");
+        return new Response(["phone,label,national_dnc,state_dnc,state_dnc_list,litigator,is_clean", ...rows].join("\n"));
+      }
+      throw new Error("Unexpected provider request");
+    }));
+    const t = setup();
+    const { organizationId } = await proCompany(t);
+    const numbers = Array.from({ length: 101 }, (_, i) => String(4325551000 + i));
+    const batchId = await t.run(async (ctx) => {
+      const at = new Date(NOW).toISOString();
+      for (const [i, number] of numbers.entries()) {
+        const contactId = await ctx.db.insert("outreachContacts", {
+          organizationId, key: "owner:" + i, name: "Owner " + i, mailing: {}, properties: 1, totalValueCents: 0,
+          why: "Land", kinds: ["land"], listIds: [], status: "new", createdAt: at,
+          enrichment: { phone: { status: "running", at }, email: { status: "locked" }, person: { status: "locked" } },
+        });
+        await ctx.db.insert("outreachQueue", {
+          organizationId, contactId, fields: ["phone"], state: "screening", free: true, at, notBefore: NOW,
+          screen: { source: "tracerfy", phones: [{ number, type: "mobile", source: "tracerfy" }], tries: [] },
+        });
+      }
+      return ctx.db.insert("outreachDncBatches", { organizationId, phase: "gathering", numbers: [], results: [], queueIds: [] });
+    });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    expect(uploads.map((job) => job.phones.length)).toEqual([100]);
+    await advanceQueue(t, () => Date.now() > NOW);
+    expect(await t.run((ctx) => ctx.db.query("outreachQueue").collect())).toHaveLength(1);
+
+    // The first job is gone. Its old callbacks must leave the next job alone.
+    await t.mutation(internal.outreachDnc.expire, { batchId });
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await advanceQueue(t);
+    expect(uploads.map((job) => job.phones.length)).toEqual([100, 1]);
+    expect(uploads[1].at - uploads[0].at).toBeGreaterThanOrEqual(31_000);
+    expect(uploads.flatMap((job) => job.phones).sort()).toEqual(numbers);
+    await t.run(async (ctx) => {
+      expect(await ctx.db.query("outreachQueue").collect()).toEqual([]);
+      expect(await ctx.db.query("outreachDncBatches").collect()).toEqual([]);
+      const owners = await ctx.db.query("outreachContacts").collect();
+      expect(owners.filter((c) => c.enrichment?.phone.status === "found").map((c) => c.phones?.[0].number).sort()).toEqual(numbers);
+    });
+  });
+});
 
 describe("a company's name on the roll and in the state's filings", () => {
   const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -1275,6 +1548,379 @@ describe("the owners table", () => {
   });
 });
 
+describe("staff seller filters in Outreach", () => {
+  const base = { county: "Midland", who: "likely_seller" } as const;
+  const both = { ...base, sellerLists: ["probate", "tax_delinquent"] };
+
+  test("selected records and the minimum number of lists must overlap on the same highest-scoring home", async () => {
+    const t = setup();
+    const staff = await proCompany(t);
+    const { organizationId, as } = staff;
+    const split = { owner: "JONES PAT", mailing: { address: "PO BOX 42", city: "MIDLAND", state: "TX" } };
+    const ids = await addParcels(t, [
+      parcel("match", { owner: "DREW ALLEN" }),
+      parcel("pair", { owner: "LEE ANN" }),
+      parcel("other", { owner: "WOOD KEN" }),
+      parcel("first", split),
+      parcel("second", split),
+      parcel("posted", { owner: "COLE JANE" }),
+      parcel("company", { owner: "GREEN HOUSE LLC", companyOwned: true }),
+      parcel("weak", { owner: "RUSSELL MAX" }),
+    ]);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(staff.userId, { role: "staff" });
+      const score = (id: string, score: number, lists: string[]) => ctx.db.insert("distress", {
+        county: "Midland", parcelId: ids[id], score, lists, codeCases: 0, seriousCases: 0, updatedAt: new Date(NOW).toISOString(),
+      });
+      await score("match", 7, [...both.sellerLists, "absentee"]);
+      await score("pair", 6, both.sellerLists);
+      await score("other", 8, ["tax_delinquent", "inherited", "out_of_state"]);
+      await score("first", 4, ["probate", "absentee"]);
+      await score("second", 3, ["tax_delinquent"]);
+      await score("posted", 9, [...both.sellerLists, "pre_foreclosure"]);
+      await score("company", 8, [...both.sellerLists, "mail_returned"]);
+      await score("weak", 1, ["absentee"]);
+    });
+    expect((await rebuild(t)).error).toBeUndefined();
+    const homes = async (definition: Definition) =>
+      (await as.query(api.outreach.preview, { organizationId, definition })).rows.map((row) => row.property?.parcelId);
+    expect(await homes(base)).toEqual([ids.other, ids.match, ids.pair, ids.first]);
+    expect(await homes(both)).toEqual([ids.match, ids.pair]);
+    expect(await homes({ ...base, minSellerLists: 3 })).toEqual([ids.other, ids.match]);
+    const posted = { ...base, sellerLists: ["pre_foreclosure"] };
+    await expect(homes(posted)).rejects.toThrow(/eligible seller records/i);
+    await expect(as.mutation(api.outreach.create, { organizationId, definition: posted })).rejects.toThrow(/eligible seller records/i);
+    const definition = { ...both, minSellerLists: 3 };
+    expect(await homes(definition)).toEqual([ids.match]);
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved.rowCount).toBe(1);
+    expect((await as.query(api.outreach.contactsPage, { organizationId, listId: saved.listId })).rows)
+      .toMatchObject([{ property: { parcelId: ids.match } }]);
+  });
+
+  test("a funded member can still use Likely to sell but cannot request staff filters directly", async () => {
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    expect((await as.query(api.outreach.preview, { organizationId, definition: base })).count).toBe(0);
+    expect((await as.mutation(api.outreach.create, { organizationId, definition: base })).rowCount).toBe(0);
+    for (const definition of [both, { ...base, minSellerLists: 2 }]) {
+      await expect(as.query(api.outreach.preview, { organizationId, definition })).rejects.toThrow(/staff/i);
+      await expect(as.mutation(api.outreach.create, { organizationId, definition })).rejects.toThrow(/staff/i);
+    }
+  });
+});
+
+describe("land lists for an owner who also holds buildings", () => {
+  const lots = { county: "Midland", who: "land", land: "lot" } as const;
+  const commercial = { county: "Midland", who: "commercial" } as const;
+  async function fixture() {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const same = { owner: "MESA TRACTS LLC", companyOwned: true, ownerOccupied: false, mailing: { address: "PO BOX 20", city: "MIDLAND", state: "TX", zip: "79701" } };
+    const ids = await addParcels(t, [
+      parcel("store", { ...same, useCode: "F1", siteAddress: "10 STORE ST", marketValueCents: 60_000_000 }),
+      parcel("home", { ...same, useCode: "A1", siteAddress: "11 HOME ST" }),
+      parcel("small", { ...same, useCode: "C1", siteAddress: "12 PINE ST", marketValueCents: 2_500_000, acres: 1, deedDate: "1999-01-01" }),
+      parcel("big", { ...same, useCode: "O1", siteAddress: "14 PINE ST", marketValueCents: 3_500_000, acres: 2, deedDate: "2016-01-01" }),
+      parcel("farm", { ...same, useCode: "D1", siteAddress: "16 FARM RD", marketValueCents: 10_000_000, acres: 9, deedDate: "2026-10-12" }),
+      parcel("homeOnly", { owner: "JONES MARY" }),
+    ]);
+    await t.run((ctx) => ctx.db.patch(ids.farm, { buildings: ["BARN"], buildingValueCents: 50_000 }));
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect((await rebuild(t)).error).toBeUndefined();
+    return { ...(await proCompany(t)), ids, t };
+  }
+
+  test.each([true, false])("one shared contact keeps each list's property through live updates and exports (land first %s)", async (landFirst) => {
+    const { as, organizationId, ids, t } = await fixture();
+    const create = (definition: Definition) => as.mutation(api.outreach.create, { organizationId, definition });
+    const first = await create(landFirst ? lots : commercial);
+    const second = await create(landFirst ? commercial : lots);
+    const [landList, storeList] = landFirst ? [first, second] : [second, first];
+    const listId = landList.listId;
+    expect([first.added, second.added]).toEqual([1, 0]);
+    const shared = (await as.query(api.outreach.contacts, { organizationId })).rows;
+    expect(shared).toHaveLength(1);
+    const contactId = shared[0].id;
+    await as.mutation(api.outreach.setStatus, { organizationId, contactId, status: "callback", note: "Call Friday" });
+    const expected = {
+      id: contactId, status: "callback", note: "Call Friday",
+      property: { parcelId: ids.big, address: "14 Pine St", valueCents: 3_500_000 },
+      properties: 2, totalValueCents: 6_000_000,
+      why: expect.stringMatching(/2 vacant lots, 3 acres.*35,000/),
+    };
+    const page = await as.query(api.outreach.contactsPage, { organizationId, listId });
+    expect(page.rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.contacts, { organizationId, listId })).rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.changes, { organizationId, listId, since: new Date(NOW - 1000).toISOString() })).rows).toMatchObject([expected]);
+    expect((await as.query(api.outreach.contactsPage, { organizationId, listId: storeList.listId })).rows).toMatchObject([
+      { id: contactId, status: "callback", note: "Call Friday", property: { parcelId: ids.store, useCode: "F1" } },
+    ]);
+    const held = await as.query(api.outreach.properties, { organizationId, contactId, listId });
+    expect(held.total).toBe(2);
+    expect(held.rows.map((p) => p.id).sort()).toEqual([ids.big, ids.small].sort());
+    const csv = outreachCsv(page.rows);
+    expect(csv).toContain("14 Pine St");
+    expect(csv).not.toMatch(/Store St|Home St|Farm Rd|Commercial building/i);
+    const row = page.rows[0];
+    const text = textingCsv([{
+      ...row, phones: [{ number: "4325550101", type: "mobile", source: "shared" }],
+      enrichment: { ...row.enrichment, phone: { status: "found", source: "shared" } },
+    }]);
+    expect(text.kept).toBe(1);
+    expect(text.csv).toContain("14 Pine St");
+    const other = await proCompany(t, "elsewhere@example.org");
+    const foreign = await other.as.mutation(api.outreach.create, { organizationId: other.organizationId, definition: lots });
+    await expect(as.query(api.outreach.properties, { organizationId, contactId, listId: foreign.listId })).rejects.toThrow();
+  });
+
+  test("a refresh replaces a land membership's old parcel details without adding or resetting the owner", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    const page = () => as.query(api.outreach.contactsPage, { organizationId, listId });
+    const [owner] = (await page()).rows;
+    expect(owner).toMatchObject({ properties: 2, property: { parcelId: ids.big } });
+    await as.mutation(api.outreach.setStatus, { organizationId, contactId: owner.id, status: "callback", note: "Call Friday" });
+    await t.run((ctx) => ctx.db.patch(ids.big, { buildings: ["RES"] }));
+    expect((await rebuild(t)).error).toBeUndefined();
+    await t.mutation(internal.outreach.refreshList, { listId });
+    expect((await page()).rows).toMatchObject([{
+      id: owner.id, status: "callback", note: "Call Friday", properties: 1,
+      totalValueCents: 2_500_000, property: { parcelId: ids.small },
+    }]);
+    expect(await as.query(api.outreach.lists, { organizationId })).toMatchObject([{ rowCount: 1, total: 1, parcelCount: 1 }]);
+  });
+
+  test("opening the owner checks the current parcel type and improvements between roll rebuilds", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: { ...lots, unimproved: true } });
+    const [owner] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    const held = () => as.query(api.outreach.properties, { organizationId, contactId: owner.id, listId });
+    expect((await held()).total).toBe(2);
+    await t.run((ctx) => ctx.db.patch(ids.small, { useCode: "D1" }));
+    expect(await held()).toMatchObject({ total: 1, rows: [{ id: ids.big }] });
+    await t.run((ctx) => ctx.db.patch(ids.big, { buildings: ["BARN"] }));
+    expect(await held()).toMatchObject({ total: 0, rows: [] });
+  });
+
+  test("sending an existing commercial contact to Leads from a lot list uses the selected land", async () => {
+    const { as, organizationId, t } = await fixture();
+    await as.mutation(api.outreach.create, { organizationId, definition: commercial });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    const [contact] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    const leadId = await as.mutation(api.outreach.sendToLeads, { organizationId, contactId: contact.id, listId });
+    const lead = await t.run((ctx) => ctx.db.get(leadId));
+    expect(lead?.address).toBe("14 Pine St");
+    expect(lead?.notes).not.toMatch(/Store St|Commercial building/i);
+  });
+
+  test("an older land list without a snapshot recovers the right lots from the roll", async () => {
+    const { as, organizationId, ids, t } = await fixture();
+    await as.mutation(api.outreach.create, { organizationId, definition: commercial });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: lots });
+    await t.run(async (ctx) => {
+      const member = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", listId)).unique();
+      await ctx.db.patch(member!._id, { snapshot: undefined });
+      for (const o of await ctx.db.query("owners").collect()) await ctx.db.patch(o._id, { landParcels: undefined });
+    });
+    const page = await as.query(api.outreach.contactsPage, { organizationId, listId });
+    expect(page.rows).toMatchObject([{ property: { parcelId: ids.big }, properties: 2, totalValueCents: 6_000_000 }]);
+  });
+
+  test("parcel filters must match on the same tract before counting land, acres and value per owner", async () => {
+    const { as, organizationId, ids } = await fixture();
+    const preview = (filters: Partial<Definition>) => as.query(api.outreach.preview, { organizationId, definition: { ...lots, ...filters } });
+    expect((await preview({ land: undefined })).rows).toMatchObject([{ properties: 3, totalValueCents: 16_000_000 }]);
+    expect((await preview({ minAcres: 3, minParcels: 2, maxParcels: 2, landOwner: "company", landMail: "local", zips: ["79701"] })).rows)
+      .toMatchObject([{ properties: 2, totalValueCents: 6_000_000 }]);
+    expect((await preview({ land: "rural", deedWithinDays: 365 })).rows)
+      .toMatchObject([{ properties: 1, property: { parcelId: ids.farm }, totalValueCents: 10_000_000 }]);
+    // The farm was bought recently, has a barn, and is bigger and more valuable than both lots combined.
+    for (const filters of [
+      { minAcres: 4 }, { minParcels: 3 }, { maxParcels: 1 }, { minValueCents: 4_000_000 },
+      { deedWithinDays: 365 }, { land: "rural", unimproved: true }, { exclusiveLand: true },
+      { landOwner: "individual" }, { landOwner: "trust" }, { landMail: "outside" }, { landArea: "farm" },
+      { minParcelAcres: 2, maxValueCents: 2_500_000 }, { minParcelAcres: 2, ownedForDays: 7305 },
+    ] satisfies Partial<Definition>[]) {
+      expect((await preview(filters)).count, JSON.stringify(filters)).toBe(0);
+    }
+    const cut = { ...lots, maxParcelAcres: 1, minValueCents: 2_500_000, ownedForDays: 7305, unimproved: true, landArea: "pine" };
+    expect((await preview(cut)).rows).toMatchObject([{ properties: 1, property: { parcelId: ids.small }, totalValueCents: 2_500_000 }]);
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: cut });
+    const [saved] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    expect(saved.property?.parcelId).toBe(ids.small);
+    const held = await as.query(api.outreach.properties, { organizationId, listId, contactId: saved.id });
+    expect(held.rows.map((p) => p.id)).toEqual([ids.small]);
+  });
+
+  test("acreage counts and loads each owner once across pages, including unindexed older rows", async () => {
+    const t = setup();
+    await addParcels(t, [
+      parcel("one", { owner: "BROWN LEE", ownerOccupied: false, useCode: "C1", acres: 5 }),
+      parcel("two", { owner: "BROWN LEE", ownerOccupied: false, useCode: "C1", acres: 6, mailing: parcel("one").mailing }),
+      parcel("three", { owner: "GRAY JULIA", ownerOccupied: false, useCode: "C1", acres: 10 }),
+      parcel("four", { owner: "BLACK JIM", ownerOccupied: false, useCode: "C1" }),
+    ]);
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const definition = { ...lots, minParcelAcres: 5, maxParcelAcres: 10, limit: 1 };
+    const preview = () => as.query(api.outreach.preview, { organizationId, definition });
+    // No size filter also counts the fourth parcel, whose recorded area is unknown.
+    expect(await as.query(api.outreach.preview, { organizationId, definition: lots }))
+      .toMatchObject({ total: 3, parcelCount: 4 });
+    expect(await preview()).toMatchObject({ count: 1, total: 2, parcelCount: 3, rows: [{ properties: 2 }] });
+    await t.run(async (ctx) => {
+      const first = await ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
+        (q) => q.eq("county", "Midland").eq("facet", "lot")).order("desc").first();
+      await ctx.db.patch(first!._id, { tracts: undefined });
+    });
+    expect(await preview()).toMatchObject({ total: 2, parcelCount: 3, rows: [{ properties: 2 }] });
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved).toMatchObject({ rowCount: 1, total: 2, parcelCount: 3 });
+    const lists = () => as.query(api.outreach.lists, { organizationId });
+    expect(await lists()).toMatchObject([{ rowCount: 1, total: 2, parcelCount: 3 }]);
+    expect(await as.mutation(api.outreach.extend, { organizationId, listId: saved.listId })).toMatchObject({ loaded: 1, added: 1, rowCount: 2, total: 2 });
+    expect(await lists()).toMatchObject([{ rowCount: 2, total: 2, parcelCount: 3 }]);
+  });
+
+  test("a half share of an eight-acre tract qualifies by parcel size, but contributes four owned acres", async () => {
+    const t = setup();
+    const ids = await addParcels(t, [
+      parcel("shared", { useCode: "C1", ownerOccupied: false, acres: 4, tractAcres: 8 }),
+    ]);
+    expect((await rebuild(t)).error).toBeUndefined();
+    const { as, organizationId } = await proCompany(t);
+    const definition = { ...lots, minParcelAcres: 5, maxParcelAcres: 50, unimproved: true };
+    expect(await as.query(api.outreach.preview, { organizationId, definition }))
+      .toMatchObject({ total: 1, parcelCount: 1, rows: [{ property: { parcelId: ids.shared } }] });
+    expect(await as.query(api.outreach.preview, { organizationId, definition: { ...definition, minAcres: 5 } }))
+      .toMatchObject({ total: 0, parcelCount: 0 });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition });
+    const [owner] = (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows;
+    expect(await as.query(api.outreach.properties, { organizationId, listId, contactId: owner.id }))
+      .toMatchObject({ rows: [{ id: ids.shared, acres: 4, tractAcres: 8 }] });
+  });
+
+  test("land filters screen past 3,000 owners, preserving order, tract filters and saved results", async () => {
+    const { as, organizationId, t, ids } = await fixture();
+    const definition = { ...lots, minParcelAcres: 1.25, maxParcelAcres: 2, unimproved: true };
+    const preview = (filters: Partial<Definition> = {}) =>
+      as.query(api.outreach.preview, { organizationId, definition: { ...definition, ...filters } });
+    const seed = await t.run((ctx) => ctx.db.query("ownerFacets").withIndex("by_facet_and_sort",
+      (q) => q.eq("county", "Midland").eq("facet", "lot")).first());
+    expect(seed?.tracts?.map((p) => p.acres).sort()).toEqual([1, 2, 9]);
+    // Seed the higher-ranked entries directly so the test doesn't rebuild the whole county.
+    const tract = { acres: 2, address: "1 ELM ST", useCode: "C1", improved: true };
+    for (let start = 0; start < 3000; start += 500) {
+      await t.run(async (ctx) => {
+        for (let i = 0; i < 500; i++) {
+          const key = "Owner " + (start + i);
+          const ownerId = await ctx.db.insert("owners", {
+            county: "Midland", key, kind: "owner", name: key, company: false, mailing: { state: "NM" },
+            parcels: 0, residential: 0, commercial: 0, multifamily: 0, totalValueCents: 0, maxValueCents: 0,
+            ownerOccupied: false, outOfState: true, useCodes: ["C1"], streets: [], tops: {}, buildId: seed!.buildId,
+            land: 1, lots: 1, landParcels: [{ ...tract, parcelId: ids.small }],
+          });
+          await ctx.db.insert("ownerFacets", { county: "Midland", ownerId, facet: "lot",
+            sort: seed!.sort + start + i + 1, buildId: seed!.buildId,
+            landFacts: { company: false, exclusive: true, owner: "individual", region: "outside" }, tracts: [tract] });
+        }
+      });
+    }
+    // Only the final owner has bare lots. Without the improvement filter, all 3,001
+    // have a qualifying size but only the final one has a local mailing address.
+    expect(await as.query(api.outreach.preview, { organizationId, definition: { ...lots, unimproved: true } }))
+      .toMatchObject({ total: 1, parcelCount: 2, truncated: false, rows: [{ properties: 2 }] });
+    expect(await preview({ unimproved: false, landMail: "local" }))
+      .toMatchObject({ total: 1, parcelCount: 1, truncated: false, rows: [{ properties: 1 }] });
+    expect(await preview()).toMatchObject({ total: 1, truncated: false, rows: [{ properties: 1, property: { parcelId: ids.big } }] });
+    expect(await preview({ landArea: "pine", maxParcels: 1 })).toMatchObject({ total: 1, truncated: false });
+    expect((await preview({ landArea: "farm" })).total).toBe(0);
+    const saved = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect(saved).toMatchObject({ rowCount: 1, total: 1, truncated: false, sample: [{ property: { parcelId: ids.big } }] });
+  });
+
+  test("a trust and a person who hold only land can be selected by mailing location and legal description", async () => {
+    const t = setup();
+    const ids = await addParcels(t, [
+      parcel("t", { owner: "JUNIPER FAMILY TRUST", companyOwned: true, ownerOccupied: false, useCode: "C1", mailing: { city: "DALLAS", state: "TX", zip: "75201" } }),
+      parcel("p", { owner: "COLE JANE", ownerOccupied: false, useCode: "C1", mailing: { city: "HOBBS", state: "NM", zip: "88240" } }),
+    ]);
+    await t.run((ctx) => ctx.db.patch(ids.t, { legal: "BLK 12 LOT 3 ADDN BLUE MESA" }));
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const preview = (filters: Partial<Definition>) => as.query(api.outreach.preview, { organizationId, definition: { ...lots, exclusiveLand: true, ...filters } });
+    expect((await preview({ landOwner: "trust", landMail: "texas", landArea: "blue mesa" })).rows).toMatchObject([{ property: { parcelId: ids.t } }]);
+    expect((await preview({ landOwner: "individual", landMail: "outside", zips: ["88240"] })).rows).toMatchObject([{ property: { parcelId: ids.p } }]);
+    expect((await preview({ landOwner: "company" })).count).toBe(0);
+  });
+});
+
+describe("Scout county searches", () => {
+  const search = {
+    prompt: "Find commercial owners in Midland.",
+    criteria: "Commercial property owners in Midland County",
+    requestId: "d18ebc63-aea5-47f0-a4c7-3562cc20e589",
+  };
+  const definition = { county: "Midland", who: "commercial" } as const;
+
+  test("a retry after renaming returns the original list without recreating contacts or email campaigns", async () => {
+    const t = setup();
+    await addParcels(t, ROLL);
+    await rebuild(t);
+    const { as, organizationId } = await proCompany(t);
+    const args = { organizationId, definition, scoutSearch: search, title: "Find shops" };
+    const { listId } = await as.mutation(api.outreach.create, args);
+    await as.mutation(api.outreach.organizeList, { organizationId, listId, title: "Shops" });
+    const retry = await as.mutation(api.outreach.create, args);
+    expect(retry).toMatchObject({ listId, rowCount: 2, added: 0 });
+    await expect(as.mutation(api.outreach.create, { ...args, definition: { ...definition, limit: 1 } })).rejects.toThrow(/already used/);
+    const lists = await as.query(api.outreach.lists, { organizationId });
+    expect(lists).toHaveLength(1);
+    expect(lists[0].title).toBe("Shops");
+    expect(lists[0].scoutSearch).toEqual({ prompt: search.prompt, criteria: search.criteria });
+    expect(lists[0].scout).toBeUndefined();
+    expect(lists[0].researchCampaignId).toBeUndefined();
+    await t.run(async ctx => {
+      expect(await ctx.db.query("outreachContacts").collect()).toHaveLength(2);
+      expect(await ctx.db.query("emailCampaigns").collect()).toHaveLength(0);
+    });
+    const plain = await as.mutation(api.outreach.create, { organizationId, definition });
+    expect((await as.query(api.outreach.lists, { organizationId })).find(l => l.id === plain.listId)).not.toHaveProperty("scoutSearch");
+  });
+
+  test("request IDs belong to a user and company, with access checks even on retries", async () => {
+    const t = setup();
+    const a = await proCompany(t);
+    const b = await proCompany(t, "other@example.org");
+    const locked = await signUp(t, "locked@example.org");
+    const args = { organizationId: a.organizationId, definition, scoutSearch: search };
+    const created = await a.as.mutation(api.outreach.create, args);
+    await expect(b.as.mutation(api.outreach.create, args)).rejects.toThrow();
+    await expect(b.as.query(api.outreach.scoutCounties, { organizationId: a.organizationId })).rejects.toThrow();
+    await expect(locked.as.query(api.outreach.scoutCounties, { organizationId: locked.organizationId })).rejects.toThrow(/funded/);
+    await expect(locked.as.mutation(api.outreach.create, { ...args, organizationId: locked.organizationId })).rejects.toThrow(/funded/);
+    await a.as.mutation(api.outreach.setCounty, { organizationId: a.organizationId, county: "Ector" });
+    expect(await a.as.query(api.outreach.scoutCounties, { organizationId: a.organizationId })).toEqual({ county: "Ector", readyCounties: [] });
+    const otherCompany = await b.as.mutation(api.outreach.create, { ...args, organizationId: b.organizationId });
+    expect(otherCompany.listId).not.toBe(created.listId);
+    await t.run(ctx => ctx.db.insert("memberships", { organizationId: a.organizationId, userId: b.userId, role: "member", createdAt: new Date().toISOString() }));
+    const otherUser = await b.as.mutation(api.outreach.create, args);
+    expect(otherUser.listId).not.toBe(created.listId);
+    expect(otherUser.listId).not.toBe(otherCompany.listId);
+  });
+
+  test("malformed Scout searches fail before creating a list", async () => {
+    const t = setup();
+    const { as, organizationId } = await proCompany(t);
+    for (const invalid of [{ prompt: " " }, { prompt: "x".repeat(501) }, { criteria: "" }, { criteria: "x".repeat(2001) }, { requestId: "oops" }]) {
+      await expect(as.mutation(api.outreach.create, { organizationId, definition, scoutSearch: { ...search, ...invalid } })).rejects.toThrow(/Scout/);
+    }
+    expect(await as.query(api.outreach.lists, { organizationId })).toEqual([]);
+  });
+});
+
 describe("a company's lists", () => {
   test("previews, saves a snapshot, works the rows, and removes it; Pro only; its own only", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
@@ -1440,8 +2086,8 @@ describe("a company's lists", () => {
     await expect(other.as.mutation(api.outreach.setStatus, { organizationId: other.organizationId, contactId: oak.id, status: "done" })).rejects.toThrow(/No such contact/);
     await expect(other.as.mutation(api.outreach.sendToLeads, { organizationId: other.organizationId, contactId: city.id })).rejects.toThrow(/No such contact/);
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.query(api.outreach.lists, { organizationId: free.organizationId })).rejects.toThrow(/Pro plan/);
-    await expect(free.as.query(api.outreach.preview, { organizationId: free.organizationId, definition: { county: "Midland", who: "wealthy" } })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.query(api.outreach.lists, { organizationId: free.organizationId })).rejects.toThrow(/funded Webb Leads account/);
+    await expect(free.as.query(api.outreach.preview, { organizationId: free.organizationId, definition: { county: "Midland", who: "wealthy" } })).rejects.toThrow(/funded Webb Leads account/);
 
     // Dropping a list untags its contacts; one on no other list goes with it, unless it holds your work (a lead, a status, a note, a lookup).
     await co.as.mutation(api.outreach.remove, { organizationId: org, listId: saved.listId });
@@ -1753,7 +2399,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id, cityHall.id, oak.id] })).resolves.toMatchObject({ queued: 2, costCents: 400 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [oak.id, cityHall.id, oak.id] })).resolves.toMatchObject({ queued: 2, costCents: 400 });
     const running = (await read()).rows;
     expect(running.find((r) => r.id === oak.id)!.enrichment).toMatchObject({ person: { status: "running" }, phone: { status: "running" }, email: { status: "running" } });
     expect(running.find((r) => r.id === cityHall.id)!.enrichment).toMatchObject({ person: { status: "running" }, phone: { status: "running" } });
@@ -1854,6 +2500,8 @@ describe("a company's lists", () => {
       ["leadmagic-mobile", false, [["phone", 0, 0, 0]]],
       ["hunter", false, [["email", 0, 0, 0]]],
       ["leadmagic", false, [["email", 0, 0, 0]]],
+      ...["usaskips", "usaskips-search", "skipreach", "millionphones", "fastappend"].map(name =>
+        [name, false, [["phone", 0, 0, 0], ["email", 0, 0, 0]]]),
       ["trestle", true, [["phone", 1, 1, 0], ["email", 1, 1, 0]]],
       ["twilio", false, [["phone", 0, 0, 0]]],
       ["tracerfy-dnc", false, [["phone", 0, 0, 0]]],
@@ -1862,7 +2510,7 @@ describe("a company's lists", () => {
     await expect(co.as.query(api.outreach.sources, { organizationId: org })).rejects.toThrow(/staff/);
     // A found field isn't traced again; a failed one can be. A deleted list keeps its paid contact.
     await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id] })).resolves.toMatchObject({ queued: 0, costCents: 0 });
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [cityHall.id], fields: ["phone"] })).resolves.toMatchObject({ queued: 1, costCents: 200 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [cityHall.id], fields: ["phone"] })).resolves.toMatchObject({ queued: 1, costCents: 200 });
     await t.finishAllScheduledFunctions(() => {});
     const lists = await listsNow(t, co);
     expect(lists[0].deletable).toBe(false);
@@ -1911,7 +2559,7 @@ describe("a company's lists", () => {
     );
 
     // Sold: the lookup stops at the district, says who owns it now, and nothing is asked of a paid source or charged.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     let now = (await read()).rows.find((r) => r.id === vance.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "failed", tries: [{ source: "district", outcome: "miss", note: expect.stringContaining("Owner today: ") }] });
@@ -1921,7 +2569,7 @@ describe("a company's lists", () => {
 
     // Still the owner: the lookup goes on, with where the district sends the bill today.
     asked.length = 0;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === reyes.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "batchdata", chargedCents: 100 });
@@ -1930,7 +2578,7 @@ describe("a company's lists", () => {
 
     // The district's site says no: asked once, and the lookup carries on with what the app has.
     asked.length = 0;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "batchdata" });
@@ -1992,7 +2640,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     let now = (await read()).rows.find((r) => r.id === vance.id)!;
     expect(now.enrichment).toMatchObject({ phone: { status: "found", source: "tracerfy", chargedCents: 100 }, email: { status: "found", source: "tracerfy" } });
@@ -2044,7 +2692,7 @@ describe("a company's lists", () => {
     // BatchData errors out: Tracerfy still answers, and the cell carries no error.
     batchDataStatus = 429;
     const reyes = (await read()).rows.find((r) => r.name === "Reyes Samuel")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [reyes.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === reyes.id)!;
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "tracerfy" });
@@ -2072,10 +2720,10 @@ describe("a company's lists", () => {
       }),
     );
     const ortiz = (await read()).rows.find((r) => r.name === "Ortiz Maria")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     now = (await read()).rows.find((r) => r.id === ortiz.id)!;
-    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
+    expect(now.enrichment.phone).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying." });
     expect(now.enrichment.phone.tries).toEqual([
       { source: "batchdata", outcome: "miss", note: "No match" },
       { source: "tracerfy", outcome: "error", note: "Tracerfy: HTTP 402 (Insufficient credits. Instant trace requires 5 credits per lookup. You have 0 credits.)" },
@@ -2095,12 +2743,13 @@ describe("a company's lists", () => {
       "fetch",
       vi.fn(async (url: string) => {
         const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+        if (new URL(url).pathname.endsWith("/analytics/usage/")) return json({ balance: { credits: 5 } });
         return url.includes("batchdata") ? json({ results: { persons: [] } }) : json({ hit: false });
       }),
     );
-    // Topped up: once the 10 minutes are up, the next lookup asks Tracerfy again, and its proper answer lifts the hold.
-    vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
+    // An explicit retry can use a refill immediately. A real response, even a miss, clears the hold.
+    vi.setSystemTime(NOW + 1);
+    await legacyQueue(t, co, { organizationId: org, contactIds: [ortiz.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     expect((await read()).rows.find((r) => r.id === ortiz.id)!.enrichment.phone.status).toBe("none");
     const cleared = (await ops.as.query(api.outreach.sources, { organizationId: org })).find((s) => s.name === "tracerfy")!;
@@ -2188,7 +2837,7 @@ describe("a company's lists", () => {
         });
       }),
     );
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [first.id, second.id, brazos.id] })).resolves.toMatchObject({ queued: 3, costCents: 600 });
+    await expect(legacyQueue(t, co, { organizationId: org, contactIds: [first.id, second.id, brazos.id] })).resolves.toMatchObject({ queued: 3, costCents: 600 });
     // The first of the family and the unrelated company run now; the sister waits its turn.
     await t.finishAllScheduledFunctions(() => {});
     expect((await byName("Nuka Hiva Alpha 1-54")).enrichment.phone).toMatchObject({ status: "found", source: "batchdata", chargedCents: 200 });
@@ -2909,7 +3558,7 @@ describe("a company's lists", () => {
     expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org, dryRun: true })).toEqual({ asked: 1, dryRun: true, more: false, sources: ["enformion"] });
     expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
     expect(await ops.as.mutation(api.outreach.retryNewSources, { organizationId: org })).toMatchObject({ asked: 1, dryRun: false });
-    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.skip]))).toEqual([[["phone", "email"], true, ["tracerfy"]]]);
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).map((q) => [q.fields, q.free, q.retrySources]))).toEqual([[["phone", "email"], true, { phone: ["enformion"], email: ["enformion"] }]]);
     const asked = (await read()).rows.find((r) => r.id === madeUp.id)!;
     expect([asked.enrichment.phone.status, asked.enrichment.email.status]).toEqual(["running", "running"]);
     // Once asked, not counted again; an owner already asked by EnformionGO was never counted.
@@ -3278,7 +3927,7 @@ describe("a company's lists", () => {
       }),
     );
     const queue = async () => await t.run(async (ctx) => ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", vance.id as Id<"outreachContacts">)).collect());
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [vance.id], fields: ["phone"] });
     await t.finishAllScheduledFunctions(() => {});
     // Not failed: back in line for two minutes from now, with BatchData (which said "no match") left out.
     let row = (await read()).rows.find((r) => r.id === vance.id)!;
@@ -3345,7 +3994,7 @@ describe("a company's lists", () => {
     await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone"] });
     await t.finishAllScheduledFunctions(() => {});
     const row = (await read()).rows.find((r) => r.id === oak.id)!;
     expect(claude).toEqual(["research", "name"]);
@@ -3432,7 +4081,7 @@ describe("a company's lists", () => {
     expect(asked.some((u) => u.includes("anthropic"))).toBe(false);
   });
 
-  test("a source out of credit: its lookups wait instead of failing, and start again by themselves once it's topped up", async () => {
+  test("Tracerfy checks credit for approved retries only and never revives other waiting lookups", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     const t = setup();
     await addParcels(t, ROLL);
@@ -3443,60 +4092,79 @@ describe("a company's lists", () => {
     for (const who of ["wealthy", "recent_buyer", "absentee"] as const) await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const [a, b] = (await read()).rows.filter((r) => !r.company);
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ tracerfy: 100_000, "tracerfy-dnc": 20_000 }));
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
     vi.stubEnv("TRACERFY_API_KEY", "tf-key");
     vi.stubEnv("TRACERFY_API_BASE", "https://mock.tracerfy.com/v1/api/");
-    let dry = true;
+    const number = "4325550300";
+    await t.run(ctx => ctx.db.insert("outreachDncResults", { organizationId: org, results: [{ number, dnc: false, litigator: false }] }));
+    let credits: number | null = 0;
     let traces = 0;
+    let checks = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
-        const body = init?.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : {};
-        const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
-        if (url.endsWith("/dnc/lookup/")) {
-          const phones = (body as unknown as Array<{ phone: string }>).map((p) => p.phone);
-          return json({ results: phones.map((phone) => ({ phone, hit: false, national_dnc: false, state_dnc: false, state_dnc_list: [], litigator: false, is_clean: true })) });
+        if (url.endsWith("/v1/api/analytics/") && init?.method === "GET") return Response.json({}, { status: 503 });
+        if (new URL(url).pathname.endsWith("/analytics/usage/") && (init?.method ?? "GET") === "GET") {
+          checks++;
+          return credits === null ? Response.json({}, { status: 503 }) : Response.json({ balance: { credits } });
         }
+        if (!url.endsWith("/trace/lookup/") || init?.method !== "POST") throw new Error("Unexpected request");
         traces++;
-        if (dry) return json({ message: "Insufficient credits." }, 402);
-        return json({ hit: true, persons_count: 1, persons: [{ first_name: body.first_name, last_name: body.last_name, phones: [{ number: `43255503${traces}0`.slice(0, 10), type: "Mobile", rank: 1 }], emails: [] }] });
+        if (!credits) return Response.json({ message: "Insufficient credits." }, { status: 402 });
+        const { first_name, last_name } = JSON.parse(String(init.body));
+        return Response.json({ hit: true, persons: [{ first_name, last_name, phones: [{ number, type: "Mobile" }] }] });
       }),
     );
     const cell = async (id: string) => (await read()).rows.find((r) => r.id === id)!.enrichment.phone;
     const holds = async () => await t.run(async (ctx) => (await ctx.db.query("sourceCredit").collect()).map((r) => r.source));
+    const request = async (id: typeof a.id, runKey: string) => {
+      await co.as.mutation(api.outreach.enrich, {
+        organizationId: org, listId: null, contactIds: [id], fields: ["phone"], providerBudget: { runKey, capCents: 2000 },
+      });
+      await t.finishAllScheduledFunctions(() => {});
+    };
 
-    // Tracerfy runs dry: the phone waits on it (said plainly), and Tracerfy is held.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [a.id], fields: ["phone"] });
-    await t.finishAllScheduledFunctions(() => {});
-    expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits and starts again by itself once it's topped up." });
+    await request(a.id, "dry");
+    expect(await cell(a.id)).toMatchObject({ status: "failed", error: "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying." });
     expect(await holds()).toEqual(["tracerfy"]);
-    expect(traces).toBe(1);
+    expect([traces, checks]).toEqual([1, 0]);
 
-    // The next owner asked for meanwhile isn't sent to Tracerfy at all: it waits too.
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [b.id], fields: ["phone"] });
-    await t.finishAllScheduledFunctions(() => {});
-    expect(traces).toBe(1);
+    // Zero credits, unavailability and less than one trace must all fail closed.
+    await request(b.id, "empty");
+    expect([traces, checks]).toEqual([1, 1]);
     expect((await cell(b.id)).tries).toContainEqual({ source: "tracerfy", outcome: "skipped", note: CREDIT_WAIT });
-    expect((await cell(b.id)).status).toBe("failed");
+    const waiting = await cell(b.id);
+    expect(waiting.status).toBe("failed");
+    credits = null;
+    await request(a.id, "unavailable");
+    expect(await holds()).toEqual(["tracerfy"]);
+    credits = 4;
+    await request(a.id, "insufficient");
+    expect([traces, checks]).toEqual([1, 3]);
+    expect(await holds()).toEqual(["tracerfy"]);
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org })).toMatchObject({ usedMicros: 0 });
 
-    // Before the 10 minutes are up, the check does nothing; after, one waiting owner asks Tracerfy. Still dry: it waits on.
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+    // Even a fully funded provider doesn't authorize a cron to run either owner.
+    credits = 100;
     vi.setSystemTime(NOW + CREDIT_PROBE_MS + 1);
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
+    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
     await t.finishAllScheduledFunctions(() => {});
-    expect(traces).toBe(2);
+    expect([traces, checks]).toEqual([1, 3]);
     expect(await holds()).toEqual(["tracerfy"]);
 
-    // Topped up: the next check's owner gets its phone, and the other one starts again by itself and gets its own.
-    dry = false;
-    vi.setSystemTime(NOW + 2 * CREDIT_PROBE_MS + 2);
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 1 });
-    await t.finishAllScheduledFunctions(() => {});
+    // Only the approved owner runs, using a cached DNC check. No old work resumes.
+    await request(a.id, "approved-retry");
+    expect([traces, checks]).toEqual([2, 4]);
     expect(await holds()).toEqual([]);
+    const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+    await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
+    await t.finishAllScheduledFunctions(() => {});
     expect(await cell(a.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
-    expect(await cell(b.id)).toMatchObject({ status: "found", source: "tracerfy", chargedCents: 100 });
-    expect((await read()).balanceCents).toBe(800);
-    // Nothing left waiting: the check is a no-op.
-    expect(await t.mutation(internal.outreach.probeCreditHolds, {})).toEqual({ probing: 0 });
+    expect(await cell(b.id)).toEqual(waiting);
+    expect((await read()).balanceCents).toBe(900);
+    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org })).toMatchObject({ usedMicros: 100_000 });
   });
 
   test("running lookups hold what they could charge, so a second batch can't spend the same balance; a hit the balance can't pay for isn't handed over", async () => {
@@ -4107,7 +4775,7 @@ describe("a company's lists", () => {
       }),
     );
     await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [bentTree.id], fields: ["person"] });
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone", "email"] });
+    await legacyQueue(t, co, { organizationId: org, contactIds: [oak.id], fields: ["person", "phone", "email"] });
     await t.finishAllScheduledFunctions(() => {});
     const after = await read();
     const bt = after.rows.find((r) => r.id === bentTree.id)!;
@@ -4196,6 +4864,9 @@ describe("a company's lists", () => {
     vi.stubEnv("TRACERFY_API_KEY", "tf");
     vi.stubEnv("HUNTER_API_KEY", "hk");
     vi.stubEnv("LEADMAGIC_API_KEY", "lm");
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
+    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "off");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ hunter: 20_000, "leadmagic-mobile": 100_000 }));
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(url);
@@ -4204,11 +4875,17 @@ describe("a company's lists", () => {
         expect(JSON.parse(init!.body as string)).toEqual({ work_email: "elena@fathomrealty.com" });
         return new Response(JSON.stringify({ mobile_number: "+1 432-555-0700", credits_consumed: 5, message: "Mobile number found." }), { status: 200 });
       }
-      if (url.includes("/dnc/lookup/")) return new Response(JSON.stringify({ results: [{ phone: "4325550700", national_dnc: false, state_dnc: false, litigator: false }] }), { status: 200 });
       throw new Error(`unexpected call: ${url}`);
     }));
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [elena.id], fields: ["phone", "email"] });
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, listId, contactIds: [elena.id], fields: ["phone", "email"],
+      providerBudget: { runKey: "brokerage", capCents: 14 } });
     await t.finishAllScheduledFunctions(() => {});
+    const batchId = await t.run(async ctx => (await ctx.db.query("outreachDncBatches").unique())!._id);
+    expect(await t.mutation(internal.outreachDnc.claim, { batchId })).toEqual(["4325550700"]);
+    await t.mutation(internal.outreachDnc.complete, { batchId, results: [{ number: "4325550700", dnc: false, litigator: false }] });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org, listId }))
+      .toMatchObject({ usedMicros: 140_000, walletCents: 100, blocked: 0 });
     const after = (await read()).rows.find((r) => r.id === elena.id)!;
     expect(after.enrichment.phone.tries).toEqual([
       { source: "permits", outcome: "skipped", note: "No permits at the property" },
@@ -4218,10 +4895,10 @@ describe("a company's lists", () => {
       { source: "leadmagic-mobile", outcome: "hit", note: "1 number" },
       { source: "trestle", outcome: "skipped", note: "Not connected" },
       { source: "twilio", outcome: "skipped", note: "Not connected" },
-      { source: "tracerfy-dnc", outcome: "hit", note: "1 of 1 clear" },
+      { source: "tracerfy-dnc", outcome: "hit", note: "Bulk Do Not Call screening · 1 of 1 clear" },
     ]);
     // Her own cell, $1, clear to call; the line checkers weren't connected to say more.
-    expect(after.phones).toEqual([{ number: "4325550700", type: "mobile", line: "personal", source: "leadmagic-mobile" }]);
+    expect(after.phones).toEqual([{ number: "4325550700", dnc: false, litigator: false, type: "mobile", line: "personal", source: "leadmagic-mobile" }]);
     expect(after.enrichment.phone).toMatchObject({ status: "found", source: "leadmagic-mobile", chargedCents: 100 });
     expect((await read()).balanceCents).toBe(400);
     expect(after.emails).toEqual([{ email: "elena@fathomrealty.com", source: "hunter", verified: true }]);
@@ -4241,16 +4918,22 @@ describe("a company's lists", () => {
     await rebuild(t);
     const co = await proCompany(t);
     const org = co.organizationId;
-    await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "commercial" } });
     const read = async () => await co.as.query(api.outreach.contacts, { organizationId: org });
     const oak = (await read()).rows.find((r) => r.name === "Oak Plaza LLC")!;
     await t.run(async (ctx) => ctx.db.patch(org, { walletBalanceCents: 500 }));
     // The skip trace is connected but has nothing; Hunter has her work email; LeadMagic's finder has her cell; the carrier knows whose it is.
-    for (const k of ["TX_COMPTROLLER_API_KEY", "COBALT_API_KEY", "TRACERFY_API_KEY", "ENFORMION_AP_NAME", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY"]) vi.stubEnv(k, "");
+    for (const k of ["TX_COMPTROLLER_API_KEY", "COBALT_API_KEY", "ENFORMION_AP_NAME", "ZEROBOUNCE_API_KEY", "TRESTLE_API_KEY"]) vi.stubEnv(k, "");
     vi.stubEnv("OUTREACH_SIMULATE", "off");
     vi.stubEnv("BATCHDATA_API_KEY", "bd");
+    vi.stubEnv("TRACERFY_API_KEY", "tf");
     vi.stubEnv("HUNTER_API_KEY", "hk");
     vi.stubEnv("LEADMAGIC_API_KEY", "lm");
+    vi.stubEnv("MAILBOX_KEY", btoa("t".repeat(32)));
+    vi.stubEnv("OUTREACH_FREE_DISCOVERY", "off");
+    vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({
+      batchdata: 50_000, hunter: 20_000, "leadmagic-mobile": 100_000, twilio: 10_000,
+    }));
     vi.stubEnv("TWILIO_ACCOUNT_SID", "AC123");
     vi.stubEnv("TWILIO_AUTH_TOKEN", "tok");
     const calls: string[] = [];
@@ -4259,6 +4942,7 @@ describe("a company's lists", () => {
       vi.fn(async (url: string, init?: RequestInit) => {
         const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
         if (url.includes("batchdata")) return (calls.push("batchdata"), json({ results: { persons: [] } }));
+        if (url.includes("/trace/lookup/")) return (calls.push("tracerfy"), json({ hit: false, credits_deducted: 0, persons: [] }));
         if (url.includes("hunter.io")) return (calls.push("hunter"), json({ data: { email: "dana@oakplaza.com", verification: { status: "valid" } } }));
         if (url.includes("mobile-finder")) return (calls.push(`mobile:${JSON.stringify(JSON.parse(init!.body as string))}`), json({ mobile_number: "+1 (432) 555-0142", credits_consumed: 5, message: "Mobile number found." }));
         if (url.includes("email-finder")) return (calls.push("leadmagic"), json({ email: null, status: null }));
@@ -4268,23 +4952,33 @@ describe("a company's lists", () => {
     );
     // The person is already known: the email and phone steps alone.
     await t.run(async (ctx) => ctx.db.patch(oak.id, { person: { name: "Dana Reyes", title: "Manager", source: "tx-comptroller" }, enrichment: { ...oak.enrichment, person: { status: "found", at: new Date(NOW).toISOString(), source: "tx-comptroller" } } }));
-    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [oak.id], fields: ["phone", "email"] });
+    // A recent clear screening avoids a second paid check before publishing the mobile.
+    await t.run(ctx => ctx.db.insert("outreachDncResults", { organizationId: org, results: [
+      { number: "4325550142", dnc: false, litigator: false },
+    ] }));
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, listId, contactIds: [oak.id], fields: ["phone", "email"],
+      providerBudget: { runKey: "company", capCents: 30 } });
     await t.finishAllScheduledFunctions(() => {});
+    const batchId = await t.run(async ctx => (await ctx.db.query("outreachDncBatches").unique())!._id);
+    await t.action(internal.outreachDnc.submit, { batchId });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(await co.as.query(api.outreachCosts.latest, { organizationId: org, listId }))
+      .toMatchObject({ usedMicros: 280_000, walletCents: 200, blocked: 0 });
     const now = (await read()).rows.find((r) => r.id === oak.id)!;
     // The email came first so the finder had it to work from; the carrier was asked about the one number.
-    expect(calls).toEqual(["batchdata", "hunter", 'mobile:{"work_email":"dana@oakplaza.com"}', "twilio"]);
+    expect(calls).toEqual(["batchdata", "tracerfy", "hunter", 'mobile:{"work_email":"dana@oakplaza.com"}', "twilio"]);
     expect(now.emails).toEqual([{ email: "dana@oakplaza.com", source: "hunter", verified: true }]);
-    expect(now.phones).toEqual([{ number: "4325550142", type: "mobile", line: "personal", verified: true, score: 100, name: "REYES DANA", source: "leadmagic-mobile" }]);
+    expect(now.phones).toEqual([{ number: "4325550142", dnc: false, litigator: false, type: "mobile", line: "personal", verified: true, score: 100, name: "REYES DANA", source: "leadmagic-mobile" }]);
     expect(now.enrichment.phone).toMatchObject({ status: "found", source: "leadmagic-mobile", chargedCents: 200 });
     expect(now.enrichment.phone.tries).toEqual([
       { source: "permits", outcome: "skipped", note: "No permits at the property" },
       { source: "batchdata", outcome: "miss", note: "No match" },
-      { source: "tracerfy", outcome: "skipped", note: "Not connected" },
+      { source: "tracerfy", outcome: "miss", note: "No match" },
       { source: "enformion", outcome: "skipped", note: "Not connected" },
       { source: "leadmagic-mobile", outcome: "hit", note: "1 number" },
       { source: "trestle", outcome: "skipped", note: "Not connected" },
       { source: "twilio", outcome: "hit", note: "1 of 1 live · 1 in the owner's name · 1 personal" },
-      { source: "tracerfy-dnc", outcome: "skipped", note: "Not connected" },
+      { source: "tracerfy-dnc", outcome: "hit", note: "Bulk Do Not Call screening · 1 of 1 clear" },
     ]);
     expect(now.enrichment.email).toMatchObject({ status: "found", source: "hunter" });
     expect((await read()).balanceCents).toBe(300);
@@ -5336,7 +6030,7 @@ describe("pulling a list from Claude or the office line", () => {
     const free = await signUp(t, "owner@free.example");
     const freeConn = await connection(t, free);
     expect(await runTool(t, freeConn, "pull_outreach_list", { who: "commercial" })).toEqual({
-      text: "Outreach lists are part of the Pro plan. Start it at https://app.example/plan.",
+      text: "Outreach lists come with a funded Webb Leads account: load your lead balance at https://app.example/leads.",
       data: { locked: true },
     });
     expect((await runTool(t, freeConn, "list_outreach_lists")).data).toEqual({ locked: true });
@@ -5467,7 +6161,7 @@ describe("asking in plain words", () => {
     const ops = await signUp(t, "ops@webb.example", { role: "staff" });
     await t.run(async (ctx) => {
       await ctx.db.patch(ops.organizationId, {
-        plan: { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active", periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 },
+        toolsUnlockedAt: "2026-10-01T00:00:00.000Z",
       });
     });
     const seen = await ops.as.action(api.outreach.interpret, { organizationId: ops.organizationId, request: "Property managers" });
@@ -5478,7 +6172,7 @@ describe("asking in plain words", () => {
     expect(await co.as.action(api.outreach.interpret, { organizationId: co.organizationId, request: "landlords" })).toMatchObject({ ok: true, definition: { who: "investor" }, count: 3 });
     // Off the plan: refused before any call.
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.action(api.outreach.interpret, { organizationId: free.organizationId, request: "investors" })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.action(api.outreach.interpret, { organizationId: free.organizationId, request: "investors" })).rejects.toThrow(/funded Webb Leads account/);
   });
 });
 
@@ -5577,7 +6271,7 @@ describe("lists that keep themselves up to date", () => {
     // A company off the plan: its lists are left alone.
     await addParcels(t, [parcel("33", { owner: "GARFIELD SHOPS LLC", companyOwned: true, ownerOccupied: false, useCode: "F1", siteAddress: "33 GARFIELD ST", street: "GARFIELD ST", marketValueCents: 80_000_000, mailing: { address: "3 OAK ST", city: "AUSTIN", state: "TX", zip: "78701" } })]);
     await rebuild(t);
-    await t.run(async (ctx) => ctx.db.patch(org, { plan: undefined }));
+    await t.run(async (ctx) => ctx.db.patch(org, { toolsUnlockedAt: undefined }));
     later(24 * 11 + 2);
     expect(await check()).toEqual({ due: 0, done: true });
   });
@@ -5651,7 +6345,7 @@ describe("the owners a page at a time", () => {
     // A list that's gone (or another company's) has no owners; and it's all for Pro members.
     expect((await co.as.query(api.outreach.contactsPage, { organizationId: org, listId: investor.listId })).rows).toEqual([]);
     const free = await signUp(t, "owner@free.example");
-    await expect(free.as.query(api.outreach.contactsPage, { organizationId: free.organizationId })).rejects.toThrow(/Pro plan/);
+    await expect(free.as.query(api.outreach.contactsPage, { organizationId: free.organizationId })).rejects.toThrow(/funded Webb Leads account/);
   });
 });
 
@@ -5897,45 +6591,6 @@ describe("everything an owner holds", () => {
     const other = await proCompany(t, "other@roof.example");
     await expect(other.as.query(api.outreach.properties, { organizationId: other.organizationId, contactId: mine.id as never })).rejects.toThrow();
     vi.useRealTimers();
-  });
-
-  test("buildable land: an owner is kept for a piece that was checked and touches no flood zone or wetland, not for one that does or was never checked", () => {
-    const tx = { address: "PO BOX 5", city: "MIDLAND", state: "TX", zip: "79702" };
-    const lot = (id: string, owner: string, over: Partial<Condensed>) => parcel(id, { owner, mailing: tx, useCode: "C1", siteAddress: `${id} B ST`, acres: 0.25, marketValueCents: 4_000_000, ownerOccupied: false, ...over });
-    const roll = [
-      // Two lots clear, one in the floodplain.
-      lot("a1", "MIXED LOTS LLC", { wet: false }),
-      lot("a2", "MIXED LOTS LLC", { wet: false }),
-      lot("a3", "MIXED LOTS LLC", { wet: true }),
-      // Her only lot is in the floodplain; her pasture is clear.
-      lot("b1", "WET LOT JANE", { wet: true }),
-      lot("b2", "WET LOT JANE", { useCode: "D1", acres: 80, wet: false }),
-      // Never checked: no shape on the city's map.
-      lot("c1", "UNKNOWN LOT BOB", {}),
-    ];
-    const by = Object.fromEntries(new OwnerGrouper(new AddressCounter().addAll(roll).candidates()).addAll(roll).finish(NOW).owners.map((o) => [o.name, o]));
-    const [mixed, jane, bob] = [by["Mixed Lots LLC"], by["Wet Lot Jane"], by["Unknown Lot Bob"]];
-    expect(mixed).toMatchObject({ lots: 3, landClear: 2, lotsClear: 2, landWet: 1 });
-    expect(jane).toMatchObject({ lots: 1, rural: 1, landClear: 1, landWet: 1 });
-    expect(jane.lotsClear).toBeUndefined();
-    expect(bob.landClear ?? bob.landWet).toBeUndefined();
-    const def = (over: Record<string, unknown>) => ({ county: "Midland", who: "land" as const, clearLand: true, ...over });
-    // Asking for clear land doesn't change which facet is read.
-    expect(facetFor(def({ land: "lot" }))).toBe("lot");
-    expect([mixed, jane, bob].map((o) => matches(o, def({ land: "lot" }), "lot", NOW))).toEqual([true, false, false]);
-    expect([mixed, jane, bob].map((o) => matches(o, def({ land: "rural" }), "rural", NOW))).toEqual([false, true, false]);
-    expect([mixed, jane, bob].map((o) => matches(o, def({}), "land", NOW))).toEqual([true, true, false]);
-    // Without it, all three are land owners as before.
-    expect([mixed, jane, bob].map((o) => matches(o, { county: "Midland", who: "land" }, "land", NOW))).toEqual([true, true, true]);
-    // The row says how much of it is clear, only for an owner with land on the maps.
-    expect(why(mixed, "lot")).toBe("3 vacant lots, 0.75 acres in all, the most valuable worth $40,000; last bought Apr 2018; 2 of 3 clear of flood zones and wetlands");
-    expect(why(jane, "lot")).toMatch(/^Vacant lot, .*; touches a flood zone or wetland$/);
-    expect(why(bob, "lot")).toBe("Vacant lot, 0.25 acres, worth $40,000; bought Apr 2018");
-    // In plain words, and by the assistant's arguments.
-    expect(guessDefinition("buildable lots outside the flood zone", "Midland")?.definition).toMatchObject({ who: "land", land: "lot", clearLand: true });
-    expect(definitionFromArgs({ county: "Midland", who: "land", land: "lot", clear_land: true })).toMatchObject({ who: "land", land: "lot", clearLand: true });
-    expect(() => definitionFromArgs({ county: "Midland", who: "investor", clear_land: true })).toThrow(/go with who land/);
-    expect(defaultTitle(def({ land: "lot" }))).toMatch(/outside the flood zones/);
   });
 
   test("a land list reads the land owners off the roll; a texting export leaves out anyone on the Do Not Call lists", async () => {

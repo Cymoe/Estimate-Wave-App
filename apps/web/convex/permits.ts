@@ -14,7 +14,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { nowIso, requireMember, requireStaff, requireUser } from "./lib/access";
-import { planSummary } from "./marketplace";
+import { toolsSummary } from "./lib/tools";
 import { FIELDS_VERSION, MIDLAND, PERMIT_FIELDS, isOccupancy, monthOf, rowsToPermits } from "./lib/permits";
 import { MIDLAND_ENERGOV, detailsFrom, permitGuid } from "./lib/energov";
 import { MIDLAND_PARCELS, addressKey } from "./lib/parcels";
@@ -352,7 +352,7 @@ const recent = async (ctx: QueryCtx, from: string) =>
 /**
  * Permits applied for near a company in the last `days` (7 to 90), newest
  * first, with which are in its trades: the Webb Report's permit list.
- * Part of the Pro plan; without it the counts still show.
+ * Comes with a funded account (lib/tools.ts); without it the counts still show.
  */
 export const near = query({
   args: { organizationId: v.id("organizations"), days: v.optional(v.number()) },
@@ -369,13 +369,13 @@ export const near = query({
       singleFamily: rows.filter((p) => p.name === "Residential - Building" && p.workClass === "Single Family").length,
       inMyTrades: rows.filter(matches).length,
     };
-    const plan = organization.plan ? planSummary(organization.plan, Date.now()) : null;
+    const tools = toolsSummary(organization);
     const source = await ctx.db
       .query("permitSources")
       .withIndex("by_source", (q) => q.eq("source", MIDLAND.source))
       .unique();
-    const base = { county: MIDLAND.county, syncedAt: source?.syncedAt, summary, plan };
-    if (!plan?.active) return { ...base, locked: true as const, permits: [] };
+    const base = { county: MIDLAND.county, syncedAt: source?.syncedAt, summary, tools };
+    if (!tools.unlocked) return { ...base, locked: true as const, permits: [] };
     return {
       ...base,
       locked: false as const,

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Download } from 'lucide-react';
 import { sellersAPI } from '../../lib/api';
 import { LISTS, toCsv, type ListKey } from '../../../convex/lib/signals';
 import { Dialog, secondary } from './ui';
@@ -33,11 +33,7 @@ interface Sellers {
 /** The counties whose homes are scored, as the switch names them. */
 export const SELLER_COUNTY_LABELS: Record<string, string> = { Midland: 'Midland', Ector: 'Odessa (Ector)' };
 
-interface Status {
-  source: { syncedAt: string; fetched: number; added: number; updated: number; error?: string } | null;
-  stacked: number;
-  total: number;
-}
+type CitySource = { syncedAt: string; fetched: number; error?: string };
 
 interface HomeDetail {
   address: string;
@@ -56,10 +52,24 @@ const year = (date?: string) => (date ? date.slice(0, 4) : '');
 const outOfState = (h: SellerHome) => Boolean(h.mailing.state && !['TX', 'TEXAS'].includes(h.mailing.state.toUpperCase()));
 const label = (key: string) => LISTS[key as ListKey]?.label ?? key;
 
-/** The current result as a CSV for direct mail or a dialer. */
+/** Research CSV. Includes all matching properties, including those flagged for pre-foreclosure. */
 export function sellersCsv(homes: SellerHome[]): string {
   return toCsv(
-    ['Property address', 'Owner', 'Owner 2', 'Mailing address', 'Mailing city', 'Mailing state', 'Mailing zip', 'Lists', 'Score', 'Code cases', 'Last record', 'Market value', 'Owned since'],
+    [
+      'Property address',
+      'Owner',
+      'Owner 2',
+      'Mailing address',
+      'Mailing city',
+      'Mailing state',
+      'Mailing zip',
+      'Lists',
+      'Score',
+      'Code cases',
+      'Last record',
+      'Market value',
+      'Owned since',
+    ],
     homes.map((h) => [
       h.address,
       h.owner,
@@ -74,7 +84,7 @@ export function sellersCsv(homes: SellerHome[]): string {
       h.lastSignalAt?.slice(0, 10),
       h.marketValueCents ? Math.round(h.marketValueCents / 100) : '',
       h.deedDate,
-    ]),
+    ])
   );
 }
 
@@ -94,10 +104,16 @@ function HomeDialog({ parcelId, onClose }: { parcelId: string; onClose: () => vo
   const [home, setHome] = useState<HomeDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    sellersAPI.home(parcelId).then(setHome).catch((err) => setError(errorText(err)));
+    sellersAPI
+      .home(parcelId)
+      .then((result: HomeDetail | null) => {
+        if (result) setHome(result);
+        else setError('This property is no longer on the roll.');
+      })
+      .catch((err) => setError(errorText(err)));
   }, [parcelId]);
   return (
-    <Dialog title={home ? home.address : 'Loading…'} onClose={onClose} wide>
+    <Dialog title={home ? home.address : error ? 'Property records' : 'Loading…'} onClose={onClose} wide>
       {error && <p className="text-sm text-red-300">{error}</p>}
       {home && (
         <div className="space-y-3" data-testid="seller-home">
@@ -114,7 +130,13 @@ function HomeDialog({ parcelId, onClose }: { parcelId: string; onClose: () => vo
           {home.roll && (
             <p className="text-xs text-gray-400" data-testid="seller-roll">
               {[
-                home.roll.homestead === true ? (home.roll.over65 ? 'Over-65 homestead' : 'Homestead: the owner lives here') : home.roll.homestead === false ? 'No homestead' : '',
+                home.roll.homestead === true
+                  ? home.roll.over65
+                    ? 'Over-65 homestead'
+                    : 'Homestead: the owner lives here'
+                  : home.roll.homestead === false
+                    ? 'No homestead'
+                    : '',
                 home.roll.homesteadDroppedAt ? `homestead dropped ${day(home.roll.homesteadDroppedAt)}` : '',
                 home.roll.returnedMail ? "the district's mail came back" : '',
                 home.roll.deedDate ? `owned since ${year(home.roll.deedDate)}` : '',
@@ -123,6 +145,7 @@ function HomeDialog({ parcelId, onClose }: { parcelId: string; onClose: () => vo
                 .join(' · ')}
             </p>
           )}
+          {home.lists.includes('pre_foreclosure') && <p className="text-sm text-amber-200">Research only. Do not contact this owner.</p>}
           {home.foreclosures.length > 0 && (
             <p className="text-sm text-amber-200/90">
               {home.foreclosures.map((f) => `Courthouse auction ${f.saleDate}: ${f.status.replace(/_/g, ' ')}`).join(' · ')}
@@ -152,49 +175,54 @@ function HomeDialog({ parcelId, onClose }: { parcelId: string; onClose: () => vo
 }
 
 /**
- * The motivated-seller lists investors work, from Midland's public records
- * and the appraisal roll, stacked per home: pick lists to narrow it down,
- * open a home for its records, export the result for direct mail.
+ * Staff can intersect the seller records in either county without creating
+ * contacts. The research export includes all pages of property records.
  */
-export function SellersCard() {
+export function SellersCard({ onPreview }: { onPreview?: (county: string, picked: ListKey[], minLists: number) => void }) {
   const [county, setCounty] = useState('Midland');
   const [picked, setPicked] = useState<ListKey[]>([]);
   const [minLists, setMinLists] = useState(1);
   const [data, setData] = useState<Sellers | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
+  const [source, setSource] = useState<CitySource | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [syncing, setSyncing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [exported, setExported] = useState<number | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const [d, s] = await Promise.all([sellersAPI.sellers({ lists: picked, minLists, limit: 200, county }), sellersAPI.status()]);
-      setData(d);
-      setStatus(s);
-    } catch (err) {
-      setNote(`The lists couldn't be loaded: ${errorText(err)}`);
-    }
-  }, [picked, minLists, county]);
+  // City records cover Midland only. County totals come from the filtered query's county summary.
   useEffect(() => {
-    load();
-  }, [load]);
+    sellersAPI
+      .status()
+      .then((s: { source: CitySource | null }) => setSource(s.source))
+      .catch(() => setSource(null));
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    setLoading(true);
+    setNote(null);
+    setLoadError(null);
+    sellersAPI
+      .sellers({ lists: picked, minLists, limit: 200, county })
+      .then(
+        (d: Sellers) => {
+          if (live) setData(d);
+        },
+        (err: unknown) => {
+          if (live) setLoadError(errorText(err));
+        }
+      )
+      .finally(() => {
+        if (live) setLoading(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [picked, minLists, county, retry]);
 
   const toggle = (key: ListKey) => setPicked((p) => (p.includes(key) ? p.filter((k) => k !== key) : [...p, key]));
-
-  const sync = async () => {
-    setSyncing(true);
-    setNote(null);
-    try {
-      const r: { full?: boolean } = await sellersAPI.syncNow();
-      setNote(`Reading the city's records${r.full ? ' (all of them, the first time: a few minutes)' : ''}. The lists update as it goes.`);
-      await load();
-    } catch (err) {
-      setNote(errorText(err));
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   /** Every home matching the filters, not just the 200 on screen, a page at a time. */
   const exportAll = async () => {
@@ -219,60 +247,58 @@ export function SellersCard() {
     }
   };
 
-  const s = status?.source;
+  const s = county === 'Midland' ? source : null;
   return (
     <section className="space-y-4" aria-label="Motivated sellers">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="text-xs text-gray-500 max-w-2xl" data-testid="sellers-status">
-          {s
-            ? `City records read ${day(s.syncedAt)} · ${s.fetched.toLocaleString()} records${s.error ? ` · failed: ${s.error}` : ''} · ${(status?.total ?? 0).toLocaleString()} homes on a list, ${(status?.stacked ?? 0).toLocaleString()} on 2 or more`
-            : 'Not read yet. The deploy and a daily job read code violations, dilapidated buildings, demolition orders and stalled permits.'}
-        </p>
-        <div className="flex gap-2">
-          <button type="button" className={secondary} onClick={sync} disabled={syncing}>
-            <RefreshCw className="w-4 h-4" />
-            {syncing ? 'Reading…' : 'Sync now'}
-          </button>
-          <button
-            type="button"
-            className={secondary}
-            disabled={!data?.homes.length || exported !== null}
-            onClick={exportAll}
-          >
-            <Download className="w-4 h-4" />
-            {exported === null ? 'Export CSV' : `Exporting… ${exported.toLocaleString()}`}
-          </button>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="County">
+          {(data?.counties ?? Object.keys(SELLER_COUNTY_LABELS)).map((c) => (
+            <button
+              key={c}
+              type="button"
+              aria-pressed={county === c}
+              disabled={exported !== null}
+              onClick={() => {
+                if (county === c) return;
+                setCounty(c);
+                setData(null);
+              }}
+              className={`text-sm px-3 rounded border min-h-[44px] ${county === c ? 'border-[#336699] bg-[#336699]/20 text-white' : 'border-[#333] text-gray-300'}`}
+            >
+              {SELLER_COUNTY_LABELS[c] ?? c}
+            </button>
+          ))}
         </div>
+        <button
+          type="button"
+          className={secondary}
+          disabled={loading || !!loadError || (!data?.homes.length && !data?.more) || exported !== null}
+          onClick={exportAll}
+        >
+          <Download className="w-4 h-4" />
+          {exported === null ? 'Export CSV' : `Exporting… ${exported.toLocaleString()}`}
+        </button>
       </div>
+      {data && (
+        <p className="text-xs text-gray-400" data-testid="sellers-status">
+          {s && `City records read ${day(s.syncedAt)} · ${s.fetched.toLocaleString()} records${s.error ? ` · failed: ${s.error}` : ''} · `}
+          {data.total.toLocaleString()} homes on a list, {data.stacked.toLocaleString()} on 2 or more
+        </p>
+      )}
       {note && (
         <p className="text-xs text-gray-300" role="status">
           {note}
         </p>
       )}
 
-      <div className="flex flex-wrap gap-2" role="group" aria-label="County">
-        {(data?.counties ?? Object.keys(SELLER_COUNTY_LABELS)).map((c) => (
-          <button
-            key={c}
-            type="button"
-            aria-pressed={county === c}
-            onClick={() => {
-              setCounty(c);
-              setData(null);
-            }}
-            className={`text-sm px-3 py-1.5 rounded border min-h-[36px] ${county === c ? 'border-[#336699] bg-[#336699]/20 text-white' : 'border-[#333] text-gray-300'}`}
-          >
-            {SELLER_COUNTY_LABELS[c] ?? c}
-          </button>
-        ))}
-      </div>
-
+      <p className="text-sm text-gray-300">Homes must match every selected list. The minimum counts all lists a home appears on.</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Lists">
         {(data?.lists ?? []).map((l) => (
           <button
             key={l.key}
             type="button"
             aria-pressed={picked.includes(l.key)}
+            disabled={exported !== null}
             onClick={() => toggle(l.key)}
             className={`text-sm px-3 py-1.5 rounded-full border min-h-[36px] ${
               picked.includes(l.key) ? 'border-[#336699] bg-[#336699] text-white' : 'border-[#333] text-gray-300'
@@ -282,31 +308,73 @@ export function SellersCard() {
           </button>
         ))}
       </div>
-      <label className="flex items-center gap-2 text-sm text-gray-300">
-        On at least
-        <select
-          aria-label="Minimum lists"
-          value={minLists}
-          onChange={(e) => setMinLists(Number(e.target.value))}
-          className="bg-[#181818] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-        >
-          {[1, 2, 3, 4, 5].map((n) => (
-            <option key={n} value={n}>
-              {n}
-            </option>
-          ))}
-        </select>
-        list{minLists === 1 ? '' : 's'}
-      </label>
+      <div className="flex items-center gap-4 flex-wrap">
+        <label className="flex items-center gap-2 text-sm text-gray-300">
+          On at least
+          <select
+            aria-label="Minimum lists"
+            disabled={exported !== null}
+            value={minLists}
+            onChange={(e) => setMinLists(Number(e.target.value))}
+            className="bg-[#181818] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
+          >
+            {Array.from({ length: Object.keys(LISTS).length }, (_, i) => i + 1).map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          list{minLists === 1 ? '' : 's'}
+        </label>
+        {(picked.length > 0 || minLists > 1) && (
+          <button
+            type="button"
+            className="text-sm text-[#7fb0e0] hover:text-white"
+            disabled={exported !== null}
+            onClick={() => {
+              setPicked([]);
+              setMinLists(1);
+            }}
+          >
+            Clear filters
+          </button>
+        )}
+      </div>
 
-      {data === null ? (
+      {onPreview && (
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            className="min-h-[44px] bg-[#336699] hover:bg-[#2a5580] text-sm text-white px-4 disabled:opacity-50"
+            onClick={() => onPreview(county, picked, minLists)}
+            disabled={picked.includes('pre_foreclosure') || loading || !!loadError}
+          >
+            Preview Likely to sell
+          </button>
+          <p className="text-sm text-gray-400 max-w-xl">
+            {picked.includes('pre_foreclosure')
+              ? 'Remove Pre-foreclosure to preview an Outreach list. Those records are for research only.'
+              : 'Only eligible owners whose highest-scoring home matches these filters can enter the list. Homes posted for foreclosure are excluded.'}
+          </p>
+        </div>
+      )}
+
+      {loadError ? (
+        <p role="alert" className="text-sm text-red-300">
+          Couldn’t load the lists. {loadError}{' '}
+          <button type="button" className="underline" onClick={() => setRetry((n) => n + 1)}>
+            Try again
+          </button>
+        </p>
+      ) : loading || data === null ? (
         <p className="text-sm text-gray-500">Loading…</p>
       ) : data.homes.length === 0 ? (
-        <p className="text-sm text-gray-500">No homes on {picked.length ? 'all of those lists' : 'any list'} yet.</p>
+        <p className="text-sm text-gray-400">{data.more ? 'No matches in the preview. Export CSV checks every home.' : 'No homes match these filters.'}</p>
       ) : (
         <>
           <p className="text-xs text-gray-400" data-testid="sellers-count">
-            {data.homes.length.toLocaleString()} home{data.homes.length === 1 ? '' : 's'}, highest score first{data.more ? ' (the top ones; Export CSV takes them all)' : ''}
+            {data.homes.length.toLocaleString()} home{data.homes.length === 1 ? '' : 's'}, highest score first.{' '}
+            {data.more && 'Export CSV includes every matching home.'}
           </p>
           <ul className="divide-y divide-[#2A2A2A] border border-[#2A2A2A] rounded" data-testid="sellers">
             {data.homes.map((h) => (
@@ -314,11 +382,14 @@ export function SellersCard() {
                 <button type="button" onClick={() => setOpen(h.parcelId)} className="w-full text-left px-3 py-3 [@media(hover:hover)]:hover:bg-[#181818]">
                   <span className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="text-sm text-white">{h.address}</span>
+                    {h.lists.includes('pre_foreclosure') && <span className="text-xs text-amber-200">Research only · Do not contact</span>}
                     <span className="text-xs text-gray-400">score {h.score}</span>
                   </span>
                   <span className="block text-xs text-gray-400 mt-0.5">
                     {h.owner}
-                    {h.mailing.address ? ` · mail to ${h.mailing.address}${h.mailing.city ? `, ${h.mailing.city}` : ''}${h.mailing.state ? ` ${h.mailing.state}` : ''}` : ''}
+                    {h.mailing.address
+                      ? ` · mail to ${h.mailing.address}${h.mailing.city ? `, ${h.mailing.city}` : ''}${h.mailing.state ? ` ${h.mailing.state}` : ''}`
+                      : ''}
                     {outOfState(h) ? ' · out of state' : ''}
                   </span>
                   <span className="flex flex-wrap gap-1 mt-1.5">

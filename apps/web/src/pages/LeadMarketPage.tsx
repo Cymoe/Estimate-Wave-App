@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Building2, Check, ChevronDown, ChevronUp, Inbox, Link2, MapPin, Phone, Plus, Send, Tag, Trash2, X } from 'lucide-react';
 import { applicationsAPI, fundingAPI, industriesAPI, leadsAPI, marketplaceAPI, permitsAPI, walletAPI } from '../lib/api';
 import { copyText } from '../components/estimates/estimateActions';
@@ -22,6 +22,7 @@ import {
   usePendingCredits,
   useWallet,
 } from '../lib/live';
+import { DataSourcesCard, LegacyRealEstateRedirect } from '../components/ops/DataSourcesCard';
 import { OpsErrorBoundary } from '../components/ops/OpsErrorBoundary';
 import { isStaff, isSuperAdmin } from '../lib/roles';
 import { TeamCard } from '../components/ops/TeamCard';
@@ -36,7 +37,8 @@ import { leadRoute } from '../components/market/leadRoute';
 import { Confirmed } from '../components/market/Confirmed';
 import { STATUSES, type Lead } from '../components/leads/leadTypes';
 import type { WalletSummary } from '../components/market/WalletBar';
-import { CREDIT_REASON_LABELS, WalletHistory, money, planLabel, suggestedBonus, type PlanSummary } from '../components/market/wallet';
+import { CREDIT_REASON_LABELS, WalletHistory, money, suggestedBonus } from '../components/market/wallet';
+import type { ToolsSummary } from '../components/market/tools';
 import { dropsToFloor, pricingFor } from '../services/auction';
 
 interface Trade {
@@ -62,35 +64,12 @@ interface Application {
   supply?: Array<{ trade: string; tradeName: string; sold30: number; forSale: number; fundedBidders: number; topBidCents: number | null }>;
 }
 
-/** The plan mix in the totals row, in the order it reads best. */
-const PLAN_STATES = ['Pro', 'trial', 'no plan', 'paused', 'ending', 'ended'] as const;
-function planState(plan: PlanSummary | null | undefined): (typeof PLAN_STATES)[number] {
-  if (!plan) return 'no plan';
-  switch (plan.status) {
-    case 'active':
-      return 'Pro';
-    case 'trial':
-      return plan.active ? 'trial' : 'ended';
-    case 'past_due':
-      return 'paused';
-    case 'cancelled':
-      return plan.active ? 'ending' : 'ended';
-  }
-}
-
-/** How strong a company's plan is, for sorting: paying Pro first, no plan last. */
-function planRank(plan: PlanSummary | null | undefined): number {
-  if (!plan) return 0;
-  switch (plan.status) {
-    case 'active':
-      return plan.monthlyCents > 0 ? 6 : 5;
-    case 'trial':
-      return plan.active ? 4 : 1;
-    case 'cancelled':
-      return plan.active ? 3 : 1;
-    case 'past_due':
-      return 2;
-  }
+/** "Unlocked", "Unlocked by you", or how far the company is from the minimum that unlocks the tools. */
+export function toolsLabel(company: { tools?: ToolsSummary; loadedCents?: number }): string {
+  const tools = company.tools;
+  if (tools?.unlocked) return tools.by === 'owner' ? 'Unlocked by you' : 'Unlocked';
+  const minimum = tools?.minimumCents ?? 500_000;
+  return `Locked · ${money(Math.min(company.loadedCents ?? 0, minimum))} of ${money(minimum)}`;
 }
 
 type CompanySortKey = 'name' | 'balance' | 'leads' | 'spent' | 'plan' | 'won';
@@ -115,11 +94,9 @@ function compareCompanies(a: Company, b: Company, key: CompanySortKey, desc: boo
       diff = a.wonCents - b.wonCents;
       break;
     case 'plan':
-      diff = planRank(a.plan) - planRank(b.plan);
-      // Two trials, or two plans ending: the one with more time left is stronger.
-      if (diff === 0 && a.plan && b.plan && a.plan.active && b.plan.active && a.plan.status === b.plan.status) {
-        diff = Date.parse(a.plan.nextChargeAt) - Date.parse(b.plan.nextChargeAt);
-      }
+      // Unlocked first; among the locked, whoever has loaded more is closer.
+      diff = Number(Boolean(a.tools?.unlocked)) - Number(Boolean(b.tools?.unlocked));
+      if (diff === 0) diff = (a.loadedCents ?? 0) - (b.loadedCents ?? 0);
       break;
   }
   if (diff === 0) return byName;
@@ -188,7 +165,9 @@ interface Company {
   phone?: string;
   city?: string;
   leadTrades: string[];
-  plan?: PlanSummary | null;
+  /** The tools that come with the leads, and the real money loaded toward the minimum that unlocks them. */
+  tools?: ToolsSummary;
+  loadedCents?: number;
   balanceCents: number;
   leads30d: number;
   spent30dCents: number;
@@ -218,10 +197,8 @@ interface CreditRequest {
   requestedAt: string;
 }
 
-type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'website' | 'calls' | 'forsale' | 'sold' | 'companies' | 'prices';
-const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'website', 'calls', 'forsale', 'sold', 'companies', 'prices'];
-/** Tabs that moved to the Real estate side of Ops; old links forward there. */
-const REAL_ESTATE_TABS = ['sellers', 'auction', 'sources'];
+type Tab = 'demand' | 'intake' | 'ads' | 'content' | 'website' | 'calls' | 'sources' | 'forsale' | 'sold' | 'companies' | 'prices';
+const TABS: Tab[] = ['demand', 'intake', 'ads', 'content', 'website', 'calls', 'sources', 'forsale', 'sold', 'companies', 'prices'];
 /** Old names in links that were already sent (emails, bookmarks) still open the right tab. */
 const OLD_TAB_NAMES: Record<string, Tab> = { delivered: 'sold', inbox: 'forsale', listed: 'forsale' };
 const isTab = (value: string | null): value is Tab => TABS.includes(value as Tab);
@@ -259,6 +236,7 @@ const TAB_TITLES: Record<Tab, string> = {
   content: 'Content',
   website: 'Website',
   calls: 'Calls',
+  sources: 'Data Sources',
   forsale: 'For sale',
   sold: 'Sold',
   companies: 'Companies',
@@ -533,101 +511,34 @@ function SendToDialog({
 }
 
 /** One company: its balance, payments, credit requests, leads and history. */
-/** The company's monthly plan: status, price and claims, and a one-tap comp. */
-function PlanSection({ company }: { company: Company }) {
-  const plan = company.plan ?? null;
-  const [monthly, setMonthly] = useState(String((plan?.monthlyCents ?? 9900) / 100));
-  const [claims, setClaims] = useState(String(plan?.claimsIncluded ?? 10));
-  const [extra, setExtra] = useState(String((plan?.extraClaimCents ?? 1500) / 100));
+/** The tools that come with the leads: whether this company has them, and the owner's switch to give or take them by hand. */
+function ToolsSection({ company }: { company: Company }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setMonthly(String((plan?.monthlyCents ?? 9900) / 100));
-    setClaims(String(plan?.claimsIncluded ?? 10));
-    setExtra(String((plan?.extraClaimCents ?? 1500) / 100));
-  }, [plan?.monthlyCents, plan?.claimsIncluded, plan?.extraClaimCents]);
-  const save = async (changes: Parameters<typeof marketplaceAPI.setPlan>[1]) => {
+  const unlocked = Boolean(company.tools?.unlocked);
+  const set = async (on: boolean) => {
     setBusy(true);
     setError(null);
     try {
-      await marketplaceAPI.setPlan(company.id, changes);
+      await marketplaceAPI.setToolsUnlocked(company.id, on);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The plan couldn't be saved");
+      setError(err instanceof Error ? err.message : "That didn't save");
     } finally {
       setBusy(false);
     }
   };
-  const cents = (value: string) => Math.round(Number(value) * 100);
-  const savePrices = () => save({ monthlyCents: cents(monthly), claimsIncluded: Math.round(Number(claims)), extraClaimCents: cents(extra) });
   return (
-    <section data-testid="plan-section">
-      <h3 className="text-sm font-medium text-white mb-2">Plan</h3>
-      <div className="flex flex-wrap items-center gap-2 mb-2">
-        <span className={`text-sm ${plan?.active ? 'text-emerald-300' : 'text-gray-400'}`}>{planLabel(plan)}</span>
-        {plan && (
-          <span className="text-xs text-gray-500">
-            · {plan.claimsLeft} of {plan.claimsIncluded} claims left · next{' '}
-            {new Date(plan.nextChargeAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
-          </span>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-2 mb-2">
-        <select
-          aria-label="Plan status"
-          value={plan?.status ?? ''}
-          disabled={busy}
-          onChange={(e) => e.target.value && save({ status: e.target.value as PlanSummary['status'] })}
-          className="bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-        >
-          <option value="" disabled>
-            No plan
-          </option>
-          <option value="trial">Trial</option>
-          <option value="active">Pro</option>
-          <option value="past_due">Paused (past due)</option>
-          <option value="cancelled">Cancelled</option>
-        </select>
-        {!(plan?.status === 'active' && plan.monthlyCents === 0) && (
-          <button type="button" disabled={busy} onClick={() => save({ status: 'active', monthlyCents: 0 })} className={secondary}>
-            Comp this company
-          </button>
-        )}
-      </div>
-      <div className="flex flex-wrap items-end gap-2">
-        <label className="text-xs text-gray-500">
-          $/month
-          <input
-            aria-label="Monthly price"
-            value={monthly}
-            onChange={(e) => setMonthly(e.target.value)}
-            inputMode="decimal"
-            className="block w-20 bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-          />
-        </label>
-        <label className="text-xs text-gray-500">
-          Claims included
-          <input
-            aria-label="Claims included"
-            value={claims}
-            onChange={(e) => setClaims(e.target.value)}
-            inputMode="numeric"
-            className="block w-20 bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-          />
-        </label>
-        <label className="text-xs text-gray-500">
-          $/extra claim
-          <input
-            aria-label="Extra claim price"
-            value={extra}
-            onChange={(e) => setExtra(e.target.value)}
-            inputMode="decimal"
-            className="block w-20 bg-[#1A1A1A] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-          />
-        </label>
-        <button type="button" disabled={busy} onClick={savePrices} className={secondary}>
-          Save plan
+    <section data-testid="tools-section">
+      <h3 className="text-sm font-medium text-white mb-2">Tools</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`text-sm ${unlocked ? 'text-emerald-300' : 'text-gray-400'}`}>{toolsLabel(company)}</span>
+        <button type="button" disabled={busy} onClick={() => set(!unlocked)} className={secondary}>
+          {unlocked ? 'Lock the tools' : 'Unlock by hand'}
         </button>
       </div>
+      <p className="mt-1 text-xs text-gray-500">
+        Estimates, Price Book, Projects, Outreach and the Vault. They unlock by themselves, for good, once a company has loaded {money(company.tools?.minimumCents ?? 500_000)}.
+      </p>
       {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
     </section>
   );
@@ -1004,7 +915,7 @@ function CompanyPanel({
             {confirmDialog}
           </section>
 
-          {owner && <PlanSection company={company} />}
+          {owner && <ToolsSection company={company} />}
 
           <section>
             <h3 className="text-sm font-medium text-white mb-2">Standing bids</h3>
@@ -1305,13 +1216,17 @@ const LeadMarketPage: React.FC = () => {
   // Where you are lives in the address (?tab=…&company=…), so Back works, a
   // refresh keeps the tab, and a link in an email opens the right panel.
   const creating = searchParams.get('new');
-  const tabParam = OLD_TAB_NAMES[searchParams.get('tab') ?? ''] ?? searchParams.get('tab');
+  const requestedTab = searchParams.get('tab');
+  const tabParam = OLD_TAB_NAMES[requestedTab ?? ''] ?? requestedTab;
   const tab: Tab = isTab(tabParam) && (tabParam !== 'prices' || owner) ? tabParam : creating === 'company' ? 'companies' : 'intake';
   const openCompanyId = searchParams.get('company');
   const liveProblems = Object.entries(useLiveErrors());
   const go = (changes: { tab?: Tab; company?: string | null }, { replace = false } = {}) => {
     const next = new URLSearchParams(searchParams);
-    if (changes.tab) next.set('tab', changes.tab);
+    if (changes.tab) {
+      next.set('tab', changes.tab);
+      if (changes.tab !== 'sources') next.delete('source');
+    }
     if (changes.company !== undefined) {
       if (changes.company) next.set('company', changes.company);
       else next.delete('company');
@@ -1418,19 +1333,13 @@ const LeadMarketPage: React.FC = () => {
   // The whole book: the header line and the totals row under the companies table.
   const book = useMemo(() => {
     const sum = (pick: (c: Company) => number) => companies.reduce((n, c) => n + pick(c), 0);
-    const mix: Record<string, number> = {};
-    for (const c of companies) {
-      const key = planState(c.plan);
-      mix[key] = (mix[key] ?? 0) + 1;
-    }
+    const unlocked = companies.filter((c) => c.tools?.unlocked).length;
     return {
       balanceCents: sum((c) => c.balanceCents),
       leads30d: sum((c) => c.leads30d),
       spent30dCents: sum((c) => c.spent30dCents),
       wonCents: sum((c) => c.wonCents),
-      plans: PLAN_STATES.filter((state) => mix[state])
-        .map((state) => `${mix[state]} ${state}`)
-        .join(' · '),
+      plans: `${unlocked} unlocked · ${companies.length - unlocked} locked`,
     };
   }, [companies]);
 
@@ -1454,9 +1363,7 @@ const LeadMarketPage: React.FC = () => {
   if (!staff) {
     return <div className="p-8 text-gray-400">The Ops page is only for Webb Leads staff.</div>;
   }
-  if (REAL_ESTATE_TABS.includes(searchParams.get('tab') ?? '')) {
-    return <Navigate to={`/ops/real-estate?tab=${searchParams.get('tab')}`} replace />;
-  }
+  if (requestedTab === 'sellers' || requestedTab === 'auction') return <LegacyRealEstateRedirect />;
 
   const summary = (() => {
     switch (tab) {
@@ -1484,6 +1391,8 @@ const LeadMarketPage: React.FC = () => {
         const duplicates = rows.filter((r) => r.duplicateOf).length;
         return `${rows.length} to confirm${duplicates > 0 ? ` · ${plural(duplicates, 'possible duplicate')}` : ''}`;
       }
+      case 'sources':
+        return 'Sync public records, upload county lists and record courthouse auction results';
       case 'calls':
         return "Call homeowners from the lists, and how each caller's week went";
       case 'forsale':
@@ -1496,8 +1405,8 @@ const LeadMarketPage: React.FC = () => {
         return `${today} sold today · ${overdue > 0 ? `${overdue} overdue for “Got it”` : `${waiting} waiting on “Got it”`}`;
       }
       case 'companies': {
-        const pro = companies.filter((c) => c.plan?.status === 'active').length;
-        return `${plural(companies.length, 'company')} · ${money(book.balanceCents)} in lead balances${playMoney ? ' (play money)' : ''} · ${pro} Pro`;
+        const pro = companies.filter((c) => c.tools?.unlocked).length;
+        return `${plural(companies.length, 'company')} · ${money(book.balanceCents)} in lead balances${playMoney ? ' (play money)' : ''} · ${pro} with the tools`;
       }
       case 'prices':
         return `Start and floor price for ${plural(trades.length, 'trade')}`;
@@ -1524,6 +1433,7 @@ const LeadMarketPage: React.FC = () => {
               ['content', 'Content', ''],
               ['website', 'Website', ''],
               ['calls', 'Calls', ''],
+              ['sources', 'Data Sources', ''],
               ['forsale', 'For sale', `${inbox.available.length}`],
               ['sold', 'Sold', counts.overdue > 0 ? `${counts.overdue}` : ''],
               ['companies', 'Companies', `${companies.length}`, applications.length > 0 ? `${applications.length} applied` : ''],
@@ -1572,7 +1482,9 @@ const LeadMarketPage: React.FC = () => {
 
       {/* A tab that crashes stays inside this box: the tabs above keep working. */}
       <OpsErrorBoundary key={tab} onHome={() => go({ tab: 'intake' })}>
-        {loading ? (
+        {tab === 'sources' ? (
+          <DataSourcesCard />
+        ) : loading ? (
           <p className="text-sm text-gray-500">Loading…</p>
         ) : tab === 'intake' ? (
           <IntakeQueue trades={trades} openNew={creating === 'lead'} onCloseNew={closeCreate} onListed={setNotice} />
@@ -1674,7 +1586,7 @@ const LeadMarketPage: React.FC = () => {
                   The Vault · {inbox.older!.length}
                   <span className="text-xs text-gray-500 font-normal">
                     {' '}
-                    · a week or more old, claimable on the plan. They stay until someone claims them.
+                    · a week or more old, claimable by companies with the tools. They stay until someone claims them.
                   </span>
                 </h2>
                 <ul className="divide-y divide-[#2A2A2A] border border-[#2A2A2A] rounded" aria-label="The Vault">
@@ -1794,7 +1706,7 @@ const LeadMarketPage: React.FC = () => {
                         align="right"
                         className="hidden sm:table-cell"
                       />
-                      <SortHeading label="Plan" column="plan" sort={companySort} onSort={sortCompaniesBy} align="left" />
+                      <SortHeading label="Tools" column="plan" sort={companySort} onSort={sortCompaniesBy} align="left" />
                       <SortHeading label="Jobs won, all time" column="won" sort={companySort} onSort={sortCompaniesBy} align="right" />
                     </tr>
                   </thead>
@@ -1827,8 +1739,8 @@ const LeadMarketPage: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right text-gray-300 hidden sm:table-cell">{company.leads30d}</td>
                         <td className="px-4 py-3 text-right text-gray-300 hidden sm:table-cell">{money(company.spent30dCents)}</td>
-                        <td className={`px-4 py-3 whitespace-nowrap ${company.plan?.active ? 'text-white' : 'text-gray-500'}`}>
-                          {planLabel(company.plan)}
+                        <td className={`px-4 py-3 whitespace-nowrap ${company.tools?.unlocked ? 'text-white' : 'text-gray-500'}`}>
+                          {toolsLabel(company)}
                         </td>
                         <td className="px-4 py-3 text-right text-gray-300">{money(company.wonCents)}</td>
                       </tr>

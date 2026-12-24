@@ -147,6 +147,9 @@ export type ParcelRow = {
   deedDate?: string;
   /** Land only: its acres, as the district has them (this owner's share, where the ownership is split). */
   acres?: number;
+  /** The whole tract's recorded legal acreage for a fractional interest, when available. */
+  tractAcres?: number;
+  legal?: string;
   /**
    * The owner has a homestead exemption on it (they live in it), where the source says either way. Absent from a
    * source that doesn't tell (the city's copy of Midland's roll): a row without it never changes what's known.

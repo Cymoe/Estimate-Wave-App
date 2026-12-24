@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
-import { addressFor, centralDay, isAutoReply, isOpen, plan, replyText, svixOk, tokenFrom } from "./lib/emailOutreach";
+import { warmupFor, recordHealth, type Warmup, addressFor, centralDay, isAutoReply, isOpen, plan, replyText, svixOk, tokenFrom } from "./lib/emailOutreach";
+import { mailKey } from "./lib/outreach";
 import { rawMessage } from "./lib/gmail";
 import { open, seal } from "./lib/secretBox";
 import { templateDraft, writeDraft } from "./lib/emailDraft";
@@ -112,12 +113,10 @@ async function sign(body: string, id: string, ts: number) {
   return `v1,${btoa(String.fromCharCode(...mac))}`;
 }
 
-const PLAN = { monthlyCents: 9900, claimsIncluded: 10, extraClaimCents: 1500, status: "active" as const, periodStart: "2026-10-01T00:00:00.000Z", nextChargeAt: "2026-12-01T00:00:00.000Z", claimsThisPeriod: 0 };
-
 async function company(t: ReturnType<typeof setup>) {
   const co = await signUp(t, "jo@webbroofing.example");
   await t.run(async (ctx) => {
-    await ctx.db.patch(co.organizationId, { plan: PLAN, name: "Webb Roofing", phone: "432-555-0100" });
+    await ctx.db.patch(co.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z", name: "Webb Roofing", phone: "432-555-0100" });
     await ctx.db.patch(co.userId, { name: "Jo Webb" });
   });
   return co;
@@ -175,10 +174,141 @@ async function connect(t: ReturnType<typeof setup>, co: Awaited<ReturnType<typeo
   const url = new URL(await co.as.mutation(api.emailOutreach.connectGmail, { organizationId: co.organizationId, returnTo: "/outreach" }));
   expect(url.searchParams.get("scope")).toBe("openid email https://www.googleapis.com/auth/gmail.send");
   expect(url.searchParams.get("access_type")).toBe("offline");
+  expect(url.searchParams.get("prompt")?.split(" ").sort()).toEqual(["consent", "select_account"]);
+  expect(url.searchParams.has("login_hint")).toBe(false);
   const res = await t.fetch(`/google/gmail/callback?state=${url.searchParams.get("state")}&code=4/abc`, { redirect: "manual" });
   expect(res.status).toBe(302);
   expect(res.headers.get("location")).toMatch(/\/outreach\?gmail=connected$/);
 }
+
+test("a one-time Gmail test checks the sender and recipient without starting Outreach", async () => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+  vi.stubEnv("AUTH_GOOGLE_ID", "client");
+  vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+  vi.stubEnv("MAILBOX_KEY", KEY);
+  const t = setup();
+  const co = await company(t);
+  const organizationId = co.organizationId;
+  const sent = fakeGoogle();
+  await connect(t, co);
+  const args = { organizationId, to: "test+check@example.org", expectedFrom: "jo@gmail.com" };
+  const send = api.emailOutreach.sendTest;
+  await expect(co.as.action(send, args)).rejects.toThrow(/street address/);
+  await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+  await expect(t.action(send, args)).rejects.toThrow();
+  await expect(co.as.action(send, { ...args, expectedFrom: "other@example.org" })).rejects.toThrow(/connected Gmail/);
+  for (const to of ["a@example.com,b@example.com", "a@example.com\r\nBcc: b@example.com", "bad"]) {
+    await expect(co.as.action(send, { ...args, to })).rejects.toThrow(/one valid/);
+  }
+  await co.as.action(send, args);
+  await expect(co.as.action(send, args)).rejects.toThrow(/minute/);
+  expect(sent).toHaveLength(1);
+  const mail = decode(sent[0].raw);
+  expect(mail).toContain("jo@gmail.com");
+  expect(mail).toContain("To: test+check@example.org");
+  expect(mail).toContain("one-time test");
+  expect(mail).toContain("1 Main St");
+  expect(mail).not.toContain("Unsubscribe");
+  await t.run(async ctx => {
+    for (const table of ["emailCampaigns", "outreachEmails", "outreachContacts", "leads"] as const) {
+      expect(await ctx.db.query(table).collect()).toHaveLength(0);
+    }
+  });
+  vi.setSystemTime(Date.now() + 61_000);
+  const blocked = fakeGoogle({ revoked: true });
+  await expect(co.as.action(send, args)).rejects.toThrow(/Reconnect Gmail/);
+  expect(blocked).toHaveLength(0);
+});
+
+describe("Gmail warm-up", () => {
+  test("only completed active days count, with no idle jumps or cap override", () => {
+    const box: { dailyCap: number; warmup?: Warmup } = { dailyCap: 30 };
+    const day = 86_400_000;
+    expect(warmupFor(box, NOW).limit).toBe(5);
+    for (const offset of [0, 1, 2, 3, 6]) {
+      for (let i = 0; i < 5; i++) box.warmup = recordHealth(box, NOW + offset * day, "accepted");
+      expect(box.warmup?.limit).toBe(5);
+    }
+    expect(warmupFor(box, NOW + 7 * day)).toMatchObject({ limit: 10, cleanDays: 0 });
+    expect(warmupFor(box, NOW + 30 * day).limit).toBe(10);
+    expect(warmupFor({ ...box, dailyCap: 8 }, NOW + 7 * day).limit).toBe(8);
+    expect(warmupFor({ dailyCap: 3 }, NOW).limit).toBe(3);
+    box.warmup = recordHealth(box, NOW + 7 * day, "error");
+    box.warmup = recordHealth(box, NOW + 7 * day, "accepted");
+    expect(warmupFor(box, NOW + 8 * day)).toMatchObject({ limit: 5, cleanDays: 0 });
+  });
+
+  test("the sixth day expands a queued batch, then an error drops the limit and reserves a retry", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    vi.stubEnv("MAILBOX_KEY", KEY);
+    const t = setup();
+    const co = await company(t);
+    const organizationId = co.organizationId;
+    fakeGoogle();
+    await connect(t, co);
+    await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+    const contactIds = [];
+    for (let i = 0; i < 8; i++) contactIds.push(await owner(t, organizationId, "queue" + i));
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId, contactIds, followUps: false });
+    await t.finishAllScheduledFunctions(() => {});
+    await co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    const first = await t.run(async ctx => {
+      const box = (await ctx.db.query("mailboxes").collect())[0];
+      await ctx.db.patch(box._id, { warmup: { day: "2026-11-09", accepted: true, limit: 5, cleanDays: 4 } });
+      return (await ctx.db.query("outreachEmails").collect()).find(e => e.sendAt === NOW)!;
+    });
+    const today = async () => (await t.run(async ctx => ctx.db.query("outreachEmails").collect())).filter(e => centralDay(e.sendAt!) === centralDay(NOW));
+    const emailId = first._id;
+    await t.mutation(internal.emailOutreach.claim, { emailId });
+    expect(await today()).toHaveLength(8);
+    await t.mutation(internal.emailOutreach.markFailed, { emailId, error: "temporary failure" });
+    expect(await today()).toHaveLength(5);
+    expect(await t.run(async ctx => ctx.db.get(emailId))).toMatchObject({ status: "scheduled", tries: 1 });
+    const info = await co.as.query(api.emailOutreach.mailbox, { organizationId });
+    expect(info.connected?.warmup).toMatchObject({ limit: 5, issue: "error", cleanDays: 0 });
+  });
+
+  test("caps an overdue queue, counts follow-ups and retries, and keeps progress on reconnect", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    vi.stubEnv("MAILBOX_KEY", KEY);
+    const t = setup();
+    const co = await company(t);
+    const organizationId = co.organizationId;
+    const sent = fakeGoogle();
+    await connect(t, co);
+    await t.run(async ctx => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+    const contactIds = [];
+    for (let i = 0; i < 7; i++) contactIds.push(await owner(t, organizationId, "warm" + i));
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId, contactIds, followUps: false });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await co.as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.mailbox?.dailyCap).toBe(5);
+    await co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    const rows = await t.run(async ctx => ctx.db.query("outreachEmails").collect());
+    expect(rows.filter(r => centralDay(r.sendAt!) === centralDay(NOW))).toHaveLength(5);
+    await t.run(async ctx => {
+      for (const r of rows) await ctx.db.patch(r._id, { sendAt: NOW });
+      await ctx.db.patch(rows[0]._id, { step: 1 });
+      await ctx.db.patch(rows[1]._id, { tries: 1 });
+    });
+    expect(await t.action(internal.emailOutreach.sendDue, {})).toEqual({ sent: 5 });
+    expect(sent).toHaveLength(5);
+    const status = () => co.as.query(api.emailOutreach.mailbox, { organizationId });
+    expect(await status()).toMatchObject({ today: 5, connected: { dailyCap: 30, warmup: { limit: 5, accepted: true } } });
+    await co.as.mutation(api.emailOutreach.disconnect, { organizationId });
+    vi.setSystemTime(NOW + 86_400_000);
+    await connect(t, co);
+    expect((await status()).connected?.warmup).toMatchObject({ limit: 5, cleanDays: 1 });
+    await t.mutation(internal.emailOutreach.optOut, { token: rows[0].replyToken });
+    expect((await status()).connected?.warmup).toMatchObject({ cleanDays: 0, issue: "unsubscribe" });
+    await co.as.mutation(api.emailOutreach.setDailyCap, { organizationId, dailyCap: 2 });
+    expect((await status()).connected?.warmup.limit).toBe(2);
+  });
+});
 
 describe("emailing owners from the company's Gmail", () => {
   test("connect, draft, approve, send from Gmail with follow-ups planned; nothing for owners who can't be emailed", async () => {
@@ -199,7 +329,7 @@ describe("emailing owners from the company's Gmail", () => {
     await connect(t, co);
     await t.run(async (ctx) => {
       const [m] = await ctx.db.query("mailboxes").collect();
-      expect(m).toMatchObject({ email: "jo@gmail.com", dailyCap: 30 });
+      expect(m).toMatchObject({ organizationId: org, email: "jo@gmail.com", dailyCap: 30 });
       expect(m.refreshTokenEnc).not.toContain("refresh");
       expect(await open(m.refreshTokenEnc, KEY)).toBe("1//refresh");
     });
@@ -483,6 +613,115 @@ describe("checking saved addresses", () => {
   });
 });
 
+describe("drafting from a saved land list", () => {
+  async function mixedOwner() {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 503 })));
+    const t = setup();
+    const { as, organizationId, userId } = await company(t);
+    await t.run(async (ctx) => {
+      for (const [useCode, siteAddress, marketValueCents] of [
+        ["F1", "1 BUILDING DR", 60_000_000],
+        ["C1", "2 LOT WAY", 2_000_000],
+        ["D1", "3 FARM WAY", 4_000_000],
+      ] as const) {
+        await ctx.db.insert("parcels", {
+          county: "Midland", cadId: useCode, useCode, siteAddress, addressKey: siteAddress, marketValueCents,
+          owner: "TEST TRACTS LLC", ownerOccupied: false, companyOwned: true, mailing: { address: "1 BUILDING DR", city: "MIDLAND", state: "TX" },
+          importedAt: "2026-11-01T00:00:00.000Z",
+        });
+      }
+    });
+    await t.mutation(internal.parcels.fileOwners, {});
+    await t.finishAllScheduledFunctions(() => {});
+    expect((await t.action(internal.outreachRebuild.rebuild, {})).error).toBeUndefined();
+    await t.finishAllScheduledFunctions(() => {});
+    await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "commercial" } });
+    const { listId } = await as.mutation(api.outreach.create, { organizationId, definition: { county: "Midland", who: "land", land: "lot" } });
+    const contact = await t.run((ctx) => ctx.db.query("outreachContacts").unique());
+    expect(contact?.property?.useCode).toBe("F1");
+    const id = contact!._id;
+    await t.run((ctx) => ctx.db.patch(id, {
+      emails: [{ email: "owner@tracts.invalid", source: "batchdata", verified: true }],
+      research: { question: "What do they own?", answer: "Building on 1 Building Dr", sources: [], at: "2026-11-01" },
+      signals: [{ kind: "code_violation", detail: "Roof damage", date: "2026-11-01", importedAt: "2026-11-02" }],
+    }));
+    const input = { organizationId, listId, contactIds: [id] };
+    return { t, as, organizationId, userId, id, input };
+  }
+
+  test("Gmail and Smartlead use only the selected lot for a shared owner, including replies", async () => {
+    const { t, as, organizationId, id, input } = await mixedOwner();
+    const plan = await t.query(internal.sendingTool.pushPlan, { ...input, includeUnsure: false });
+    expect(plan.owners[0]).toMatchObject({
+      owner: { property: "2 Lot Way", why: expect.stringMatching(/vacant lot/i) },
+      facts: { signals: [], mailing: {}, land: true },
+      listContext: { property: { useCode: "C1" }, totalValueCents: 2_000_000 },
+    });
+    expect(JSON.stringify(plan.owners)).not.toMatch(/Building Dr|Farm Way|Roof damage/i);
+
+    const { land } = await as.query(api.emailOutreach.template, { organizationId });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, { ...input, useTemplate: true, campaignTemplate: land });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.status).toBe("review");
+    expect(view.owners[0].property).toBe("2 Lot Way");
+    expect(view.owners[0].emails).toHaveLength(3);
+    for (const email of view.owners[0].emails) {
+      expect(email.body).toContain("2 Lot Way");
+      expect(email.subject).toContain("2 Lot Way");
+      expect(email.body).not.toMatch(/Building Dr|Farm Way|Roof damage/i);
+    }
+    const message = await t.run((ctx) => ctx.db.get(view.owners[0].emails[0].id));
+    const reply = await t.mutation(internal.emailOutreach.recordReply, { token: message!.replyToken, from: "owner@tracts.invalid", text: "Yes, I can answer questions." });
+    expect(reply.ok).toBe(true);
+    const lead = await t.run((ctx) => ctx.db.query("leads").unique());
+    expect(lead?.address).toBe("2 Lot Way");
+    expect(lead?.notes).toMatch(/vacant lot/i);
+    expect((await t.run((ctx) => ctx.db.get(id)))?.property?.useCode).toBe("F1");
+  });
+
+  test("a parcel that changes hands or becomes a building stops a draft, approval, send or push", async () => {
+    const { t, as, organizationId, userId, input } = await mixedOwner();
+    const lot = await t.run(async (ctx) => {
+      await ctx.db.insert("mailboxes", { organizationId, userId, email: "test@sender.invalid", refreshTokenEnc: "test", dailyCap: 20, connectedAt: "2026-11-01" });
+      await ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" });
+      return (await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", "C1")).unique())!;
+    });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, input);
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.owners[0].emails[0].body).toContain("land at 2 Lot Way");
+    const approve = () => as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    await t.run((ctx) => ctx.db.patch(lot._id, { useCode: "A1" }));
+    await expect(approve()).rejects.toThrow(/no longer matches/);
+    await expect(as.mutation(api.emailOutreach.start, input)).rejects.toThrow(/no longer matches/);
+    await expect(t.query(internal.sendingTool.pushPlan, { ...input, includeUnsure: false })).rejects.toThrow(/no longer matches/);
+    await t.run((ctx) => ctx.db.patch(lot._id, { useCode: "C1" }));
+    expect((await approve()).count).toBe(1);
+    await t.run((ctx) => ctx.db.patch(lot._id, { owner: "NEW OWNER", ownerKey: "NEW OWNER|" }));
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId: view.owners[0].emails[0].id })).toBeNull();
+    expect((await t.run((ctx) => ctx.db.query("outreachEmails").collect())).map((e) => e.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+  });
+
+  test("a foreign or unrelated list is rejected before drafting or preparing a push", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    const other = await signUp(t, "other@example.org");
+    const contactId = await owner(t, organizationId, "elsewhere");
+    for (const org of [organizationId, other.organizationId]) {
+      const listId = await t.run((ctx) => ctx.db.insert("outreachLists", {
+        organizationId: org, title: "Lots", definition: { county: "Midland", who: "land", land: "lot" },
+        rowCount: 0, done: 0, truncated: false, createdBy: other.userId, createdAt: "2026-11-01",
+      }));
+      const args = { organizationId, contactIds: [contactId], listId };
+      await expect(as.mutation(api.emailOutreach.start, args)).rejects.toThrow(/list/);
+      await expect(t.query(internal.sendingTool.pushPlan, { ...args, includeUnsure: false })).rejects.toThrow(/list/);
+    }
+    expect(await t.run((ctx) => ctx.db.query("outreachEmails").collect())).toEqual([]);
+  });
+});
+
 describe("the company's own template", () => {
   test("starts as the starter emails, refuses a fill-in that doesn't exist, and fills each owner's drafts", async () => {
     const t = setup();
@@ -553,5 +792,117 @@ describe("the company's own template", () => {
     await co.as.mutation(api.emailOutreach.start, { organizationId: org, contactIds: [b], useTemplate: true });
     await t.finishAllScheduledFunctions(() => {});
     expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("CSV campaign review", () => {
+  test("previews without writing, skips repeats and opt-outs, resumes drafts and never books a send", async () => {
+    const t = setup();
+    const co = await company(t);
+    const { organizationId } = co;
+    await t.run((ctx) => ctx.db.insert("emailOptOuts", { organizationId, email: "stop@office.biz", at: new Date().toISOString(), how: "reply" }));
+    const csv =
+      '\uFEFFProspect,Email,Subject,Body,Status,Footer\r\n"Oak, LLC",Jo@Office.biz,Hello,"Hi, Jo\n""Quote""",scheduled,ignore\r\nRepeat,jo@office.biz,x,y,,\r\nStop,stop@office.biz,x,y,,';
+    const input = { organizationId, csv };
+    const other = await signUp(t, "other@different.example");
+    await expect(other.as.query(api.emailOutreach.previewImport, input)).rejects.toThrow();
+    await expect(other.as.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow();
+    const preview = await co.as.query(api.emailOutreach.previewImport, input);
+    expect(preview.ready).toHaveLength(1);
+    expect(preview.skipped).toHaveLength(2);
+    expect(await t.run((ctx) => ctx.db.query("outreachContacts").collect())).toHaveLength(0);
+    await expect(t.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow();
+    const { campaignId } = await co.as.mutation(api.emailOutreach.saveImport, input);
+    expect(await co.as.query(api.emailOutreach.savedImports, { organizationId })).toMatchObject([{ id: campaignId }]);
+    await expect(co.as.mutation(api.emailOutreach.saveImport, input)).rejects.toThrow(/No new recipients/);
+    const emails = await t.run((ctx) => ctx.db.query("outreachEmails").collect());
+    expect(emails).toHaveLength(1);
+    expect(emails[0]).toMatchObject({ to: "jo@office.biz", status: "draft", step: 0, body: 'Hi, Jo\n"Quote"' });
+    expect(emails[0].sendAt).toBeUndefined();
+    await co.as.mutation(api.emailOutreach.discard, { organizationId, campaignId });
+    expect(await co.as.query(api.emailOutreach.savedImports, { organizationId })).toEqual([]);
+    expect((await co.as.query(api.emailOutreach.previewImport, input)).ready).toHaveLength(1);
+  });
+  test("rejects malformed CSV and header injection atomically", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    for (const tail of ["a,b,c,d", 'a,user@office.biz,"Hi\nBcc: evil",test', 'a,user@office.biz,x,"unfinished']) {
+      await expect(
+        as.mutation(api.emailOutreach.saveImport, { organizationId, csv: "Prospect,Email,Subject,Body\nGood,g@office.biz,x,y\n" + tail }),
+      ).rejects.toThrow();
+    }
+    expect(await t.run((ctx) => ctx.db.query("emailCampaigns").collect())).toEqual([]);
+  });
+});
+
+describe("contacts found under another officer", () => {
+  const alternate = { matchedOfficer: "Pat Lane", email: "pat@oakplaza.test", source: "enformion", verified: true };
+  const primary = { matchedOfficer: "Robert Vance", email: "rob@oakplaza.test", source: "enformion", verified: true };
+  const phone = { matchedOfficer: "Pat Lane", number: "4325550156", type: "mobile" as const, source: "tracerfy" };
+
+  test("an unlabelled duplicate cannot turn an alternate into a primary recipient", () => {
+    expect(addressFor([alternate], primary.matchedOfficer)).toBeUndefined();
+    expect(addressFor([alternate, { email: " PAT@OAKPLAZA.TEST " }], primary.matchedOfficer)).toBeUndefined();
+    expect(addressFor([alternate, primary], " Robert   VANCE ")).toBe(primary.email);
+    expect(addressFor([primary], "Robert Vance Jr.")).toBeUndefined();
+    expect(addressFor([{ ...primary, matchedOfficer: "Dana Reyes" }], "Reyes, Dana")).toBe(primary.email);
+    const junior = { ...primary, matchedOfficer: "Dana L Reyes Jr" };
+    expect(addressFor([junior], "Reyes, Dana L., Jr.")).toBe(primary.email);
+    expect(addressFor([junior], "Reyes, Dana L. Sr.")).toBeUndefined();
+    expect(addressFor([junior], "Reyes, Dana")).toBeUndefined();
+    expect(addressFor([primary])).toBeUndefined();
+  });
+
+  test("no alternate greeting, Smartlead handoff, shared lookup, or primary lead attribution", async () => {
+    const t = setup();
+    const { as, organizationId } = await company(t);
+    const mail = mailKey({ address: "1 MAIN ST", zip: "75201" });
+    const stamp = { status: "found", source: "tracerfy", at: new Date(NOW).toISOString() };
+    const contactId = await owner(t, organizationId, "alternate", { emails: [alternate], phones: [phone], mail,
+      enrichment: { person: stamp, phone: stamp, email: stamp } });
+    const other = await owner(t, organizationId, "sister", { mail, emails: [] });
+    const args = { organizationId, contactIds: [contactId] };
+    expect(await as.query(api.emailOutreach.check, args)).toMatchObject({ count: 0, skipped: [expect.stringMatching(/different decision maker/)] });
+    expect(await as.mutation(api.emailOutreach.start, args)).toMatchObject({ count: 0, campaignId: null });
+    expect(await t.query(internal.sendingTool.pushPlan, { ...args, includeUnsure: true })).toMatchObject({ owners: [] });
+    const person = { name: "Robert Vance", source: "comptroller" };
+    for (const field of ["phone", "email"] as const)
+      expect(await t.query(internal.outreach.sharedLookup, { contactId: other, person, field })).toBeNull();
+    const leadId = await as.mutation(api.outreach.sendToLeads, { organizationId, contactId });
+    const lead = await t.run(ctx => ctx.db.get(leadId));
+    expect(lead?.name).toBe("Robert Vance");
+    expect(lead?.phone).toBeUndefined();
+    expect(lead?.email).toBeUndefined();
+    await t.run(ctx => ctx.db.patch(contactId, { emails: [alternate, primary] }));
+    const shared = await t.query(internal.outreach.sharedLookup, { contactId: other, person, field: "email" });
+    expect(shared?.emails).toEqual([primary]);
+  });
+
+  test("an existing draft or follow-up cannot go out after the officer attribution changes", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const t = setup();
+    const { as, organizationId, userId } = await company(t);
+    const contactId = await owner(t, organizationId, "change", { emails: [alternate, primary] });
+    const { campaignId } = await as.mutation(api.emailOutreach.start, { organizationId, contactIds: [contactId] });
+    const args = { campaignId: campaignId! };
+    const jobs = await t.query(internal.emailOutreach.draftJobs, args);
+    expect(jobs).toMatchObject([{ to: primary.email, input: { owner: { person: { name: "Robert Vance" } } } }]);
+    const emailId = jobs[0].emailId;
+    await t.mutation(internal.emailOutreach.fillDraft, { emailId, subject: "Hello", body: "Hi Robert", followUps: ["Hi Robert again"], by: "template" });
+    await t.mutation(internal.emailOutreach.doneDrafting, args);
+    const picks = [{ contactId, to: primary.email, name: primary.matchedOfficer }];
+    expect(await t.query(internal.sendingTool.checkOfficers, { organizationId, picks })).toBe(true);
+    await t.run(async ctx => {
+      await ctx.db.patch(organizationId, { address: "1 Example St", city: "Midland", state: "TX", zip: "79701" });
+      await ctx.db.insert("mailboxes", { organizationId, userId, dailyCap: 5, email: "test@mock.test",
+        refreshTokenEnc: "inert", connectedAt: new Date(NOW).toISOString() });
+      await ctx.db.patch(contactId, { emails: [{ ...primary, matchedOfficer: alternate.matchedOfficer }] });
+    });
+    expect(await t.query(internal.sendingTool.checkOfficers, { organizationId, picks })).toBe(false);
+    await expect(as.mutation(api.emailOutreach.approve, { ...args, organizationId })).rejects.toThrow(/recipient changed/i);
+    await t.run(ctx => ctx.db.patch(emailId, { status: "scheduled", sendAt: NOW }));
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId })).toBeNull();
+    expect((await t.run(ctx => ctx.db.query("outreachEmails").collect())).map(e => e.status)).toEqual(["cancelled", "cancelled"]);
+    vi.clearAllTimers();
   });
 });

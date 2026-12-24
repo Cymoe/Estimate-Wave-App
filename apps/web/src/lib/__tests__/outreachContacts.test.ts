@@ -78,7 +78,7 @@ describe('outreachAPI.contacts', () => {
       return whole;
     });
     expect((await outreachAPI.contacts('o1', 'l1')).rows.map((r) => r.id)).toEqual(['a']);
-    query.mockRejectedValue(new Error('Outreach is part of the Pro plan'));
-    await expect(outreachAPI.contacts('o1', 'l1')).rejects.toThrow('Outreach is part of the Pro plan');
+    query.mockRejectedValue(new Error('Outreach comes with a funded Webb Leads account'));
+    await expect(outreachAPI.contacts('o1', 'l1')).rejects.toThrow('Outreach comes with a funded Webb Leads account');
   });
 });

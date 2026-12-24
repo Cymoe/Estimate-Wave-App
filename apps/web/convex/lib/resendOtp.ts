@@ -11,12 +11,26 @@ export const ResendOTP = Email({
   id: "resend-otp",
   maxAge: 15 * 60,
   async generateVerificationToken() {
-    const n = new Uint32Array(1);
-    crypto.getRandomValues(n);
-    return String(n[0] % 1_000_000).padStart(6, "0");
+    return sixDigits();
   },
   async sendVerificationRequest({ identifier: email, token }) {
-    const result = await sendEmail([email], {
+    const result = await sendCodeEmail(email, token);
+    if (result.status !== "sent") {
+      throw new Error(result.status === "skipped" ? "Email sign-up needs RESEND_API_KEY on the deployment. Sign in with Google instead." : `The code could not be sent: ${result.error}`);
+    }
+  },
+});
+
+/** A fresh 6-digit code. */
+export function sixDigits(): string {
+  const n = new Uint32Array(1);
+  crypto.getRandomValues(n);
+  return String(n[0] % 1_000_000).padStart(6, "0");
+}
+
+/** The email that carries a sign-in code. */
+export function sendCodeEmail(email: string, token: string) {
+  return sendEmail([email], {
       subject: `${token} is your Webb Leads code`,
       text: `Your Webb Leads sign-in code is ${token}. It works for 15 minutes.\n\nIf you did not ask for it, ignore this email.`,
       html: `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;line-height:1.5;color:#111">
@@ -24,9 +38,5 @@ export const ResendOTP = Email({
 <p style="font-size:28px;letter-spacing:6px;font-weight:600;margin:8px 0">${token}</p>
 <p style="color:#666">It works for 15 minutes. If you did not ask for it, ignore this email.</p>
 </div>`,
-    });
-    if (result.status !== "sent") {
-      throw new Error(result.status === "skipped" ? "Email sign-up needs RESEND_API_KEY on the deployment. Sign in with Google instead." : `The code could not be sent: ${result.error}`);
-    }
-  },
-});
+  });
+}

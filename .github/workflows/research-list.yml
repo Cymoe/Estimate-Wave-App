@@ -1,0 +1,35 @@
+name: Save Outreach research drafts
+run-name: Research list ${{ inputs.request }}
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Random request ID only
+        required: true
+        type: string
+      envelope:
+        description: Encrypted agent payload only. Leave empty for a temporary public key.
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Handle sealed request
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          ENVELOPE: ${{ inputs.envelope }}
+        run: node scripts/research-runner.mjs

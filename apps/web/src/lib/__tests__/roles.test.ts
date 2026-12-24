@@ -1,4 +1,4 @@
-import { homeFor, isCaller, isStaff, isSuperAdmin, landingFor } from '../roles';
+import { homeFor, isCaller, isSellerResearch, isStaff, isSuperAdmin, landingFor } from '../roles';
 
 describe('who lands where', () => {
   it('sends staff and the owner to Ops, and everyone else to their company', () => {
@@ -17,6 +17,17 @@ describe('who lands where', () => {
     expect(isCaller({ role: 'staff' })).toBe(true);
     expect(isCaller({ role: 'super_admin' })).toBe(true);
     expect(isCaller({ role: 'user' })).toBe(false);
+  });
+
+  it('allows the seller research exception only on the staff view, never on a company list', () => {
+    const research = { pathname: '/outreach', search: '?sellers=1' };
+    expect(isSellerResearch({ role: 'staff' }, research)).toBe(true);
+    expect(isSellerResearch({ role: 'super_admin' }, research)).toBe(true);
+    expect(isSellerResearch({ role: 'caller' }, research)).toBe(false);
+    expect(isSellerResearch({ role: 'admin' }, research)).toBe(false);
+    expect(isSellerResearch(null, research)).toBe(false);
+    expect(isSellerResearch({ role: 'staff' }, { ...research, search: '' })).toBe(false);
+    expect(isSellerResearch({ role: 'staff' }, { ...research, pathname: '/outreach/list1' })).toBe(false);
   });
 
   it('goes back to where they were headed, but never off the site', () => {

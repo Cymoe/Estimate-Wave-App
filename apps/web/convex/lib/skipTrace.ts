@@ -1,14 +1,20 @@
+import { texasOfficers } from "./personAlternatives";
 // Enrichment: a property owner in, the person behind the company, their
 // phones and emails out. Sources are tried in order (the waterfall) for
 // each field until one has it; each adapter is a plain function over fetch
 // so it can be tested without the vendor. Nothing here touches the
 // database or the wallet.
 
+import type { Id } from "../_generated/dataModel";
+import { validEmail } from "./individualProviders";
+
 export type Field = "phone" | "email" | "person" | "research";
 export type PhoneType = "mobile" | "landline" | "voip" | "unknown";
 /** Whose line it is: the person's own (personal) or the business's (work). */
 export type PhoneLine = "personal" | "work";
 export type Phone = {
+  receiptId?: Id<"outreachReceipts">;
+  matchedOfficer?: string;
   number: string;
   type: PhoneType;
   /**
@@ -29,6 +35,8 @@ export type Phone = {
   grade?: string;
 };
 export type Email = {
+  receiptId?: Id<"outreachReceipts">;
+  matchedOfficer?: string;
   email: string;
   source: string;
   verified?: boolean;
@@ -51,6 +59,9 @@ export type Person = {
 };
 
 export type TraceInput = {
+  requestedFields?: Field[];
+  /** Present only for a finder with independently confirmed employer evidence. */
+  workEmail?: { first: string; last: string; domain: string; company: string; profileUrl?: string };
   name: string;
   /** For research: what to find out. */
   question?: string;
@@ -69,7 +80,7 @@ export type TraceInput = {
 /** Why an address-bound source can't take this owner, or nothing when it can. */
 export const needsProperty = (input: TraceInput): string | undefined => (input.property ? undefined : "No property address on file");
 
-export type Found = { phones?: Phone[]; emails?: Email[]; person?: Person };
+export type Found = { officers?: Person[]; phones?: Phone[]; emails?: Email[]; person?: Person };
 
 export type Vendor = {
   name: string;
@@ -79,6 +90,8 @@ export type Vendor = {
   connected: boolean;
   /** Not asked on this lookup, with why ("Missed before"): an owner tried again for a newly connected source only. */
   skipNote?: string;
+  /** Check a held account for free only if this lookup actually reaches it. */
+  creditReady?: () => Promise<boolean>;
   /** Costs nothing per call: still asked for the person after a hit, so two sources naming the same one can be shown. */
   free?: boolean;
   /** How much a free source's word on the person counts: a filed record (3) outranks a permit's applicant (2), which outranks a guess from the roll (1). A higher one that disagrees takes over. */
@@ -89,11 +102,64 @@ export type Vendor = {
   followUp?: boolean;
   /** A paid source still asked in practice mode (no phone source yet): the owner chose to pay for it there too. */
   practiceOk?: boolean;
-  trace: (input: TraceInput) => Promise<Found>;
+  /** Free business discovery answers only the requested field. It never displaces an existing hit. */
+  discovery?: boolean;
+  trace: (input: TraceInput, field?: Field) => Promise<Found>;
 };
 
 type Fetch = typeof fetch;
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type PaidTransport = (source: string, phone?: boolean, input?: TraceInput) => Fetch;
+export const WORK_ALREADY_CHECKED = "Already checked this person at this business";
+class BudgetDenied extends Error {}
+
+// Losing the receipt for a possibly billed reply is terminal for this job.
+// Never expose the underlying encryption or database error to a contact cell.
+export class ReceiptUnavailable extends Error {
+  readonly review: boolean;
+  constructor(reason?: "review") {
+    super(reason === "review" ? "The returned identity needs review. Check Lookup costs before retrying."
+      : "Private lookup storage unavailable. Check the provider's billing before trying again.");
+    this.review = reason === "review";
+  }
+}
+
+/** Install *inside* guarded so every attempt (including a retry or poll)
+ * must reserve its own allowance. A denial never reaches the network. */
+export function budgetedFetch(source: string, spend: (source: string) => Promise<void>, send: Fetch = fetch): Fetch {
+  let denied: BudgetDenied | undefined;
+  return async (url, init) => {
+    if (denied) throw denied;
+    try {
+      await spend(source);
+    } catch (error) {
+      denied = new BudgetDenied(error instanceof Error ? error.message : "Provider budget unavailable");
+      throw denied;
+    }
+    // Following a redirect would issue a second, unmetered request.
+    return send(url, { ...init, redirect: "error" });
+  };
+}
+
+/** Keep the billing ID and the adapter's ledger name identical, including
+ * when a deployment overrides the endpoint or two adapters share a host. */
+function paidProvider<T extends { name: string }>(build: (send: Fetch) => T, fallback: Fetch, paid?: PaidTransport, phone = false): T {
+  const provider = build(fallback);
+  return paid ? build(paid(provider.name, phone)) : provider;
+}
+
+// A bundled trace can be purchased for an unresolved email even when
+// screening isn't available. Only a phone-driven purchase requires DNC
+// headroom. Use the field that first caused the request, not the cache hit.
+function paidVendor(build: (send: Fetch) => Vendor, fallback: Fetch, paid?: PaidTransport): Vendor {
+  const provider = build(fallback);
+  if (!paid) return provider;
+  return {
+    ...provider,
+    trace: (input, field) => build(paid(provider.name, field === "phone", input)).trace(input, field),
+  };
+}
 
 /** How long one call to a source may take before it counts as an error and the next source gets its turn. */
 export const CALL_TIMEOUT_MS = 20_000;
@@ -127,6 +193,7 @@ export function timedFetch(fetchFn: Fetch = fetch, timeoutMs = CALL_TIMEOUT_MS):
       const text = await response.text();
       return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
     } catch (e) {
+      if (e instanceof ReceiptUnavailable) throw e;
       if (controller.signal.aborted) throw new TimeoutError(timeoutMs);
       throw e;
     } finally {
@@ -168,7 +235,7 @@ export function guarded(fetchFn: Fetch = fetch, timeoutMs = CALL_TIMEOUT_MS, wai
       } else return response;
     } catch (e) {
       // A timeout isn't retried: a vendor that hung once would hold the lookup twice as long.
-      if (e instanceof TimeoutError || !read) throw e;
+      if (e instanceof TimeoutError || e instanceof BudgetDenied || e instanceof ReceiptUnavailable || !read) throw e;
       await wait(1000);
     }
     return once(url, init);
@@ -277,7 +344,14 @@ export function rankPhones(phones: Phone[]): Phone[] {
   const seen = new Map<string, Phone>();
   for (const p of phones) {
     const n = normalizePhone(p.number);
-    if (n && !seen.has(n)) seen.set(n, { ...p, number: n });
+    if (!n) continue;
+    const prior = seen.get(n);
+    if (!prior) seen.set(n, { ...p, number: n });
+    else {
+      // A differently formatted duplicate must never erase a positive block.
+      if (p.dnc) prior.dnc = true;
+      if (p.litigator) prior.litigator = true;
+    }
   }
   return [...seen.values()].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || TYPE_RANK[a.type] - TYPE_RANK[b.type]);
 }
@@ -356,21 +430,28 @@ export function batchData(key: string | undefined, fetchFn: Fetch = fetch, base 
   };
 }
 
-/**
- * A street address written on one line ("771 TYLER DRIVE, AUBURN, CA, 95603"; "7201 W County Rd 46, Midland, TX"), in
- * parts; a PO box, a line with no city or one with no state that isn't a Texas zip, nothing.
- */
+/** Parse an officer's filed street and locality. Never guess where an undelimited street ends. */
 export function streetAddress(line: string | undefined): { address: string; city: string; state: string; zip?: string } | undefined {
-  if (!line) return undefined;
-  const parts = line.split(",").map((p) => p.trim()).filter(Boolean);
-  if (parts.length < 2) return undefined;
-  const [street, city, ...rest] = parts;
-  if (!/^\d/.test(street) || /\b(P\.?\s?O\.?\s?BOX|BOX)\b/i.test(street) || /\d/.test(city)) return undefined;
-  const words = rest.join(" ").split(/\s+/).filter(Boolean);
-  const zip = words.find((w) => /^\d{5}(-\d{4})?$/.test(w))?.slice(0, 5);
-  const state = words.find((w) => /^[A-Za-z]{2}$/.test(w))?.toUpperCase() ?? (zip && /^(7[5-9]|885)/.test(zip) ? "TX" : undefined);
-  if (!state) return undefined;
-  return { address: street, city, state, ...(zip ? { zip } : {}) };
+  if (!line || line.length > 300 || /\b(?:p\.?\s*o\.?\s*box|box|pmb|c\/o|care of)\b/i.test(line)) return;
+  const [street, ...parts] = line.split(/[,\r\n]/).map((p) => p.trim().replace(/\s+/g, " ")).filter(Boolean);
+  if (!street || !/^\d/.test(street) || !/\p{L}/u.test(street)) return;
+  // A separate suite belongs with the street. Don't turn other extra fields into city names.
+  const unit = /^(?:(?:apt|apartment|ste|suite|unit|bldg|building|floor|fl)\.? #?|#) ?[a-z\d-]+$/i;
+  const address = parts.length > 1 && unit.test(parts[0]) ? street + " " + parts.shift() : street;
+  const locality = parts.join(", ");
+  const postal = locality.match(/,? (\d{5})(?:-\d{4})?$/);
+  const zip = postal?.[1];
+  const cityState = postal ? locality.slice(0, postal.index) : locality;
+  const code = cityState.match(/,? ([a-z]{2})$/i);
+  // Accept a spelled-out state only as its own comma-separated field.
+  const full = !code && cityState.includes(", ")
+    ? Object.entries(STATE_NAMES).find(([, name]) => cityState.toLowerCase().endsWith(", " + name))
+    : undefined;
+  const state = code?.[1].toUpperCase() ?? full?.[0] ?? (zip && /^(7[5-9]|885)/.test(zip) ? "TX" : undefined);
+  if (!state || !STATE_NAMES[state]) return;
+  const city = code ? cityState.slice(0, code.index) : full ? cityState.slice(0, -(full[1].length + 2)) : cityState;
+  if (!/^\p{L}[\p{L} .’'-]{1,54}$/u.test(city) || (!code && STATE_NAMES[city.toUpperCase()])) return;
+  return { address, city, state, ...(zip ? { zip } : {}) };
 }
 
 /** A mailing address that is a street one (not a PO box), in parts. */
@@ -444,6 +525,7 @@ export function tracerfy(key: string | undefined, fetchFn: Fetch = fetch, base =
             type: phoneType(p.type),
             line: "personal",
             dnc: p.dnc === true || p.tcpa === true ? true : undefined,
+            ...(person.litigator === true || p.litigator === true ? { litigator: true } : {}),
             score: rank !== undefined ? Math.max(0, 100 - rank) : undefined,
             source: "tracerfy",
           });
@@ -768,6 +850,7 @@ export function comptrollerTexas(
       const best = [...officers].sort((a, b) => rankOf(a.title) - rankOf(b.title))[0];
       const address = [best.street, [best.city, best.state].filter(Boolean).join(", "), best.zip?.slice(0, 5)].filter(Boolean).join(", ");
       return {
+        officers: texasOfficers(input.company, entity.name, first.people),
         person: {
           name: titleCase(best.name),
           title: best.title ? fullTitle(best.title) : undefined,
@@ -780,7 +863,7 @@ export function comptrollerTexas(
   };
 }
 
-const STATE_NAMES: Record<string, string> = {
+export const STATE_NAMES: Record<string, string> = {
   AL: "alabama", AK: "alaska", AZ: "arizona", AR: "arkansas", CA: "california", CO: "colorado", CT: "connecticut", DE: "delaware", DC: "district of columbia", FL: "florida",
   GA: "georgia", HI: "hawaii", ID: "idaho", IL: "illinois", IN: "indiana", IA: "iowa", KS: "kansas", KY: "kentucky", LA: "louisiana", ME: "maine",
   MD: "maryland", MA: "massachusetts", MI: "michigan", MN: "minnesota", MS: "mississippi", MO: "missouri", MT: "montana", NE: "nebraska", NV: "nevada", NH: "new hampshire",
@@ -962,72 +1045,91 @@ export function enformion(apName: string | undefined, apPassword: string | undef
   };
 }
 
-/**
- * Hunter's email finder: a work address for the person behind a company,
- * from the company's name alone (Hunter finds the domain). Last in the
- * email chain, so it runs when the skip traces found nothing; nothing is
- * charged when it finds nothing.
- */
+// A deliverable mailbox alone does not show that the person works there.
+// Preserve interpretation of legacy receipts captured without a domain.
+type WorkReply = {
+  first_name?: unknown; last_name?: unknown; domain?: unknown; company_name?: unknown;
+  domain_mismatch?: unknown; employment_verified?: unknown; has_mx?: unknown; profile_url?: unknown;
+};
+function fitsWorkTarget(target: TraceInput["workEmail"], email: string, body: WorkReply) {
+  if (!target) return true;
+  const address = validEmail(email);
+  if (!address || !address.endsWith("@" + target.domain) || body.employment_verified === false ||
+      body.domain_mismatch === true || body.has_mx === false) return false;
+  if (/^(admin|contact|help|hello|info|office|support|sales|leasing|rentals|inquiries|management|team|noreply)@/i.test(address)) return false;
+  const agrees = (reported: unknown, expected: string) =>
+    reported == null || str(reported)?.toLowerCase() === expected.toLowerCase();
+  if (target.profileUrl) {
+    // With a profile-only request, require corroboration in the reply.
+    // Ignore harmless tracking parameters, never a different profile.
+    const profile = str(body.profile_url)?.split(/[?#]/, 1)[0].replace(/\/$/, "").toLowerCase()
+      .replace("https://linkedin.com/", "https://www.linkedin.com/");
+    if (body.profile_url != null && profile !== target.profileUrl) return false;
+    if (!profile && (!str(body.first_name) || !str(body.last_name))) return false;
+  }
+  return agrees(body.domain, target.domain) && agrees(body.first_name, target.first) && agrees(body.last_name, target.last) &&
+    (body.company_name == null || !!str(body.company_name) && sameCompany(target.company, str(body.company_name)!) >= 2);
+}
+
+/** Use the confirmed domain for work email. Name-only parsing is retained for archived replies. */
 export function hunter(key: string | undefined, fetchFn: Fetch = fetch, base = "https://api.hunter.io/v2"): Vendor {
   return {
     name: "hunter",
     fields: ["email"],
     connected: Boolean(key),
     applies: (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       return input.company && who.first && who.last ? undefined : "Needs a named person at a company";
     },
     trace: async (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       if (!input.company || !who.first || !who.last) return {};
-      const params = `company=${encodeURIComponent(input.company)}&first_name=${encodeURIComponent(who.first)}&last_name=${encodeURIComponent(who.last)}&api_key=${encodeURIComponent(key ?? "")}`;
+      const business = input.workEmail ? "domain=" + encodeURIComponent(input.workEmail.domain) : "company=" + encodeURIComponent(input.company);
+      const params = `${business}&first_name=${encodeURIComponent(who.first)}&last_name=${encodeURIComponent(who.last)}&api_key=${encodeURIComponent(key ?? "")}`;
       const response = await fetchFn(`${base}/email-finder?${params}`, { headers: { Accept: "application/json" } });
       if (response.status === 404 || response.status === 451) return {};
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { errors?: Array<{ details?: string }> };
         throw new Error(`Hunter: HTTP ${response.status}${body.errors?.[0]?.details ? ` (${body.errors[0].details})` : ""}`);
       }
-      const body = (await response.json()) as { data?: { email?: string | null; verification?: { status?: string } } };
+      const body = (await response.json()) as { data?: WorkReply & { email?: string | null; verification?: { status?: string } } };
       const email = str(body.data?.email);
-      if (!email) return {};
+      if (!email || !fitsWorkTarget(input.workEmail, email, body.data!)) return {};
       return { emails: [{ email, source: "hunter", verified: body.data?.verification?.status === "valid" ? true : undefined }] };
     },
   };
 }
 
-/**
- * LeadMagic's email finder: POST /v1/people/email-finder with X-API-Key,
- * the person's name and the company's name (it finds the domain). The
- * same job as Hunter at a fraction of the price, and the provider that
- * wins most business-data waterfalls; a miss costs nothing. Last in the
- * email chain, after Hunter.
- */
+/** A confirmed profile can replace the name, never the business domain. */
 export function leadMagic(key: string | undefined, fetchFn: Fetch = fetch, base = "https://api.leadmagic.io/v1"): Vendor {
   return {
     name: "leadmagic",
     fields: ["email"],
     connected: Boolean(key),
     applies: (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       return input.company && who.first && who.last ? undefined : "Needs a named person at a company";
     },
     trace: async (input) => {
-      const who = input.person ? splitName(input.person.name, "person") : {};
+      const who = input.workEmail ?? (input.person ? splitName(input.person.name, "person") : {});
       if (!input.company || !who.first || !who.last) return {};
       const response = await fetchFn(`${base}/people/email-finder`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", "X-API-Key": key ?? "" },
-        body: JSON.stringify({ first_name: titleCase(who.first), last_name: titleCase(who.last), company_name: input.company }),
+        body: JSON.stringify(input.workEmail?.profileUrl
+          ? { profile_url: input.workEmail.profileUrl, domain: input.workEmail.domain }
+          : { first_name: titleCase(who.first), last_name: titleCase(who.last),
+              ...(input.workEmail ? { domain: input.workEmail.domain } : { company_name: input.company }) }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as { message?: unknown; error?: unknown };
         const detail = str(body.message) ?? str(body.error);
         throw new Error(`LeadMagic: HTTP ${response.status}${detail ? ` (${detail})` : ""}`);
       }
-      const body = (await response.json()) as { email?: string | null; status?: string | null; domain_mismatch?: boolean };
+      const body = (await response.json()) as WorkReply & { email?: string | null; status?: string | null };
       const email = str(body.email ?? undefined);
       // Nothing found, or only an address on some other company's domain: no email.
-      if (!email || body.status !== "valid" || body.domain_mismatch === true) return {};
+      if (!email || body.status !== "valid" || body.domain_mismatch === true || !fitsWorkTarget(input.workEmail, email, body)) return {};
       return { emails: [{ email, source: "leadmagic", verified: true }] };
     },
   };
@@ -1087,18 +1189,31 @@ export const sosDataKey = (env: Record<string, string | undefined>) => env.Sosda
 /** The Tracerfy key, under the name the owner saved it ("Tracerfy") or the conventional one. */
 export const tracerfyKey = (env: Record<string, string | undefined>) => env.Tracerfy || env.TRACERFY_API_KEY || undefined;
 
+// These two sources are attached only to explicit company lookups. They do not
+// count as standalone phone vendors or trigger the hourly new-source backfill.
+export const tregToken = (env: Record<string, string | undefined>) =>
+  env.TREG_TOKEN?.trim() || env.TREG_API_KEY?.trim() || env.TREG_TEAM_TOKEN?.trim();
+export function freeDiscoveryStatus(env: Record<string, string | undefined>) {
+  const enabled = env.OUTREACH_FREE_DISCOVERY !== "off";
+  return { exa: enabled, treg: enabled && Boolean(tregToken(env)) };
+}
+export function withDiscovery<T extends { name: string }>(stack: T[], extra: T[]): T[] {
+  const firstPaid = stack.findIndex((v) => v.name === "tx-comptroller") + 1;
+  return [...stack.slice(0, firstPaid), ...extra, ...stack.slice(firstPaid)];
+}
+
 /** slowFetch: for a source that can take minutes to answer (OpenSOSData reads a state's site live). */
-export function vendors(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), slowFetch: Fetch = guarded(fetch, SLOW_CALL_TIMEOUT_MS)): Vendor[] {
+export function vendors(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), slowFetch: Fetch = guarded(fetch, SLOW_CALL_TIMEOUT_MS), paid?: PaidTransport): Vendor[] {
   return [
     comptrollerTexas(env.TX_COMPTROLLER_API_KEY, fetchFn),
-    openSosData(sosDataKey(env), slowFetch),
-    cobaltSos(env.COBALT_API_KEY, fetchFn, env.COBALT_API_BASE || undefined),
-    batchData(env.BATCHDATA_API_KEY, fetchFn),
-    tracerfy(tracerfyKey(env), fetchFn, env.TRACERFY_API_BASE || undefined),
-    enformion(env.ENFORMION_AP_NAME, env.ENFORMION_AP_PASSWORD, fetchFn, env.ENFORMION_API_BASE || undefined),
-    leadMagicMobile(env.LEADMAGIC_API_KEY, fetchFn),
-    hunter(env.HUNTER_API_KEY, fetchFn),
-    leadMagic(env.LEADMAGIC_API_KEY, fetchFn),
+    paidVendor(send => openSosData(sosDataKey(env), send), slowFetch, paid),
+    paidVendor(send => cobaltSos(env.COBALT_API_KEY, send, env.COBALT_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => batchData(env.BATCHDATA_API_KEY, send), fetchFn, paid),
+    paidVendor(send => tracerfy(tracerfyKey(env), send, env.TRACERFY_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => enformion(env.ENFORMION_AP_NAME, env.ENFORMION_AP_PASSWORD, send, env.ENFORMION_API_BASE || undefined), fetchFn, paid),
+    paidVendor(send => leadMagicMobile(env.LEADMAGIC_API_KEY, send), fetchFn, paid),
+    paidVendor(send => hunter(env.HUNTER_API_KEY, send), fetchFn, paid),
+    paidVendor(send => leadMagic(env.LEADMAGIC_API_KEY, send), fetchFn, paid),
   ];
 }
 
@@ -1152,12 +1267,12 @@ export function zeroBounce(key: string | undefined, fetchFn: Fetch = fetch, base
   };
 }
 
-export function verifier(env: Record<string, string | undefined>, fetchFn: Fetch = guarded()): Verifier {
-  return zeroBounce(env.ZEROBOUNCE_API_KEY, fetchFn);
+export function verifier(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), paid?: PaidTransport): Verifier {
+  return paidProvider(send => zeroBounce(env.ZEROBOUNCE_API_KEY, send), fetchFn, paid);
 }
 
 /** How many of a contact's emails get checked; the rest stay as found. */
-const CHECK_AT_MOST = 3;
+export const CHECK_AT_MOST = 3;
 
 /**
  * Runs the found emails through the checker: deliverable ones are marked
@@ -1186,7 +1301,10 @@ export async function checkEmails(emails: Email[], checker: Verifier): Promise<{
       else kept.push(e);
     }
   } catch (e) {
-    return { emails, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
+    if (e instanceof ReceiptUnavailable) throw e;
+    // A cap reached partway through must not restore rejected mailboxes or erase prior verdicts.
+    const remaining = e instanceof BudgetDenied ? [...kept, ...emails.slice(checked - 1)] : emails;
+    return { emails: remaining, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
   }
   const note = [`${valid} of ${checked} deliverable`, dropped ? `${dropped} dropped` : ""].filter(Boolean).join(" · ");
   return { emails: kept, try: { source: checker.name, outcome: valid > 0 ? "hit" : "miss", note } };
@@ -1320,8 +1438,11 @@ export function twilioLookup(sid: string | undefined, token: string | undefined,
 }
 
 /** The line checkers in order: Trestle first, the carrier lookup as the fallback. */
-export function phoneCheckers(env: Record<string, string | undefined>, fetchFn: Fetch = guarded()): PhoneChecker[] {
-  return [trestleRealContact(env.TRESTLE_API_KEY, fetchFn), twilioLookup(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, fetchFn)];
+export function phoneCheckers(env: Record<string, string | undefined>, fetchFn: Fetch = guarded(), paid?: PaidTransport): PhoneChecker[] {
+  return [
+    paidProvider(send => trestleRealContact(env.TRESTLE_API_KEY, send), fetchFn, paid, true),
+    paidProvider(send => twilioLookup(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, send), fetchFn, paid, true),
+  ];
 }
 
 // ---- Do Not Call scrub ----
@@ -1488,6 +1609,16 @@ export async function checkPhones(phones: Phone[], checker: PhoneChecker, expect
       kept.push({ ...p, type: line.type ?? p.type, line: owner ?? p.line, verified: true, name: line.name ?? p.name, score, grade: line.grade ?? p.grade, litigator: line.litigator ? true : p.litigator });
     }
   } catch (e) {
+    if (e instanceof ReceiptUnavailable) throw e;
+    if (e instanceof BudgetDenied && checked - 1 > unknown) {
+      // Keep completed checks and leave the remaining candidates unchecked.
+      // A second checker must not buy the same answers all over again.
+      return {
+        phones: rankPhones([...kept, ...phones.slice(checked - 1)]),
+        try: { source: checker.name, outcome: live ? "hit" : "miss", note: `${live} of ${checked - 1 - unknown} live · ${e.message}` },
+        email: emailCheck,
+      };
+    }
     return { phones, try: { source: checker.name, outcome: "error", note: e instanceof Error ? e.message : String(e) } };
   }
   // Nothing said about any number: an error, so the next checker gets its turn.
@@ -1577,11 +1708,9 @@ const hitNote = (field: Field, found: Found) => {
 };
 
 /**
- * Runs the stack for the fields asked for, in the order person → phone →
- * email, so a person found for a company is who the phone vendors look
- * up. Each source is called at most once per contact; its answer feeds
- * every field it covers. A source that throws is skipped (its message
- * kept), so one outage doesn't fail the unlock.
+ * Resolve the company representative, then the email, then the phone.
+ * Traditional skip traces answer both contact fields in one paid request.
+ * Discovery uses the resolved identity and only looks up missing fields.
  */
 /** A phone or email already paid for on a related owner with the same decision maker: copied, so no source is asked. */
 export type Reuse = (field: "phone" | "email", input: TraceInput) => Promise<{ found: Found; note: string } | undefined>;
@@ -1593,31 +1722,30 @@ export type Progress = (field: Field, tries: Try[], asking?: string) => Promise<
 export const NOT_CONNECTED = "Not connected";
 /** A source's note when an owner is tried again for a newly connected source: the sources that missed before aren't paid again. */
 export const MISSED_BEFORE = "Missed before; not asked again";
-/** A source's note while it's out of credit: not asked until it's topped up (one lookup now and then checks whether it is). */
-export const CREDIT_WAIT = "Out of credit; asked again once topped up";
+// Historical attempts may still have the old, automatic-retry wording.
+const OLD_CREDIT_WAIT = "Out of credit; asked again once topped up";
+export const CREDIT_WAIT = "Credit hold. Manual retry required.";
 /** A source's answer that says its account is out of credit or funds (Tracerfy's 402 "Insufficient credits.", OpenSOSData's "out of credit"). */
 export const isOutOfCredit = (note?: string) => /HTTP 402\b|out of credit|insufficient (credit|fund|balance)|no (credits|funds) (left|remaining)|credits? (exhausted|used up)/i.test(note ?? "");
 const CREDIT_LABEL: Record<string, string> = { tracerfy: "Tracerfy", enformion: "EnformionGO", batchdata: "BatchData", opensosdata: "OpenSOSData", leadmagic: "LeadMagic", "leadmagic-mobile": "LeadMagic", hunter: "Hunter", cobalt: "Cobalt" };
 /** The cell's error while it waits for a source's credit. */
-export const creditWaitError = (source: string) => `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits and starts again by itself once it's topped up.`;
+export const creditWaitError = (source: string) => source === "tracerfy"
+  ? "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying."
+  : `${CREDIT_LABEL[source] ?? source} is out of credit. This lookup waits for your approval.`;
 /** The source a field's tries say it's waiting on for credit, if any. */
 export const waitingOnCredit = (tries: Array<{ source: string; outcome: string; note?: string }>) =>
-  tries.find((t) => (t.outcome === "skipped" && t.note === CREDIT_WAIT) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
+  tries.find((t) => (t.outcome === "skipped" && (t.note === CREDIT_WAIT || t.note === OLD_CREDIT_WAIT)) || (t.outcome === "error" && isOutOfCredit(t.note)))?.source;
 
-/**
- * The sources a lookup passed over as not connected that are connected now: an owner who came back empty then may
- * have an answer from them. `tries` are the lines of one field's last lookup.
- */
-export function newlyConnected(tries: Array<{ source: string; outcome: string; note?: string }>, connected: ReadonlySet<string>): string[] {
-  return tries.filter((t) => t.outcome === "skipped" && t.note === NOT_CONNECTED && connected.has(t.source)).map((t) => t.source);
-}
-
-export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress): Promise<Outcome[]> {
+export async function waterfall(
+  input: TraceInput, vendors: Vendor[], fields: Field[], reuse?: Reuse, progress?: Progress, bulkDnc = false,
+  acceptEmails?: (emails: Email[], vendor: Vendor) => Promise<Email[]>,
+): Promise<Outcome[]> {
   const answers = new Map<string, Promise<Found>>();
-  const ask = (vendor: Vendor) => {
+  const ask = (vendor: Vendor, field: Field) => {
+    if (vendor.discovery) return vendor.trace(input, field);
     let p = answers.get(vendor.name);
     if (!p) {
-      p = vendor.trace(input);
+      p = vendor.trace(input, field);
       answers.set(vendor.name, p);
     }
     return p;
@@ -1643,6 +1771,12 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
     }
     for (const vendor of vendors) {
       if (!vendor.fields.includes(field)) continue;
+      // A Tracerfy hold also blocks its DNC service. Don't spend on a paid
+      // fallback while the list's phone results cannot be released.
+      if (bulkDnc && !result && !vendor.free && waitingOnCredit(tries) === "tracerfy") {
+        tries.push({ source: vendor.name, outcome: "skipped", note: "Waiting for Tracerfy screening credit" });
+        continue;
+      }
       if (vendor.skipNote) {
         tries.push({ source: vendor.name, outcome: "skipped", note: vendor.skipNote });
         continue;
@@ -1652,7 +1786,7 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
         continue;
       }
       // A free source is still asked for the person once one is found: two sources naming the same one is the best confidence there is.
-      const corroborating = Boolean(result) && field === "person" && vendor.free === true;
+      const corroborating = Boolean(result) && field === "person" && vendor.free === true && !vendor.discovery;
       if (result && !corroborating) {
         tries.push({ source: vendor.name, outcome: "skipped", note: "Not needed, already found" });
         continue;
@@ -1662,9 +1796,18 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
         tries.push({ source: vendor.name, outcome: "skipped", note: why });
         continue;
       }
+      if (vendor.creditReady && !(await vendor.creditReady())) {
+        tries.push({ source: vendor.name, outcome: "skipped", note: CREDIT_WAIT });
+        continue;
+      }
       if (progress) await progress(field, [...tries], vendor.name).catch(() => {});
       try {
-        const found = await ask(vendor);
+        // Verification can reject an address. Keep looking in this field and
+        // keep the cached vendor response intact for a later phone lookup.
+        const raw = await ask(vendor, field);
+        const found = field === "email" && raw.emails?.length && acceptEmails
+          ? { ...raw, emails: await acceptEmails(raw.emails, vendor) }
+          : raw;
         if (corroborating) {
           const first = result!.found.person!;
           if (!found.person) tries.push({ source: vendor.name, outcome: "miss", note: "No match" });
@@ -1685,7 +1828,14 @@ export async function waterfall(input: TraceInput, vendors: Vendor[], fields: Fi
           tries.push({ source: vendor.name, outcome: "miss", note: "No match" });
         }
       } catch (e) {
+        // Keep earlier successes (including an officer found on this pass)
+        // when a later reply was held for identity review.
+        if (e instanceof ReceiptUnavailable && !e.review) throw e;
         const text = e instanceof Error ? e.message : String(e);
+        if (e instanceof BudgetDenied && (text === WORK_ALREADY_CHECKED || text === "This person and address were already checked")) {
+          tries.push({ source: vendor.name, outcome: "skipped", note: text });
+          continue;
+        }
         const message = `${vendor.name}: ${text}`;
         if (!errors.includes(message)) errors.push(message);
         tries.push({ source: vendor.name, outcome: "error", note: text });

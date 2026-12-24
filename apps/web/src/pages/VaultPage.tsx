@@ -6,7 +6,7 @@ import { walletAPI } from '../lib/api';
 import { useOlderLeads } from '../lib/live';
 import { money } from '../components/market/wallet';
 import { notifyWalletChanged } from '../components/market/WalletBar';
-import { PlanPanel, usePlan, type PlanSummary } from '../components/market/plan';
+import { ToolsLockScreen, useTools, type ToolsSummary } from '../components/market/tools';
 import { InlineNotice, Toast, useToast } from '../components/common/Notice';
 import { useConfirm } from '../components/common/ConfirmDialog';
 
@@ -30,7 +30,7 @@ export interface VaultLead {
 export interface VaultPool {
   locked: boolean;
   count: number;
-  plan: PlanSummary | null;
+  tools: ToolsSummary;
   leads: VaultLead[];
 }
 
@@ -42,17 +42,16 @@ const primary =
 
 /**
  * The Vault: Marketplace leads nobody bought in their first week, open to
- * companies on the monthly plan. Claiming is exclusive and first come, with
- * a monthly allowance included and a flat price per claim after that.
- * Without the plan the page shows what's waiting and how to get in.
+ * companies that have the tools (they've loaded the lead minimum). Claiming is
+ * exclusive and first come, at a flat price per claim. A locked company sees
+ * what's waiting and how to get in.
  */
 const VaultPage: React.FC = () => {
   const { selectedOrg } = useContext(OrganizationContext);
   const organizationId = selectedOrg?.id || undefined;
   // Live: a lead another company claims leaves the list as it happens.
   const pool = useOlderLeads<VaultPool>(organizationId) ?? null;
-  // A company that has never opened anything on the plan gets its 30-day trial here too.
-  usePlan(organizationId, { ensure: true });
+  const { wallet } = useTools(organizationId);
   const [mineOnly, setMineOnly] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,11 +59,11 @@ const VaultPage: React.FC = () => {
   const [confirm, confirmDialog] = useConfirm();
 
   const claim = async (lead: VaultLead) => {
-    // Inside the allowance a claim is free; past it, say the price before it comes off the balance.
+    // Say the price before it comes off the balance.
     if (price > 0) {
       const yes = await confirm({
         title: `Claim this lead for ${money(price)}?`,
-        message: `This month's included claims are used, so ${money(price)} comes off your lead balance. The lead is yours alone.`,
+        message: `${money(price)} comes off your lead balance. The lead is yours alone.`,
         confirmLabel: `Claim · ${money(price)}`,
         tone: 'default',
       });
@@ -90,14 +89,13 @@ const VaultPage: React.FC = () => {
   // "My trades" only reads as on when it is actually narrowing the list.
   const filtering = mineOnly && (pool?.leads ?? []).some((l) => l.matchesTrades);
   const tradeOf = (lead: VaultLead) => lead.tradeName ?? titleFromSlug(lead.jobType);
-  const plan = pool?.plan ?? null;
-  const price = plan?.nextClaimCents ?? 0;
+  const price = pool?.tools?.claimCents ?? 1500;
   const claimButton = (lead: VaultLead) =>
     lead.demo ? (
       <span className="text-xs text-gray-500 whitespace-nowrap" title="A demo lead shows how the Vault works. Only demo companies can claim it.">Demo lead · not for sale</span>
     ) : (
     <button type="button" onClick={() => claim(lead)} disabled={busy} className={primary}>
-      {price > 0 ? `Claim · ${money(price)}` : 'Claim · included'}
+      Claim · {money(price)}
     </button>
   );
 
@@ -108,8 +106,7 @@ const VaultPage: React.FC = () => {
         <p className="text-sm text-gray-400">
           {pool === null ? 'Loading…' : `${pool.count} lead${pool.count === 1 ? '' : 's'} in your trades`}
           {/* Claims only mean something once the Vault is open. */}
-          {plan && !pool?.locked ? ` · ${plan.claimsLeft} of ${plan.claimsIncluded} claims left this month` : ''}
-          {plan && !pool?.locked && plan.claimsLeft === 0 ? ` · ${money(plan.extraClaimCents)} each after that` : ''}
+          {pool && !pool.locked ? ` · ${money(price)} to claim one` : ''}
         </p>
       </div>
       <p className="text-xs text-gray-500 mb-4">
@@ -127,14 +124,13 @@ const VaultPage: React.FC = () => {
       {pool === null ? (
         <p className="text-sm text-gray-500">Loading…</p>
       ) : pool.locked ? (
-        <div className="max-w-2xl">
-          <h2 className="text-lg font-semibold text-white mb-1">Unlock the Vault</h2>
-          <p className="text-sm text-gray-400 mb-4">
+        <div className="max-w-3xl">
+          <p className="text-sm text-gray-300 px-4 md:px-6" data-testid="vault-locked">
             {pool.count > 0
-              ? `${pool.count} lead${pool.count === 1 ? '' : 's'} in your trades ${pool.count === 1 ? 'is' : 'are'} waiting in the Vault. It comes with the Pro plan.`
-              : 'Leads land here a week after going up for sale. The Vault comes with the Pro plan.'}
+              ? `${pool.count} lead${pool.count === 1 ? '' : 's'} in your trades ${pool.count === 1 ? 'is' : 'are'} waiting in the Vault.`
+              : 'Leads land here a week after going up for sale.'}
           </p>
-          <PlanPanel organizationId={organizationId} plan={plan} onChanged={() => {}} />
+          <ToolsLockScreen organizationId={organizationId} wallet={wallet} />
         </div>
       ) : (
         <>

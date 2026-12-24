@@ -1,16 +1,20 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { TregProviders } from './TregProviders';
+import { AgeBadge, OwnerAgeEditor } from './OwnerAge';
+import { individual } from '../../../convex/lib/ownerSearch';
 import { connectionsPath } from './ConnectionsMap';
 import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Clock, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, mailingLine, oneLineAddress, nobodyToReach, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -87,6 +91,22 @@ const Coverage: React.FC<{ c: OutreachCoverage; of?: string }> = ({ c, of }) => 
     {c.sources > 0 ? ` · ${c.sources} ${c.sources === 1 ? 'source' : 'sources'}` : ''}
   </span>
 );
+
+/** A second officer's contact details stay labelled on the company. */
+const MatchedOfficer = ({ detail, row, field }: {
+  detail?: { matchedOfficer?: string };
+  row: OutreachContact;
+  field?: 'Phone' | 'Email' | 'Text';
+}) => detail?.matchedOfficer && !forOfficer(detail, row.person?.name) ? (
+  <span className="block truncate text-xs text-[#7fb0e0]" title={detail.matchedOfficer} data-testid="matched-officer">
+    {field ? field + ' · ' : ''}{detail.matchedOfficer}
+  </span>
+) : null;
+
+const primaryEmail = (row: OutreachContact) => {
+  const addresses = primaryChannels(row.emails, row.person?.name);
+  return addresses.find(e => e.nameMatch !== false) ?? addresses[0];
+};
 
 /** A phone's small print: its type, personal or work, whether the checker confirmed it, and the Do Not Call and litigator flags. */
 export const PhoneBadges: React.FC<{ p: OutreachPhone }> = ({ p }) => {
@@ -176,7 +196,8 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
     case 'found':
       return <Nothing />;
     case 'none': {
-      // The sources refresh monthly: once a month has gone by, the owner can be tried again, free unless something turns up.
+      const sources = newSourcesOnly(cell);
+      const newOnly = sources.length ? `Try only ${sourceList(sources)}` : undefined;
       const from = tryAgainFrom(cell);
       return (
         // In words, the button goes under them when the column is narrow, rather than being cut off beside them.
@@ -186,33 +207,35 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
               {noneText}
             </span>
           ) : (
-            <Nothing title={from && !dueAgain(cell) ? `None found. Can be tried again from ${from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : undefined} />
+            <Nothing title={from && !dueAgain(cell) && !newOnly ? `None found. Can be tried again from ${from.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : undefined} />
           )}
-          {onRetry && (againNow || dueAgain(cell)) && (
+          {onRetry && (againNow || dueAgain(cell) || newOnly) && (
             <button
               type="button"
+              title={newOnly}
+              aria-label={newOnly}
               onClick={(e) => {
                 e.stopPropagation();
                 onRetry();
               }}
               className={`${reach} shrink-0 px-2 min-h-[28px] text-xs text-[#7fb0e0] border border-[#336699] hover:bg-[#336699]/20 whitespace-nowrap`}
             >
-              Try again
+              {newOnly ? (sources.length === 1 ? 'Try new source' : 'Try new sources') : 'Try again'}
             </button>
           )}
         </span>
       );
     }
     case 'failed': {
-      // Waiting on a source's credit (convex/lib/skipTrace.ts creditWaitError): not a failure, and it restarts on its own.
+      // A provider hold can outlast an account refill. Every source requires a manual retry.
       const waitingOn = creditWaitOf(cell);
       if (waitingOn)
         return (
           <span className="min-w-0" data-testid="credit-wait">
             <span className="flex items-center gap-1 text-gray-300 whitespace-nowrap">
-              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Waiting for {waitingOn} credit</span>
+              <Clock className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">{waitingOn} lookup on hold</span>
             </span>
-            <span className="block truncate text-[11px] text-gray-500">Starts again by itself once it's topped up</span>
+            <span className="block truncate text-[11px] text-gray-500">Manual retry required</span>
           </span>
         );
       return (
@@ -477,6 +500,7 @@ export const ContactsTable: React.FC<{
       <tr key={r.id} onClick={() => onOpen(r)} className="group cursor-pointer hover:bg-[#1A1A1A]" data-testid="contact-row" data-nested={nested || undefined} data-quiet={quiet || undefined}>
         <td className={`${pinned} left-0 z-10 ${td} border-r border-[#333333] max-w-[16rem] truncate ${nested ? 'pl-8 shadow-[inset_2px_0_0_rgba(51,102,153,0.7)]' : ''} ${r.status === 'skip' ? 'text-gray-500' : quiet ? 'text-gray-400' : 'text-white'}`}>
           <span className={r.status === 'skip' ? 'line-through' : undefined}>{r.name}</span>
+          <AgeBadge age={r.ownerAge} hints={r.ageHints} />
           {/* The name on the sign, when the roll's name is only the LLC behind it ("KO Storage" for Kosf II Midland LLC). */}
           {r.brand && (
             <span className="block text-xs text-[#7fb0e0] truncate" data-testid="brand">
@@ -550,6 +574,7 @@ export const ContactsTable: React.FC<{
               )}
               <span className="block">
                 <PhoneBadges p={phone} />
+                <MatchedOfficer row={r} detail={phone} />
               </span>
               {more &&
                 r.phones.slice(1).map((p) => (
@@ -557,6 +582,7 @@ export const ContactsTable: React.FC<{
                     <span className={callOk(p) ? 'text-gray-200' : 'text-gray-400'}>{phoneText(p.number)}</span>
                     <span className="block">
                       <PhoneBadges p={p} />
+                      <MatchedOfficer row={r} detail={p} />
                     </span>
                   </span>
                 ))}
@@ -569,6 +595,7 @@ export const ContactsTable: React.FC<{
           {email ? (
             <>
               <span className="text-white">{email.email}</span>
+              <MatchedOfficer row={r} detail={email} />
               {email.verified ? <span className="block text-[11px] text-gray-500">verified</span> : null}
             </>
           ) : (
@@ -825,7 +852,8 @@ export const ContactCards: React.FC<{
   const ownerCard = (r: OutreachContact) => {
     const call = r.phones.find(callOk);
     const text = r.phones.find((p) => callOk(p) && p.type === 'mobile');
-    const email = r.emails.find((e) => e.nameMatch !== false) ?? r.emails[0];
+    const email = primaryEmail(r);
+    const shown = call ?? r.phones[0];
     const signal = r.signals[0];
     // Looked up, nobody to call or write to: one quiet line and where the mail goes, instead of a line per miss.
     const quiet = nobodyToReach(r);
@@ -845,6 +873,7 @@ export const ContactCards: React.FC<{
         )}
         <button type="button" onClick={() => onOpen(r)} className="block w-full text-left pl-4 pr-20 pt-3 pb-2">
           <span className={`block text-[15px] font-medium ${r.status === 'skip' ? 'text-gray-500 line-through' : quiet ? 'text-gray-300' : 'text-white'}`}>{r.name}</span>
+          <AgeBadge age={r.ownerAge} hints={r.ageHints} />
           {r.brand && (
             <span className="block text-xs text-[#7fb0e0]" data-testid="brand">
               {r.brand}
@@ -909,6 +938,9 @@ export const ContactCards: React.FC<{
                   <span className="text-gray-500">Phone: {r.enrichment.phone.status === 'none' ? 'none found' : 'not looked up'}</span>
                 )}
               </span>
+              <MatchedOfficer row={r} detail={shown} field="Phone" />
+              {text && text !== shown && <MatchedOfficer row={r} detail={text} field="Text" />}
+              {!email && <MatchedOfficer row={r} detail={r.emails[0]} field="Email" />}
             </>
           )}
         </button>
@@ -1058,9 +1090,18 @@ const STEP_TITLE: Record<OutreachField, string> = { person: 'Person behind the c
 /** The source a cell is waiting on for credit ("Tracerfy"), from the error the lookup wrote; nothing for a real failure. */
 export const creditWaitOf = (c: OutreachCell) => (c.status === 'failed' ? /^(.+?) is out of credit\. This lookup waits/.exec(c.error ?? '')?.[1] : undefined);
 
+// Saved errors from before manual retries still promise an automatic restart.
+const lookupError = (c: OutreachCell) => {
+  const provider = creditWaitOf(c);
+  if (provider) return `${provider} lookup on hold. Check the balance before retrying.`;
+  return c.error ?? "The lookup didn't go through.";
+};
+
 /** What a step came to, for the badge at its right. */
-const stepBadge = (c: OutreachCell) =>
-  c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : creditWaitOf(c) ? 'Waiting for credit · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
+const stepBadge = (c: OutreachCell) => {
+  if (creditWaitOf(c)) return 'On hold · free';
+  return c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
+};
 
 /**
  * How we found it: each step that has run, with every source's turn in
@@ -1103,7 +1144,9 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
                     <span className="mt-0.5 shrink-0">{TRY_ICON[t.outcome]}</span>
                     <span className="min-w-0">
                       <span className={t.outcome === 'skipped' ? 'text-gray-500' : 'text-gray-200'}>{ledgerName(t.source)}</span>
-                      {t.note && <span className="block text-xs text-gray-500 break-words">{t.note}</span>}
+                      {t.note && <span className="block text-xs text-gray-500 break-words">
+                        {t.note === 'Out of credit; asked again once topped up' ? 'Credit hold. Manual retry required.' : t.note}
+                      </span>}
                     </span>
                   </li>
                 ))}
@@ -1111,12 +1154,13 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
             ) : s.cell.status === 'running' ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">Asking the sources now…</p>
             ) : s.cell.status === 'failed' ? (
-              <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-amber-300">{s.cell.error ?? "The lookup didn't go through."}</p>
+              <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-amber-300">{lookupError(s.cell)}</p>
             ) : s.cell.source ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">From {ledgerName(s.cell.source)}, before the ledger was kept.</p>
             ) : (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">No source had it.</p>
             )}
+            {!!s.cell.tregActivity?.length && <TregProviders rows={s.cell.tregActivity} compact />}
           </li>
         ))}
       </ol>
@@ -1143,7 +1187,11 @@ const TryAgain: React.FC<{ cell: OutreachCell; onClick: () => void; disabled: bo
 };
 
 export const ContactSheet: React.FC<{
+  onAge?: (id:string,age: OutreachContact['ownerAge'])=>void;
   row: OutreachContact | null;
+  listId?: string;
+  isLand?: boolean;
+  onLand?: (contactId: string, parcelId: string) => void;
   unlockCents: number;
   researchCents: number;
   researchQuestion: string;
@@ -1166,7 +1214,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1225,7 +1273,13 @@ export const ContactSheet: React.FC<{
   const quiet = 'inline-flex items-center gap-2 px-3 min-h-[40px] text-sm text-gray-300 border border-[#333333] hover:bg-[#2A2A2A] disabled:opacity-50';
   const { phone, email, person } = row.enrichment;
   const research = row.enrichment.research ?? { status: 'locked' as const };
-  const contactOpen = phone.status !== 'found' && phone.status !== 'running' && email.status !== 'running';
+  const fields = lookupFields(row);
+  const waiting = phone.status === 'running' || email.status === 'running';
+  const findPhone = fields.includes('phone');
+  const findEmail = fields.includes('email');
+  const phoneSources = newSourcesOnly(phone);
+  const emailSources = newSourcesOnly(email);
+  const contactLabel = findPhone ? (findEmail ? 'Find phones & emails' : 'Find phone') : 'Find email';
   const free = freeLookups > 0;
   // This owner's price: $2 for a company's decision maker, $1 for a person.
   const price = row.phoneCents ?? unlockCents;
@@ -1237,7 +1291,7 @@ export const ContactSheet: React.FC<{
   const callable = row.phones.find(callOk);
   const textable = row.phones.find((p) => callOk(p) && p.type === 'mobile');
   // The Email button goes to an address the contact check didn't say belongs to someone else.
-  const email0 = row.emails.find((e) => e.nameMatch !== false) ?? row.emails[0];
+  const email0 = primaryEmail(row);
   return (
     <SlideOutDrawer isOpen onClose={close} title={row.name} width="md">
       <div className="p-6 space-y-5">
@@ -1245,6 +1299,20 @@ export const ContactSheet: React.FC<{
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
         </p>
+        {onAge && organizationId && individual(row) && (
+          <OwnerAgeEditor key={row.id} row={row} organizationId={organizationId} onUpdate={age => onAge(row.id,age)} />
+        )}
+        {isLand && row.property && onLand && (
+          <button type="button" className={primary + ' w-full justify-between'} disabled={busy}
+            onClick={() => void run(async () => {
+              if (noteChanged) await onStatus(row, row.status, note);
+              onLand(row.id, row.property!.parcelId);
+            }, 'Couldn’t save your note.')}>
+            <MapPin className="h-4 w-4 shrink-0" /> Map &amp; deal
+            <span className="ml-auto text-xs">{row.properties === 1 ? '1 parcel' : row.properties + ' parcels'}</span>
+            <ChevronRight className="h-4 w-4 shrink-0" />
+          </button>
+        )}
         {operator ? (
           <div className="border-l-2 border-[#336699] pl-3 text-sm" data-testid="operator-sheet">
             <div className="text-white">
@@ -1310,13 +1378,13 @@ export const ContactSheet: React.FC<{
               ) : person.status === 'none' ? (
                 <div className="space-y-2">
                   <p className="text-sm text-gray-500">The state lists no officer for this company.</p>
-                  <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="Free" className={quiet} />
+                  <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="No wallet charge" className={quiet} />
                 </div>
               ) : (
                 <div className="space-y-2 pt-1">
-                  {person.status === 'failed' && <p className="text-sm text-amber-300">{person.error ?? "The lookup didn't go through."}</p>}
+                  {person.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(person)}</p>}
                   <button type="button" onClick={() => enrich(['person'])} disabled={busy} className={quiet}>
-                    <User className="w-4 h-4" /> Find the person behind the company · free
+                    <User className="w-4 h-4" /> Find the person behind the company
                   </button>
                 </div>
               )}
@@ -1338,6 +1406,7 @@ export const ContactSheet: React.FC<{
                     )}
                     <span className="min-w-0 flex flex-wrap items-baseline gap-x-2">
                       <PhoneBadges p={p} />
+                      <MatchedOfficer row={row} detail={p} />
                       {p.name && <span className="text-xs text-gray-500">line in the name of {p.name}</span>}
                       {p.dnc && <span className="text-xs text-red-400">on the Do Not Call list</span>}
                       {p.litigator && <span className="text-xs text-red-400">known TCPA litigator</span>}
@@ -1351,11 +1420,12 @@ export const ContactSheet: React.FC<{
                       {e.email}
                     </a>
                     {e.verified && <span className="text-[11px] text-gray-500"> verified</span>}
-                    {e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
-                    {e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
+                    <MatchedOfficer row={row} detail={e} />
+                    {forOfficer(e, row.person?.name) && e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
+                    {forOfficer(e, row.person?.name) && e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
                   </li>
                 ))}
-                {row.phones.length === 0 && <li className="text-sm text-gray-500">No phone found; the email was free.</li>}
+                {row.phones.length === 0 && <li className="text-sm text-gray-500">No phone on file.</li>}
                 <li className="text-xs text-gray-500">
                   From {sourceName(phone.source ?? email.source ?? '')}
                   {when(phone.status === 'found' ? phone : email)}
@@ -1365,12 +1435,12 @@ export const ContactSheet: React.FC<{
                   <li className="flex gap-2 pt-2" data-testid="reach">
                     {callable && (
                       <a href={`tel:${callable.number}`} className={`${primary} flex-1 justify-center`}>
-                        <Phone className="w-4 h-4" /> Call
+                        <Phone className="w-4 h-4" /> Call{!forOfficer(callable, row.person?.name) && ' ' + callable.matchedOfficer}
                       </a>
                     )}
                     {textable && (
                       <a href={`sms:${textable.number}`} className={`${quiet} flex-1 justify-center min-h-[44px]`}>
-                        <MessageSquare className="w-4 h-4" /> Text
+                        <MessageSquare className="w-4 h-4" /> Text{!forOfficer(textable, row.person?.name) && ' ' + textable.matchedOfficer}
                       </a>
                     )}
                     {email0 &&
@@ -1387,34 +1457,40 @@ export const ContactSheet: React.FC<{
                   </li>
                 )}
               </ul>
-            ) : phone.status === 'running' || email.status === 'running' ? (
-              <p className="text-sm text-gray-400">Looking up the phone and email… this takes a few seconds.</p>
-            ) : phone.status === 'none' ? (
-              <div className="space-y-2">
-                <p className="text-sm text-gray-500">No phone or email found for this owner. Nothing was charged. The mailing address below still reaches them.</p>
-                <TryAgain cell={phone} onClick={() => enrich(['phone', 'email'])} disabled={busy || !canPay} note={free ? 'free' : `${dollars(price)} only if a phone is found`} className={quiet} />
-              </div>
-            ) : (
+            ) : null}
+            {waiting ? (
+              <p className="text-sm text-gray-400">Looking up contact details…</p>
+            ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
-                {phone.status === 'failed' && <p className="text-sm text-amber-300">{phone.error ?? "The lookup didn't go through."} Nothing was charged.</p>}
-                {/* Short of money, the same button adds it, as the page's own does. */}
+                {phone.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(phone)}</p>}
+                {phoneSources.length > 0 && <p className="text-sm text-gray-400">For a phone, check only {sourceList(phoneSources)}.</p>}
+                {emailSources.length > 0 && <p className="text-sm text-gray-400">For an email, check only {sourceList(emailSources)}.</p>}
                 <button
                   type="button"
-                  onClick={() => (canPay ? enrich(row.company ? ['person', 'phone', 'email'] : ['phone', 'email']) : onAddFunds())}
-                  disabled={busy || !contactOpen}
+                  onClick={() => (findPhone && !canPay ? onAddFunds() : enrich(fields))}
+                  disabled={busy}
                   className={primary}
                 >
-                  <Lock className="w-4 h-4" /> {canPay ? 'Unlock phone & email' : 'Add funds to unlock'} · {free ? 'free' : dollars(price)}
+                  {findPhone && !canPay ? 'Add funds to unlock' : contactLabel}
+                  {findPhone && !free ? ' · ' + dollars(price) : ''}
                 </button>
-                <p className="text-xs text-gray-500" data-testid="unlock-terms">
+                {findPhone && <p className="text-xs text-gray-500" data-testid="unlock-terms">
                   {free
                     ? freeLookups === 1
                       ? `Your last free lookup, used only if a phone is found. After it, ${perPhone}.`
                       : `One of your ${freeLookups} free lookups, used only if a phone is found. After those, ${perPhone}.`
                     : `Charged only when a phone is found. Balance ${dollars(balanceCents)}.`}
-                </p>
+                </p>}
               </div>
-            )}
+            ) : phone.status === 'none' || email.status === 'none' ? (
+              <div className="space-y-2">
+                {!row.phones.length && !row.emails.length && <p className="text-sm text-gray-500">No phone or email found for this owner. The mailing address is below.</p>}
+                <TryAgain cell={phone.status === 'none' ? phone : email}
+                  onClick={() => enrich((['phone', 'email'] as const).filter(f => row.enrichment[f].status === 'none'))}
+                  disabled={busy || (phone.status === 'none' && !canPay)}
+                  note={phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
+              </div>
+            ) : null}
           </div>
           {organizationId && row.email && <OwnerEmailsSection organizationId={organizationId} contactId={row.id} label={label} />}
           <div className="py-3" data-testid="research">
@@ -1489,23 +1565,23 @@ export const ContactSheet: React.FC<{
           </div>
           {row.property && property ? (
             <div className="py-3">
-              <div className={label}>{seller ? 'Sold' : 'Property'}</div>
+              <div className={label}>{isLand ? 'Land parcel' : seller ? 'Sold' : 'Property'}</div>
               <AddressLink address={property} className={link}>
                 <MapPin className="w-4 h-4 shrink-0" /> {tidyCase(row.property.address)}
               </AddressLink>
               <div className="text-sm text-gray-400">
-                {row.property.valueCents ? `Worth ${shortMoney(row.property.valueCents)}${seller ? ' today' : ''}` : ''}
-                {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} properties, ${shortMoney(row.totalValueCents)} in all`}` : ''}
+                {row.property.valueCents ? `${isLand ? 'County value' : 'Worth'} ${shortMoney(row.property.valueCents)}${seller ? ' today' : ''}` : ''}
+                {row.properties > 1 ? `${row.property.valueCents ? ' · ' : ''}${seller ? `sold ${row.properties} in all` : `${row.properties} ${isLand ? 'matching parcels' : 'properties'}, ${shortMoney(row.totalValueCents)} in all`}` : ''}
               </div>
               {/* A storage or industrial owner's one property is worth opening too: the list is where its earlier owners are. */}
-              {organizationId && onRecord && (
+              {organizationId && onRecord && !isLand && (
                 <button type="button" onClick={() => navigate(connectionsPath(row.id, row.name, location.pathname))} className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="see-connections-top">
                   <Share2 className="w-4 h-4 shrink-0" /> See connections: who they bought from and sold to
                 </button>
               )}
               {/* Every owner on Midland's records has a list worth opening: what they hold, who owned it before, and what they sold. */}
               {organizationId && (row.properties > 1 || onRecord || (!seller && row.kinds.some((k) => k === 'storage' || k === 'industrial'))) && (
-                <OwnerPropertiesList key={row.id} organizationId={organizationId} contactId={row.id} count={row.properties} sold={seller} />
+                <OwnerPropertiesList key={`${listId}:${row.id}`} organizationId={organizationId} contactId={row.id} listId={listId} isLand={isLand} count={row.properties} sold={seller} />
               )}
               {deeds && (
                 <a href={deeds.url} target="_blank" rel="noreferrer" className="flex w-fit items-center gap-2 text-sm text-[#7fb0e0] hover:text-white min-h-[44px]" data-testid="deeds">
@@ -1597,14 +1673,12 @@ const GrowingTextarea: React.FC<React.TextareaHTMLAttributes<HTMLTextAreaElement
 /** What a property is, in a word, from the appraisal district's use code. */
 const wordForUse = (code: string) =>
   isCommercialUse(code) ? 'Commercial' : isMultifamilyUse(code) ? 'Apartments' : landKind(code) === 'lot' ? 'Vacant lot' : landKind(code) === 'rural' ? 'Rural land' : 'Home';
-/** "0.34 acres", "12.5 acres", "1,240 acres". */
-const acresWords = (acres: number) => `${acres >= 100 ? Math.round(acres).toLocaleString('en-US') : acres >= 10 ? Math.round(acres * 10) / 10 : Math.round(acres * 100) / 100} ${acres === 1 ? 'acre' : 'acres'}`;
 
 /**
  * Everything an owner holds, in their sheet: their row carries only the most valuable property, so the rest are read
  * from the roll when asked for. Each address opens in Maps.
  */
-const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string; count: number; sold?: boolean }> = ({ organizationId, contactId, count, sold }) => {
+const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string; listId?: string; isLand?: boolean; count: number; sold?: boolean }> = ({ organizationId, contactId, listId, isLand, count, sold }) => {
   const [list, setList] = useState<OwnerProperties | null>(null);
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1623,7 +1697,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
     setBusy(true);
     setFailed(false);
     try {
-      setList(await outreachAPI.properties(organizationId, contactId));
+      setList(await outreachAPI.properties(organizationId, contactId, listId));
     } catch {
       setFailed(true);
     } finally {
@@ -1633,7 +1707,7 @@ const OwnerPropertiesList: React.FC<{ organizationId: string; contactId: string;
   if (!shown) {
     return (
       <button type="button" onClick={() => void show()} className={button} data-testid="all-properties">
-        <ChevronRight className="w-4 h-4 shrink-0" /> {sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
+        <ChevronRight className="w-4 h-4 shrink-0" /> {isLand ? `Show ${count} matching ${count === 1 ? 'parcel' : 'parcels'}` : sold ? `Show all ${count} they sold` : count > 1 ? `Show all ${count} properties` : 'Show who owned it before, and what they sold'}
       </button>
     );
   }
@@ -1705,20 +1779,9 @@ const PropertyRows: React.FC<{ rows: PropertyRow[]; city: string; onName: (name:
           <AddressLink address={fullAddress(p.address, city, 'TX')} className="text-[15px] text-[#7fb0e0]">
             {p.address}
           </AddressLink>
-          <div className="text-xs text-gray-500 truncate">
+          <div className={`text-xs text-gray-500 ${p.tractAcres ? 'break-words' : 'truncate'}`}>
             {p.kind ? KIND[p.kind] : wordForUse(p.useCode)}
-            {p.acres ? ` · ${acresWords(p.acres)}` : ''}
-            {p.hazard ? (
-              <span
-                className={p.hazard === 'Not checked' ? '' : 'text-amber-400/90'}
-                title={p.hazard === 'Not checked' ? "Not on the city's parcel map, so it wasn't checked against the flood and wetland maps." : "Some or all of it, by the City of Midland's flood maps and the national wetlands map. A guide, not a survey."}
-                data-testid="land-hazard"
-              >
-                {` · ${p.hazard === 'Not checked' ? 'Flood zone not checked' : p.hazard}`}
-              </span>
-            ) : (
-              ''
-            )}
+            {p.acres || p.tractAcres ? ` · ${parcelSize(p)}` : ''}
             {p.owner ? ` · ${p.owner}` : ''}
             {p.cash ? ' · Paid cash' : ''}
           </div>

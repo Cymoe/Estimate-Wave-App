@@ -8,7 +8,8 @@ let user: Record<string, unknown> = { id: 'u1', name: 'Ana Ruiz', email: 'ana@de
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user, signOut: async () => undefined }) }));
 jest.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'dark', toggleTheme: () => undefined }) }));
 jest.mock('../../market/WalletTile', () => ({ WalletTile: () => null }));
-jest.mock('../../market/plan', () => ({ usePlan: () => ({ plan: null, active: true }), planLabel: () => 'Pro plan' }));
+let toolsOn = true;
+jest.mock('../../market/tools', () => ({ useTools: () => ({ wallet: null, tools: null, unlocked: toolsOn, loading: false }) }));
 const submit = jest.fn<Promise<{ duplicate: boolean; id: string }>, [Record<string, unknown>]>(async () => ({ duplicate: false, id: 'a1' }));
 jest.mock('../../../lib/api', () => ({
   applicationsAPI: {

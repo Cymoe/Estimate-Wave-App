@@ -24,7 +24,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { FEATURES } from '../../config/features';
 import { WalletTile } from '../market/WalletTile';
-import { planLabel, usePlan } from '../market/plan';
+import { useTools } from '../market/tools';
 import { ProgressRing } from '../projects/ProgressRing';
 
 interface SidebarProps {
@@ -73,7 +73,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const location = useLocation();
   const { user, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
-  const { plan, active: planActive } = usePlan(selectedOrg.id || undefined);
+  // The tools that come with the leads: locked until the company has loaded the lead minimum.
+  const { unlocked: toolsOn, loading: toolsLoading } = useTools(selectedOrg.id || undefined);
+  const planActive = toolsOn || toolsLoading;
   // "Add another company": owners apply for it (Webb Leads approves); the platform owner adds it in Ops.
   const [addingCompany, setAddingCompany] = useState(false);
   const addCompany = () => {
@@ -81,7 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (isSuperAdmin(user)) navigate('/ops?new=company');
     else setAddingCompany(true);
   };
-  // Tiles the plan covers go grey when it isn't on; they still open, to the plan panel.
+  // The tools go grey while they're locked; they still open, to the page that says how to unlock them.
   const dim = planActive ? '' : ' opacity-40 grayscale';
   const profileDropdownRef = useRef<HTMLDivElement>(null);
   const profileButtonRef = useRef<HTMLButtonElement>(null);
@@ -276,7 +278,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   ? `bg-gradient-to-br from-[#336699]/20 to-[#336699]/5 backdrop-blur-md border border-[#336699]/50 flex flex-col items-center justify-center aspect-square relative overflow-hidden group shadow-[0_0_10px_rgba(51,102,153,0.15)]${dim}`
                   : `bg-[#1A1A1A] border border-[#2A2A2A] flex flex-col items-center justify-center aspect-square hover:bg-[#2A2A2A] transition-all duration-150 relative overflow-hidden group active:scale-95${dim}`
               }
-              title={isSidebarCollapsed ? 'The Vault - Members-only leads' : planActive ? undefined : 'On the plan'}
+              title={isSidebarCollapsed ? 'The Vault - Members-only leads' : planActive ? undefined : 'Unlocks when you load your lead balance'}
             >
               {({ isActive }) => (
                 <div className="relative z-10 flex flex-col items-center">
@@ -417,11 +419,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </NavLink>
             )}
 
+            <NavLink
+              to="/scout"
+              aria-label="Scout"
+              title={isSidebarCollapsed ? 'Scout - Find prospects' : undefined}
+              className={({ isActive }) =>
+                isActive
+                  ? `bg-gradient-to-br from-[#336699]/20 to-[#336699]/5 backdrop-blur-md border border-[#336699]/50 flex flex-col items-center justify-center aspect-square relative overflow-hidden group shadow-[0_0_10px_rgba(51,102,153,0.15)]${dim}`
+                  : `bg-[#1A1A1A] border border-[#2A2A2A] flex flex-col items-center justify-center aspect-square hover:bg-[#2A2A2A] transition-all duration-150 relative overflow-hidden group active:scale-95${dim}`
+              }
+            >
+              {({ isActive }) => (
+                <div className={`relative z-10 flex flex-col items-center ${isActive ? 'text-white' : 'text-gray-400 group-hover:text-gray-300'} transition-colors`}>
+                  <NavShapeMark shape="scout" />
+                  {!isSidebarCollapsed && <span className="mt-1 text-xs font-medium">Scout</span>}
+                </div>
+              )}
+            </NavLink>
           </div>
 
 
           {/* Recent Projects Section */}
-          {FEATURES.projects && !isSidebarCollapsed && (
+          {FEATURES.projects && planActive && !isSidebarCollapsed && (
             <div>
               {/* Projects without padding */}
               <div className="mb-2">
@@ -547,16 +566,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="font-['Roboto']">Company settings</span>
                 </button>
                 
-                <button
-                  onClick={() => {
-                    navigate('/plan');
-                    setIsProfileMenuOpen(false);
-                  }}
-                  className="w-full text-left px-4 py-3 text-sm text-white hover:bg-[#3A3A3A] transition-colors duration-200"
-                >
-                  <span className="font-['Roboto']">Pro plan</span>
-                </button>
-                
                 <div className="border-t border-[#404040]" />
                 
                 <a
@@ -613,7 +622,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {user?.name || user?.email || 'You'}
                     </p>
                     <p className="text-xs text-gray-400 truncate">
-                      {planLabel(plan)}
+                      {planActive ? '' : 'Tools locked'}
                     </p>
                   </div>
                 </div>
