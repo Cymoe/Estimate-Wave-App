@@ -572,3 +572,94 @@ test.each(["miss", "two rejections", "suppressed", "changed ZIP", "changed stree
       expect(await t.run(ctx => ctx.db.query(table).first())).toBeNull();
   },
 );
+
+test("held owners resume after USASkips is topped up, without buying anyone twice", async () => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, as, organizationId, userId } = await fixture(person);
+  const { listId, contactId: first } = target;
+  enableSearch();
+  const other = { ...person, name: "Pat Stone", address: "20 Test Street, Midland, TX 79701" };
+  const second = await t.run(async ctx => {
+    const c = (await ctx.db.get(first))!;
+    const name = "Juniper Slate LLC";
+    const id = await ctx.db.insert("outreachContacts", {
+      organizationId, key: "second", name, company: name, person: other, mailing: c.mailing, properties: c.properties,
+      totalValueCents: 0, why: c.why, kinds: c.kinds, listIds: c.listIds, status: c.status, createdAt: c.createdAt, enrichment: c.enrichment,
+    });
+    await ctx.db.insert("outreachMembers", { organizationId, listId, contactId: id });
+    return id;
+  });
+  const at = new Date(Date.now() - 10_000).toISOString();
+  const reason = "Check the saved reply before buying another lookup.";
+  const receipts = await t.run(async ctx => {
+    await ctx.db.patch(organizationId, { walletBalanceCents: 1000 });
+    const budgetId = await openBudget(ctx, organizationId, userId, listId, { runKey: "earlier", capCents: 24 });
+    const cell = { status: "failed" as const, at, requestedBy: userId, budgetId, error: reason,
+      tries: [{ source: "lookup", outcome: "skipped" as const, note: reason }] };
+    const ids = [];
+    for (const contactId of [first, second]) {
+      const c = (await ctx.db.get(contactId))!;
+      await ctx.db.patch(contactId, { enrichment: { ...c.enrichment!, phone: cell, email: cell } });
+      const queueId = await ctx.db.insert("outreachQueue", { organizationId, listId, contactId, at, budgetId, notBefore: 0, state: "active", fields: ["phone", "email"] });
+      await ctx.db.delete(queueId);
+      const file = await ctx.storage.store(new Blob([await seal(JSON.stringify({
+        queueId, contactId, source: "enformion", status: 200, input: { name: c.name, company: c.company, mailing: {}, person: c.person },
+        body: JSON.stringify({ isError: false, person: { firstName: "Other", lastName: "Example" } }),
+      }))]));
+      ids.push(await ctx.db.insert("outreachReceipts", {
+        organizationId, listId, contactId, budgetId, source: "enformion", queueId, file, status: 200, saved: false,
+        billed: "unknown", review: true, candidatePhones: 0, candidateEmails: 0,
+      }));
+    }
+    return ids;
+  });
+  vi.setSystemTime(Date.now() + 5000);
+  for (const id of receipts) await as.action(api.outreachReceipts.reprocess, { organizationId, listId, id });
+  let credit = false, timeout = false;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) !== usaTrace) throw Error("Unapproved provider");
+    asked.push(String(init?.body).includes("Dana") ? "first" : "second");
+    if (timeout) return new Response("", { status: 504 });
+    return credit ? Response.json({ found: false, credits_charged: 0 }) : Response.json({ error: "Insufficient credits" }, { status: 402 });
+  }));
+  const offered = async () => (await as.query(api.outreach.contactsPage, { organizationId, listId })).rows
+    .filter(r => r.enrichment.phone.retrySources?.includes("usaskips") && r.enrichment.email.retrySources?.includes("usaskips")).map(r => r.id);
+  const holds = () => t.run(ctx => ctx.db.query("sourceCredit").collect());
+  const find = async (runKey: string, ids: Id<"outreachContacts">[]) => {
+    const { queued } = await as.mutation(api.outreach.enrich, {
+      organizationId, listId, contactIds: ids, bulk: true, fields: ["phone", "email"], providerBudget: { runKey, capCents: 24 },
+      sourceRetries: ids.map(contactId => ({ contactId, phone: ["usaskips"], email: ["usaskips"] })),
+    });
+    // Let the shared USASkips slot and its two-second gap pass while a worker waits.
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+    return queued;
+  };
+  expect((await offered()).sort()).toEqual([first, second].sort());
+  // Out of credit: refused, held, and not offered again straight away.
+  await find("no-credit", [first]);
+  expect(asked).toEqual(["first"]);
+  expect((await holds()).map(h => h.source)).toEqual(["usaskips"]);
+  expect(await offered()).toEqual([]);
+  expect(await find("too-soon", [first])).toBe(0);
+  // After the cooldown both are offered again. One checks the account.
+  vi.setSystemTime(Date.now() + 11 * 60_000);
+  expect((await offered()).sort()).toEqual([first, second].sort());
+  credit = true;
+  expect(await find("topped-up", [first, second])).toBe(2);
+  expect(asked).toHaveLength(2);
+  expect(await holds()).toEqual([]);
+  const [left] = await offered();
+  expect(await offered()).toHaveLength(1);
+  expect(left).toBe(asked[1] === "first" ? second : first);
+  // A timeout may have been billed, so it is never sent a second time.
+  timeout = true;
+  expect(await find("rest", [left])).toBe(1);
+  expect(asked).toHaveLength(3);
+  vi.setSystemTime(Date.now() + 11 * 60_000);
+  expect(await offered()).toEqual([]);
+  expect(await find("again", [first, second])).toBe(0);
+  expect(asked).toHaveLength(3);
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+});

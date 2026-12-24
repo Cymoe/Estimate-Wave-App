@@ -1,6 +1,6 @@
 import type { Doc } from "../_generated/dataModel";
 import { bundledSources, contactSource, extraSource } from "./fieldPlan";
-import { MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
+import { CREDIT_WAIT, isOutOfCredit, MISSED_BEFORE, NOT_CONNECTED, type Vendor } from "./skipTrace";
 
 type Cell = NonNullable<Doc<"outreachContacts">["enrichment"]>["phone"];
 type Tries = NonNullable<Cell["tries"]>;
@@ -8,7 +8,16 @@ type Attempt = Tries[number];
 export type SourceRetries = NonNullable<Doc<"outreachQueue">["retrySources"]>;
 export const retryFields = ["phone", "email"] as const;
 export const SAVED_REPLY_HOLD = "Check the saved reply before buying another lookup.";
-export const reviewHold = (cell: Cell) => cell.status === "failed" && cell.error === SAVED_REPLY_HOLD;
+const usaTries = (cell: Cell) => cell.tries?.filter(t => t.source === "usaskips") ?? [];
+// USASkips had no credit when this held owner's turn came, so no search
+// ran. Its approval can be asked for again once the account is topped up.
+const creditStopped = (cell: Cell) => {
+  const tries = usaTries(cell);
+  return cell.status === "failed" && tries.length > 0 &&
+    tries.every(t => t.outcome === "skipped" ? t.note === CREDIT_WAIT : t.outcome === "error" && isOutOfCredit(t.note)) &&
+    !!cell.tries?.some(t => t.source === "lookup" && t.outcome === "skipped" && t.note === SAVED_REPLY_HOLD);
+};
+export const reviewHold = (cell: Cell) => cell.status === "failed" && (cell.error === SAVED_REPLY_HOLD || creditStopped(cell));
 
 // The source was connected at approval but never reached. Require both
 // halves of the same held bundle to corroborate that before offering it.
@@ -19,7 +28,7 @@ export function heldBundle(cells: { phone: Cell; email: Cell }, budget: Doc<"out
     return reviewHold(cell) && !cell.simulated && !cell.source && !cell.chargedCents &&
       cell.budgetId === budget._id && cell.requestedBy === budget.requestedBy &&
       hold?.outcome === "skipped" && hold.note === SAVED_REPLY_HOLD &&
-      !cell.tries?.some(t => t.source === "usaskips");
+      (!usaTries(cell).length || creditStopped(cell));
   });
 }
 

@@ -20,7 +20,7 @@ import {
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch, wholesaleProperty } from "./schema";
 import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
-import { contactChannel, lifetime, markReceiptSaved } from "./outreachReceipts";
+import { alreadyAttempted, contactChannel, lifetime, markReceiptSaved } from "./outreachReceipts";
 import { reviewedEmpty } from "./lib/lookupReceipt";
 import { personAttemptKey } from "./lib/personAlternatives";
 import { eligible as eligibleOwner } from "./freePass";
@@ -1571,12 +1571,11 @@ async function reviewedOffer(ctx: QueryCtx, c: Doc<"outreachContacts">, listId: 
   if (!isCompany(c) || !eligibleOwner(c, c) || c.phones?.length || c.emails?.length) return false;
   const { organizationId, name, company, person, mailing } = c;
   const key = await personAttemptKey("usaskips", { name, company, person, mailing });
-  if (!key || await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
-    q.eq("organizationId", organizationId).eq("fingerprint", "person:usaskips:" + key)).first()) return false;
+  if (!key || await alreadyAttempted(ctx, organizationId, listId, c._id, "usaskips", "person:usaskips:" + key)) return false;
   const rows = await ctx.db.query("outreachReceipts").withIndex("by_org_list_contact_source", q =>
     q.eq("organizationId", organizationId).eq("listId", listId).eq("contactId", c._id)).take(32);
-  if (rows.length === 32 || rows.some(r => r.source === "usaskips")) return false;
-  const held = rows.filter(r => bundledSources.includes(r.source) && r.review && r._creationTime + lifetime > Date.now());
+  if (rows.length === 32 || rows.some(r => r.source === "usaskips" && r.status !== 402)) return false;
+  const held = rows.filter(r => r.source !== "usaskips" && bundledSources.includes(r.source) && r.review && r._creationTime + lifetime > Date.now());
   return held.length > 0 && held.every(reviewedEmpty);
 }
 
@@ -1586,7 +1585,7 @@ function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff 
   const sources = [...vendors(process.env), ...personalSources(process.env)].filter(s =>
     staff || (maxMicros(s.name) ?? 0) >= (contactSource(s.name)?.micros ?? 1));
   const snapshots = new Map<Id<"outreachBudgets">, Doc<"outreachBudgets"> | null>();
-  let holds: Set<string> | undefined;
+  let holds: Set<string> | undefined, cooling: boolean | undefined;
   return async (c: Doc<"outreachContacts">) => {
     const cells = cellsOf(c);
     const offer: SourceRetries = {};
@@ -1596,9 +1595,13 @@ function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff 
       const id = cells.phone.budgetId;
       if (id && !snapshots.has(id)) snapshots.set(id, await ctx.db.get(id));
       const budget = id && snapshots.get(id);
-      if (!holds) holds = new Set((await ctx.db.query("sourceCredit").take(50)).map(r => r.source));
+      // Only a new approval can find out whether the account was topped up.
+      // After the cooldown the worker lets one owner ask, and an answer
+      // clears the hold. The others stop unbilled and stay on offer.
+      cooling ??= ((await ctx.db.query("sourceCredit").withIndex("by_source", q =>
+        q.eq("source", "usaskips")).unique())?.probeAt ?? 0) > Date.now();
       if (budget && budget.organizationId === c.organizationId && budget.listId === listId &&
-          heldBundle(cells, budget) && !holds.has("usaskips") &&
+          heldBundle(cells, budget) && !cooling &&
           sources.some(s => s.name === "usaskips" && s.connected && !s.free) && await reviewedOffer(ctx, c, listId))
         return { phone: ["usaskips"], email: ["usaskips"] };
       return offer;

@@ -128,6 +128,12 @@ that person and address. Unresolved identity, prior attempts, opt-outs and
 unreadable evidence still block the retry. Rejected data stays private.
 Email checks on this retry use free sources. New phones still require DNC.
 
+If USASkips runs out of credit, those held owners stay available. Ten minutes
+after the refusal, a new approval lets one owner check the account. An answer
+clears the hold, and the rest need another approval. A 402 refusal does not
+count as a purchase. A timeout or any other reply still blocks a repeat. Each
+refused request keeps its two-cent reservation against the campaign cap.
+
 Use the [single-person API](https://usaskips.com/skip-tracing-api/) for one
 named individual and supported street per request. One trace at a time across
 workers, up to 135 seconds for a documented 120-second response. A timeout or

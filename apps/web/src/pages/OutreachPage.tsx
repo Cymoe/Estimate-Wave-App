@@ -230,6 +230,8 @@ const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummar
                 <span className="basis-full text-amber-300" data-testid="source-credit">
                   {s.name === 'tracerfy'
                     ? `Lookup hold since ${sourceTime(s.outOfCredit)}. Checking the balance won’t restart lookups.`
+                    : s.name === 'usaskips'
+                    ? `Lookup hold since ${sourceTime(s.outOfCredit)}. After adding credits, use Find phones & emails again. One owner checks the account first. Once that works, run it again for the rest.`
                     : `Lookup hold since ${sourceTime(s.outOfCredit)}. After adding credits, retry failed lookups manually.`}
                 </span>
               )}
