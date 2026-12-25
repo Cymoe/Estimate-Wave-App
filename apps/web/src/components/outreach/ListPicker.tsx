@@ -92,7 +92,7 @@ export function ListPicker({
     const groups = new Map<string, OutreachListSummary[]>();
     for (const l of live) {
       if (l.pinned) continue;
-      const g = byCounty ? countyOf(l.definition.county).label.replace(/, TX/, '') : (WHO_LABEL[l.who] ?? 'Other');
+      const g = byCounty ? (l.definition.county === 'Texas' ? 'Across Texas' : countyOf(l.definition.county).label.replace(/, TX/, '')) : (WHO_LABEL[l.who] ?? 'Other');
       groups.set(g, [...(groups.get(g) ?? []), l]);
     }
     return { search: null, pinned, recent, groups: [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])) };

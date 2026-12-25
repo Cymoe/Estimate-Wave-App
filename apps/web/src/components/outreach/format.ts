@@ -34,6 +34,7 @@ export const phoneKind = (p: { type: string; line?: string }) => [PHONE_TYPE[p.t
 /** "batchdata" → "BatchData", "tx-comptroller" → "Texas Comptroller". */
 export const sourceName = (s: string) =>
   contactSource(s)?.label ?? ({
+    csv: 'your list',
     roll: 'the appraisal roll',
     district: 'the appraisal district',
     permits: 'city permits',

@@ -298,8 +298,10 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
   for (const candidate of [job.phone, ...(job.otherPhones ?? [])]) await tryPhone(candidate);
   for (const candidate of [job.email, ...(job.otherEmails ?? [])]) await tryEmail(candidate);
   if (place && (missing() || !person)) {
-    let domain: string | undefined,
-      confirmed = false;
+    // Its own site, when we were given it: nothing to guess from the name.
+    const own = hostOf(input.website).split(/[/?#]/)[0];
+    let domain = businessDomain(own) ? own : undefined,
+      confirmed = Boolean(domain);
     async function acceptSite(site: ReturnType<typeof companySite>, pages: Page[] = []) {
       if (!site || (domain && domain !== site.domain)) return;
       domain = site.domain;
@@ -339,6 +341,17 @@ export async function freeCompany(job: CompanyRequest, fetchFn = fetch) {
     const company = place.company;
     const city = place.city + ", " + place.state;
     const officer = name && portfolio && personLocation(input, name);
+    if (domain && wantEmail()) {
+      const pages = (await search("site:" + own + ' "' + company + '" contact email')).filter((p) => {
+        try {
+          return hostOf(new URL(p.url).hostname) === own;
+        } catch {
+          return false;
+        }
+      });
+      const found = pages.flatMap((p) => p.text.match(/[a-z0-9][a-z0-9._-]{0,63}@[a-z0-9.-]+\.[a-z]{2,16}/gi) ?? []);
+      await tryEmail(inbox(own, [...new Set(found)], input, "exa"));
+    }
     async function inspect(pages: Page[], candidate?: string) {
       const site = companySite(locationMatch, pages, name);
       if (site && (!name || !site.person || samePerson(site.person, { name }))) await acceptSite(site, pages);

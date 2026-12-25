@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Globe, Mail, Phone, PhoneOff, Search, Upload } from 'lucide-react';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { useAuth } from '../contexts/AuthContext';
@@ -417,7 +418,12 @@ function Workspace({ org }: { org: string }) {
           </p>
           {!overview.hours.open && <p className="text-sm text-amber-200/80">{overview.hours.reason}</p>}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {!empty && (
+            <Link to="/outreach" className={`${secondary} min-h-[44px]`}>
+              Find emails
+            </Link>
+          )}
           <button type="button" className={`${secondary} min-h-[44px]`} onClick={() => setEditing(true)}>
             What to say
           </button>
