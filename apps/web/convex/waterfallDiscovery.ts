@@ -205,7 +205,9 @@ export const rejectPending: RegisteredMutation<"internal", ObjectType<typeof rej
 
 // Before verification, accepting a number, and again before returning to the
 // queue, check current suppression and organization records.
-const allowedArgs = { ...currentArgs, number: v.optional(v.string()), address: v.optional(v.string()) };
+const allowedArgs = { ...currentArgs, number: v.optional(v.string()), address: v.optional(v.string()),
+  /** Shown with a label, so our own do-not-contact lists do not hide it. */
+  labeled: v.optional(v.boolean()) };
 export const allowed: Read<typeof allowedArgs, boolean> = internalQuery({
   args: allowedArgs,
   handler: async (ctx, args) => {
@@ -219,7 +221,7 @@ export const allowed: Read<typeof allowedArgs, boolean> = internalQuery({
       number &&
       (known.has("p:" + number) ||
         c.phones?.some((p) => validPhone(p.number) === number) ||
-        (await onDoNotCall(ctx, number, await listsState(ctx))))
+        (!args.labeled && await onDoNotCall(ctx, number, await listsState(ctx))))
     )
       return false;
     if (
@@ -227,7 +229,7 @@ export const allowed: Read<typeof allowedArgs, boolean> = internalQuery({
       (isSampleAddress(address) ||
         known.has("e:" + address) ||
         c.emails?.some((e) => validEmail(e.email) === address) ||
-        (await suppressed(ctx, c.organizationId, address)))
+        (!args.labeled && await suppressed(ctx, c.organizationId, address)))
     )
       return false;
     return true;

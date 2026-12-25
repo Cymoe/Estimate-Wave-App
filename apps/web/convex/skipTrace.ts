@@ -21,7 +21,7 @@ import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
-import { receiptFetch } from "./outreachReceipts";
+import { type Held, receiptFetch } from "./outreachReceipts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
 import { trackTreg, type TregObservation } from "./lib/tregTracking";
@@ -154,13 +154,13 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
-  const flagged: NonNullable<Found["phones"]> = [];
+  const setAside: Held = { phones: [], emails: [], marks: new Map() };
   const plan = explicit && direct && input.investor
-    ? buildPersonPlan(ctx, direct, wanted, flagged) : undefined;
+    ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
   let hold: string | undefined;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
-  const storageState = { failed: false, review: false, flagged };
+  const storageState = { failed: false, review: false, held: plan ? setAside : undefined };
   const work = input.investor ? workLookup(async (identity, address) => !!job &&
     ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
@@ -343,15 +343,24 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     for (const o of open) if (waiting.includes(o.field)) retrying.add(o.field);
       else o.errors.push(FREE_LIMIT_ERROR);
   }
+  // Read before the phone goes to its Do Not Call check, which closes this lookup.
+  const labeled: Found = input.atCost && plan && outcomes.some(o => !o.source && (o.field === "phone" || o.field === "email"))
+    ? await plan.labeled() : {};
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
-    // Nothing better came back: the platform's owner still sees a Do Not Call number, with its label.
-    // Not when a reply says to leave this person alone.
-    if (field === "phone" && !o.source && input.atCost && plan && !storageState.review) {
-      const phones = await plan.doNotCall();
-      if (phones.length) Object.assign(o, { source: phones[0].source, found: { phones } });
-    }
+    // Nothing better came back: the platform's owner sees what was marked, with its label.
+    const showLabeled = () => {
+      if (o.source) return;
+      const { phones = [], emails = [] } = labeled;
+      if (field === "phone" && phones.length) Object.assign(o, { source: phones[0].source, found: { phones } });
+      if (field === "email" && emails.length) {
+        Object.assign(o, { source: emails[0].source, found: { emails } });
+        emailsKept = emails;
+      }
+    };
+    // One still in line for USASkips gets that turn first.
+    if (!o.tries.some(t => t.source === "usaskips" && t.note === TURN_MISSED)) showLabeled();
     // Credit holds are distinct from misses and transient provider failures.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {
@@ -366,6 +375,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
       const again: Field[] = await ctx.runMutation(internal.outreach.backInLine, { queueId, fields: both ? ["phone", "email"] : [field] });
       for (const f of again) retrying.add(f);
       if (again.length) continue;
+      showLabeled();
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
     // A throttled or interrupted work search may already have been

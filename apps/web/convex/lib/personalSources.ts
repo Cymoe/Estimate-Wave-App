@@ -162,6 +162,7 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
           type: phoneType(row(p) ? p.type : undefined),
           ...(row(p) && excluded(p) ? { dnc: true } : {}),
           ...(row(p) && (p.litigator || p.tcpa) ? { litigator: true } : {}),
+          ...(row(p) && text(p.marked) ? { marked: text(p.marked) } : {}),
         },
       ];
     }),
@@ -173,7 +174,7 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
       if (!email) return [];
       if (row(e) && (excluded(e) || e.verified === false || /invalid|bounce|risky|spam/i.test(text(e.status))))
         blocked.add(email);
-      return [{ email, source }];
+      return [{ email, source, ...(row(e) && text(e.marked) ? { marked: text(e.marked) } : {}) }];
     }),
   ).filter((e) => !blocked.has(e.email));
   return { ...(phones.length ? { phones } : {}), ...(emails.length ? { emails } : {}) };
@@ -182,8 +183,9 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
 // A live answer offers only numbers that may be OK to call, so the search goes on
 // past a Do Not Call number. The receipt keeps the flagged ones (parseAddressLookup).
 function withoutFlagged(found: Found): Found {
-  const phones = found.phones?.filter(p => !p.dnc && !p.litigator);
-  return { ...(phones?.length && { phones }), ...(found.emails && { emails: found.emails }) };
+  const phones = found.phones?.filter(p => !p.dnc && !p.litigator && !p.marked);
+  const emails = found.emails?.filter(e => !e.marked);
+  return { ...(phones?.length && { phones }), ...(emails?.length && { emails }) };
 }
 
 async function read(res: Response): Promise<Row> {
@@ -201,7 +203,7 @@ function source<T>(
   paid: Paid | undefined,
   identify: (input: TraceInput) => T | undefined,
   reason: string,
-  lookup: (who: T, wanted: Wanted, send: typeof fetch) => Promise<Found>,
+  lookup: (who: T, wanted: Wanted, send: typeof fetch, input: TraceInput) => Promise<Found>,
 ): Vendor {
   return {
     name,
@@ -216,7 +218,7 @@ function source<T>(
       if (field && ((field !== "phone" && field !== "email") || !wanted[field])) return {};
       const who = identify(input);
       if (!who) return {};
-      return lookup(who, wanted, paid(name, field === "phone" || (!field && wanted.phone), input));
+      return lookup(who, wanted, paid(name, field === "phone" || (!field && wanted.phone), input), input);
     },
   };
 }
@@ -230,7 +232,7 @@ function millionPhones(env: Env, paid?: Paid) {
     paid,
     officer,
     "Needs a named officer of this company",
-    async ({ who, company }, wanted, send) => {
+    async ({ who, company }, wanted, send, input) => {
       const url = new URL("https://treg.to/call/" + route);
       url.search = new URLSearchParams({
         first_name: who.first,
@@ -281,7 +283,9 @@ function millionPhones(env: Env, paid?: Paid) {
         !qualifiedOfficer({ name: who.name, source: "millionphones", title: text(p.title) })
       )
         return {};
-      return withoutFlagged(candidates(
+      // Its receipt holds no candidates, so the plan sorts the flagged ones for the platform's owner.
+      const keep = input.atCost ? (found: Found) => found : withoutFlagged;
+      return keep(candidates(
         "millionphones",
         wanted,
         Array.isArray(data.phones) ? data.phones : list(data.phone_numbers),

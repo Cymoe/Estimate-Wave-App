@@ -1373,14 +1373,14 @@ const OutreachLists: React.FC = () => {
 
   /** The owners showing (this list, filter and search) not yet in Leads or skipped; 500 at a time. */
   // Only owners you can reach go in bulk: a number that's OK to call, an email, or a client you already have. The rest wait for a lookup.
-  const reachable = (r: OutreachContact) => r.phones.some(callOk) || r.emails.length > 0 || r.known?.kind === 'client';
+  const reachable = (r: OutreachContact) => r.phones.some(callOk) || r.emails.some((e) => !e.marked) || r.known?.kind === 'client';
   // One that matches a lead you already have is in Leads already: nothing to send (its card says so, and can still link it).
   const waiting = rows.filter((r) => !r.leadId && r.status !== 'skip' && r.known?.kind !== 'lead');
   const toSend = waiting.filter(reachable).slice(0, 500);
   // What that number is made of, said on the button: it's neither the list's size nor "Ready to call", since an owner
   // with only an email goes too, and ones already in Leads or skipped don't.
   const sendCall = toSend.filter((r) => r.phones.some(callOk)).length;
-  const sendEmail = toSend.filter((r) => !r.phones.some(callOk) && r.emails.length > 0).length;
+  const sendEmail = toSend.filter((r) => !r.phones.some(callOk) && r.emails.some((e) => !e.marked)).length;
   const sendClient = toSend.length - sendCall - sendEmail;
   // How many leads they make: companies one person runs share a lead.
   const sendLeads = new Set(toSend.map((r) => sureOperators.get(r.id)?.key ?? r.id)).size;
@@ -1389,7 +1389,7 @@ const OutreachLists: React.FC = () => {
   const unreachable = waiting.length - waiting.filter(reachable).length;
   // Under the button, counted the way the tabs count: everyone going who can be called, everyone going who has an email
   // (most are in both), then who goes only as a client, and who is left out for having no way to be reached yet.
-  const sendHasEmail = toSend.filter((r) => r.emails.length > 0).length;
+  const sendHasEmail = toSend.filter((r) => r.emails.some((e) => !e.marked)).length;
   const sendBasis = [
     sendCall ? `${sendCall} can be called` : '',
     sendHasEmail ? `${sendHasEmail} ${sendHasEmail === 1 ? 'has' : 'have'} an email` : '',

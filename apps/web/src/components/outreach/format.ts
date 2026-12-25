@@ -68,7 +68,7 @@ export const sourceName = (s: string) =>
   })[s] ?? s;
 
 /** A number worth calling: checked, not on the Do Not Call list and not a known litigator. */
-export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: boolean }) => !p.dnc && !p.litigator && !p.unchecked;
+export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }) => !p.dnc && !p.litigator && !p.unchecked && !p.marked;
 
 /** The sources refresh about monthly, so a "none found" is worth another try after this long. */
 export const TRY_AGAIN_DAYS = 30;
@@ -95,7 +95,7 @@ export function lookupFields(row: OutreachContact): OutreachField[] {
   return fields;
 }
 /** Nobody to call: no phone found, or every number found is Do Not Call or a litigator. The mailing address is always there. */
-export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean }>; enrichment: { phone: { status: string } } }) =>
+export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; enrichment: { phone: { status: string } } }) =>
   r.enrichment.phone.status === 'none' || (r.enrichment.phone.status === 'found' && r.phones.length > 0 && !r.phones.some(p => callOk(p) || p.unchecked));
 
 /**
@@ -103,12 +103,12 @@ export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean
  * large share of any list, so it has a look of its own (quiet, the mailing address doing the talking) rather than a
  * row of misses. One not looked up yet isn't this: it still has a lookup to run.
  */
-export const nobodyToReach = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean }>; emails: unknown[]; enrichment: { phone: { status: string } } }) => mailOnly(r) && r.emails.length === 0;
+export const nobodyToReach = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; emails: unknown[]; enrichment: { phone: { status: string } } }) => mailOnly(r) && r.emails.length === 0;
 
 /** How an owner can be reached now: a number to call, else an email, else (looked up, nothing found) the mail; not looked up yet is none of these. */
 export type Reach = 'call' | 'email' | 'mail' | 'open';
-export const reachOf = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean }>; emails: unknown[]; enrichment: { phone: { status: string } } }): Reach =>
-  r.phones.some(callOk) ? 'call' : r.emails.length > 0 ? 'email' : mailOnly(r) ? 'mail' : 'open';
+export const reachOf = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; emails: unknown[]; enrichment: { phone: { status: string } } }): Reach =>
+  r.phones.some(callOk) ? 'call' : r.emails.some(e => !(e as { marked?: string }).marked) ? 'email' : mailOnly(r) ? 'mail' : 'open';
 
 /** "the appraisal roll and city permits", for a person two or more sources agree on. */
 export const sourceList = (sources: string[]) => {

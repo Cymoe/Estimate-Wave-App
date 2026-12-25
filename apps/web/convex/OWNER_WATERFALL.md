@@ -125,11 +125,14 @@ source, and a later lookup does not buy that reply again. A reply that marks the
 requested person deceased, opted out, suppressed or a litigator stops the lookup.
 A mark on a relative, someone else or a single number does not.
 
-The platform's owner sees every number found for the right person. One on a Do
-Not Call list carries that label, once no source had a better one. One whose
-check failed says "DNC not checked". It never counts as ready to call, and the
-next Find checks it again without buying it. Other accounts still see only
-checked numbers.
+That stop applies to other accounts. For the platform's owner a mark only adds a
+label ("opted out", "reported deceased"): the search goes on and every phone and
+email found for the right person is shown, marked ones once no source had a
+better one. Our own do-not-contact lists work the same way. A labeled phone or
+email never counts as ready to call and is never emailed, texted or sent to
+Leads on its own. A number whose check failed says "DNC not checked", and the
+next Find checks it again without buying it. A reply about someone else is still
+held. Other accounts still see only checked numbers.
 
 When a free search reaches its limit, that source is skipped for the rest of
 the lookup and the approved paid sources continue. A field they leave empty then

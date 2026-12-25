@@ -31,6 +31,8 @@ export type Phone = {
   name?: string;
   /** The Do Not Call check did not go through. */
   unchecked?: boolean;
+  /** What a search company said about this person or number ("opted out"). Shown, never used on its own. */
+  marked?: string;
   /** The subscriber is a known TCPA litigator (from the scrub or the line check). */
   litigator?: boolean;
   /** The checker's A to F grade for reaching someone on this line. */
@@ -48,6 +50,8 @@ export type Email = {
   grade?: string;
   /** A deliverability check that couldn't say either way ("catch-all", "unknown"). */
   checked?: string;
+  /** What a search company said about this person or address ("opted out"). Shown, never used on its own. */
+  marked?: string;
 };
 export type Person = {
   name: string;
@@ -61,6 +65,8 @@ export type Person = {
 };
 
 export type TraceInput = {
+  /** Asked for by the platform's owner, who sees everything found for this person, with its labels. */
+  atCost?: boolean;
   requestedFields?: Field[];
   /** Present only for a finder with independently confirmed employer evidence. */
   workEmail?: { first: string; last: string; domain: string; company: string; profileUrl?: string };
@@ -354,6 +360,7 @@ export function rankPhones(phones: Phone[]): Phone[] {
       // A differently formatted duplicate must never erase a positive block.
       if (p.dnc) prior.dnc = true;
       if (p.litigator) prior.litigator = true;
+      if (p.marked) prior.marked ??= p.marked;
     }
   }
   return [...seen.values()].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || TYPE_RANK[a.type] - TYPE_RANK[b.type]);
@@ -364,7 +371,9 @@ export function dedupeEmails(emails: Email[]): Email[] {
   const seen = new Map<string, Email>();
   for (const e of emails) {
     const k = e.email.trim().toLowerCase();
-    if (k.includes("@") && !seen.has(k)) seen.set(k, { ...e, email: k });
+    const prior = seen.get(k);
+    if (prior && e.marked) prior.marked ??= e.marked;
+    if (k.includes("@") && !prior) seen.set(k, { ...e, email: k });
   }
   return [...seen.values()];
 }

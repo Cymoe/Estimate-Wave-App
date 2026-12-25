@@ -263,7 +263,7 @@ export const settle = internalMutation({
           const dnc = Boolean(phone.dnc || result.dnc || await onDoNotCall(ctx, phone.number, lists));
           phones.push({ ...phone, dnc, litigator: Boolean(phone.litigator || result.litigator) });
         }
-        const clear = phones.filter((p) => !p.dnc && !p.litigator && !p.unchecked).length;
+        const clear = phones.filter((p) => !p.dnc && !p.litigator && !p.unchecked && !p.marked).length;
         const checked = phones.filter((p) => !p.unchecked).length;
         const missing = screen.phones.filter(p => !answers.has(p.number));
         // A partial approval can leave some numbers unsubmitted. Only publish

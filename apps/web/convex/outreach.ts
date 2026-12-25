@@ -2442,8 +2442,8 @@ async function sendOne(
   const cells = cellsOf(contact);
   const madeUp = (field: "phone" | "email" | "person") => isSampleRun(contact) || Boolean(cellFor(cells, field).simulated);
   const person = madeUp("person") ? undefined : contact.person;
-  const phone = madeUp("phone") ? undefined : primaryChannels(contact.phones, person?.name).find(p => !p.dnc && !p.litigator && !p.unchecked);
-  const email = madeUp("email") ? undefined : primaryChannels(contact.emails, person?.name).find(e => e.nameMatch !== false);
+  const phone = madeUp("phone") ? undefined : primaryChannels(contact.phones, person?.name).find(p => !p.dnc && !p.litigator && !p.unchecked && !p.marked);
+  const email = madeUp("email") ? undefined : primaryChannels(contact.emails, person?.name).find(e => e.nameMatch !== false && !e.marked);
   const leftOut = (madeUp("phone") && (contact.phones?.length ?? 0) > 0) || (madeUp("email") && (contact.emails?.length ?? 0) > 0) || (madeUp("person") && Boolean(contact.person));
   let lead = await have(contact.leadId);
   let made = false;
@@ -4663,7 +4663,7 @@ export const contactForTrace = internalQuery({
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
       // Asked for by the platform's owner, who sees every number found and its Do Not Call label.
-      atCost: await askedByOwner(ctx, cells.phone.requestedBy),
+      atCost: await askedByOwner(ctx, [cells.phone, cells.email].find(c => c.status === "running")?.requestedBy ?? cells.phone.requestedBy),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,

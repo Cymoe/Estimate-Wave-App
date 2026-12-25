@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { openBudget } from "./outreachCosts";
 import { seal } from "./lib/secretBox";
+import { addressFor } from "./lib/emailOutreach";
 import { hunter, leadMagic } from "./lib/skipTrace";
 import { workLookup } from "./lib/workLookup";
 import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
@@ -714,7 +715,7 @@ test("an owner already marked as a miss while the free searches were limited ope
   expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ fields: ["email"], asked: ["usaskips"] }]);
 });
 
-test.each([false, true])("the platform owner sees a labeled Do Not Call number after the other sources had their turn, unless the person opted out (%s)", async optedOut => {
+test.each([false, true])("the platform owner sees a labeled Do Not Call number after the other sources had their turn, whatever the replies say about them (opted out: %s)", async optedOut => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
   const { t, target, as, responses, organizationId, userId } = await fixture(person);
   const { listId, contactId } = target;
@@ -735,17 +736,6 @@ test.each([false, true])("the platform owner sees a labeled Do Not Call number a
   }));
   await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "flagged" } });
   await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
-  if (optedOut) {
-    expect(asked).toEqual(["usaskips", "tracerfy"]);
-    expect(await t.run(ctx => ctx.db.query("outreachDncBatches").first())).toBeNull();
-    // Nor on a second try, from the saved replies.
-    vi.setSystemTime(Date.now() + 5000);
-    await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "again" } });
-    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
-    expect(asked).toHaveLength(2);
-    expect((await t.run(ctx => ctx.db.get(contactId)))!.phones).toBeUndefined();
-    return;
-  }
   const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
   await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
   await t.mutation(internal.outreachDnc.settle, { batchId: batch!._id });
@@ -754,4 +744,46 @@ test.each([false, true])("the platform owner sees a labeled Do Not Call number a
   const c = (await t.run(ctx => ctx.db.get(contactId)))!;
   expect(c.enrichment!.phone.status).toBe("found");
   expect(c.phones).toMatchObject([{ number: "4325550123", dnc: true, source: "usaskips" }]);
+  expect(c.phones![0].marked).toBeUndefined();
+});
+
+test.each(["live", "saved"])("the platform owner gets a person marked opted out, labeled and never emailed on its own, %s reply", async mode => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, as, responses, organizationId, userId } = await fixture(person);
+  const { listId, contactId } = target;
+  responses.pages = [];
+  enableSearch();
+  vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, tracerfy: 100_000, "tracerfy-dnc": 20_000 }));
+  const original = fetch;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    asked.push(url === usaTrace ? "usaskips" : "tracerfy");
+    return Response.json(url === usaTrace
+      ? { found: true, credits_charged: 1, name: person.name, current_address: person.address, opted_out: true,
+          phones: [{ number: "4325550123", line_type: "Mobile", dnc: true }], emails: ["dana@fixture.example"] }
+      : { hit: false, credits_deducted: 0, persons: [] });
+  }));
+  const find = async (runKey: string) => {
+    await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone", "email"], providerBudget: { runKey } });
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  };
+  if (mode === "saved") {
+    // Another account still leaves this person alone. The owner then reads the same paid reply.
+    await find("before");
+    expect(asked).toEqual(["usaskips"]);
+    expect((await t.run(ctx => ctx.db.get(contactId)))!.emails).toBeUndefined();
+    vi.setSystemTime(Date.now() + 40_000);
+  }
+  await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  await find("owner");
+  expect(asked).toEqual(["usaskips", "tracerfy"]);
+  const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+  await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
+  await t.mutation(internal.outreachDnc.settle, { batchId: batch!._id });
+  const c = (await t.run(ctx => ctx.db.get(contactId)))!;
+  expect(c.phones).toMatchObject([{ number: "4325550123", dnc: true, marked: "opted out" }]);
+  expect(c.emails).toMatchObject([{ email: "dana@fixture.example", marked: "opted out" }]);
+  expect(addressFor(c.emails, c.person?.name)).toBeUndefined();
 });

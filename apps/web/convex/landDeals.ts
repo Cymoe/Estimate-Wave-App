@@ -57,7 +57,7 @@ export const tract = query({
   handler: async (ctx, key) => {
     const { owner, parcel } = await requireTarget(ctx, key);
     const phone = owner.enrichment?.phone?.simulated ? undefined :
-      owner.phones?.find((p) => !p.dnc && !p.litigator && !p.unchecked && /^\d{10}$/.test(p.number))?.number;
+      owner.phones?.find((p) => !p.dnc && !p.litigator && !p.unchecked && !p.marked && /^\d{10}$/.test(p.number))?.number;
     return {
       cadId: parcel.cadId, acres: parcel.acres, tractAcres: parcel.tractAcres, address: tidyCase(parcel.siteAddress) ?? parcel.siteAddress,
       deedDate: parcel.deedDate, legal: parcel.legal, owner: owner.name, mailing: parcel.mailing, hazards: parcel.hazards,
