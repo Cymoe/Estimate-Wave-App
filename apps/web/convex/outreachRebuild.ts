@@ -8,7 +8,10 @@ import { internal } from "./_generated/api";
 import type { FunctionArgs } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, facetsOf, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
+import { isPosted } from "./lib/foreclosureHold";
 import { COUNTY_ROLLS, MIDLAND_PARCELS } from "./lib/parcels";
+import { isSellerCounty } from "./lib/signals";
+import { wholesaleSigns, type WholesaleProperty } from "./lib/wholesale";
 
 // Grouping works on plain strings. The original parcel IDs are verified
 // by the upsert validator before these rows are written to Convex.
@@ -70,11 +73,31 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
         }),
     });
     const grouper = new OwnerGrouper(counter.candidates(), { storageAt, selfStorageAt });
-    fetched = await readRoll(ctx, county, grouper);
+    // Land isn't scored as homes are: an estate's name on its deed, or its owner's mail coming back, is read off the roll.
+    const land: WholesaleProperty[] = [];
+    fetched = await readRoll(ctx, county, {
+      addAll: (rows) => {
+        grouper.addAll(rows);
+        if (isSellerCounty(county)) for (const p of rows) if (p.signs?.length) land.push({ parcelId: p.id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents, lists: p.signs });
+      },
+    });
     // The city's records, onto the owners of the parcels they're about.
     await readAll<SignalRow>((cursor) => ctx.runQuery(internal.outreach.signalPage, { cursor, county }), { addAll: (rows) => grouper.addSignals(rows) });
     // The homes' seller scores, onto their owners: the likely-to-sell list.
-    await readAll<SellerRow>((cursor) => ctx.runQuery(internal.outreach.sellerPage, { cursor, county }), { addAll: (rows) => grouper.addSellers(rows) });
+    const wholesale: WholesaleProperty[] = [];
+    await readAll<SellerRow>((cursor) => ctx.runQuery(internal.outreach.sellerPage, { cursor, county }), {
+      addAll: (rows) => {
+        grouper.addSellers(rows);
+        wholesale.push(...rows.filter((r) => wholesaleSigns(r.lists).length).map((r) => ({ ...r.property, lists: r.lists })));
+      },
+    });
+    // The wholesale lists: what the roll and the city say about a property, then the records staff uploaded, lots and
+    // company owners included. Nothing of an owner with a property posted for foreclosure.
+    const forSale: { parcels: string[]; owners: string[]; addresses: string[] } = await ctx.runQuery(internal.signals.postedForSale, {});
+    const posted = { parcels: new Set(forSale.parcels), owners: new Set(forSale.owners), addresses: new Set(forSale.addresses) };
+    const held = (key: string, p: WholesaleProperty) => isPosted(posted, key, p);
+    grouper.addWholesale([...wholesale, ...land], held);
+    if (isSellerCounty(county)) await readAll<WholesaleProperty>((cursor) => ctx.runQuery(internal.signals.wholesaleRecordPage, { cursor, county }), { addAll: (rows) => grouper.addWholesale(rows, held) });
     // The companies on recent permits, as rows of their own: the builders, and the architects and engineers who applied.
     const permits = new ContractorGrouper();
     const designers = new ContractorGrouper("designer");
@@ -195,12 +218,12 @@ async function oneAtATime(ctx: ActionCtx, county: string): Promise<{ queued?: tr
   let refreshLand = false;
   try {
     const result = await rebuildOwners(ctx, county);
-    refreshLand = !result.error && result.fetched > 0 && county === MIDLAND_PARCELS.county;
+    refreshLand = !result.error && result.fetched > 0 && isSellerCounty(county);
     return result;
   } finally {
     const again: boolean = await ctx.runMutation(internal.outreach.releaseRebuild, { county });
     if (again) await ctx.scheduler.runAfter(0, internal.outreachRebuild.rebuild, { county: county as "Midland" | "Ector" | "Lubbock" | "Taylor" });
-    // Update existing land snapshots and whole-list counts once the final build lands.
+    // Update existing land and wholesale snapshots and whole-list counts once the final build lands.
     else if (refreshLand) await ctx.scheduler.runAfter(0, internal.outreach.refreshLists, { landOnly: true });
   }
 }

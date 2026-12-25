@@ -76,6 +76,10 @@ crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, 
 // A new key or a credit refill never authorizes an owner lookup. Retry runs
 // start from the staff review actions in Outreach, not a periodic scanner.
 
+// County records asked for again, three months on: only where staff switched that on, and only once the office answered
+// the last time (recordRequests.ts).
+crons.daily("ask counties for records again", { hourUTC: 15, minuteUTC: 37 }, internal.recordRequests.repeatDue, {});
+
 // Reminder emails to clients who haven't signed their estimate (followUps.ts).
 crons.hourly("remind clients about estimates", { minuteUTC: 23 }, internal.followUps.send, {});
 

@@ -9,6 +9,7 @@ import { emailAuth, replySetup } from "../leadAgent/email";
 import { tokenFrom, svixOk } from "./emailOutreach";
 import { WEBHOOK_EVENTS, campaignOf, eventOf } from "./smartlead";
 import { webhookSecret } from "../sendingTool";
+import type { MailChecks } from "./recordOffices";
 import { exchangeCode, GMAIL_SCOPE } from "./gmail";
 import { DRIVE_SCOPE } from "./googleDrive";
 import { seal } from "./secretBox";
@@ -106,9 +107,20 @@ export function addEmailRoutes(http: HttpRouter) {
       // The webhook carries no body: it's fetched from Resend's received-emails API.
       const res = await fetch(`https://api.resend.com/emails/receiving/${event.data.email_id}`, { headers: { authorization: `Bearer ${(await emailAuth(ctx))?.key ?? ""}` } });
       if (!res.ok) return new Response("couldn't read the email", { status: 502 });
-      const email = (await res.json()) as { from?: string; subject?: string; text?: string | null; html?: string | null; headers?: Record<string, string> };
+      const email = (await res.json()) as { from?: string; subject?: string; text?: string | null; html?: string | null; headers?: Record<string, string>; authentication?: MailChecks | null };
       const text = email.text ?? (email.html ? htmlText(email.html) : "");
       const from = (email.from ?? event.data.from ?? "").trim();
+      // A county office answering a records request (recordRequests.ts): its files are fetched and checked there.
+      const asked = await ctx.runMutation(internal.recordRequests.arrived, {
+        token,
+        emailId: event.data.email_id,
+        from,
+        subject: email.subject ?? event.data.subject ?? "",
+        text,
+        checks: email.authentication ?? undefined,
+        headers: Object.fromEntries(Object.entries(email.headers ?? {}).filter(([, val]) => typeof val === "string")),
+      });
+      if (asked.known) return new Response("ok");
       // A homeowner answering the lead assistant (leadAgent/): its conversations have reply addresses of the same form.
       const lead = await ctx.runMutation(internal.leadAgent.threads.inboundEmail, {
         token,
