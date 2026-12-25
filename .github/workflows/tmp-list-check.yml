@@ -46,6 +46,7 @@ jobs:
           const orgs = [...new Set(allLists.map(l => l.organizationId))];
           const members = [], contacts = table("outreachContacts", 20000), budgets = table("outreachBudgets", 500);
           const receipts = table("outreachReceipts", 400);
+          const orgNames = new Map(table("organizations", 500).map(o => [o._id, o.name]));
           const byId = new Map(contacts.map(c => [c._id, c]));
           const f = table("foreclosures", 1000), posted = read("foreclosures:postedProperties", { county: "Midland" });
           const postedIds = new Set((Array.isArray(posted) ? posted : []).map(p => p.parcelId));
@@ -70,7 +71,7 @@ jobs:
                 bump(empty, `${H} | ${never ? "never looked up" : seen.length ? "searched by " + [...new Set(seen)].sort().join(",") : `no source asked (${p?.status}/${e?.status})`} | ${shape}`); }
             }
             const on = new Set(ids.map(id => byId.get(id)?.property?.parcelId));
-            return { title: l.title, org: orgs.indexOf(l.organizationId), made: iso(l._creationTime), refreshed: l.refreshedAt, rowCount: l.rowCount, total: l.total, members: ids.length, missing, notOnList: [...postedIds].filter(x => !on.has(x)).length, t, names, dates, tries, empty,
+            return { title: l.title, org: orgNames.get(l.organizationId), made: iso(l._creationTime), refreshed: l.refreshedAt, rowCount: l.rowCount, total: l.total, members: ids.length, missing, notOnList: [...postedIds].filter(x => !on.has(x)).length, t, names, dates, tries, empty,
               budgets: budgets.filter(b => b.listId === l._id).map(b => [iso(b._creationTime), b.usedMicros, b.lookupSources, b.providers]) };
           });
           const k = c.randomBytes(32), iv = c.randomBytes(12), g = c.createCipheriv("aes-256-gcm", k, iv);
