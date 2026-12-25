@@ -53,7 +53,9 @@ function traceInput({ name, company, person, property, mailing, seller, emails, 
 // propagates unchanged. One physical reply gets one receipt even if both
 // contact fields consume it. There is deliberately no provider retry here.
 export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId: Job["contactId"],
-  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean; held?: Held } = {}): typeof fetch {
+  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean; held?: Held } = {},
+  /** For a list answer that arrived after its lookup ended. */
+  lateBudget?: Id<"outreachBudgets">): typeof fetch {
   // One USASkips submission per transport. A new poll supersedes the
   // previous provisional status only within that exact submission.
   let pending: ReceiptId | undefined;
@@ -117,7 +119,7 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
         needsCheck = JSON.parse(body).found !== false;
       const review = needsCheck || !file || billed === "hit" || !!reason || !!(found.person || candidatePhones || candidateEmails);
       const stored: ReceiptId | false = await ctx.runMutation(internal.outreachReceipts.record, {
-        ...job, pending, billed, credits, requestId, file, candidatePhones, candidateEmails,
+        ...job, ...(lateBudget && { lateBudget }), pending, billed, credits, requestId, file, candidatePhones, candidateEmails,
         review: review || ambiguous, reason: !file ? noArchive : reason ?? (ambiguous
           ? "The reply may include another person. Check the saved match before using it." : undefined),
       });
@@ -150,14 +152,18 @@ export const record = internalMutation({
     billed: v.union(v.literal("hit"), v.literal("miss"), v.literal("unknown")),
     credits: v.optional(v.number()), review: v.boolean(), reason: v.optional(v.string()),
     candidatePhones: v.number(), candidateEmails: v.number(), pending: v.optional(v.id("outreachReceipts")),
+    lateBudget: v.optional(v.id("outreachBudgets")),
   },
-  handler: async (ctx, { pending, ...args }): Promise<ReceiptId | false> => {
+  handler: async (ctx, { pending, lateBudget, ...args }): Promise<ReceiptId | false> => {
     const job = await ctx.db.get(args.queueId);
-    if (!job?.budgetId || job.contactId !== args.contactId) return false;
-    const budget = await ctx.db.get(job.budgetId);
-    if (!budget || job.organizationId !== budget.organizationId) return false;
+    const contact = lateBudget && !job ? await ctx.db.get(args.contactId) : undefined;
+    const owner = job ?? contact;
+    const budgetId = job ? job.budgetId : lateBudget;
+    if (!owner || !budgetId || (job && job.contactId !== args.contactId)) return false;
+    const budget = await ctx.db.get(budgetId);
+    if (!budget || owner.organizationId !== budget.organizationId) return false;
     const id = await ctx.db.insert("outreachReceipts", {
-      ...args, organizationId: job.organizationId, listId: budget.listId, budgetId: budget._id, saved: false,
+      ...args, organizationId: owner.organizationId, listId: budget.listId, budgetId: budget._id, saved: false,
     });
     const receipts = budget.receipts ?? { responses: 0, billedHits: 0, credits: 0, saved: 0, review: 0 };
     receipts.responses++;
