@@ -372,6 +372,48 @@ describe("the wholesale lists", () => {
     expect(await names(co, "tax")).not.toContain("Jones Mary");
   });
 
+  test("two owners at a posted address: neither can be looked up, emailed or listed, until it's taken off", async () => {
+    const { t, co } = await county();
+    const org = co.organizationId;
+    // A second property at Jones's address, someone else's. Both owe taxes and are on a list before the sale is posted.
+    const second = await parcel(t, "3 OAK ST", "NEAR NED", { cadId: "T:second", mailing: { address: "77 FAR ST", zip: "79701" } });
+    await t.run((ctx) => ctx.db.insert("sellerRecords", { county: "Midland", parcelId: second, kind: "tax_delinquent", date: "2026-12-01", sourceId: "tax:second", detail: "Owes $900", importedAt: "2026-12-01T00:00:00.000Z" } as never));
+    await t.mutation(internal.signals.recomputePage, { county: "Midland" });
+    await t.action(internal.outreachRebuild.rebuild, {});
+    await settle(t);
+    expect(await names(co, "tax")).toEqual(expect.arrayContaining(["Jones Mary", "Near Ned"]));
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: def("tax") });
+    await settle(t);
+    const both = async () => (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows.filter((r) => r.name === "Jones Mary" || r.name === "Near Ned");
+    const ids = (await both()).map((r) => r.id);
+    expect(ids).toHaveLength(2);
+    await t.run(async (ctx) => {
+      for (const id of ids) await ctx.db.patch(id, { emails: [{ email: `${id}@example.com`, source: "test" }] });
+    });
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 2 });
+
+    await co.as.mutation(api.foreclosures.addMany, { saleDate: "2027-01-05", kind: "mortgage", addresses: "3 Oak St" });
+    for (const r of await both()) expect(r).toMatchObject({ hold: expect.stringContaining("Do not contact"), emails: [] });
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 0 });
+    for (const id of ids) await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [id], listId })).rejects.toThrow(/Do not contact/);
+    await settle(t);
+    await t.action(internal.outreachRebuild.rebuild, {});
+    await settle(t);
+    const listed = await names(co, "tax");
+    expect(listed).not.toContain("Jones Mary");
+    expect(listed).not.toContain("Near Ned");
+    const scored = async () => (await t.run((ctx) => ctx.db.query("distress").withIndex("by_parcel", (q) => q.eq("parcelId", second)).first()))?.lists ?? [];
+    expect(await scored()).toContain("pre_foreclosure");
+
+    const home = (await co.as.query(api.foreclosures.sale, { saleDate: "2027-01-05" })).homes.find((h) => h.address === "3 Oak St")!;
+    await co.as.mutation(api.foreclosures.remove, { id: home.id });
+    await settle(t);
+    expect(await scored()).not.toContain("pre_foreclosure");
+    await t.action(internal.outreachRebuild.rebuild, {});
+    await settle(t);
+    expect(await names(co, "tax")).toEqual(expect.arrayContaining(["Jones Mary", "Near Ned"]));
+  });
+
   test("private to staff: customers, their companies and connected assistants can't make, open or see one", async () => {
     const { t, co } = await county();
     const customer = await signUp(t, "owner@roof.example");
