@@ -1,7 +1,8 @@
 import { toCsv } from '../../../convex/lib/signals';
 import type { OutreachContact } from '../../lib/api';
-import { callOk, phoneText, STATUS_LABEL } from './format';
+import { phoneText, STATUS_LABEL } from './format';
 import { tidyCase } from '../../../convex/lib/addressCase';
+import { firstLast, TEXT_LEFT_OUT, textNumber, type TextLeftOut } from '../../../convex/lib/ownerText';
 
 /** The contacts as a CSV: one row per owner, the mailing address split for a mail merge, phones and emails where unlocked. */
 export function outreachCsv(rows: OutreachContact[]): string {
@@ -38,56 +39,20 @@ export function outreachCsv(rows: OutreachContact[]): string {
   );
 }
 
-/** The lookup's Do Not Call scrub checks only an owner's best few numbers (convex/lib/skipTrace.ts CHECK_AT_MOST). */
-const SCRUBBED_AT_MOST = 3;
-
-/** Why an owner is left off a texting list, most common worry first. */
-export const TEXT_LEFT_OUT = {
-  none: 'no phone number found yet',
-  unchecked: 'number not checked against the Do Not Call list',
-  flagged: 'on a Do Not Call list, or a known litigator',
-  landline: 'no mobile number',
-} as const;
-export type TextLeftOut = keyof typeof TEXT_LEFT_OUT;
-
-/**
- * The one number an owner can be texted at, or why there is none. Strict on purpose: only a mobile, only one the
- * Do Not Call scrub actually looked at (it ran, and the number is among the few it checks; a number copied from a
- * related owner was scrubbed there), never one flagged Do Not Call or as a litigator's, never a made-up practice number.
- */
-export function textNumber(r: OutreachContact): { phone: string } | { leftOut: TextLeftOut } {
-  const cell = r.enrichment.phone;
-  if (r.phones.length === 0 || cell?.simulated) return { leftOut: 'none' };
-  const scrubbed = cell?.source === 'shared' || (cell?.tries ?? []).some((t) => t.source === 'tracerfy-dnc' && (t.outcome === 'hit' || t.outcome === 'miss'));
-  if (!scrubbed || r.phones.every((p) => p.unchecked)) return { leftOut: 'unchecked' };
-  const checked = r.phones.slice(0, SCRUBBED_AT_MOST);
-  const mobiles = checked.filter((p) => p.type === 'mobile');
-  if (mobiles.length === 0) return { leftOut: 'landline' };
-  const ok = mobiles.find(callOk);
-  return ok ? { phone: ok.number } : { leftOut: 'flagged' };
-}
-
-/** "COLE JANE M" or "Cole, Jane" → first and last, for a person; a company has neither. */
-function firstLast(r: OutreachContact): { first: string; last: string } {
-  const person = r.person?.name ?? (r.company ? '' : r.name);
-  const parts = (tidyCase(person) ?? '').replace(/,/g, ' ').split(/\s+/).filter((w) => w && !/^(&|and)$/i.test(w));
-  if (parts.length < 2) return { first: parts[0] ?? '', last: '' };
-  // A person the roll named is "LAST FIRST MIDDLE"; one a lookup named is "First Last".
-  return r.person?.name ? { first: parts[0], last: parts[parts.length - 1] } : { first: parts[1], last: parts[0] };
-}
-
 /**
  * The owners who can be texted, as the file a texting service takes: one row an owner, one mobile each. `blocked` are
- * numbers on our own or an uploaded Do Not Call list (outreach:textBlocked). Also says who was left out, and why.
+ * numbers on our own or an uploaded Do Not Call list and `texted` ones texted by hand already (outreach:textBlocked).
+ * Also says who was left out, and why.
  */
-export function textingCsv(rows: OutreachContact[], blocked: Iterable<string> = [], listName = ''): { csv: string; kept: number; leftOut: Partial<Record<TextLeftOut, number>> } {
+export function textingCsv(rows: OutreachContact[], blocked: Iterable<string> = [], listName = '', texted: Iterable<string> = []): { csv: string; kept: number; leftOut: Partial<Record<TextLeftOut, number>> } {
   const no = new Set(blocked);
+  const done = new Set(texted);
   const leftOut: Partial<Record<TextLeftOut, number>> = {};
   const seen = new Set<string>();
   const out: Array<Array<string | number>> = [];
   for (const r of rows) {
     const t = textNumber(r);
-    const why = 'leftOut' in t ? t.leftOut : no.has(t.phone) ? 'flagged' : undefined;
+    const why = 'leftOut' in t ? t.leftOut : no.has(t.phone) ? 'flagged' : done.has(t.phone) ? 'texted' : undefined;
     if (why || !('phone' in t)) {
       if (why) leftOut[why] = (leftOut[why] ?? 0) + 1;
       continue;

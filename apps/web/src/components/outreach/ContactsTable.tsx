@@ -14,7 +14,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -528,6 +528,7 @@ export const ContactsTable: React.FC<{
               {emailStateText(r.email)}
             </span>
           )}
+          {r.texted && <span className="block text-[11px] text-gray-500" data-testid="texted">{textedText(r.texted)}</span>}
           <Badges row={r} />
           {markSimulated && isSimulated(r) && (
             <span className="block text-[11px] text-gray-500" title="No phone source is connected yet, so this lookup was simulated: made-up results, nothing charged." data-testid="simulated">
@@ -890,6 +891,7 @@ export const ContactCards: React.FC<{
             {r.related?.length ? ` · +${r.related.length} related` : ''}
           </span>
           {emailStateText(r.email) && <span className={`block text-xs ${r.email?.state === 'replied' ? 'text-emerald-300' : 'text-gray-500'}`} data-testid="email-state">{emailStateText(r.email)}</span>}
+          {r.texted && <span className="block text-xs text-gray-500" data-testid="texted">{textedText(r.texted)}</span>}
           <Known row={r} className="mt-0.5 text-xs" />
           {signal && (
             <span className="mt-1 inline-flex items-center gap-1 text-xs text-amber-300">

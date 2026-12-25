@@ -165,7 +165,12 @@ const mockLandAPI = {
   list: jest.fn(async () => ({ rows: [{ id: 'd1', contactId: 'r1', parcelId: 'p2', cadId: 'R000123457',
     owner: 'Oak Plaza LLC', address: '20 Pine Rd', acres: 6, stage: 'offered', offerCents: 1100000, followUp: '2024-10-19' }], cursor: null })),
 };
+const mockTextNext = jest.fn(async (..._args: unknown[]) => ({ owners: [], leftOut: { number: 2, blocked: 0, texted: 0, aside: 0 } }));
 jest.mock('../../lib/api', () => ({
+  ownerTextsAPI: {
+    status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, perDay: 50, recent: [] }),
+    next: (...a: unknown[]) => mockTextNext(...a),
+  },
   get landAPI() { return mockLandAPI; },
   outreachAPI: {
     watchAgeChecks: () => () => {},
@@ -1794,6 +1799,16 @@ describe('the Outreach page', () => {
     await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
     // One of the four can still be emailed: two already were, and one has only an address that failed the check.
     expect(document.body.querySelector('[data-testid="email-these"]')!.textContent?.trim()).toBe('Email 1 owner');
+    expect(document.body.querySelector('[data-testid="text-these"]')!.textContent).toContain('One by one, from your phone');
+  });
+
+  it('opens the one-by-one texting on the owners showing, and says who was texted', async () => {
+    contacts = { rows: [contact('r1', { texted: '2026-11-10T18:00:00Z' }), contact('r2', { name: 'Garcia Maria' })], coverage: coverage(0, 2, 0, 2), ...money };
+    await render('/outreach/l1');
+    expect(Array.from(document.body.querySelectorAll('[data-testid="texted"]')).map((e) => e.textContent)).toEqual(['Texted Nov 10']);
+    await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[data-testid="text-these"]') as HTMLButtonElement).click());
+    expect(mockTextNext).toHaveBeenCalledWith(expect.any(String), ['r1', 'r2'], 'l1');
   });
 
   it("an owner on an Odessa list: the property is in Odessa, and the deed link opens Ector's clerk to search the name", async () => {

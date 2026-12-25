@@ -2001,6 +2001,8 @@ export default defineSchema({
         replyText: v.optional(v.string()),
       }),
     ),
+    /** When someone here last texted them from their own phone (ownerTexts.ts). */
+    texted: v.optional(v.string()),
     createdAt: v.string(),
     updatedAt: v.optional(v.string()),
   })
@@ -2139,6 +2141,28 @@ export default defineSchema({
     subject: v.string(),
     body: v.string(),
     followUps: v.array(v.string()),
+    updatedBy: v.id("users"),
+    updatedAt: v.string(),
+  }).index("by_organization", ["organizationId"]),
+
+  // An owner texted by hand from a person's own phone (ownerTexts.ts). Once a number, so nobody is texted twice.
+  ownerTexts: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    phone: v.string(),
+    userId: v.id("users"),
+    at: v.string(),
+    // stop: they asked for no more, and the number is on our own Do Not Call list too.
+    outcome: v.union(v.literal("sent"), v.literal("stop")),
+  })
+    .index("by_organization_and_phone", ["organizationId", "phone"])
+    .index("by_organization_and_at", ["organizationId", "at"]),
+
+  // A company's own message for those texts. {name}, {me} and {address} are filled in for each owner.
+  textTemplates: defineTable({
+    organizationId: v.id("organizations"),
+    sender: v.string(),
+    body: v.string(),
     updatedBy: v.id("users"),
     updatedAt: v.string(),
   }).index("by_organization", ["organizationId"]),
