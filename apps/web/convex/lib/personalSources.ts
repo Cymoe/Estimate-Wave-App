@@ -4,6 +4,7 @@
 import { usaBase } from "./ageProviders";
 import { validEmail, validPhone } from "./individualProviders";
 import { norm, street } from "./ownerSearch";
+import { isSkipmatchAnswer, skipmatchKey, skipmatchPerson, skipmatchSure } from "./skipmatch";
 import { directOfficer, officerName } from "./personAlternatives";
 import { qualifiedOfficer } from "./workIdentity";
 import {
@@ -81,6 +82,13 @@ function rollName(input: TraceInput) {
   return match && officerName({ name: match[1] + ", " + match[2], source: "roll" });
 }
 
+// The rental's address stands in when we have no home address. Skipmatch says
+// whether the name matched, so an officer with no home address can be asked about.
+function skipmatchTarget(input: TraceInput) {
+  const who = input.company ? officerName(input.person) : rollName(input);
+  return skipmatchPerson(who ?? undefined, (input.company && streetAddress(input.person?.address)) || input.mailing, input.property);
+}
+
 // Use the same city key even if a street is later added to the record.
 // A company owning property in a city is not proof the officer lives there.
 function localCandidate(input: TraceInput) {
@@ -112,6 +120,10 @@ export function personalRequest(
     const target = officer(input);
     if (target) return { first: target.who.first, last: target.who.last, company: target.company };
     return;
+  }
+  if (name === "skipmatch") {
+    const target = skipmatchTarget(input);
+    return target && { first: target.first, last: target.last, ...(target.mailing ?? target.property) };
   }
   if (name === "usaskips-search" || (name === "fastappend" && !personalIdentity(input))) return localCandidate(input);
   if (!["usaskips", "skipreach", "fastappend"].includes(name)) return;
@@ -501,6 +513,25 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
   );
 }
 
+/** What a finished Skipmatch search says about the person asked for. Undefined when it may be someone else. */
+export function parseSkipmatch(body: Row, wanted: Wanted = both): Found | undefined {
+  if (!isSkipmatchAnswer(body)) return;
+  if (!body.found) return body.phones.length || body.emails.length ? undefined : {};
+  return skipmatchSure(body) ? candidates("skipmatch", wanted, body.phones, body.emails) : undefined;
+}
+function skipMatch(env: Env, paid?: Paid) {
+  return source("skipmatch", !!skipmatchKey(env), paid, skipmatchTarget, "Needs a full name and an address",
+    async (person, wanted, send) => {
+      const res = await send("https://skipmatch.com/api/v1/searches", { method: "POST", body: JSON.stringify(person) });
+      if (res.status === 504) throw Error("Skipmatch is still working on this one. The next Find picks it up.");
+      if (res.status === 403) throw Error("Skipmatch refused. Check the key's permissions, its daily limit and the terms on skipmatch.com.");
+      if (!res.ok) throw Error("Skipmatch HTTP " + res.status);
+      const found = parseSkipmatch(await read(res), wanted);
+      if (!found) throw new ReceiptUnavailable("review");
+      return found;
+    });
+}
+
 export function personalSources(env: Env, paid?: Paid): Vendor[] {
   // This stack belongs to a single workflow. A later alternate for the same
   // person cannot turn an earlier exact request into another paid city search.
@@ -511,5 +542,6 @@ export function personalSources(env: Env, paid?: Paid): Vendor[] {
     addressSource("skipreach", env, paid),
     millionPhones(env, paid),
     addressSource("fastappend", env, paid),
+    skipMatch(env, paid),
   ];
 }

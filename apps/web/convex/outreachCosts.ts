@@ -6,7 +6,7 @@ import { fail, isSuperAdmin, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
-import { contactSource, extraSource } from "./lib/fieldPlan";
+import { contactSource, extraSource, ownerOnly } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { isWorkFinder } from "./lib/workLookup";
 import { tracerfyKey, vendors } from "./lib/skipTrace";
@@ -45,11 +45,13 @@ export async function openBudget(
       fail("INVALID", "This lookup already has a different approval.");
     return prior._id;
   }
+  const asker = await ctx.db.get(requestedBy);
+  const owner = !!asker && isSuperAdmin(asker);
   return ctx.db.insert("outreachBudgets", {
     organizationId, requestedBy, listId, runKey, capCents, usedMicros: 0, blocked: 0,
     fieldPlan: true,
     lookupSources: [...vendors(process.env), ...personalSources(process.env)]
-      .filter(v => v.connected && (!extraSource(v.name) || !!maxMicros(v.name))).map(v => v.name),
+      .filter(v => v.connected && (owner || !ownerOnly(v.name)) && (!extraSource(v.name) || !!maxMicros(v.name))).map(v => v.name),
     verifiedEmails: 0, callablePhones: 0, walletCents: 0, providers: [],
   });
 }
@@ -62,6 +64,7 @@ const defaults: Record<string, number> = {
   opensosdata: 100_000,
   tracerfy: 100_000,
   "tracerfy-dnc": BULK_DNC_MICROS,
+  skipmatch: 100_000,
 };
 export function maxMicros(source: string): number | undefined {
   if (source === "claude") return;

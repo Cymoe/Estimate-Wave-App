@@ -183,7 +183,7 @@ export const record = internalMutation({
     // A miss or an out-of-credit refusal costs nothing. The cap keeps counting the
     // reservation. Only the cost shown to the owner leaves it out.
     const entry = budget.providers.find(p => p.source === args.source);
-    if (entry?.units && (args.billed === "miss" || args.status === 402))
+    if (entry?.units && (args.billed === "miss" || args.status === 402 || (args.source === "skipmatch" && args.status >= 400)))
       entry.freeMicros = Math.min(entry.usedMicros, (entry.freeMicros ?? 0) + entry.usedMicros / entry.units);
     await ctx.db.patch(budget._id, { receipts, providers: budget.providers });
     if (args.file) await ctx.scheduler.runAfter(lifetime, internal.outreachReceipts.expire, { id });
@@ -246,11 +246,14 @@ export async function alreadyAttempted(ctx: QueryCtx, organizationId: Receipt["o
   const attempts = await ctx.db.query("outreachWorkAttempts").withIndex("by_request", q =>
     q.eq("organizationId", organizationId).eq("fingerprint", fingerprint)).take(32);
   if (!attempts.length) return false;
-  if (source !== "usaskips" || attempts.length === 32) return true;
+  if ((source !== "usaskips" && source !== "skipmatch") || attempts.length === 32) return true;
+  // Skipmatch orders nothing on a 4xx. An order it had not finished is read again under the same key, for a day.
+  const unbought = (r: Receipt) => r.status === 402 || source === "skipmatch" &&
+    (r.status >= 400 && r.status < 500 || r.status >= 500 && r._creationTime > Date.now() - 24 * 3_600_000);
   const replies = await ctx.db.query("outreachReceipts").withIndex("by_org_list_contact_source", q =>
     q.eq("organizationId", organizationId).eq("listId", listId).eq("contactId", contactId).eq("source", source)).take(32);
-  return replies.length === 32 || replies.some(r => r.status !== 402) || !attempts.every(a => replies.some(r =>
-    r._creationTime >= a._creationTime && r._creationTime < a._creationTime + 5 * 60_000));
+  return replies.length === 32 || replies.some(r => !unbought(r)) || !attempts.every(a => replies.some(r =>
+    r._creationTime >= a._creationTime && r._creationTime < a._creationTime + (source === "skipmatch" ? 10 : 5) * 60_000));
 }
 
 const flagged = (ctx: QueryCtx, organizationId: Receipt["organizationId"], listId?: Receipt["listId"]) =>

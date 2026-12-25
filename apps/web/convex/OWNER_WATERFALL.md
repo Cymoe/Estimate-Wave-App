@@ -86,6 +86,7 @@ Enhanced searches need new approval.
 | Tracerfy | 100,000 | Name and address |
 | FastAppend | 100,000 | Optional bulk terms, name and city require review |
 | EnformionGO | 250,000 | Name and corroborated address |
+| Skipmatch | 100,000 | Name with a mailing or rental address, platform owner's own lookups only |
 
 The new routes are disabled by default. Enable only after confirming maximum
 per-request cost, plan terms, payload and identity fields against the vendor.
@@ -99,6 +100,21 @@ and FastAppend additionally require an explicit per-route
 and response shape in `lib/personalSources.ts`. These are disabled adapter
 contracts until confirmed. Do not assume the vendor supports the shape or
 set a URL by guessing. There is no automatic batch purchase or refill.
+
+#### Skipmatch, the last source
+
+Set `SKIPMATCH_API_KEY` ([API](https://skipmatch.com/docs/api); scopes
+`searches:write`, `orders:read`, `results:read`). Removing it turns the source
+off. It is asked last, about one person, and only for a lookup the platform's
+owner started. Clients' approvals never include it. A hit costs 10 cents of
+prepaid credit, a miss nothing, and every request caps the price at 10 cents.
+
+One search is an order, a wait and a small results file. The order's key is
+derived from the request, so an order still open when a lookup ends is read by
+the next Find within a day, not bought again. Only "Name match" with an empty
+owner name check counts as this person. Anything else is shown to the owner
+with a label. Registered agents and attorneys are never searched. Its numbers
+carry no Do Not Call flags, so they go through the usual screening.
 
 #### Connect USASkips for investor lookups
 

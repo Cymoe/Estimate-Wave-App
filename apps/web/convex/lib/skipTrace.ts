@@ -1744,7 +1744,7 @@ const OLD_CREDIT_WAIT = "Out of credit; asked again once topped up";
 export const CREDIT_WAIT = "Credit hold. Manual retry required.";
 /** A source's answer that says its account is out of credit or funds (Tracerfy's 402 "Insufficient credits.", OpenSOSData's "out of credit"). */
 export const isOutOfCredit = (note?: string) => /HTTP 402\b|out of credit|insufficient (credit|fund|balance)|no (credits|funds) (left|remaining)|credits? (exhausted|used up)/i.test(note ?? "");
-const CREDIT_LABEL: Record<string, string> = { tracerfy: "Tracerfy", usaskips: "USASkips", enformion: "EnformionGO", batchdata: "BatchData", opensosdata: "OpenSOSData", leadmagic: "LeadMagic", "leadmagic-mobile": "LeadMagic", hunter: "Hunter", cobalt: "Cobalt" };
+const CREDIT_LABEL: Record<string, string> = { tracerfy: "Tracerfy", usaskips: "USASkips", enformion: "EnformionGO", batchdata: "BatchData", opensosdata: "OpenSOSData", leadmagic: "LeadMagic", "leadmagic-mobile": "LeadMagic", hunter: "Hunter", cobalt: "Cobalt", skipmatch: "Skipmatch" };
 /** The cell's error while it waits for a source's credit. */
 export const creditWaitError = (source: string) => source === "tracerfy"
   ? "Tracerfy is out of credit. This lookup waits for your approval. Check the balance before retrying."

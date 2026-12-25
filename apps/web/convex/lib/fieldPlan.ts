@@ -9,6 +9,7 @@ export const contactOrder = [
   { id: "tracerfy", label: "Tracerfy", needs: "Name and street address", micros: 100_000 },
   { id: "fastappend", label: "FastAppend", needs: "Optional · bulk terms only", micros: 100_000 },
   { id: "enformion", label: "EnformionGO", needs: "Name and corroborated address", micros: 250_000 },
+  { id: "skipmatch", label: "Skipmatch", needs: "Name with a mailing or rental address", micros: 100_000 },
 ] as const;
 
 export const contactSource = (name: string) => contactOrder.find(s => s.id === name);
@@ -19,7 +20,9 @@ export const personalSource = (name: string) => name !== "leadmagic" && !!contac
 // Each of these buys one reply for a person and address, independent of
 // the requested fields. MillionPhones bills by field. A candidate search
 // cannot prove who owns a number or mailbox.
-export const bundledSources = ["tracerfy", "enformion", "usaskips", "skipreach", "fastappend"];
+export const bundledSources = ["tracerfy", "enformion", "usaskips", "skipreach", "fastappend", "skipmatch"];
+/** Bought only for the platform's own lookups, never for a client's. */
+export const ownerOnly = (name: string) => name === "skipmatch";
 
 export function orderedContacts<T extends { name: string }>(vendors: T[]): T[] {
   return contactOrder.flatMap(({ id }) => vendors.filter(v => v.name === id));
