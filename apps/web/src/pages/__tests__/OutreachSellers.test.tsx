@@ -20,20 +20,17 @@ const sellers = jest.fn(async () => ({
     { key: 'out_of_state', label: 'Out-of-state owner' },
   ],
 }));
+let noneposted = false;
 const wholesaleLists = jest.fn(async (county: string) => ({
   county,
   countedAt: '2026-12-24T12:00:00.000Z',
   lists: [
     { key: 'tax', label: 'Tax-delinquent', blurb: 'Behind on property taxes, most owed first', count: 212, newest: '2026-12-20', empty: false },
+    { key: 'pre_foreclosure', label: 'Pre-foreclosure', blurb: 'Posted for the courthouse foreclosure auction', count: noneposted ? 0 : 27, saleDate: '2027-01-05', empty: noneposted },
     { key: 'divorce', label: 'Divorce', blurb: 'A divorce filed by or against the owner', count: 0, empty: true },
     { key: 'vacant', label: 'Vacant or moved out', blurb: 'Mail came back', count: 40, empty: false },
   ],
 }));
-const posted: Array<Record<string, unknown>> = [
-  { id: 'f1', address: '6 FIR ST', kind: 'mortgage', saleDate: '2027-01-05', daysLeft: 12, owner: 'Posted Pam', marketValueCents: 24_000_000 },
-  { id: 'f2', address: '80 E COUNTY RD 9', kind: 'mortgage', saleDate: '2027-01-05', daysLeft: 12 },
-];
-const upcoming = jest.fn(async () => ({ nextSale: '2027-01-05', homes: posted }));
 let savedLists: unknown[] = [];
 jest.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { role } }) }));
 jest.mock('../../hooks/useMediaQuery', () => ({ useMediaQuery: () => false }));
@@ -55,7 +52,6 @@ jest.mock('../../lib/api', () => ({
     status: async () => ({ source: null }),
     wholesaleLists: (county: string) => wholesaleLists(county),
   },
-  foreclosuresAPI: { upcoming: () => upcoming() },
 }));
 
 import OutreachPage from '../OutreachPage';
@@ -84,6 +80,7 @@ afterEach(() => {
   role = 'staff';
   unlocked = true;
   savedLists = [];
+  noneposted = false;
   jest.clearAllMocks();
 });
 
@@ -177,111 +174,31 @@ it('wholesale lists: each with its count and newest records, one tap to a previe
   expect(create).toHaveBeenCalledWith('o1', definition, expect.stringContaining('Tax-delinquent'));
 });
 
-const saved = { id: 'l1', title: 'My owners', who: 'likely_seller', definition: { county: 'Midland', who: 'likely_seller' }, rowCount: 4, done: 0, createdAt: '2026-12-01T12:00:00.000Z' };
 const at = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 
-it('pre-foreclosure homes are a list beside the wholesale ones, for Midland, that works without company tools', async () => {
-  unlocked = false;
-  await show('/outreach?sellers=1&view=wholesale');
-  expect(at('wholesale-pre_foreclosure')!.textContent).toContain('Pre-foreclosure2');
-  expect(at('wholesale-pre_foreclosure')!.textContent).toContain('Do not contact');
-  await click('Odessa (Ector)');
-  expect(at('wholesale-pre_foreclosure')).toBeNull();
-  await click('Midland');
+it('pre-foreclosure is a list like the others: its next sale, a preview, and saved on request', async () => {
+  // The address it had as a page of its own still opens the lists.
+  await show('/outreach?sellers=1&view=preforeclosure');
+  expect(document.querySelector('h1')!.textContent).toBe('Wholesale lists');
+  expect(at('wholesale-pre_foreclosure')!.textContent).toContain('Pre-foreclosure27');
+  expect(at('wholesale-pre_foreclosure')!.textContent).toContain('Next sale Jan 5');
   await act(async () => at('wholesale-pre_foreclosure')!.click());
-  expect(document.querySelector('h1')!.textContent).toBe('Pre-foreclosure · Midland');
-  expect(document.querySelectorAll('[data-testid="posted-home"]')).toHaveLength(2);
-});
-
-it('pre-foreclosure homes are to look at: days left, a warning, a search, and nothing to tap', async () => {
-  await show('/outreach?sellers=1&view=preforeclosure');
-  const box = at('posted-homes')!;
-  expect(link('Pre-foreclosure')!.getAttribute('aria-current')).toBe('page');
-  expect(box.textContent).toContain('Do not contact these owners');
-  expect(box.textContent).toContain('12 days left');
-  expect(box.textContent).toContain('Not on the appraisal roll');
-  expect(box.querySelectorAll('a, button')).toHaveLength(0);
-  expect(document.body.textContent).not.toContain('Export');
-  await act(async () => {
-    const search = box.querySelector('input')!;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'pam');
-    search.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  expect(at('posted-count')!.textContent).toBe('1 of 2 homes');
-  expect(box.querySelectorAll('[data-testid="posted-home"]')).toHaveLength(1);
-});
-
-it('an address with two owners names both, and a search for either finds it', async () => {
-  upcoming.mockResolvedValueOnce({
-    nextSale: '2027-01-05',
-    homes: [...posted, { id: 'f3', address: '9 OAK ST', kind: 'mortgage', saleDate: '2027-01-05', daysLeft: 12, owner: 'Cole Jane', owners: ['Cole Jane', 'Reyes Samuel'], marketValueCents: 24_000_000 }],
-  });
-  await show('/outreach?sellers=1&view=preforeclosure');
-  const box = at('posted-homes')!;
-  expect(box.textContent).toContain('2 owners at this address: Cole Jane; Reyes Samuel. Leave them all alone.');
-  await act(async () => {
-    const search = box.querySelector('input')!;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'reyes');
-    search.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  expect(at('posted-count')!.textContent).toBe('1 of 3 homes');
+  const definition = { county: 'Midland', who: 'wholesale', wholesale: 'pre_foreclosure' };
+  expect(preview).toHaveBeenCalledWith('o1', definition);
+  await click('Save list');
+  expect(create).toHaveBeenCalledWith('o1', definition, expect.stringContaining('Pre-foreclosure'));
 });
 
 it('points to the Auction page when no homes are in yet', async () => {
-  upcoming.mockResolvedValueOnce({ nextSale: '2027-01-05', homes: [] });
+  noneposted = true;
   await show('/outreach?sellers=1&view=wholesale');
+  expect(at('wholesale-pre_foreclosure')!.textContent).toContain('No homes for Jan 5 yet.');
   expect(at('wholesale-pre_foreclosure')!.querySelector('a')!.getAttribute('href')).toBe('/ops?tab=sources&source=auction');
-});
-
-it('the list menu has the pre-foreclosure homes for staff, with nothing to pin', async () => {
-  savedLists = [saved];
-  await show('/outreach');
-  await act(async () => at('list-picker')!.click());
-  expect(at('pre-foreclosure-option')!.textContent).toBe('Pre-foreclosure2 homes · Do not contact');
-  expect(document.querySelectorAll('[data-testid="pin-toggle"]')).toHaveLength(1);
-  await act(async () => at('pre-foreclosure-option')!.click());
-  expect(at('posted-homes')).not.toBeNull();
-});
-
-it('Manage lists has them too: open only, no rename or delete', async () => {
-  savedLists = [saved];
-  await show('/outreach?lists=1');
-  const card = at('pre-foreclosure-list-card')!;
-  expect(card.textContent).toContain('2 homes · Do not contact');
-  expect(Array.from(card.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Open']);
-  await act(async () => card.querySelector('button')!.click());
-  expect(at('posted-homes')).not.toBeNull();
-});
-
-it('a failed read of the auction homes leaves the lists working', async () => {
-  savedLists = [saved];
-  upcoming.mockRejectedValueOnce(new Error('Try later'));
-  await show('/outreach');
-  await act(async () => at('list-picker')!.click());
-  expect(at('pre-foreclosure-option')!.textContent).toBe('Pre-foreclosureDo not contact');
-  expect(document.querySelectorAll('[data-testid="list-option"]')).toHaveLength(1);
-});
-
-it('a company admin never sees or reads the auction homes', async () => {
-  role = 'admin';
-  savedLists = [saved];
-  await show('/outreach');
-  await act(async () => at('list-picker')!.click());
-  expect(at('pre-foreclosure-option')).toBeNull();
-  act(() => root.unmount());
-  await show('/outreach?lists=1');
-  expect(at('lists-overview')).not.toBeNull();
-  expect(at('pre-foreclosure-list-card')).toBeNull();
-  act(() => root.unmount());
-  await show('/outreach?sellers=1&view=preforeclosure');
-  expect(at('posted-homes')).toBeNull();
-  expect(upcoming).not.toHaveBeenCalled();
 });
 
 it('never shows the wholesale lists to a company admin', async () => {
   role = 'admin';
   await show('/outreach?sellers=1&view=wholesale');
   expect(wholesaleLists).not.toHaveBeenCalled();
-  expect(upcoming).not.toHaveBeenCalled();
   expect(link('Wholesale lists')).toBeUndefined();
 });

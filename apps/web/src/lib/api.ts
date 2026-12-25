@@ -1425,8 +1425,6 @@ export const callsAPI = {
 
 /** Midland's monthly courthouse foreclosure auction, kept by hand in Ops. */
 export const foreclosuresAPI = {
-  /** Homes posted for a sale still to come, to look at only. */
-  upcoming: (): Promise<{ homes: PostedHome[]; nextSale: string }> => run('query', api.foreclosures.upcoming, {}),
   sale: (saleDate?: string) => run('query', api.foreclosures.sale, defined({ saleDate })),
   addMany: (saleDate: string, kind: 'mortgage' | 'tax', addresses: string) =>
     run('mutation', api.foreclosures.addMany, { saleDate, kind, addresses }),
@@ -1450,10 +1448,9 @@ export type UnplacedRecord = {
 export type RecordsDue = { records: Array<{ county: string; kind: RecordKind; last?: string; due: boolean }>; auction: { saleDate: string; homes: number; due: boolean } };
 export type WholesaleCounts = {
   county: string;
-  lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; empty: boolean }>;
+  lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; /** Pre-foreclosure: the next sale. */ saleDate?: string; empty: boolean }>;
   countedAt?: string;
 };
-export type PostedHome = { id: string; address: string; kind: 'mortgage' | 'tax'; saleDate: string; daysLeft: number; owner?: string; /** Everyone the roll has at the address, when it has several. */ owners?: string[]; marketValueCents?: number; deedDate?: string };
 
 /** A county list that has come in: checked, and on the lists only once staff save it. */
 export type RecordFileRow = {

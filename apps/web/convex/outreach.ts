@@ -1334,7 +1334,7 @@ export const refreshList = internalMutation({
     const recent = new Date(Date.parse(startedAt) - FRESH_DAYS * 24 * 3600_000).toISOString();
     const fresh = joined === 0 ? list.fresh : list.fresh && list.fresh.at > recent ? { since: list.fresh.since, at: startedAt, count: list.fresh.count + joined } : { since: startedAt, at: startedAt, count: joined };
     await ctx.db.patch(a.listId, { rowCount: list.rowCount + joined, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, refreshedAt: startedAt, fresh });
-    // Owners who paid their taxes, sold, or were posted for foreclosure come off a wholesale list.
+    // Owners who paid their taxes or sold, or whose foreclosure sale is past or called off, come off a wholesale list.
     if (list.definition.who === "wholesale") await ctx.scheduler.runAfter(0, internal.outreach.dropUnlisted, { listId: a.listId });
     return null;
   },

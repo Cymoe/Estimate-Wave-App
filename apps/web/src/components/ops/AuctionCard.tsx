@@ -3,7 +3,6 @@ import { Trash2 } from 'lucide-react';
 import { foreclosuresAPI } from '../../lib/api';
 import { saleLabel } from '../../../convex/lib/foreclosures';
 import { useConfirm } from '../common/ConfirmDialog';
-import { ownersText } from '../outreach/PreForeclosure';
 import { input, primary, secondary, tap } from './ui';
 
 type Status = 'posted' | 'sold' | 'back_to_lender' | 'cancelled';
@@ -38,6 +37,10 @@ const STATUS_LABEL: Record<Status, string> = {
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : 'server error');
 const dollars = (cents?: number) => (cents ? `$${Math.round(cents / 100).toLocaleString()}` : '');
 
+/** An address the roll has several owners at: the notice is about one of them. */
+const ownersText = (owners: string[]) =>
+  `${owners.length} owners at this address: ${owners.slice(0, 4).join('; ')}${owners.length > 4 ? ` and ${owners.length - 4} more` : ''}.`;
+
 /** One home on the sale: what happened, and who bought it once the deed is recorded. */
 function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; onError: (message: string) => void }) {
   const [status, setStatus] = useState<Status>(home.status);
@@ -68,7 +71,7 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
   const remove = async () => {
     const yes = await confirm({
       title: `Remove ${home.address}?`,
-      message: 'Only for an address added by mistake. It comes off the auction list, and its owner is no longer kept off the wholesale lists because of it.',
+      message: 'Only for an address added by mistake. It comes off the auction list, and its owner is no longer marked Do not contact because of it.',
       confirmLabel: 'Remove',
     });
     if (!yes) return;
@@ -93,7 +96,7 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
             {home.kind === 'tax' ? 'Tax sale' : 'Mortgage'}
             {(home.owners?.length ?? 0) > 1 ? '' : home.matched ? ` · on the roll as ${home.ownerOnRoll}${home.marketValueCents ? `, worth ${dollars(home.marketValueCents)}` : ''}` : ' · not found on the appraisal roll'}
           </span>
-          {(home.owners?.length ?? 0) > 1 && <span className="block text-xs text-amber-300">{ownersText(home.owners!)} All are kept off the wholesale lists.</span>}
+          {(home.owners?.length ?? 0) > 1 && <span className="block text-xs text-amber-300">{ownersText(home.owners!)} All are marked Do not contact.</span>}
         </span>
         <span className="flex items-center gap-1">
           <select
