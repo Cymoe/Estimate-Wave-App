@@ -154,12 +154,13 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
+  const flagged: NonNullable<Found["phones"]> = [];
   const plan = explicit && direct && input.investor
-    ? buildPersonPlan(ctx, direct, wanted) : undefined;
+    ? buildPersonPlan(ctx, direct, wanted, flagged) : undefined;
   let hold: string | undefined;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
-  const storageState = { failed: false, review: false };
+  const storageState = { failed: false, review: false, flagged };
   const work = input.investor ? workLookup(async (identity, address) => !!job &&
     ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
@@ -345,6 +346,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
+    // Nothing better came back: the platform's owner still sees a Do Not Call number, with its label.
+    // Not when a reply says to leave this person alone.
+    if (field === "phone" && !o.source && input.atCost && plan && !storageState.review) {
+      const phones = await plan.doNotCall();
+      if (phones.length) Object.assign(o, { source: phones[0].source, found: { phones } });
+    }
     // Credit holds are distinct from misses and transient provider failures.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {

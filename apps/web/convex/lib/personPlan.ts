@@ -8,9 +8,10 @@ import { savedContactEvidence, type SavedEvidenceCache } from "../savedContactEv
 import { validEmail, validPhone } from "./individualProviders";
 import { companyAlternatives, officerName, personAlternatives, personAttemptKey } from "./personAlternatives";
 import { personalSource } from "./fieldPlan";
-import { type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
+import { rankPhones, type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
 
 type Job = { contactId: Id<"outreachContacts">; queueId: Id<"outreachQueue">; listId?: Id<"outreachLists"> };
+type Phones = NonNullable<Found["phones"]>;
 type Target = { input: TraceInput; note?: string };
 export type ContactPlan = {
   reuse: Vendor[];
@@ -20,10 +21,11 @@ export type ContactPlan = {
   accept: (input: TraceInput, result: Found, fields: Field[]) => Promise<Found>;
 };
 
-export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
+export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], flagged: Phones = []) {
   const fields = requested.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
   const cache: SavedEvidenceCache = new Map();
   let identity: string | undefined;
+  let stopped = false;
   // Suppressions apply equally to local, shared, web and paid evidence.
   async function permitted(candidate: { number?: string; address?: string }) {
     if (!identity) {
@@ -39,6 +41,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
       clean.phones = [];
       for (const p of result.phones.slice(0, 12)) {
         const number = validPhone(p.number);
+        if (number && (p.dnc || p.litigator) && p.grade !== "F") flagged.push({...p, number});
         if (number && !p.dnc && !p.litigator && p.grade !== "F" && await permitted({number}))
           clean.phones.push({...p, number});
       }
@@ -83,8 +86,10 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
         reuse.push({ ...vendor, trace: (_, f) => vendor.trace(who, f) });
       }
       stop ||= !!saved.stop;
+      flagged.push(...saved.flagged ?? []);
       targets.push({input:who, covered:saved.covered, review:saved.review});
     }
+    stopped ||= stop;
     return {
       reuse,
       stop,
@@ -118,5 +123,12 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[]) {
       },
     };
   }
-  return { attempt, prepare, guard };
+  /** Numbers a source says are Do Not Call: shown with that label when nothing better was found. */
+  async function doNotCall() {
+    const kept: Phones = [];
+    if (stopped) return kept;
+    for (const p of rankPhones(flagged).slice(0, 3)) if (await permitted({ number: p.number })) kept.push(p);
+    return kept;
+  }
+  return { attempt, prepare, guard, doNotCall };
 }

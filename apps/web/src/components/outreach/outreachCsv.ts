@@ -15,9 +15,9 @@ export function outreachCsv(rows: OutreachContact[]): string {
       r.phones[0] ? phoneText(r.phones[0].number) : '',
       r.phones[0]?.type ?? '',
       r.phones[0]?.line ?? '',
-      r.phones[0]?.dnc ? 'yes' : '',
+      r.phones[0]?.dnc ? 'yes' : r.phones[0]?.unchecked ? 'not checked' : '',
       r.phones[0]?.litigator ? 'yes' : '',
-      r.phones.slice(1).map((p) => `${phoneText(p.number)}${p.line ? ` (${p.line})` : ''}${p.dnc ? ' (DNC)' : ''}${p.litigator ? ' (litigator)' : ''}`).join(' '),
+      r.phones.slice(1).map((p) => `${phoneText(p.number)}${p.line ? ` (${p.line})` : ''}${p.dnc ? ' (DNC)' : p.unchecked ? ' (DNC not checked)' : ''}${p.litigator ? ' (litigator)' : ''}`).join(' '),
       r.emails.map((e) => e.email).join(' '),
       STATUS_LABEL[r.status] ?? r.status,
       r.note ?? '',
@@ -59,7 +59,7 @@ export function textNumber(r: OutreachContact): { phone: string } | { leftOut: T
   const cell = r.enrichment.phone;
   if (r.phones.length === 0 || cell?.simulated) return { leftOut: 'none' };
   const scrubbed = cell?.source === 'shared' || (cell?.tries ?? []).some((t) => t.source === 'tracerfy-dnc' && (t.outcome === 'hit' || t.outcome === 'miss'));
-  if (!scrubbed) return { leftOut: 'unchecked' };
+  if (!scrubbed || r.phones.every((p) => p.unchecked)) return { leftOut: 'unchecked' };
   const checked = r.phones.slice(0, SCRUBBED_AT_MOST);
   const mobiles = checked.filter((p) => p.type === 'mobile');
   if (mobiles.length === 0) return { leftOut: 'landline' };

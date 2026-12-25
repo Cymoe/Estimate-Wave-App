@@ -2442,7 +2442,7 @@ async function sendOne(
   const cells = cellsOf(contact);
   const madeUp = (field: "phone" | "email" | "person") => isSampleRun(contact) || Boolean(cellFor(cells, field).simulated);
   const person = madeUp("person") ? undefined : contact.person;
-  const phone = madeUp("phone") ? undefined : primaryChannels(contact.phones, person?.name).find(p => !p.dnc && !p.litigator);
+  const phone = madeUp("phone") ? undefined : primaryChannels(contact.phones, person?.name).find(p => !p.dnc && !p.litigator && !p.unchecked);
   const email = madeUp("email") ? undefined : primaryChannels(contact.emails, person?.name).find(e => e.nameMatch !== false);
   const leftOut = (madeUp("phone") && (contact.phones?.length ?? 0) > 0) || (madeUp("email") && (contact.emails?.length ?? 0) > 0) || (madeUp("person") && Boolean(contact.person));
   let lead = await have(contact.leadId);
@@ -3394,6 +3394,8 @@ const enrichDef = mutationDef({
     const { user, organization } = await requireMember(ctx, organizationId, "admin");
     if (!toolsUnlocked(organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
     if (listId) await requireLookupList(ctx, organizationId, listId);
+    // The platform's owner pays the sources directly, so nothing is charged to a wallet for their lookups.
+    const atCost = isSuperAdmin(user);
     const reviewed = new Map(sourceRetries?.map(retry => [retry.contactId, retry]));
     const offers = sourceOffers(ctx, listId);
     const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; retrySources?: SourceRetries }> = [];
@@ -3407,7 +3409,7 @@ const enrichDef = mutationDef({
       const rows = await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect();
       const covered = new Set(rows.flatMap((r) => r.fields));
       const open = FIELDS.filter(
-        (f) => fields.includes(f) && (f !== "person" || isCompany(c)) && cellFor(cells, f).status !== "found" && (cellFor(cells, f).status !== "running" || !covered.has(f)),
+        (f) => fields.includes(f) && (f !== "person" || isCompany(c)) && (cellFor(cells, f).status !== "found" || (atCost && f === "phone" && cells.phone.unchecked)) && (cellFor(cells, f).status !== "running" || !covered.has(f)),
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
@@ -3427,8 +3429,6 @@ const enrichDef = mutationDef({
       }
       if (open.length) jobs.push({ contact: c, fields: open, rows, retrySources: Object.keys(retrySources).length ? retrySources : undefined });
     }
-    // The platform's owner pays the sources directly, so nothing is charged to a wallet for their lookups.
-    const atCost = isSuperAdmin(user);
     const prices = atCost ? [] : jobs.filter((j) => j.fields.includes("phone")).map((j) => phoneCents(j.contact));
     const phones = prices.length;
     const answers = atCost ? 0 : jobs.filter((j) => j.fields.includes("research")).length;
@@ -3524,6 +3524,12 @@ export const DNC_REUSE_MS = 24 * 60 * 60_000;
 /** A retry within a day needs only another scrub. Use the same shortcut for staff and owner retries. */
 async function reuseTrace(ctx: MutationCtx, c: Doc<"outreachContacts">, fields: Doc<"outreachQueue">["fields"], at: string, free = false, budgetId?: Id<"outreachBudgets">) {
   const phone = cellsOf(c).phone;
+  // Found but never checked against Do Not Call: check the same numbers, never buy them again.
+  if (fields.includes("phone") && phone.unchecked && c.phones?.length) {
+    await queueScreen(ctx, c, at, { source: phone.source ?? c.phones[0].source, phones: c.phones.map(p => ({ ...p, unchecked: undefined })),
+      tries: phone.tries ?? [] }, free, budgetId);
+    return fields.filter((f) => f !== "phone");
+  }
   if (!fields.includes("phone") || phone.status !== "failed" || phone.tries?.at(-1)?.source !== "tracerfy-dnc") return fields;
   const retry = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", c._id)).first();
   if (!retry || retry._creationTime <= Date.now() - DNC_REUSE_MS) return fields;
@@ -3551,6 +3557,12 @@ export async function scheduleDncBatch(ctx: MutationCtx, organizationId: Id<"org
   const batchId = await ctx.db.insert("outreachDncBatches", { organizationId, phase: "gathering", numbers: [], results: [], queueIds: [] });
   await ctx.scheduler.runAfter(12_000, internal.outreachDnc.submit, { batchId });
   await ctx.scheduler.runAfter(20 * 60_000, internal.outreachDnc.expire, { batchId });
+}
+
+/** The platform's owner pays the sources directly: no wallet, and every number found is shown. */
+export async function askedByOwner(ctx: QueryCtx, userId?: Id<"users">) {
+  const user = userId && await ctx.db.get(userId);
+  return !!user && isSuperAdmin(user);
 }
 
 /** The most the company's running lookups can still charge: a phone or a research answer each, sample runs aside. */
@@ -4650,6 +4662,8 @@ export const contactForTrace = internalQuery({
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
+      // Asked for by the platform's owner, who sees every number found and its Do Not Call label.
+      atCost: await askedByOwner(ctx, cells.phone.requestedBy),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,
@@ -4847,8 +4861,7 @@ const recordEnrichmentDef = mutationDef({
     const tregActivity = cellFor(cells, field).tregActivity;
     const mark = { budgetId, ...(tregActivity ? { tregActivity } : {}), ...(simulated ? { simulated: true } : {}) };
     // The platform's owner pays the sources directly (enrich).
-    const asker = found && requestedBy ? await ctx.db.get(requestedBy) : null;
-    const price = shared || (asker && isSuperAdmin(asker)) ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
+    const price = shared || (found && await askedByOwner(ctx, requestedBy)) ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
     let chargedCents = 0;
     let unpaid = false;
     // A company's first phones found are on the house (FREE_LOOKUPS): counted on the company, nothing charged.
@@ -4879,7 +4892,8 @@ const recordEnrichmentDef = mutationDef({
     cells[field] = unpaid
       ? { status: "failed", at: now, requestedBy, source, error: UNPAID_ERROR, tries: savedTries, ...mark }
       : found
-        ? { status: "found", at: now, requestedBy, source, chargedCents: price > 0 || (shared && field === "phone") ? chargedCents : undefined, tries: savedTries, ...mark }
+        ? { status: "found", at: now, requestedBy, source, chargedCents: price > 0 || (shared && field === "phone") ? chargedCents : undefined, tries: savedTries, ...mark,
+          ...(field === "phone" && phones.some(p => p.unchecked) ? { unchecked: true } : {}) }
         : error
           ? { status: "failed", at: now, requestedBy, error, tries: savedTries, ...(bulkDnc ? { bulkDnc } : {}), ...mark }
           : { status: "none", at: now, requestedBy, source, tries: savedTries, ...mark };

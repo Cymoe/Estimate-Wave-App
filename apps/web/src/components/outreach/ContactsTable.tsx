@@ -116,6 +116,7 @@ export const PhoneBadges: React.FC<{ p: OutreachPhone }> = ({ p }) => {
       {kind}
       {p.verified ? (kind ? ' · ' : '') + 'verified' : ''}
       {p.dnc ? <span className="text-red-400">{kind || p.verified ? ' · ' : ''}DNC</span> : null}
+      {p.unchecked ? <span className="text-amber-300">{kind || p.verified ? ' · ' : ''}DNC not checked</span> : null}
       {p.litigator ? <span className="text-red-400">{kind || p.verified || p.dnc ? ' · ' : ''}litigator</span> : null}
     </span>
   );
@@ -1411,6 +1412,7 @@ export const ContactSheet: React.FC<{
                       <MatchedOfficer row={row} detail={p} />
                       {p.name && <span className="text-xs text-gray-500">line in the name of {p.name}</span>}
                       {p.dnc && <span className="text-xs text-red-400">on the Do Not Call list</span>}
+                      {p.unchecked && <span className="text-xs text-amber-300">not checked against Do Not Call. Check before calling.</span>}
                       {p.litigator && <span className="text-xs text-red-400">known TCPA litigator</span>}
                     </span>
                   </li>

@@ -12,7 +12,7 @@ import { eligible, listActive } from "./freePass";
 import { toolsUnlocked } from "./lib/tools";
 import { BulkDncError, INVALID_DNC_REPORT, pollBulkDnc, submitBulkDnc } from "./lib/bulkDnc";
 import { CHECK_AT_MOST, rankPhones, tracerfyKey } from "./lib/skipTrace";
-import { bumpStat, cellsOf, DNC_REUSE_MS, isCompany, knownFor, knownOf, queueScreen, scheduleDncBatch, settleAfterLookup, writeEnrichment } from "./outreach";
+import { askedByOwner, bumpStat, cellsOf, DNC_REUSE_MS, isCompany, knownFor, knownOf, queueScreen, scheduleDncBatch, settleAfterLookup, writeEnrichment } from "./outreach";
 import { recordResults, reserveUsage } from "./outreachCosts";
 
 type Batch = Doc<"outreachDncBatches">;
@@ -250,30 +250,38 @@ export const settle = internalMutation({
       const c = await ctx.db.get(contactId);
       if (c && c.organizationId === batch.organizationId && cellsOf(c).phone.at === row.at && cellsOf(c).phone.status === "running" && screen) {
         const phones = [];
+        // The platform's owner gets the number even if the check failed, marked as not checked.
+        const atCost = await askedByOwner(ctx, cellsOf(c).phone.requestedBy);
         for (const phone of screen.phones) {
           const result = answers.get(phone.number);
-          if (!result) continue;
+          if (!result) {
+            const blocked = await onDoNotCall(ctx, phone.number, lists);
+            if (atCost) phones.push({ ...phone, ...(blocked ? { dnc: true } : { unchecked: true }) });
+            continue;
+          }
           // An owner may opt out while the file is being processed.
           const dnc = Boolean(phone.dnc || result.dnc || await onDoNotCall(ctx, phone.number, lists));
           phones.push({ ...phone, dnc, litigator: Boolean(phone.litigator || result.litigator) });
         }
-        const clear = phones.filter((p) => !p.dnc && !p.litigator).length;
+        const clear = phones.filter((p) => !p.dnc && !p.litigator && !p.unchecked).length;
+        const checked = phones.filter((p) => !p.unchecked).length;
         const missing = screen.phones.filter(p => !answers.has(p.number));
         // A partial approval can leave some numbers unsubmitted. Only publish
         // a partial answer if at least one is clear and no submitted result is
         // missing. Keep unexamined candidates out of contacts and exports.
         const partial = row.budgetId && clear > 0 && missing.length > 0 && missing.every(p => !batch.numbers.includes(p.number));
-        if (missing.length) {
+        if (missing.length && !atCost) {
           const old = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", contactId)).first();
           if (old) await ctx.db.delete(old._id);
           const retryId = await ctx.db.insert("outreachDncRetries", { contactId, screen: partial ? { ...screen, phones: missing } : screen });
           await ctx.scheduler.runAfter(DNC_REUSE_MS, internal.outreachDnc.forget, { id: retryId });
         }
-        if (phones.length && (!missing.length || partial)) {
-          const outcome = clear ? "hit" : "miss";
-          const note = `Bulk Do Not Call screening · ${clear} of ${phones.length} clear` + (partial ? ` · ${missing.length} withheld` : "");
+        if (phones.length && (!missing.length || partial || atCost)) {
+          const outcome = clear ? "hit" : checked ? "miss" : "error";
+          const note = checked ? `Bulk Do Not Call screening · ${clear} of ${checked} clear` + (missing.length ? ` · ${missing.length} ${atCost ? "not checked" : "withheld"}` : "")
+            : (batch.error ?? "Incomplete Do Not Call results.") + " Numbers shown without a check.";
           await writeEnrichment(ctx, { contactId, field: "phone", budgetId: row.budgetId, source: screen.source, phones, tries: [...screen.tries, { source: SOURCE, outcome, note }] });
-          await bumpStat(ctx, c.organizationId, SOURCE, "phone", clear > 0, 0, nowIso());
+          if (checked) await bumpStat(ctx, c.organizationId, SOURCE, "phone", clear > 0, 0, nowIso());
         } else {
           const error = batch.error ?? (row.budgetId ? "Provider spending cap reached. Unscreened numbers withheld." : "Incomplete Do Not Call results. Phone numbers withheld.");
           await writeEnrichment(ctx, { contactId, field: "phone", budgetId: row.budgetId, error, tries: [...screen.tries, { source: SOURCE, outcome: "error", note: error }] });

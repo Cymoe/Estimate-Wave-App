@@ -1458,7 +1458,7 @@ export type OutreachPhoneType = 'mobile' | 'landline' | 'voip' | 'unknown';
 /** Whose line: the person's own, or the business's. */
 export type OutreachPhoneLine = 'personal' | 'work';
 /** line: personal or work, from the source and the carrier; litigator: the subscriber is a known TCPA litigator; grade: the checker's A to F for reaching someone on the line. */
-export type OutreachPhone = { number: string; matchedOfficer?: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
+export type OutreachPhone = { number: string; matchedOfficer?: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; /** The Do Not Call check did not go through. */ unchecked?: boolean; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
 /** A reason some owners can't be emailed ("2 asked not to be emailed"), and who they are; note says more, like which address failed. */
 export type EmailLeftOut = { why: string; count: number; owners: Array<{ id: string; name: string; note?: string }> };
 /** nameMatch: whether the address belongs to the named person, by the contact check; grade: its A to F. */
@@ -1472,7 +1472,7 @@ export type OutreachTry = { source: string; outcome: 'hit' | 'miss' | 'error' | 
 export type OutreachTregActivity = { provider: string; route: string; hit: number; miss: number; unknown: number; error: number };
 /** A running lookup's narration, kept apart from the owner: merged into its running cell on the page. */
 export type OutreachProgress = { contactId: string; field: OutreachField; asking?: string; tries: OutreachTry[] };
-export type OutreachCell = { retrySources?: string[]; status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; tregActivity?: OutreachTregActivity[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean };
+export type OutreachCell = { retrySources?: string[]; status: 'locked' | 'running' | 'found' | 'none' | 'failed'; at?: string; /** Who asked for the lookup; none on what a permit or license gave free when the list was built. */ requestedBy?: string; source?: string; chargedCents?: number; error?: string; tries?: OutreachTry[]; tregActivity?: OutreachTregActivity[]; /** While running: the source being asked now. */ asking?: string; /** Made up by the simulated chain while no phone source is connected; never charged. */ simulated?: boolean; /** A number here still needs its Do Not Call check. */ unchecked?: boolean };
 export type OutreachEnrichment = Record<OutreachField, OutreachCell>;
 /** What the AI found on the web about an owner, with where it read it. */
 export type OutreachResearch = { question: string; answer: string; sources: Array<{ title: string; url: string }>; at: string };

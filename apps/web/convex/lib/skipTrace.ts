@@ -29,6 +29,8 @@ export type Phone = {
   score?: number;
   source: string;
   name?: string;
+  /** The Do Not Call check did not go through. */
+  unchecked?: boolean;
   /** The subscriber is a known TCPA litigator (from the scrub or the line check). */
   litigator?: boolean;
   /** The checker's A to F grade for reaching someone on this line. */

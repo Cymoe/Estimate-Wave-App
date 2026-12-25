@@ -2313,6 +2313,18 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toContain("$2 for a company's decision maker, only when one is found. Connected");
   });
 
+  it('a number whose Do Not Call check failed is shown with a label, not as ready to call, and Find rechecks it', async () => {
+    lists = [list];
+    const two = twoContacts();
+    const phone = { number: '4325550188', type: 'mobile', source: 'tracerfy', unchecked: true };
+    contacts = { ...two, ...money, atCost: true, rows: [{ ...two.rows[0], phones: [phone], enrichment: { ...two.rows[0].enrichment, phone: { status: 'found', unchecked: true }, email: { status: 'found' }, person: { status: 'found' } } }] };
+    await render('/outreach/l1');
+    expect(document.body.textContent).toContain('(432) 555-0188');
+    expect(document.body.textContent).toContain('DNC not checked');
+    expect(document.body.querySelector('a[href^="tel:"]')).toBeNull();
+    expect(button('Find phones & emails (1)')).toBeTruthy();
+  });
+
   it('the platform owner sees no wallet or prices, and an empty balance never blocks a search', async () => {
     lists = [list];
     contacts = { ...twoContacts(), ...money, balanceCents: 0, freeLookups: 0, atCost: true };

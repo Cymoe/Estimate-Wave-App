@@ -475,7 +475,7 @@ test.each(["wrong person", "do not pursue"])("a doubtful saved reply is not boug
     await ctx.db.delete(queueId);
     const file = await ctx.storage.store(new Blob([await seal(JSON.stringify({
       queueId, contactId, source: "tracerfy", status: 200, input: { name: company, company, mailing: {}, person },
-      body: JSON.stringify({ hit: true, credits_deducted: 5, persons: [{ first_name: "Pat", last_name: "Stone", opted_out: mode === "do not pursue" }] }),
+      body: JSON.stringify({ hit: true, credits_deducted: 5, persons: [{ first_name: "Pat", last_name: "Stone", opted_out: true }, ...(mode === "do not pursue" ? [{ first_name: "Dana", last_name: "Reyes", opted_out: true }] : [])] }),
     }))]));
     await ctx.db.insert("outreachReceipts", { organizationId, listId, contactId, budgetId, source: "tracerfy", queueId, file, status: 200,
       saved: false, billed: "hit", credits: 5, review: true, candidatePhones: 0, candidateEmails: 0 });
@@ -511,7 +511,7 @@ test.each([false, true])("a new reply about someone else is withheld and the nex
     const usa = url === usaTrace;
     asked.push(usa ? "usaskips" : "tracerfy");
     return Response.json(usa
-      ? { found: true, credits_charged: 1, name: "Pat Stone", current_address: "99 Other Road, Odessa, TX 79761", emails: ["pat@fixture.example"], opted_out: closed }
+      ? { found: true, credits_charged: 1, name: closed ? "Dana Reyes" : "Pat Stone", current_address: "99 Other Road, Odessa, TX 79761", emails: ["pat@fixture.example"], opted_out: true }
       : { hit: false, credits_deducted: 0, persons: [] });
   }));
   await enqueue(target, "one-approval", 24);
@@ -712,4 +712,46 @@ test("an owner already marked as a miss while the free searches were limited ope
   });
   await enqueue(target, "finish", 2);
   expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ fields: ["email"], asked: ["usaskips"] }]);
+});
+
+test.each([false, true])("the platform owner sees a labeled Do Not Call number after the other sources had their turn, unless the person opted out (%s)", async optedOut => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, as, responses, organizationId, userId } = await fixture(person);
+  const { listId, contactId } = target;
+  responses.pages = [];
+  enableSearch();
+  vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, tracerfy: 100_000, "tracerfy-dnc": 20_000 }));
+  await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  const original = fetch;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    asked.push(url === usaTrace ? "usaskips" : String(url).includes("dnc") ? "check" : "tracerfy");
+    return Response.json(url === usaTrace
+      ? { found: true, credits_charged: 1, name: person.name, current_address: person.address, phones: [{ number: "4325550123", line_type: "Mobile", dnc: true }] }
+      : optedOut ? { hit: true, credits_deducted: 5, persons: [{ first_name: "Dana", last_name: "Reyes", opted_out: true }] }
+      : { hit: false, credits_deducted: 0, persons: [] });
+  }));
+  await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "flagged" } });
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  if (optedOut) {
+    expect(asked).toEqual(["usaskips", "tracerfy"]);
+    expect(await t.run(ctx => ctx.db.query("outreachDncBatches").first())).toBeNull();
+    // Nor on a second try, from the saved replies.
+    vi.setSystemTime(Date.now() + 5000);
+    await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "again" } });
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+    expect(asked).toHaveLength(2);
+    expect((await t.run(ctx => ctx.db.get(contactId)))!.phones).toBeUndefined();
+    return;
+  }
+  const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
+  await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
+  await t.mutation(internal.outreachDnc.settle, { batchId: batch!._id });
+  // Already known to be on the list, so nothing is paid to check it.
+  expect(asked).toEqual(["usaskips", "tracerfy"]);
+  const c = (await t.run(ctx => ctx.db.get(contactId)))!;
+  expect(c.enrichment!.phone.status).toBe("found");
+  expect(c.phones).toMatchObject([{ number: "4325550123", dnc: true, source: "usaskips" }]);
 });
