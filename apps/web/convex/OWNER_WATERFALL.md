@@ -145,9 +145,8 @@ not buy the same search again. Other accounts never use that key,
 and setting it turns the older Starter key below off for everyone. Treg's
 "ask again in a few seconds" is waited out, up to twice. A Treg tool that is
 used up for the day is skipped until it resets while its other tools go on
-(`lib/tregLimits.ts`). USASkips
-takes one owner at a time. An owner still in line when its worker must stop goes
-back in line under the same approval, up to six times. Nothing was sent.
+(`lib/tregLimits.ts`). An owner still waiting on USASkips when its worker must
+stop goes back in line under the same approval, up to six times.
 
 A source that fails, times out or runs out of credit never holds up the sources
 after it. When the platform's owner runs a lookup, no wallet is needed or
@@ -160,10 +159,17 @@ clears the hold, and the rest need another approval. A 402 refusal does not
 count as a purchase. A timeout or any other reply still blocks a repeat. Each
 refused request keeps its two-cent reservation in the estimate.
 
-Use the [single-person API](https://usaskips.com/skip-tracing-api/) for one
-named individual and supported street per request. One trace at a time across
-workers, up to 135 seconds for a documented 120-second response. A timeout or
-ambiguous reply does not trigger another paid submission. No webhook required.
+USASkips runs [single traces](https://usaskips.com/skip-tracing-api/) one at a
+time for the whole account, so people who need it at the same moment go in as
+one list (`usaLists.ts`), at the same two cents a match. One person alone still
+gets a single trace. Each person is reserved, archived and matched the same way
+either way. A repeated submission uses the same key, so nobody is bought twice.
+An answer that arrives after its worker stopped is saved for the owner's next
+turn. The public page does not show the finished rows, so the first list is at
+most five people. If one can't be read, it is kept for review and lists turn off
+for a day while single traces take over. `OUTREACH_USASKIPS_LISTS=off` turns
+them off by hand. Single traces allow 135 seconds for a documented 120-second
+response. No webhook required.
 
 #### Deployment rates
 
