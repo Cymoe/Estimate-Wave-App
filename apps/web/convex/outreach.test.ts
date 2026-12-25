@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { outreachCsv, textingCsv } from "../src/components/outreach/outreachCsv";
+import { outreachCsv } from "../src/components/outreach/outreachCsv";
+import { textNumber } from "./lib/ownerText";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
@@ -938,7 +939,7 @@ describe("bulk DNC screening in Outreach", () => {
     const phones = done.flatMap((r) => r.phones);
     expect(phones.filter((p) => p.dnc).map((p) => p.number).sort()).toEqual(["4325550402", "4325550403", "4325550406"]);
     expect(phones.filter((p) => p.litigator).map((p) => p.number)).toEqual(["4325550405"]);
-    expect(textingCsv(done).kept).toBe(1);
+    expect([...new Set(done.map(textNumber).flatMap((x) => ("phone" in x ? [x.phone] : [])))]).toEqual(["4325550401"]);
     expect(result.balanceCents).toBe(0);
     expect((await charges()).map((c) => c.contactId).sort()).toEqual([...ids].sort());
     expect(await queue()).toEqual([]);
@@ -982,7 +983,7 @@ describe("bulk DNC screening in Outreach", () => {
     await advance();
     const done = (await read()).rows.filter((r) => ids.includes(r.id));
     expect(done.map((r) => r.phones.find((p) => p.number === "4325550401")?.dnc)).toEqual([true, true]);
-    expect(textingCsv(done).kept).toBe(0);
+    expect(done.map(textNumber).some((x) => "phone" in x)).toBe(false);
   });
 
   test("the last owner on another page reuses fresh screening results and requests new ones after 24 hours", async () => {
@@ -1663,13 +1664,6 @@ describe("land lists for an owner who also holds buildings", () => {
     const csv = outreachCsv(page.rows);
     expect(csv).toContain("14 Pine St");
     expect(csv).not.toMatch(/Store St|Home St|Farm Rd|Commercial building/i);
-    const row = page.rows[0];
-    const text = textingCsv([{
-      ...row, phones: [{ number: "4325550101", type: "mobile", source: "shared" }],
-      enrichment: { ...row.enrichment, phone: { status: "found", source: "shared" } },
-    }]);
-    expect(text.kept).toBe(1);
-    expect(text.csv).toContain("14 Pine St");
     const other = await proCompany(t, "elsewhere@example.org");
     const foreign = await other.as.mutation(api.outreach.create, { organizationId: other.organizationId, definition: lots });
     await expect(as.query(api.outreach.properties, { organizationId, contactId, listId: foreign.listId })).rejects.toThrow();
@@ -6594,7 +6588,7 @@ describe("everything an owner holds", () => {
     vi.useRealTimers();
   });
 
-  test("a land list reads the land owners off the roll; a texting export leaves out anyone on the Do Not Call lists", async () => {
+  test("a land list reads the land owners off the roll; the investor list stays without them", async () => {
     const t = setup();
     const dallas = { address: "1 MAIN ST", city: "DALLAS", state: "TX", zip: "75201" };
     await addParcels(t, [
@@ -6622,14 +6616,5 @@ describe("everything an owner holds", () => {
     // The investor list is what it was before land: a company whose only holding is a lot isn't on it.
     await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "investor" } });
     expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows.some((r) => r.kinds.includes("investor"))).toBe(false);
-
-    // A number someone asked us not to call again is not texted either; one that can't be read as a number isn't used.
-    await t.run(async (ctx) => {
-      await ctx.db.insert("doNotCall", { phone: "4325550400", list: "asked", addedAt: "2026-11-01T00:00:00.000Z" });
-    });
-    expect(await co.as.query(api.outreach.textBlocked, { organizationId: org, phones: ["4325550100", "(432) 555-0400", "12"] })).toEqual({ blocked: ["(432) 555-0400", "12"], texted: [] });
-    // Another company can't ask through this one.
-    const other = await proCompany(t, "other@roof.example");
-    await expect(other.as.query(api.outreach.textBlocked, { organizationId: org, phones: [] })).rejects.toThrow();
   });
 });

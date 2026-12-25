@@ -1800,6 +1800,7 @@ describe('the Outreach page', () => {
     // One of the four can still be emailed: two already were, and one has only an address that failed the check.
     expect(document.body.querySelector('[data-testid="email-these"]')!.textContent?.trim()).toBe('Email 1 owner');
     expect(document.body.querySelector('[data-testid="text-these"]')!.textContent).toContain('One by one, from your phone');
+    expect([...document.body.querySelectorAll('[role="menuitem"]')].filter((e) => /text/i.test(e.textContent ?? ''))).toHaveLength(1);
   });
 
   it('opens the one-by-one texting on the owners showing, and says who was texted', async () => {
