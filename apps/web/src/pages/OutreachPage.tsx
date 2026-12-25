@@ -13,6 +13,7 @@ import { ListStarter } from '../components/outreach/ListStarter';
 import type { Preset } from '../components/outreach/presets';
 import { SellerResearch } from '../components/outreach/SellerResearch';
 import { ListPicker } from '../components/outreach/ListPicker';
+import { PRE_FORECLOSURE_PATH, usePostedHomes, type PreForeclosureEntry } from '../components/outreach/PreForeclosure';
 import { inMoney, landTotals, rememberList, UNLISTED } from '../components/outreach/listsStore';
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
@@ -709,6 +710,12 @@ const OutreachLists: React.FC = () => {
   /** Manage lists: every list as a card, to pin or rename. */
   const managing = searchParams.get('lists') === '1';
   const openManage = () => setSearchParams({ lists: '1' });
+  // Homes posted for the foreclosure auction, beside the lists for staff: to look at, never to work.
+  const staff = isStaff(user);
+  const { posted } = usePostedHomes(staff);
+  const preForeclosure: PreForeclosureEntry | undefined = staff
+    ? { count: posted?.homes.length, onOpen: () => navigate(PRE_FORECLOSURE_PATH, { state: { listId } }) }
+    : undefined;
   const pickList = (id: string | null) => navigate(id ? `/outreach/${id}` : '/outreach');
   // Whichever way a list was opened (the picker, a link, Back), it's the most recent one.
   useEffect(() => {
@@ -1630,7 +1637,7 @@ const OutreachLists: React.FC = () => {
           Lists keep themselves up to date: when the county's records change, owners who newly match are added. Nobody is taken off.
         </p>
         {lists ? (
-          <ListsOverview lists={lists} onOpen={(id) => pickList(id)} onOrganize={organize} onDelete={(l) => void removeList(l)} onBack={() => setSearchParams({})} />
+          <ListsOverview lists={lists} onOpen={(id) => pickList(id)} onOrganize={organize} onDelete={(l) => void removeList(l)} onBack={() => setSearchParams({})} preForeclosure={preForeclosure} />
         ) : (
           <LoadingRows label="Loading your lists" rows={3} />
         )}
@@ -1649,7 +1656,7 @@ const OutreachLists: React.FC = () => {
         <div className="min-w-0 flex-1">
           <h1 className="sr-only">Outreach</h1>
           {/* On a wide screen the open list's name is the page's title, a tap away from the others. */}
-          {lists && lists.length > 0 && !narrow && <ListPicker lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
+          {lists && lists.length > 0 && !narrow && <ListPicker preForeclosure={preForeclosure} lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
           {isStaff(user) && (
             <div className="md:mt-1 text-xs text-gray-500">
               <button type="button" onClick={() => setStaffOpen((v) => !v)} aria-expanded={staffOpen} className="md:hidden inline-flex items-center gap-1 min-h-[32px] text-gray-500 hover:text-white">
@@ -1837,7 +1844,7 @@ const OutreachLists: React.FC = () => {
       )}
       {/* The lists: one picker (search, pinned, recent, grouped by kind) instead of a chip per list. On a phone with owners showing, it lives in the sticky bar below. */}
       {lists && lists.length > 0 && narrow && !(data && data.rows.length > 0) && (
-        <ListPicker lists={lists} currentId={listId} narrow onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />
+        <ListPicker preForeclosure={preForeclosure} lists={lists} currentId={listId} narrow onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />
       )}
       {(list?.definition.who === 'land' || (!list && (lists?.some((l) => l.who === 'land') || data?.rows.some((r) => r.hasLandDeal)))) && (
         <div className="flex items-center gap-2 flex-wrap">
@@ -1914,7 +1921,7 @@ const OutreachLists: React.FC = () => {
           {narrow ? (
             <div className="flex w-full items-center gap-2 py-1.5">
               {lists && lists.length > 0 && !searching && (
-                <ListPicker lists={lists} currentId={listId} narrow onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} compact />
+                <ListPicker preForeclosure={preForeclosure} lists={lists} currentId={listId} narrow onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} compact />
               )}
               <SearchBox value={query} onChange={setQuery} onOpenChange={setSearching} />
               <PopMenu label={mixed ? 'Filter' : 'Filter by status'} icon={<SlidersHorizontal className="w-4 h-4" />} dot={status !== 'all' || countyNow !== 'all'} size="w-9 h-9">

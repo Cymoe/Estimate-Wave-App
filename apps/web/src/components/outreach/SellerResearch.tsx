@@ -9,6 +9,7 @@ import { useTools } from '../market/tools';
 import { SellersCard } from '../ops/SellersCard';
 import { AskListSheet } from './AskListSheet';
 import { rememberList } from './listsStore';
+import { PRE_FORECLOSURE_PATH, PreForeclosureList } from './PreForeclosure';
 import { WholesaleLists } from './WholesaleLists';
 import type { Preset } from './presets';
 
@@ -21,6 +22,7 @@ export function SellerResearch() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const wholesale = params.get('view') === 'wholesale';
+  const posted = params.get('view') === 'preforeclosure';
   const [start, setStart] = useState<{ organizationId: string; preset: Preset; sellerFilters: true } | null>(null);
   const back = state?.listId ? `/outreach/${encodeURIComponent(state.listId)}` : '/outreach';
   const preview = (county: string, picked: ListKey[], minLists: number) => {
@@ -58,22 +60,24 @@ export function SellerResearch() {
             Auction records
           </Link>
         </nav>
-        <nav className="inline-flex rounded border border-[#333] overflow-hidden" aria-label="Seller lists">
-          {([['Wholesale lists', '/outreach?sellers=1&view=wholesale', wholesale], ['Seller filters', '/outreach?sellers=1', !wholesale]] as const).map(([label, to, selected]) => (
+        <nav className="inline-flex max-w-full rounded border border-[#333] overflow-hidden" aria-label="Seller lists">
+          {([['Wholesale lists', '/outreach?sellers=1&view=wholesale', wholesale], ['Pre-foreclosure', PRE_FORECLOSURE_PATH, posted], ['Seller filters', '/outreach?sellers=1', !wholesale && !posted]] as const).map(([label, to, selected]) => (
             <Link
               key={to}
               to={to}
               state={state}
               aria-current={selected ? 'page' : undefined}
-              className={`px-4 min-h-[44px] inline-flex items-center text-sm ${selected ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
+              className={`px-3 sm:px-4 min-h-[44px] inline-flex items-center text-sm ${selected ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
             >
               {label}
             </Link>
           ))}
         </nav>
-        <h1 className="text-2xl font-semibold text-white">{wholesale ? 'Wholesale lists' : 'Seller filters'}</h1>
+        <h1 className="text-2xl font-semibold text-white">{wholesale ? 'Wholesale lists' : posted ? 'Pre-foreclosure · Midland' : 'Seller filters'}</h1>
         {wholesale ? (
           <p className="text-sm text-gray-400">Tap a list to see its owners, then save it to find phones, email or export. Only Webb Leads staff can see these.</p>
+        ) : posted ? (
+          <p className="text-sm text-gray-400">Homes posted for the coming courthouse foreclosure auctions. Only Webb Leads staff can see these.</p>
         ) : <p className="text-sm text-gray-400">
           Review one home at a time. Select any home to see the records behind its score. Homes posted for foreclosure are for research only. Do not contact
           those owners.
@@ -97,6 +101,8 @@ export function SellerResearch() {
               : undefined
           }
         />
+      ) : posted ? (
+        <PreForeclosureList />
       ) : (
         <SellersCard onPreview={unlocked && organizationId ? preview : undefined} />
       )}
