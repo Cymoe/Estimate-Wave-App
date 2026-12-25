@@ -55,6 +55,22 @@ describe("texting owners one by one", () => {
     expect(JSON.stringify(owners)).not.toContain("auction");
   });
 
+  it("never brings up someone reported to have died or opted out, by any of their numbers", async () => {
+    const t = setup();
+    const co = await proCompany(t);
+    const clean = mobile("4325550102");
+    const ids = [
+      await owner(t, co, "ROE DIED", { phones: [mobile("4325550101", { marked: "reported deceased" }), clean] }),
+      await owner(t, co, "ROE OPTED", { phones: [clean], emails: [{ email: "a@example.org", source: "x", marked: "opted out" }] }),
+    ];
+    expect(await nextFor(co, ids)).toEqual({ owners: [], leftOut: { number: 0, blocked: 0, texted: 0, aside: 2 } });
+    // Reported since the line was opened.
+    expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: ids[0], phone: clean.number })).blocked).toMatch(/Skip/);
+    // An address still to be checked says nothing about the person.
+    const fine = await owner(t, co, "ROE FINE", { phones: [clean], emails: [{ email: "b@example.org", source: "x", marked: "not verified yet" }] });
+    expect((await nextFor(co, [fine])).owners).toHaveLength(1);
+  });
+
   it("keeps a sent text once, takes a mistake back, and leaves them out next time", async () => {
     const t = setup();
     const co = await proCompany(t);
@@ -65,8 +81,7 @@ describe("texting owners one by one", () => {
     expect(await co.as.mutation(api.ownerTexts.sent, args)).toBe(first);
     expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).sentToday).toBe(1);
     expect((await nextFor(co, [id])).owners).toEqual([]);
-    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, phone: "4325550100" })).toEqual({ blocked: "This number was texted already." });
-    expect(await co.as.query(api.outreach.textBlocked, { organizationId: org, phones: ["4325550100"] })).toEqual({ blocked: [], texted: ["4325550100"] });
+    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" })).toEqual({ blocked: "This number was texted already." });
     expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows[0]?.texted).toBeDefined();
     await co.as.mutation(api.ownerTexts.undoSent, { organizationId: org, id: first });
     expect((await nextFor(co, [id])).owners).toHaveLength(1);
@@ -99,7 +114,7 @@ describe("texting owners one by one", () => {
     const co = await proCompany(t);
     const org = co.organizationId;
     const id = await owner(t, co, "COLE JANE");
-    const check = () => co.as.query(api.ownerTexts.check, { organizationId: org, phone: "4325550100" });
+    const check = () => co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" });
     expect(await check()).toEqual({});
     await t.run(async (ctx) => {
       for (let i = 0; i < 50; i++) await ctx.db.insert("ownerTexts", { organizationId: org, contactId: id, phone: `43255501${10 + i}`, userId: co.userId, at: new Date().toISOString(), outcome: "sent" });

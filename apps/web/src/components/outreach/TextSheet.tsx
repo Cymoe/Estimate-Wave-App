@@ -32,7 +32,7 @@ const NONE = { number: 0, blocked: 0, texted: 0, aside: 0 };
 
 /** "Left out: 12 with no checked mobile, 3 on a Do Not Call list." */
 function leftOutText(l: TextQueue['leftOut']) {
-  const parts = [l.number && `${l.number} with no checked mobile number`, l.blocked && `${l.blocked} on a Do Not Call list`, l.texted && `${l.texted} texted already, or the same number`, l.aside && `${l.aside} skipped, answered or in Leads`].filter(Boolean);
+  const parts = [l.number && `${l.number} with no checked mobile number`, l.blocked && `${l.blocked} on a Do Not Call list`, l.texted && `${l.texted} texted already, or the same number`, l.aside && `${l.aside} skipped, answered, in Leads or not to be contacted`].filter(Boolean);
   return parts.length ? `Left out: ${parts.join(', ')}.` : '';
 }
 
@@ -99,17 +99,18 @@ export const TextSheet: React.FC<{ open: boolean; organizationId: string; listId
 
   const owner: TextOwner | undefined = queue?.owners[at];
   const phone = owner?.phone;
+  const contactId = owner?.contactId;
   const check = useCallback(() => {
-    if (!phone) return () => {};
+    if (!phone || !contactId) return () => {};
     let live = true;
-    ownerTextsAPI.check(organizationId, phone).then(
+    ownerTextsAPI.check(organizationId, contactId, phone).then(
       (r) => live && setReady({ phone, blocked: r.blocked }),
       (e) => live && setError(errorText(e)),
     );
     return () => {
       live = false;
     };
-  }, [organizationId, phone]);
+  }, [organizationId, contactId, phone]);
   // Asked again as each owner comes up: the number may have said stop, the day's texts or the hours run out.
   useEffect(() => (step === 'send' ? check() : undefined), [check, step]);
 

@@ -9,7 +9,7 @@ import { fail, nowIso } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
 import { callingHours, centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
-import { greetingName, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
+import { greetingName, leaveAlone, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
 import { seenAs } from "./lib/ownersSeen";
 import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 
@@ -44,7 +44,7 @@ const savedTemplate = (ctx: Ctx, organizationId: Id<"organizations">) =>
   ctx.db.query("textTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
 
 /** Worked elsewhere or asked for no more: not someone to text now. */
-const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || c.email?.state === "opted_out" || c.email?.state === "replied";
+const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || leaveAlone(c) || c.email?.state === "opted_out" || c.email?.state === "replied";
 
 /** The company's message (the starting one until it's saved), today's count, and whether it's a time to text. */
 export const status = query({
@@ -132,9 +132,11 @@ export const next = query({
 
 /** Whether this text may be opened now: asked as the owner comes up, so a number that asked to stop a minute ago is caught. */
 export const check = query({
-  args: { organizationId: v.id("organizations"), phone: v.string() },
-  handler: async (ctx, { organizationId, phone }): Promise<{ blocked?: string }> => {
-    await requirePro(ctx, organizationId);
+  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), phone: v.string() },
+  handler: async (ctx, { organizationId, contactId, phone }): Promise<{ blocked?: string }> => {
+    const { user } = await requirePro(ctx, organizationId);
+    const c = await ctx.db.get(contactId);
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || setAside(c)) return { blocked: "Skip this one. They were taken off the line since you opened it." };
     const normalized = normalizePhone(phone);
     if (!normalized || (await onDoNotCall(ctx, normalized, await listsState(ctx)))) return { blocked: "This number is on a Do Not Call list." };
     if (await textsTo(ctx, organizationId, normalized)) return { blocked: "This number was texted already." };

@@ -1901,7 +1901,7 @@ export const ownerTextsAPI = {
   status: (organizationId: string): Promise<TextStatus> => run('query', api.ownerTexts.status, { organizationId }),
   saveTemplate: (organizationId: string, t: { sender: string; body: string }): Promise<null> => run('mutation', api.ownerTexts.saveTemplate, { organizationId, ...t }),
   next: (organizationId: string, contactIds: string[], listId?: string): Promise<TextQueue> => run('query', api.ownerTexts.next, defined({ organizationId, contactIds, listId })),
-  check: (organizationId: string, phone: string): Promise<{ blocked?: string }> => run('query', api.ownerTexts.check, { organizationId, phone }),
+  check: (organizationId: string, contactId: string, phone: string): Promise<{ blocked?: string }> => run('query', api.ownerTexts.check, { organizationId, contactId, phone }),
   sent: (organizationId: string, contactId: string, phone: string): Promise<string> => run('mutation', api.ownerTexts.sent, { organizationId, contactId, phone }),
   undoSent: (organizationId: string, id: string): Promise<null> => run('mutation', api.ownerTexts.undoSent, { organizationId, id }),
   stop: (organizationId: string, phone: string): Promise<{ name: string }> => run('mutation', api.ownerTexts.stop, { organizationId, phone }),
@@ -2032,16 +2032,6 @@ export const outreachAPI = {
   /** The company's running lookups as they go (the source asked now, the turns so far), now and on every change. Returns a stop function. */
   watchProgress: (organizationId: string, onUpdate: (p: OutreachProgress[]) => void, onError?: (e: APIError) => void): (() => void) =>
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
-  /** Of these numbers, the ones on our own or an uploaded Do Not Call list, and the ones texted already: left off a texting export. Asked a few hundred at a time. */
-  textBlocked: async (organizationId: string, phones: string[]): Promise<{ blocked: string[]; texted: string[] }> => {
-    const all = { blocked: [] as string[], texted: [] as string[] };
-    for (let i = 0; i < phones.length; i += 400) {
-      const part = (await run('query', api.outreach.textBlocked, { organizationId, phones: phones.slice(i, i + 400) })) as { blocked: string[]; texted?: string[] };
-      all.blocked.push(...part.blocked);
-      all.texted.push(...(part.texted ?? []));
-    }
-    return all;
-  },
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
   properties: (organizationId: string, contactId: string, listId?: string): Promise<OwnerProperties> => run('query', api.outreach.properties, defined({ organizationId, contactId, listId })),
   /** Anyone named on a deed on this owner's sheet: what they hold and what they sold, in the same county. */

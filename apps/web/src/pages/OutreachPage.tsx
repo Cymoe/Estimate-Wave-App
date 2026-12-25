@@ -30,7 +30,7 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { LookupCosts } from '../components/outreach/LookupCosts';
 import { approveLookup, useLookupConfirmation } from '../components/outreach/providerBudget';
 import { LookupProgress } from '../components/outreach/LookupProgress';
-import { csvName, download, outreachCsv, textingCsv, textingSummary, textNumbers } from '../components/outreach/outreachCsv';
+import { csvName, download, outreachCsv } from '../components/outreach/outreachCsv';
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
@@ -934,19 +934,6 @@ const OutreachLists: React.FC = () => {
   // Text these: the same owners, one at a time from this person's own phone.
   const [textIds, setTextIds] = useState<string[] | null>(null);
   const [emailNote, setEmailNote] = useState<{ text: string; good: boolean } | null>(null);
-  // Export for texting: one mobile an owner, nobody flagged or on a Do Not Call list; the note says who was left out and why.
-  const exportForTexting = async () => {
-    if (!organizationId) return;
-    setEmailNote(null);
-    try {
-      const { blocked, texted } = await outreachAPI.textBlocked(organizationId, textNumbers(rows));
-      const made = textingCsv(rows, blocked, list?.title ?? '', texted);
-      if (made.kept > 0) download(csvName(`${list?.title ?? 'contacts'} texting`), made.csv);
-      setEmailNote({ text: textingSummary(made.kept, made.leftOut), good: true });
-    } catch (e) {
-      setEmailNote({ text: e instanceof Error ? e.message : "That didn't work. Try again.", good: false });
-    }
-  };
   // Back from Google's Connect Gmail (?gmail=…&email=1): the result, and the drawer again.
   const backFromGmail = searchParams.get('gmail');
   const reopenEmail = searchParams.get('email') === '1';
@@ -1764,15 +1751,6 @@ const OutreachLists: React.FC = () => {
                   <button type="button" role="menuitem" className={menuItem} onClick={() => (close(), download(csvName(list?.title ?? 'contacts'), outreachCsv(rows)))}>
                     <Download className="w-4 h-4" /> Export CSV
                   </button>
-                  {rows.length > 0 && organizationId && (
-                    <button type="button" role="menuitem" className={menuItem} onClick={() => (close(), void exportForTexting())} data-testid="export-texting">
-                      <MessageSquare className="w-4 h-4 shrink-0" />
-                      <span className="text-left leading-tight">
-                        Export for texting
-                        <span className="block text-xs text-gray-500">Mobiles only, Do Not Call left out</span>
-                      </span>
-                    </button>
-                  )}
                   {list && (
                     <>
                       <div className={menuDivider} role="separator" />

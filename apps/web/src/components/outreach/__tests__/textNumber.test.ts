@@ -1,5 +1,5 @@
 import type { OutreachContact } from '../../../lib/api';
-import { outreachCsv, textingCsv, textingSummary, textNumbers } from '../outreachCsv';
+import { outreachCsv } from '../outreachCsv';
 import { textNumber } from '../../../../convex/lib/ownerText';
 
 const scrubbed = { status: 'found', tries: [{ source: 'batchdata', outcome: 'hit' }, { source: 'tracerfy-dnc', outcome: 'hit', note: '1 of 1 clear' }] };
@@ -24,7 +24,7 @@ const owner = (id: string, over: Record<string, unknown> = {}) =>
     ...over,
   }) as unknown as OutreachContact;
 
-describe('the texting export', () => {
+describe('the number to text', () => {
   it('takes one checked, unflagged mobile an owner, and says why anyone else is left out', () => {
     expect(textNumber(owner('a'))).toEqual({ phone: '4325550100' });
     // No number yet, or only a practice one.
@@ -42,29 +42,6 @@ describe('the texting export', () => {
     // Only the few numbers the scrub looks at count: a fourth was never checked.
     const fourth = [1, 2, 3].map((n) => ({ number: `432555020${n}`, type: 'landline', source: 'x' })).concat({ number: '4325550204', type: 'mobile', source: 'x' });
     expect(textNumber(owner('j', { phones: fourth }))).toEqual({ leftOut: 'landline' });
-  });
-
-  it('writes the file a texting service takes, without anyone on our own Do Not Call list, one text a number', () => {
-    const rows = [
-      owner('a'),
-      owner('b', { name: 'COLE JOHN', phones: [{ number: '4325550100', type: 'mobile', source: 'x' }] }),
-      owner('c', { name: 'Lot Holdings LLC', company: 'Lot Holdings LLC', person: { name: 'Dana Reyes', source: 'tx-comptroller' }, phones: [{ number: '4325550300', type: 'mobile', source: 'x' }] }),
-      owner('d', { phones: [{ number: '4325550400', type: 'mobile', source: 'x' }] }),
-      owner('e', { phones: [] }),
-    ];
-    expect(textNumbers(rows)).toEqual(['4325550100', '4325550300', '4325550400']);
-    const made = textingCsv(rows, ['4325550400'], 'Ranch owners');
-    expect(made.kept).toBe(2);
-    expect(made.leftOut).toEqual({ flagged: 1, none: 1 });
-    const lines = made.csv.split('\n');
-    expect(lines[0]).toBe('First name,Last name,Company,Mobile,Property,Mailing city,Mailing state,List');
-    expect(lines[1]).toBe('Jane,Cole,,(432) 555-0100,"All, Sec 17, Blk 39-T3S",Dallas,TX,Ranch owners');
-    expect(lines[2]).toContain('Dana,Reyes,Lot Holdings LLC,(432) 555-0300');
-    expect(lines).toHaveLength(3);
-    expect(textingSummary(made.kept, made.leftOut)).toBe(
-      '2 owners are in the texting file. Left out: 1 no phone number found yet; 1 on a Do Not Call list, or a known litigator. These owners have not asked to hear from you: the texting rules apply to whoever sends.',
-    );
-    expect(textingSummary(0, { unchecked: 3 })).toBe('Nobody on this list can be texted yet, so no file was made. Left out: 3 number not checked against the Do Not Call list.');
   });
 
   it('the ordinary export shows the litigator flag too', () => {

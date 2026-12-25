@@ -1,5 +1,5 @@
 // Texting owners one at a time from a person's own phone (ownerTexts.ts): which number may be texted, and what the text
-// says. Pure functions, free of server imports: the page, the texting export and the server use the same rules.
+// says. Pure functions, free of server imports: the page and the server use the same rules.
 import { tidyCase } from "./addressCase";
 import { individual } from "./ownerSearch";
 
@@ -12,15 +12,15 @@ export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: bool
 /** The lookup's Do Not Call scrub checks only an owner's best few numbers (skipTrace.ts CHECK_AT_MOST). */
 const SCRUBBED_AT_MOST = 3;
 
-/** Why an owner is left off a texting list, most common worry first. */
-export const TEXT_LEFT_OUT = {
-  none: "no phone number found yet",
-  unchecked: "number not checked against the Do Not Call list",
-  flagged: "on a Do Not Call list, or a known litigator",
-  landline: "no mobile number",
-  texted: "texted already",
-} as const;
-export type TextLeftOut = keyof typeof TEXT_LEFT_OUT;
+/** Why an owner has no number to text. */
+export type TextLeftOut = "none" | "unchecked" | "flagged" | "landline";
+
+/**
+ * A source said the person has died, opted out or is not to be contacted, or they are looked up for an estate. The mark
+ * is about the person, so none of their numbers is texted, whichever one carries it. "Not verified yet" is only about an address.
+ */
+export const leaveAlone = (r: { phones?: Array<{ marked?: string }>; emails?: Array<{ marked?: string }> }) =>
+  [...(r.phones ?? []), ...(r.emails ?? [])].some((x) => x.marked && x.marked !== "not verified yet");
 
 /**
  * The one number an owner can be texted at, or why there is none. Strict on purpose: only a mobile, only one the
