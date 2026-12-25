@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { DEFAULT_SCRIPT, fillScript, freshPlace, readProspects } from "./lib/prospects";
 import { setup, signUp } from "./test.setup";
@@ -98,6 +98,33 @@ describe("the list", () => {
     await expect(staff.as.mutation(api.prospects.log, { organizationId: staff.organizationId, id: first._id, outcome: "interested" })).rejects.toThrow(/any more/);
     expect(await staff.as.query(api.prospects.list, { organizationId: staff.organizationId, tab: "call" })).toEqual([]);
     await expect(s.t.query(api.prospects.overview, { organizationId })).rejects.toThrow(/signed in/);
+  });
+});
+
+describe("a list the owner had loaded", () => {
+  const csv = "Company,Phone,Vertical\nPeak,4325550101,roofing\nMesa,4325550102,roofing\n";
+  const args = { company: "Webb Leads", importId: "owner-0001", csv };
+
+  test("makes the account once, adds the companies, and a second run changes nothing", async () => {
+    const t = setup();
+    await expect(t.mutation(internal.prospects.loadList, args)).rejects.toThrow(/owner/);
+    const boss = await signUp(t, "boss@example.com", { role: "super_admin" });
+    await expect(t.query(internal.prospects.verifyList, args)).rejects.toThrow(/wasn't found/);
+    expect(await t.mutation(internal.prospects.loadList, args)).toEqual({ state: "created" });
+    expect(await t.mutation(internal.prospects.loadList, { ...args, company: "webb leads" })).toEqual({ state: "existing" });
+    expect(await t.query(internal.prospects.verifyList, args)).toEqual({ rows: 2, here: 2 });
+    const mine = (await boss.as.query(api.organizations.list, {})).filter((o) => o.name === "Webb Leads");
+    expect(mine).toHaveLength(1);
+    expect(await boss.as.query(api.prospects.list, { organizationId: mine[0]._id, tab: "call" })).toHaveLength(2);
+  });
+
+  test("uses the account that is already there, and refuses to guess between two", async () => {
+    const s = await start([]);
+    await s.as.mutation(api.organizations.update, { id: s.organizationId, data: { name: "Webb Leads" } });
+    await s.t.mutation(internal.prospects.loadList, args);
+    expect(await s.names("call")).toHaveLength(2);
+    await s.as.mutation(api.organizations.create, { data: { name: "Webb Leads" } });
+    await expect(s.t.mutation(internal.prospects.loadList, args)).rejects.toThrow(/More than one/);
   });
 });
 

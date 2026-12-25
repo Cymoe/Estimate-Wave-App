@@ -5,11 +5,13 @@
 // (calls.ts), as do the calling hours. Rules: lib/prospects.ts.
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso, requireMember, requireStaff } from "./lib/access";
 import { CALL_WINDOW_DAYS, MAX_TRIES, callingHours, centralMidnight } from "./lib/calls";
-import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, type ProspectStatus } from "./lib/prospects";
+import { createOrganizationWithOwner } from "./lib/organizations";
+import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, readProspects, type ProspectStatus } from "./lib/prospects";
+import { companyNameKey } from "./marketplace";
 import { prospectOutcome } from "./schema";
 
 type Ctx = QueryCtx | MutationCtx;
@@ -57,36 +59,88 @@ export const importRows = mutation({
   args: { organizationId: v.id("organizations"), importId: v.string(), rows: v.array(v.any()) },
   handler: async (ctx, { organizationId, importId, rows }) => {
     const { user } = await requireSeller(ctx, organizationId);
-    if (rows.length > IMPORT_CHUNK) fail("INVALID", `Send at most ${IMPORT_CHUNK} companies at a time`);
-    if (!/^[\w-]{8,64}$/.test(importId)) fail("INVALID", "That import can't be read. Choose the file again.");
-    const now = nowIso();
-    const result = { added: 0, already: 0, blocked: 0, unreadable: 0 };
-    const added = new Map<string, number>();
-    const lists = await listsState(ctx);
-    for (const raw of rows) {
-      const row = raw && typeof raw === "object" ? cleanProspect(raw as Record<string, unknown>) : undefined;
-      if (!row) {
-        result.unreadable++;
-        continue;
-      }
-      const here = await ctx.db
-        .query("prospects")
-        .withIndex("by_phone", (q) => q.eq("organizationId", organizationId).eq("phone", row.phone))
-        .first();
-      if (here) {
-        result.already++;
-        continue;
-      }
-      if (await onDoNotCall(ctx, row.phone, lists)) {
-        result.blocked++;
-        continue;
-      }
-      await ctx.db.insert("prospects", { ...row, organizationId, importId, status: "to_call", place: freshPlace(row), createdBy: user._id, createdAt: now, updatedAt: now });
-      added.set(row.trade, (added.get(row.trade) ?? 0) + 1);
-      result.added++;
+    return await addRows(ctx, user._id, organizationId, importId, rows);
+  },
+});
+
+async function addRows(ctx: MutationCtx, createdBy: Id<"users">, organizationId: Id<"organizations">, importId: string, rows: unknown[]) {
+  if (rows.length > IMPORT_CHUNK) fail("INVALID", `Send at most ${IMPORT_CHUNK} companies at a time`);
+  if (!/^[\w-]{8,64}$/.test(importId)) fail("INVALID", "That import can't be read. Choose the file again.");
+  const now = nowIso();
+  const result = { added: 0, already: 0, blocked: 0, unreadable: 0 };
+  const added = new Map<string, number>();
+  const lists = await listsState(ctx);
+  for (const raw of rows) {
+    const row = raw && typeof raw === "object" ? cleanProspect(raw as Record<string, unknown>) : undefined;
+    if (!row) {
+      result.unreadable++;
+      continue;
     }
-    for (const [trade, by] of added) await count(ctx, organizationId, trade, "to_call", by);
-    return result;
+    const here = await ctx.db
+      .query("prospects")
+      .withIndex("by_phone", (q) => q.eq("organizationId", organizationId).eq("phone", row.phone))
+      .first();
+    if (here) {
+      result.already++;
+      continue;
+    }
+    if (await onDoNotCall(ctx, row.phone, lists)) {
+      result.blocked++;
+      continue;
+    }
+    await ctx.db.insert("prospects", { ...row, organizationId, importId, status: "to_call", place: freshPlace(row), createdBy, createdAt: now, updatedAt: now });
+    added.set(row.trade, (added.get(row.trade) ?? 0) + 1);
+    result.added++;
+  }
+  for (const [trade, by] of added) await count(ctx, organizationId, trade, "to_call", by);
+  return result;
+}
+
+/** The one active company with this name. Two is a mix-up somebody has to sort out. */
+async function namedCompany(ctx: Ctx, company: string) {
+  const key = companyNameKey(company);
+  const found = (await ctx.db.query("organizations").order("desc").take(500)).filter((org) => org.isActive && companyNameKey(org.name) === key);
+  if (found.length > 1) fail("INVALID", "More than one company has that name");
+  return found[0];
+}
+
+const loadArgs = { company: v.string(), importId: v.string(), csv: v.string() };
+
+/**
+ * A list the platform owner had an agent load (scripts/research-list.mjs
+ * --prospects, sealed all the way here). Makes the company's account when
+ * there isn't one, with the owner as its owner. Running it again adds nobody twice.
+ */
+export const loadList = internalMutation({
+  args: loadArgs,
+  handler: async (ctx, { company, importId, csv }) => {
+    const { rows } = readProspects(csv);
+    if (rows.length === 0) fail("INVALID", "No companies with a phone number were found");
+    const owner = (await ctx.db.query("users").take(5000)).find((u) => u.role === "super_admin");
+    if (!owner) fail("INVALID", "The platform owner's account wasn't found");
+    if (!company.trim()) fail("INVALID", "Company name is required");
+    const organizationId = (await namedCompany(ctx, company))?._id ?? (await createOrganizationWithOwner(ctx, owner._id, { name: company.trim() }));
+    const { added } = await addRows(ctx, owner._id, organizationId, importId, rows);
+    return { state: added > 0 ? "created" : "existing" };
+  },
+});
+
+/** How many of the list's companies are on that account now, read back from what was saved. */
+export const verifyList = internalQuery({
+  args: loadArgs,
+  handler: async (ctx, { company, csv }) => {
+    const org = await namedCompany(ctx, company);
+    if (!org) fail("NOT_FOUND", "That company wasn't found");
+    const { rows } = readProspects(csv);
+    let here = 0;
+    for (const row of rows) {
+      const saved = await ctx.db
+        .query("prospects")
+        .withIndex("by_phone", (q) => q.eq("organizationId", org._id).eq("phone", row.phone))
+        .first();
+      if (saved) here++;
+    }
+    return { rows: rows.length, here };
   },
 });
 

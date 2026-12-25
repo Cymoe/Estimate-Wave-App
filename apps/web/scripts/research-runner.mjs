@@ -13,6 +13,14 @@ export async function runResearch(key, envelope, invoke) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
+  if (Object.hasOwn(input, "prospectList")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || replyTo !== undefined) throw Error();
+    const list = input.prospectList;
+    const { state } = invoke("prospects:loadList", list);
+    const { rows, here } = invoke("prospects:verifyList", list);
+    if (!["created", "existing"].includes(state) || !Number.isSafeInteger(here) || here < 1 || here > rows) throw Error();
+    return `prospects ${state} ${here} of ${rows} verified`;
+  }
   if (weeklyMode !== undefined) {
     if (attach !== undefined || (weeklyMode === "--weekly-due") !== (replyTo !== undefined))
       throw Error();
@@ -53,7 +61,7 @@ async function run() {
   return runResearch(key, process.env.ENVELOPE, (name, input) => {
     const result = spawnSync(
       "../../node_modules/.bin/convex",
-      ["run", "emailOutreach:" + name, JSON.stringify(input)],
+      ["run", name.includes(":") ? name : "emailOutreach:" + name, JSON.stringify(input)],
       {
         encoding: "utf8",
         timeout: 90000,
