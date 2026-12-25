@@ -11,35 +11,29 @@ export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: bool
 
 /** The lookup's Do Not Call scrub checks only an owner's best few numbers (skipTrace.ts CHECK_AT_MOST). */
 const SCRUBBED_AT_MOST = 3;
-
-/** Why an owner has no number to text. */
-export type TextLeftOut = "none" | "unchecked" | "flagged" | "landline";
+export const ON_DNC = "On the Do Not Call list";
 
 /**
- * A source said the person has died, opted out or is not to be contacted, or they are looked up for an estate. The mark
- * is about the person, so none of their numbers is texted, whichever one carries it. "Not verified yet" is only about an address.
- */
-export const leaveAlone = (r: { phones?: Array<{ marked?: string }>; emails?: Array<{ marked?: string }> }) =>
-  [...(r.phones ?? []), ...(r.emails ?? [])].some((x) => x.marked && x.marked !== "not verified yet");
-
-/**
- * The one number an owner can be texted at, or why there is none. Strict on purpose: only a mobile, only one the
- * Do Not Call scrub actually looked at (it ran, and the number is among the few it checks; a number copied from a
- * related owner was scrubbed there), never one flagged Do Not Call or as a litigator's, never a made-up practice number.
+ * The mobile to text an owner at, the cleanest first, with what the person texting should know about it. Nobody is left
+ * out for a note: the owner of the business reads it and decides. Only an owner with no mobile, or a made-up practice
+ * number, has none.
  */
 export function textNumber(r: {
   phones: TextPhone[];
   enrichment: { phone?: { simulated?: boolean; source?: string; tries?: Array<{ source: string; outcome: string }> } };
-}): { phone: string } | { leftOut: TextLeftOut } {
+}): { phone: string; notes: string[] } | undefined {
   const cell = r.enrichment.phone;
-  if (r.phones.length === 0 || cell?.simulated) return { leftOut: "none" };
+  if (cell?.simulated) return undefined;
+  // The scrub ran and looked at this number; one copied from a related owner was scrubbed there.
   const scrubbed = cell?.source === "shared" || (cell?.tries ?? []).some((t) => t.source === "tracerfy-dnc" && (t.outcome === "hit" || t.outcome === "miss"));
-  if (!scrubbed || r.phones.every((p) => p.unchecked)) return { leftOut: "unchecked" };
-  const checked = r.phones.slice(0, SCRUBBED_AT_MOST);
-  const mobiles = checked.filter((p) => p.type === "mobile");
-  if (mobiles.length === 0) return { leftOut: "landline" };
-  const ok = mobiles.find(callOk);
-  return ok ? { phone: ok.number } : { leftOut: "flagged" };
+  const mobiles = r.phones.flatMap((p, i) => {
+    if (p.type !== "mobile") return [];
+    const unchecked = !p.dnc && (!scrubbed || p.unchecked || i >= SCRUBBED_AT_MOST);
+    const notes = [p.litigator && "Known to sue over calls and texts", p.dnc && ON_DNC, p.marked && p.marked[0].toUpperCase() + p.marked.slice(1), unchecked && "Not checked against the Do Not Call list"];
+    return [{ phone: p.number, notes: notes.filter((n): n is string => Boolean(n)), worst: (p.litigator ? 8 : 0) + (p.dnc ? 4 : 0) + (p.marked ? 2 : 0) + (unchecked ? 1 : 0) }];
+  });
+  const best = mobiles.sort((a, b) => a.worst - b.worst)[0];
+  return best && { phone: best.phone, notes: best.notes };
 }
 
 /** "COLE JANE M" or "Cole, Jane" → first and last, for a person; a company has neither. */
@@ -55,8 +49,8 @@ export function firstLast(r: Pick<Owner, "name" | "company" | "person">): { firs
  * The first name to greet, or nothing when it could be the wrong one: a company, a trust, an estate, an initial, or a
  * number found under someone else's name.
  */
-export function greetingName(r: Owner, phone?: { matchedOfficer?: string }): string {
-  if (phone?.matchedOfficer || !individual(r) || /\b(?:TRUST|LIFE ESTATE|TR|ETUX|ETAL)\b/i.test(r.name)) return "";
+export function greetingName(r: Owner, phone?: { matchedOfficer?: string; marked?: string }): string {
+  if (phone?.matchedOfficer || phone?.marked?.includes("another name") || !individual(r) || /\b(?:TRUST|LIFE ESTATE|TR|ETUX|ETAL)\b/i.test(r.name)) return "";
   const { first, last } = firstLast(r);
   return last && /^[A-Za-z][A-Za-z'’-]+$/.test(first) ? first : "";
 }

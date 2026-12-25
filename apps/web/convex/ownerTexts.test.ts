@@ -33,7 +33,7 @@ describe("texting owners one by one", () => {
   beforeEach(() => void vi.useFakeTimers({ now: new Date("2026-12-08T18:00:00Z"), toFake: ["Date"] }));
   afterEach(() => void vi.useRealTimers());
 
-  it("brings up only checked mobiles, once a number, and says who was left out", async () => {
+  it("brings up everyone with a mobile, once a number, with what to know about them", async () => {
     const t = setup();
     const co = await proCompany(t);
     const ids = [
@@ -43,32 +43,31 @@ describe("texting owners one by one", () => {
       await owner(t, co, "LAND LINE", { phones: [mobile("4325550101", { type: "landline" })] }),
       await owner(t, co, "NOT CHECKED", { phones: [mobile("4325550102")], enrichment: { ...LOCKED, phone: { status: "found" } } }),
       await owner(t, co, "DNC PERSON", { phones: [mobile("4325550103", { dnc: true })] }),
-      await owner(t, co, "SAID STOP", { phones: [mobile("4325550104")] }),
+      await owner(t, co, "SAID STOP", { phones: [mobile("4325550104"), mobile("4325550108")] }),
       await owner(t, co, "SKIP ME", { phones: [mobile("4325550105")], status: "skip" }),
+      await owner(t, co, "OLD LEAD", { phones: [mobile("4325550107")], status: "not_interested", email: { state: "opted_out", at: "2026-11-01T00:00:00.000Z" } }),
       await owner(t, co, "ESTATE OF ROE MARY", { phones: [mobile("4325550106")], address: "ALL, SEC 17, BLK 39" }),
     ];
     await t.run((ctx) => ctx.db.insert("doNotCall", { phone: "4325550104", list: "asked", addedAt: "2026-11-01T00:00:00.000Z" }));
     const { owners, leftOut } = await nextFor(co, ids);
-    expect(owners.map((o) => [o.first, o.address, o.phone])).toEqual([["Jane", "3 Oak St", "4325550100"], ["", undefined, "4325550106"]]);
-    expect(leftOut).toEqual({ number: 3, blocked: 2, texted: 1, aside: 1 });
+    expect(owners.map((o) => [o.first, o.address, o.phone])).toEqual([
+      ["Jane", "3 Oak St", "4325550100"], ["Checked", "3 Oak St", "4325550102"], ["Person", "3 Oak St", "4325550103"], ["Lead", "3 Oak St", "4325550107"], ["", undefined, "4325550106"],
+    ]);
+    expect(owners.map((o) => o.notes)).toEqual([[], ["Not checked against the Do Not Call list"], ["On the Do Not Call list"], ["Marked not interested", "Unsubscribed from your emails"], []]);
+    expect(leftOut).toEqual({ number: 2, stopped: 1, texted: 1, skipped: 1 });
     // Nothing about why they were picked goes to the page's text.
     expect(JSON.stringify(owners)).not.toContain("auction");
   });
 
-  it("never brings up someone reported to have died or opted out, by any of their numbers", async () => {
+  it("still brings up an owner with a marked number, at another of theirs", async () => {
     const t = setup();
     const co = await proCompany(t);
-    const clean = mobile("4325550102");
-    const ids = [
-      await owner(t, co, "ROE DIED", { phones: [mobile("4325550101", { marked: "reported deceased" }), clean] }),
-      await owner(t, co, "ROE OPTED", { phones: [clean], emails: [{ email: "a@example.org", source: "x", marked: "opted out" }] }),
-    ];
-    expect(await nextFor(co, ids)).toEqual({ owners: [], leftOut: { number: 0, blocked: 0, texted: 0, aside: 2 } });
-    // Reported since the line was opened.
-    expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: ids[0], phone: clean.number })).blocked).toMatch(/Skip/);
-    // An address still to be checked says nothing about the person.
-    const fine = await owner(t, co, "ROE FINE", { phones: [clean], emails: [{ email: "b@example.org", source: "x", marked: "not verified yet" }] });
-    expect((await nextFor(co, [fine])).owners).toHaveLength(1);
+    const id = await owner(t, co, "ROE PAT", { phones: [mobile("4325550101", { marked: "reported deceased" }), mobile("4325550102")] });
+    expect((await nextFor(co, [id])).owners.map((o) => o.phone)).toEqual(["4325550102"]);
+    expect(await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: id, phone: "4325550102" })).toEqual({});
+    // Skipped on the page since the line was opened.
+    await t.run((ctx) => ctx.db.patch(id, { status: "skip" }));
+    expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: id, phone: "4325550102" })).blocked).toBe("You skipped this owner.");
   });
 
   it("keeps a sent text once, takes a mistake back, and leaves them out next time", async () => {
@@ -81,7 +80,7 @@ describe("texting owners one by one", () => {
     expect(await co.as.mutation(api.ownerTexts.sent, args)).toBe(first);
     expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).sentToday).toBe(1);
     expect((await nextFor(co, [id])).owners).toEqual([]);
-    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" })).toEqual({ blocked: "This number was texted already." });
+    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" })).toEqual({ blocked: "This owner was texted already." });
     expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows[0]?.texted).toBeDefined();
     await co.as.mutation(api.ownerTexts.undoSent, { organizationId: org, id: first });
     expect((await nextFor(co, [id])).owners).toHaveLength(1);
@@ -105,7 +104,7 @@ describe("texting owners one by one", () => {
     // Neither an undo nor a fresh owner with the number gets around it.
     await expect(co.as.mutation(api.ownerTexts.undoSent, { organizationId: org, id: sent })).rejects.toThrow();
     const again = await owner(t, co, "COLE JANE LLC", { company: "Cole Jane LLC" });
-    expect((await nextFor(co, [again])).leftOut.blocked).toBe(1);
+    expect((await nextFor(co, [again])).leftOut.stopped).toBe(1);
     expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).recent).toEqual([]);
   });
 
@@ -170,5 +169,6 @@ describe("the words", () => {
     expect(who("COLE JANE ESTATE")).toBe("");
     expect(who("Cole Homes LLC", { company: "Cole Homes LLC" })).toBe("");
     expect(greetingName({ name: "COLE JANE", kinds: ["homeowner"] }, { matchedOfficer: "Bo Diaz" })).toBe("");
+    expect(greetingName({ name: "COLE JANE", kinds: ["homeowner"] }, { marked: "listed under another name, may be someone else" })).toBe("");
   });
 });

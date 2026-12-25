@@ -28,11 +28,11 @@ const keepOpened = (organizationId: string, phone: string | null) => {
     // Private browsing: the page just won't remember.
   }
 };
-const NONE = { number: 0, blocked: 0, texted: 0, aside: 0 };
+const NONE = { number: 0, stopped: 0, texted: 0, skipped: 0 };
 
-/** "Left out: 12 with no checked mobile, 3 on a Do Not Call list." */
+/** "Left out: 12 with no mobile number, 3 you skipped." */
 function leftOutText(l: TextQueue['leftOut']) {
-  const parts = [l.number && `${l.number} with no checked mobile number`, l.blocked && `${l.blocked} on a Do Not Call list`, l.texted && `${l.texted} texted already, or the same number`, l.aside && `${l.aside} skipped, answered, in Leads or not to be contacted`].filter(Boolean);
+  const parts = [l.number && `${l.number} with no mobile number`, l.stopped && `${l.stopped} asked you to stop`, l.texted && `${l.texted} texted already, or the same number`, l.skipped && `${l.skipped} you skipped`].filter(Boolean);
   return parts.length ? `Left out: ${parts.join(', ')}.` : '';
 }
 
@@ -211,6 +211,7 @@ export const TextSheet: React.FC<{ open: boolean; organizationId: string; listId
                 <div>
                   <p className="text-lg font-medium text-white">{owner.name}</p>
                   <p className="text-gray-400">{[phoneText(owner.phone), owner.address].filter(Boolean).join(' · ')}</p>
+                  {owner.notes?.length > 0 && <p className="mt-1 text-red-400" data-testid="text-notes">{owner.notes.join(' · ')}</p>}
                 </div>
                 <p className="whitespace-pre-wrap break-words rounded bg-[#1A1A1A] p-3 text-base text-white" data-testid="text-body">{text}</p>
                 {opened === owner.contactId ? (
