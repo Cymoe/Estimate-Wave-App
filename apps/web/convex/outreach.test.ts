@@ -6627,7 +6627,7 @@ describe("everything an owner holds", () => {
     await t.run(async (ctx) => {
       await ctx.db.insert("doNotCall", { phone: "4325550400", list: "asked", addedAt: "2026-11-01T00:00:00.000Z" });
     });
-    expect(await co.as.query(api.outreach.textBlocked, { organizationId: org, phones: ["4325550100", "(432) 555-0400", "12"] })).toEqual({ blocked: ["(432) 555-0400", "12"] });
+    expect(await co.as.query(api.outreach.textBlocked, { organizationId: org, phones: ["4325550100", "(432) 555-0400", "12"] })).toEqual({ blocked: ["(432) 555-0400", "12"], texted: [] });
     // Another company can't ask through this one.
     const other = await proCompany(t, "other@roof.example");
     await expect(other.as.query(api.outreach.textBlocked, { organizationId: org, phones: [] })).rejects.toThrow();

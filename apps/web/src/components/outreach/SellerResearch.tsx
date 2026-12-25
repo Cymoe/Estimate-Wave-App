@@ -9,6 +9,7 @@ import { useTools } from '../market/tools';
 import { SellersCard } from '../ops/SellersCard';
 import { AskListSheet } from './AskListSheet';
 import { rememberList } from './listsStore';
+import { CashSales } from './CashSales';
 import { WholesaleLists } from './WholesaleLists';
 import type { Preset } from './presets';
 
@@ -22,6 +23,7 @@ export function SellerResearch() {
   const [params] = useSearchParams();
   // "preforeclosure" was a page of its own once: its list is one of these now.
   const wholesale = params.get('view') === 'wholesale' || params.get('view') === 'preforeclosure';
+  const cash = params.get('view') === 'cash';
   const [start, setStart] = useState<{ organizationId: string; preset: Preset; sellerFilters: true } | null>(null);
   const back = state?.listId ? `/outreach/${encodeURIComponent(state.listId)}` : '/outreach';
   const preview = (county: string, picked: ListKey[], minLists: number) => {
@@ -60,7 +62,7 @@ export function SellerResearch() {
           </Link>
         </nav>
         <nav className="inline-flex rounded border border-[#333] overflow-hidden" aria-label="Seller lists">
-          {([['Wholesale lists', '/outreach?sellers=1&view=wholesale', wholesale], ['Seller filters', '/outreach?sellers=1', !wholesale]] as const).map(([label, to, selected]) => (
+          {([['Wholesale lists', '/outreach?sellers=1&view=wholesale', wholesale], ['Cash sales', '/outreach?sellers=1&view=cash', cash], ['Seller filters', '/outreach?sellers=1', !wholesale && !cash]] as const).map(([label, to, selected]) => (
             <Link
               key={to}
               to={to}
@@ -72,15 +74,19 @@ export function SellerResearch() {
             </Link>
           ))}
         </nav>
-        <h1 className="text-2xl font-semibold text-white">{wholesale ? 'Wholesale lists' : 'Seller filters'}</h1>
-        {wholesale ? (
+        <h1 className="text-2xl font-semibold text-white">{wholesale ? 'Wholesale lists' : cash ? 'Cash sales' : 'Seller filters'}</h1>
+        {cash ? (
+          <p className="text-sm text-gray-400">Homes whose last purchase looks like cash. Look up who represented each buyer, then contact the agents or the buyers. Only Webb Leads staff can see these.</p>
+        ) : wholesale ? (
           <p className="text-sm text-gray-400">Tap a list to see its owners, then save it to find phones, email or export. Only Webb Leads staff can see these.</p>
         ) : <p className="text-sm text-gray-400">
           Review one home at a time. Select any home to see the records behind its score. Homes posted for
           foreclosure have their own list under Wholesale lists.
         </p>}
       </header>
-      {wholesale ? (
+      {cash ? (
+        <CashSales organizationId={unlocked ? organizationId : undefined} />
+      ) : wholesale ? (
         <WholesaleLists
           onPick={
             unlocked && organizationId

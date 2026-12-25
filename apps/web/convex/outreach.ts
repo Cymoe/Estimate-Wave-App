@@ -865,6 +865,9 @@ export async function buildRows(ctx: QueryCtx | MutationCtx, def: Definition, of
 // ---- A company's lists ----
 
 /** A member of a company that has the tools (it has loaded the lead minimum, or the owner unlocked it). */
+/** Filled from Prospects or Cash sales, not from its definition: never refilled from county records. */
+const filledElsewhere = (l: Doc<"outreachLists">) => Boolean(l.prospectTrade || l.cashSales);
+
 export async function requirePro(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const member = await requireMember(ctx, organizationId);
   if (!toolsUnlocked(member.organization)) fail("FORBIDDEN", "Outreach comes with a funded Webb Leads account");
@@ -1058,7 +1061,7 @@ export const fillList = internalMutation({
   handler: async (ctx, { listId, offset, target }) => {
     const list = await ctx.db.get(listId);
     // Deleted while it was still filling: nothing more to add.
-    if (!list || list.research || list.prospectTrade || list.removing) return null;
+    if (!list || list.research || filledElsewhere(list) || list.removing) return null;
     const built = await buildRows(ctx, list.definition, offset, Math.min(FILL_ROWS, target - offset));
     await addRows(ctx, list.organizationId, listId, list.definition.who, built.rows, nowIso());
     const next = built.next;
@@ -1134,7 +1137,7 @@ export async function requireList(ctx: QueryCtx, organizationId: Id<"organizatio
 }
 
 /** Puts a list's rows in the company's contacts: a new row for an owner it hasn't pulled before, a tag on the row for one it has. Returns how many were new. */
-async function addRows(
+export async function addRows(
   ctx: MutationCtx,
   organizationId: Id<"organizations">,
   listId: Id<"outreachLists">,
@@ -1233,6 +1236,7 @@ export const extend = mutation({
     if (list.definition.who === "wholesale") await requireStaff(ctx);
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
     if (list.prospectTrade) fail("INVALID", "Add businesses to this list in Prospects.");
+    if (list.cashSales) fail("INVALID", "Add to this list from Cash sales.");
     if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
     // The background fill is still adding this list's first owners: the next page would run into it.
     if (list.filling) fail("INVALID", "Still adding owners to this list; load more once it's done");
@@ -1274,7 +1278,7 @@ export const refreshLists = internalMutation({
     const onPlan = new Map<Id<"organizations">, boolean>();
     let due = 0;
     for (const l of page.page) {
-      if (l.research || l.prospectTrade || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land" && l.definition.who !== "wholesale")) continue;
+      if (l.research || filledElsewhere(l) || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land" && l.definition.who !== "wholesale")) continue;
       const since = l.refreshedAt ?? l.createdAt;
       const changed = [await stampOf(ownersSource(l.definition.county)), DAILY_KINDS.has(l.definition.who) && l.definition.county === COUNTY ? await stampOf(REFRESH_SOURCE) : undefined];
       if (!changed.some((at) => at !== undefined && at > since)) continue;
@@ -1308,7 +1312,7 @@ export const refreshList = internalMutation({
   },
   handler: async (ctx, a) => {
     const list = await ctx.db.get(a.listId);
-    if (!list || list.research || list.prospectTrade || list.archivedAt || list.filling || list.removing) return null;
+    if (!list || list.research || filledElsewhere(list) || list.archivedAt || list.filling || list.removing) return null;
     const startedAt = a.startedAt ?? nowIso();
     const offset = a.offset ?? 0;
     const limit = Math.min(MAX_ROWS, Math.max(1, list.definition.limit ?? DEFAULT_ROWS));
@@ -1646,6 +1650,7 @@ const contactView = (
   ...(known && !c.leadId ? { known } : {}),
   /** Where email outreach stands with them (emailOutreach.ts). */
   ...(c.email ? { email: { state: c.email.state, at: c.email.at } } : {}),
+  ...(c.texted ? { texted: c.texted } : {}),
   ...(joinedAt ? { joinedAt } : {}),
   createdAt: c.createdAt,
 });
@@ -2008,12 +2013,15 @@ export const textBlocked = query({
     if (phones.length > TEXT_CHECK_MAX) fail("INVALID", "Too many numbers at once");
     const lists = await listsState(ctx);
     const blocked: string[] = [];
+    const texted: string[] = [];
     for (const phone of phones) {
       const normalized = normalizePhone(phone);
       // A number that can't be read as one isn't texted either.
       if (!normalized || (await onDoNotCall(ctx, normalized, lists))) blocked.push(phone);
+      // Already texted from someone's own phone (ownerTexts.ts).
+      else if (await ctx.db.query("ownerTexts").withIndex("by_organization_and_phone", (q) => q.eq("organizationId", organizationId).eq("phone", normalized)).first()) texted.push(phone);
     }
-    return { blocked };
+    return { blocked, texted };
   },
 });
 
@@ -3195,7 +3203,7 @@ function worthKeeping(c: Doc<"outreachContacts">, leadGone = false) {
   if (isSampleRun(c)) return false;
   // A research answer counts only when it's real: the simulated chain writes a made-up one too.
   const research = Boolean(c.research) && !cellsOf(c).research?.simulated;
-  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || (c.touches?.length ?? 0) > 0) return true;
+  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || c.texted || (c.touches?.length ?? 0) > 0) return true;
   // A lookup someone asked for or paid for; a name or number the permits or a license gave for free at build doesn't count (the next list has it again).
   return Object.values(cellsOf(c)).some((cell) => cell?.status === "found" && !cell.simulated && (cell.requestedBy !== undefined || (cell.chargedCents ?? 0) > 0));
 }
@@ -4465,7 +4473,7 @@ export const lookUpList = internalMutation({
     const now = nowIso();
     const asked: string[] = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
-      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => !l.research && !l.prospectTrade && l.definition.who === who);
+      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => !l.research && !filledElsewhere(l) && l.definition.who === who);
       if (!lists.length) continue;
       const ids = new Set(lists.map((l) => l._id as string));
       const contacts = (await contactsOf(ctx, org._id)).filter((c) => c.listIds.some((id) => ids.has(id)));

@@ -6,6 +6,7 @@
  * signed-in user and Convex checks organization membership on the server.
  */
 
+import type { CashAgent, CashBuyer } from '../../convex/lib/cashSales';
 import type { ProspectOutcome, ProspectRow, ProspectStatus } from '../../convex/lib/prospects';
 import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
@@ -1538,6 +1539,25 @@ export const sellersAPI = {
   syncNow: () => run('action', api.signals.syncNow, {}),
 };
 
+/** Homes bought with cash and the agents who represented the buyers (convex/cashSales.ts). Staff only. */
+export type CashSales = {
+  canSearch: boolean;
+  search: { status: 'running' | 'done' | 'failed'; returned?: number; added?: number; found?: number; error?: string; at: string } | null;
+  sales: Array<{ id: string; address: string; city?: string; zip?: string; soldOn: string; buyer: string; buyerHomes: number; agent?: { name: string; licenseNumber?: string; brokerage?: string } }>;
+  agents: CashAgent[];
+  buyers: CashBuyer[];
+  buyerCount: number;
+};
+export type CashAgentOption = { licenseNumber: string; name: string; brokerage?: string };
+export const cashSalesAPI = {
+  overview: (county: string): Promise<CashSales> => run('query', api.cashSales.overview, { county }),
+  /** A paid search: BatchData bills for each home it returns. */
+  search: (county: string, take: number) => run('mutation', api.cashSales.search, { county, take }),
+  setAgent: (args: { id: string; name: string | null; licenseNumber?: string; unlicensed?: boolean }): Promise<{ options: CashAgentOption[] }> => run('mutation', api.cashSales.setAgent, defined(args)),
+  makeList: (organizationId: string, county: string, of: 'agents' | 'buyers'): Promise<{ listId: string; added: number; count: number }> =>
+    run('mutation', api.cashSales.makeList, { organizationId, county, of }),
+};
+
 /** The Webb Report: a county's week in permits, builders, demand and sales (Pro adds the names). */
 export const reportAPI = {
   get: (organizationId: string, opts: { county?: string; trade?: string } = {}) =>
@@ -1652,10 +1672,16 @@ export type OutreachContact = {
   known?: { kind: 'client' | 'lead'; id: string; name: string };
   /** Where email outreach stands with them. */
   email?: { state: OwnerEmailState; at: string };
+  /** When someone here texted them from their own phone. */
+  texted?: string;
   /** On a list's own view: when the owner joined that list (it picks up owners who newly match, on its own). */
   joinedAt?: string;
   createdAt: string;
 };
+/** Texting owners one at a time from a person's own phone (convex/ownerTexts.ts). */
+export type TextStatus = { template: { sender: string; body: string }; saved: boolean; sentToday: number; perDay: number; recent: Array<{ phone: string; name: string; at: string }>; closed?: string };
+export type TextOwner = { contactId: string; name: string; first: string; address?: string; phone: string };
+export type TextQueue = { owners: TextOwner[]; leftOut: { number: number; blocked: number; texted: number; aside: number } };
 /** An Outreach owner behind a lead, for the lead's drawer. */
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
@@ -1870,6 +1896,17 @@ export type OwnerEmails = {
 type CampaignTemplate = { subject: string; body: string; followUps: string[] };
 export type EmailTemplate = { land?: CampaignTemplate; subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
 
+/** Texts sent by hand from a person's own phone: who is next, and what happened. Nothing here sends one. */
+export const ownerTextsAPI = {
+  status: (organizationId: string): Promise<TextStatus> => run('query', api.ownerTexts.status, { organizationId }),
+  saveTemplate: (organizationId: string, t: { sender: string; body: string }): Promise<null> => run('mutation', api.ownerTexts.saveTemplate, { organizationId, ...t }),
+  next: (organizationId: string, contactIds: string[], listId?: string): Promise<TextQueue> => run('query', api.ownerTexts.next, defined({ organizationId, contactIds, listId })),
+  check: (organizationId: string, phone: string): Promise<{ blocked?: string }> => run('query', api.ownerTexts.check, { organizationId, phone }),
+  sent: (organizationId: string, contactId: string, phone: string): Promise<string> => run('mutation', api.ownerTexts.sent, { organizationId, contactId, phone }),
+  undoSent: (organizationId: string, id: string): Promise<null> => run('mutation', api.ownerTexts.undoSent, { organizationId, id }),
+  stop: (organizationId: string, phone: string): Promise<{ name: string }> => run('mutation', api.ownerTexts.stop, { organizationId, phone }),
+};
+
 /** Email outreach from the company's own Gmail (convex/emailOutreach.ts). */
 export const emailAPI = {
   previewImport: (organizationId: string, csv: string): Promise<{ready: {name:string;to:string;subject:string;body:string;why:string}[];skipped:string[]}> => run('query', api.emailOutreach.previewImport, {organizationId,csv}),
@@ -1995,11 +2032,15 @@ export const outreachAPI = {
   /** The company's running lookups as they go (the source asked now, the turns so far), now and on every change. Returns a stop function. */
   watchProgress: (organizationId: string, onUpdate: (p: OutreachProgress[]) => void, onError?: (e: APIError) => void): (() => void) =>
     watchOn(api.outreach.progress, { organizationId }, onUpdate, onError),
-  /** Of these numbers, the ones on our own or an uploaded Do Not Call list: left off a texting export. Asked a few hundred at a time. */
-  textBlocked: async (organizationId: string, phones: string[]): Promise<string[]> => {
-    const blocked: string[] = [];
-    for (let i = 0; i < phones.length; i += 400) blocked.push(...((await run('query', api.outreach.textBlocked, { organizationId, phones: phones.slice(i, i + 400) })) as { blocked: string[] }).blocked);
-    return blocked;
+  /** Of these numbers, the ones on our own or an uploaded Do Not Call list, and the ones texted already: left off a texting export. Asked a few hundred at a time. */
+  textBlocked: async (organizationId: string, phones: string[]): Promise<{ blocked: string[]; texted: string[] }> => {
+    const all = { blocked: [] as string[], texted: [] as string[] };
+    for (let i = 0; i < phones.length; i += 400) {
+      const part = (await run('query', api.outreach.textBlocked, { organizationId, phones: phones.slice(i, i + 400) })) as { blocked: string[]; texted?: string[] };
+      all.blocked.push(...part.blocked);
+      all.texted.push(...(part.texted ?? []));
+    }
+    return all;
   },
   /** Everything an owner holds on the county roll, the most valuable first (their row carries only the top one). */
   properties: (organizationId: string, contactId: string, listId?: string): Promise<OwnerProperties> => run('query', api.outreach.properties, defined({ organizationId, contactId, listId })),
