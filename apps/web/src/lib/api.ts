@@ -6,6 +6,7 @@
  * signed-in user and Convex checks organization membership on the server.
  */
 
+import type { CashAgent, CashBuyer } from '../../convex/lib/cashSales';
 import type { ProspectOutcome, ProspectRow, ProspectStatus } from '../../convex/lib/prospects';
 import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
@@ -1536,6 +1537,25 @@ export const sellersAPI = {
   home: (parcelId: string) => run('query', api.signals.home, { parcelId }),
   status: () => run('query', api.signals.status, {}),
   syncNow: () => run('action', api.signals.syncNow, {}),
+};
+
+/** Homes bought with cash and the agents who represented the buyers (convex/cashSales.ts). Staff only. */
+export type CashSales = {
+  canSearch: boolean;
+  search: { status: 'running' | 'done' | 'failed'; returned?: number; added?: number; found?: number; error?: string; at: string } | null;
+  sales: Array<{ id: string; address: string; city?: string; zip?: string; soldOn: string; buyer: string; buyerHomes: number; agent?: { name: string; licenseNumber?: string; brokerage?: string } }>;
+  agents: CashAgent[];
+  buyers: CashBuyer[];
+  buyerCount: number;
+};
+export type CashAgentOption = { licenseNumber: string; name: string; brokerage?: string };
+export const cashSalesAPI = {
+  overview: (county: string): Promise<CashSales> => run('query', api.cashSales.overview, { county }),
+  /** A paid search: BatchData bills for each home it returns. */
+  search: (county: string, take: number) => run('mutation', api.cashSales.search, { county, take }),
+  setAgent: (args: { id: string; name: string | null; licenseNumber?: string; unlicensed?: boolean }): Promise<{ options: CashAgentOption[] }> => run('mutation', api.cashSales.setAgent, defined(args)),
+  makeList: (organizationId: string, county: string, of: 'agents' | 'buyers'): Promise<{ listId: string; added: number; count: number }> =>
+    run('mutation', api.cashSales.makeList, { organizationId, county, of }),
 };
 
 /** The Webb Report: a county's week in permits, builders, demand and sales (Pro adds the names). */

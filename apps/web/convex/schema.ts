@@ -1357,6 +1357,40 @@ export default defineSchema({
     .index("by_organization_and_at", ["organizationId", "at"]),
 
   // How many prospects are in each trade and status, kept as they move.
+  // Homes whose last purchase was cash (cashSales.ts), from BatchData, one row a home; and who the buyer's agent was,
+  // which staff read off the sold home's page and enter. `agent.name` "" is a page that names nobody.
+  cashSales: defineTable({
+    county: v.string(),
+    // "bd:…", BatchData's id for the home.
+    homeId: v.string(),
+    address: v.string(),
+    city: v.optional(v.string()),
+    zip: v.optional(v.string()),
+    soldOn: v.string(),
+    buyer: v.string(),
+    // Whose it is as Outreach groups owners (OwnerGrouper.keyFor), so one buyer's homes count together.
+    buyerKey: v.string(),
+    mailing: v.object({ address: v.optional(v.string()), city: v.optional(v.string()), state: v.optional(v.string()), zip: v.optional(v.string()) }),
+    agent: v.optional(v.object({ name: v.string(), licenseNumber: v.optional(v.string()), brokerage: v.optional(v.string()), by: v.id("users"), at: v.string() })),
+    importedAt: v.string(),
+  })
+    .index("by_home", ["homeId"])
+    .index("by_county_and_sold", ["county", "soldOn"]),
+  // Each paid search for cash sales: what was asked for, and what came back (each home returned is billed).
+  cashSalePulls: defineTable({
+    county: v.string(),
+    since: v.string(),
+    skip: v.number(),
+    take: v.number(),
+    status: v.union(v.literal("running"), v.literal("done"), v.literal("failed")),
+    returned: v.optional(v.number()),
+    added: v.optional(v.number()),
+    found: v.optional(v.number()),
+    error: v.optional(v.string()),
+    by: v.id("users"),
+    at: v.string(),
+  }).index("by_county", ["county"]),
+
   prospectCounts: defineTable({
     organizationId: v.id("organizations"),
     trade: v.string(),
@@ -1806,6 +1840,8 @@ export default defineSchema({
   outreachLists: defineTable({
     // The businesses in Prospects (prospects.ts), one list a trade. Filled from there, never from county records.
     prospectTrade: v.optional(v.string()),
+    // The agents or the buyers from Cash sales (cashSales.ts). Filled from there, never from county records.
+    cashSales: v.optional(v.union(v.literal("agents"), v.literal("buyers"))),
     // County searches keep their original filters and normal list refresh behavior.
     scoutSearch: v.optional(scoutSearch),
     research: v.optional(v.object({

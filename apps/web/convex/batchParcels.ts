@@ -33,7 +33,7 @@ const NO_KEY = "BATCHDATA_API_KEY isn't set on this backend";
 type Asked = { body: unknown } | { error: string; stop?: true };
 
 /** One search. A refused key or a spent balance stops the pull where it is; anything else can be tried again. */
-async function ask(body: unknown): Promise<Asked> {
+export async function ask(body: unknown): Promise<Asked> {
   const key = process.env.BATCHDATA_API_KEY;
   if (!key) return { error: NO_KEY, stop: true };
   const response = await fetch(`${BATCH_BASE}/property/search`, {
