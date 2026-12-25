@@ -1,0 +1,79 @@
+"use node";
+// Reads a county list and checks it, then saves it once staff say so (recordFiles.ts), in Convex's Node runtime: a
+// whole county's file is held at once, which the default runtime's 64 MB doesn't allow for.
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import { internalAction } from "./_generated/server";
+import type { Unclear } from "./recordFiles";
+import { readRecordFile, type RecordLine } from "./lib/signals";
+import { Unreadable, fileText } from "./lib/sheet";
+
+/** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
+const STEP = 150;
+const json = (x: unknown) => new Blob([JSON.stringify(x)], { type: "application/json" });
+const why = (err: unknown) => (err instanceof Error ? err.message : "server error");
+
+/** Reads the file and says what saving it would do. Nothing goes on a list. */
+export const check = internalAction({
+  args: { id: v.id("recordFiles") },
+  handler: async (ctx, { id }): Promise<void> => {
+    const f = await ctx.runQuery(internal.recordFiles.get, { id });
+    if (!f || f.status !== "checking") return;
+    try {
+      const blob = await ctx.storage.get(f.originalId);
+      if (!blob) throw new Unreadable("The file is gone.");
+      const file = readRecordFile(fileText(new Uint8Array(await blob.arrayBuffer())), f.kind);
+      if (!file.rows.length)
+        throw new Unreadable(
+          file.foreclosures ? "Every row is a foreclosure notice. Add those homes in Auction, and don't contact the owners."
+          : file.paid ? "Nobody on it owes anything."
+          : "No names or addresses were found in it. It needs a heading row, such as Owner, Address or Case Number.",
+        );
+      let matched = 0;
+      let unclear = 0;
+      for (let i = 0; i < file.rows.length; i += STEP) {
+        const r = await ctx.runQuery(internal.signals.previewRows, { county: f.county, kind: f.kind, source: f.source, rows: file.rows.slice(i, i + STEP) });
+        matched += r.matched;
+        unclear += r.unclear;
+      }
+      if (!matched && !unclear) throw new Unreadable(`None of the ${file.rows.length.toLocaleString("en-US")} rows match a property here. Check that it's the right county, and has a heading row such as Owner or Address.`);
+      const today = new Date().toISOString().slice(0, 10);
+      const newest = file.rows.reduce<string | undefined>((a, r) => (r.date && r.date <= today && (!a || r.date > a) ? r.date : a), undefined);
+      await ctx.runMutation(internal.recordFiles.checked, {
+        id, rowsId: await ctx.storage.store(json(file.rows)),
+        found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
+      });
+    } catch (err) {
+      await ctx.runMutation(internal.recordFiles.stopped, { id, status: err instanceof Unreadable ? "unreadable" : "failed", error: why(err) });
+    }
+  },
+});
+
+/** Puts a checked list's rows on the lists, in steps. One that stops part way can be saved again: nothing goes on twice. */
+export const save = internalAction({
+  args: { id: v.id("recordFiles"), uploadId: v.id("sellerUploads") },
+  handler: async (ctx, { id, uploadId }): Promise<void> => {
+    const f = await ctx.runQuery(internal.recordFiles.get, { id });
+    if (!f || f.status !== "saving" || f.uploadId !== uploadId || !f.rowsId) return;
+    try {
+      const blob = await ctx.storage.get(f.rowsId);
+      if (!blob) throw new Error("the checked list is gone");
+      const rows = JSON.parse(await blob.text()) as RecordLine[];
+      const left: Unclear[] = [];
+      let matched = 0;
+      for (let offset = 0; offset < rows.length; offset += STEP) {
+        const r = await ctx.runMutation(internal.signals.uploadRows, { uploadId, offset, rows: rows.slice(offset, offset + STEP) });
+        matched += r.added + r.already;
+        left.push(...r.unmatched);
+        await ctx.runMutation(internal.recordFiles.working, { id, uploadId, progress: Math.min(offset + STEP, rows.length) });
+      }
+      const end = await ctx.runMutation(internal.signals.finishUpload, { uploadId });
+      const unclear = left.filter((u) => u.candidates.length).length;
+      // The ones to pick for come first.
+      left.sort((a, b) => Number(b.candidates.length > 0) - Number(a.candidates.length > 0));
+      await ctx.runMutation(internal.recordFiles.saved, { id, uploadId, unclearId: await ctx.storage.store(json(left)), saved: { matched, unclear, notFound: left.length - unclear, ...end } });
+    } catch (err) {
+      await ctx.runMutation(internal.recordFiles.stopped, { id, status: "ready", error: `Saving stopped part way: ${why(err)}. Save it again; nothing goes on twice.` });
+    }
+  },
+});

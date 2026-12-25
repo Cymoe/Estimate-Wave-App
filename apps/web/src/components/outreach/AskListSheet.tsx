@@ -380,7 +380,7 @@ export const AskListSheet: React.FC<{
               disabled={busy === 'save'}
               className="inline-flex items-center gap-1 text-sm text-[#7fb0e0] hover:text-white"
             >
-              <ChevronLeft className="w-4 h-4" /> {savedLand ? 'Back to saved list' : start?.sellerFilters ? 'Edit seller filters' : 'Pick a different list'}
+              <ChevronLeft className="w-4 h-4" /> {savedLand ? 'Back to saved list' : start?.sellerFilters ? (start.preset.definition.who === 'wholesale' ? 'Back to wholesale lists' : 'Edit seller filters') : 'Pick a different list'}
             </button>
             {!built && error && start?.sellerFilters ? (
               <button type="button" className={quiet} onClick={() => void pick(start.preset)}>Retry preview</button>

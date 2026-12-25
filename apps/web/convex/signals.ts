@@ -19,20 +19,26 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { nowIso, requireStaff } from "./lib/access";
+import { fail, nowIso, requireStaff } from "./lib/access";
+import { postedNow } from "./lib/foreclosureHold";
 import { syncContactSignals } from "./lib/contactSignals";
 import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
-import { ownerKey } from "./lib/outreach";
+import { ownerKey, ownersSource } from "./lib/outreach";
+import { WHOLESALE, WHOLESALE_KEYS, wholesaleFacet } from "./lib/wholesale";
+import { nextAuction } from "./lib/foreclosures";
 import { MIDLAND, isOccupancy } from "./lib/permits";
 import {
   LANDLORD_HOMES,
   LISTS,
+  RECORD_YEARS,
   LIST_KEYS,
   RECORD_KINDS,
   SELLER_COUNTIES,
   isSellerCounty,
   nameOrders,
-  parseRecords,
+  readRecordFile,
+  type RecordLine,
+  type RecordKind,
   SIGNALS_SOURCE,
   SIGNALS_VERSION,
   SIGNAL_LAYERS,
@@ -77,12 +83,25 @@ async function matchParcel(ctx: MutationCtx, address: string, county: string = C
   return loose.length === 1 ? loose[0]._id : undefined;
 }
 
+type Candidate = { parcelId: Id<"parcels">; address: string; owner: string; useCode: string; valueCents?: number };
+/** Where a record goes: the properties it's about, or the ones it might be about, for staff to pick from. */
+type Placed = { ids: Id<"parcels">[]; candidates: Candidate[] };
+const NOWHERE: Placed = { ids: [], candidates: [] };
+/** The most properties one name puts on a list, and the most a person is asked to choose from. */
+const NAME_MAX = 40;
+const CANDIDATES_MAX = 8;
+const candidate = (p: Doc<"parcels">): Candidate => ({ parcelId: p._id, address: title(p.siteAddress), owner: ownerName(p.owner), useCode: p.useCode, valueCents: p.marketValueCents });
+
+/** Whether a parcel's owner is this person, as written or the roll's way round. */
+const ownedBy = (p: Doc<"parcels">, name: string) => nameOrders(name).some((n) => ownerKey(n) === ownerKey(p.owner));
+
 /**
- * The home a person's name is on, for a record with no address (a probate or divorce case): the one home in the
- * county under that name, as written or the roll's way round ("John A Smith", "SMITH JOHN A"); with several, the one
- * they live in. None when it can't be told.
+ * Everything a person's name is on in the county, for a record with no address (a probate or divorce case): all of it
+ * when the name has one mailing address on the roll. The same name at several addresses may be several people, and a
+ * name that only starts the same ("SMITH JOHN" for "SMITH JOHN EST") may be someone else: those are asked about.
  */
-async function matchOwner(ctx: MutationCtx, name: string, county: string): Promise<Id<"parcels"> | undefined> {
+async function placeByOwner(ctx: QueryCtx, name: string, county: string): Promise<Placed> {
+  const close: Doc<"parcels">[] = [];
   for (const order of nameOrders(name)) {
     const key = ownerKey(order);
     if (!key) continue;
@@ -90,13 +109,65 @@ async function matchOwner(ctx: MutationCtx, name: string, county: string): Promi
       await ctx.db
         .query("parcels")
         .withIndex("by_county_and_owner_key", (q) => q.eq("county", county).gte("ownerKey", `${key}|`).lt("ownerKey", `${key}|\uffff`))
-        .take(20)
-    ).filter((p) => isResidentialUse(p.useCode) && !p.retiredAt);
-    if (found.length === 1) return found[0]._id;
-    const lives = found.filter((p) => p.ownerOccupied);
-    if (lives.length === 1) return lives[0]._id;
+        .take(NAME_MAX)
+    ).filter((p) => !p.retiredAt);
+    if (found.length && new Set(found.map((p) => p.ownerKey)).size === 1) return { ids: found.map((p) => p._id), candidates: [] };
+    if (found.length) {
+      close.push(...found);
+      continue;
+    }
+    // Two words at least: "SMITH" alone would offer every Smith.
+    if (!key.includes(" ")) continue;
+    close.push(...(await ctx.db.query("parcels").withIndex("by_county_and_owner_key", (q) => q.eq("county", county).gte("ownerKey", `${key} `).lt("ownerKey", `${key} \uffff`)).take(CANDIDATES_MAX)).filter((p) => !p.retiredAt));
+  }
+  return { ids: [], candidates: [...new Map(close.map((p) => [p._id, candidate(p)])).values()].slice(0, CANDIDATES_MAX) };
+}
+
+/** The parcels at an address: the exact one, else any with the same address once directions and suffixes are dropped. */
+async function parcelsAtAddress(ctx: QueryCtx, address: string, county: string): Promise<Doc<"parcels">[]> {
+  const key = addressKey(address);
+  if (!key) return [];
+  const exact = (await ctx.db.query("parcels").withIndex("by_county_and_address_key", (q) => q.eq("county", county).eq("addressKey", key)).take(CANDIDATES_MAX + 1)).filter((p) => !p.retiredAt);
+  if (exact.length) return exact;
+  return (await ctx.db.query("parcels").withIndex("by_county_and_loose_key", (q) => q.eq("county", county).eq("looseKey", looseKey(address))).take(CANDIDATES_MAX + 1)).filter((p) => !p.retiredAt);
+}
+
+/**
+ * The parcel a tax account number is: the district's own property number, as both the tax office and the roll may have
+ * it. Offices number accounts their own way too, so it only counts when the address or the owner agrees.
+ */
+async function parcelByAccount(ctx: QueryCtx, r: RecordLine, county: string): Promise<Doc<"parcels"> | undefined> {
+  const account = r.caseNumber?.trim().toUpperCase();
+  if (!account || (!r.address && !r.owner)) return undefined;
+  const ids = county === COUNTY ? [account, ...(/^R?\d{1,9}$/.test(account) ? [`R${account.replace(/^R/, "").padStart(9, "0")}`] : [])] : [`${county}:${account}`];
+  for (const cadId of new Set(ids)) {
+    const p = await ctx.db.query("parcels").withIndex("by_cad_id", (q) => q.eq("cadId", cadId)).first();
+    if (!p || p.retiredAt || p.county !== county) continue;
+    if ((r.address && looseKey(r.address) === looseKey(p.siteAddress)) || (r.owner && ownedBy(p, r.owner))) return p;
   }
   return undefined;
+}
+
+/** Which properties an uploaded row is about: by account, then address, then the owner's name. */
+async function place(ctx: QueryCtx, r: RecordLine, county: string, kind: RecordKind): Promise<Placed> {
+  if (kind === "tax_delinquent") {
+    const p = await parcelByAccount(ctx, r, county);
+    if (p) return { ids: [p._id], candidates: [] };
+  }
+  if (r.address) {
+    const here = await parcelsAtAddress(ctx, r.address, county);
+    if (here.length === 1) return { ids: [here[0]._id], candidates: [] };
+    // Several accounts at one address (a duplex, a split lot): the one under the owner's name.
+    const theirs = r.owner ? here.filter((p) => ownedBy(p, r.owner!)) : [];
+    if (theirs.length === 1) return { ids: [theirs[0]._id], candidates: [] };
+    if (here.length) return { ids: [], candidates: (theirs.length ? theirs : here).slice(0, CANDIDATES_MAX).map(candidate) };
+  }
+  if (!r.owner) return NOWHERE;
+  const named = await placeByOwner(ctx, r.owner, county);
+  // A tax bill is for the property at that address, not for whatever else its owner has: asked about, never assumed.
+  if (kind !== "tax_delinquent" || !r.address || !named.ids.length) return named;
+  const docs = await Promise.all(named.ids.slice(0, CANDIDATES_MAX).map((id) => ctx.db.get(id)));
+  return { ids: [], candidates: docs.flatMap((p) => (p ? [candidate(p)] : [])) };
 }
 
 /** Adds new signals and updates changed ones, by source id. Returns the homes whose lists may have changed. */
@@ -678,68 +749,274 @@ export const status = query({
 
 // ---- Records staff upload ----
 
-/** The most rows one upload takes. */
-const RECORDS_MAX = 5000;
+/** Rows a step takes: each one is looked up on the roll, some by several spellings. */
+export const UPLOAD_CHUNK = 150;
+/** The most rows a pasted list sent in one go takes (addRecords); a file goes up in steps and has no such limit. */
+const RECORDS_MAX = 1000;
+/** How far the count of owners a new tax roll would drop is read. */
+const MISSING_MAX = 8000;
+/** A new roll that would drop more than this share of the last one is likely only part of the file. */
+const PARTIAL_SHARE = 0.5;
 
 const recordKind = v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"));
+const recordLine = v.object({
+  line: v.number(),
+  address: v.optional(v.string()),
+  owner: v.optional(v.string()),
+  date: v.optional(v.string()),
+  caseNumber: v.optional(v.string()),
+  detail: v.optional(v.string()),
+  owedCents: v.optional(v.number()),
+  yearsOwed: v.optional(v.number()),
+  contactName: v.optional(v.string()),
+});
+type Unmatched = { line: number; text: string; row: RecordLine; candidates: Candidate[] };
+
+function checkCounty(county: string): asserts county is "Midland" | "Ector" {
+  if (!isSellerCounty(county)) throw new Error(`Seller lists are kept for ${SELLER_COUNTIES.join(" and ")} only`);
+}
+
+/** The same record again is the same row: by its case or account number, else by what it says. */
+function recordId(county: string, kind: RecordKind, r: RecordLine, source?: string): string {
+  // A tax roll's line has no date of its own: sent next quarter it is still the same account.
+  const said = `${r.address ?? ""}|${r.owner ?? ""}${kind === "tax_delinquent" ? "" : `|${r.date ?? ""}`}`;
+  return `record:${county}:${kind}${source ? `:${source}` : ""}:${(r.caseNumber ?? said).toUpperCase()}`;
+}
+
+/** Two offices collect Midland's property taxes: each one's roll is its own, and never drops the other's owners. */
+const taxSource = v.optional(v.literal("cad"));
+
+/** Puts a record on each property it's about, or brings what's already there up to date. */
+async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKind; row: RecordLine; ids: Id<"parcels">[]; uploadId?: Id<"sellerUploads">; source?: "cad"; now: string }) {
+  const { county, kind, row, ids, uploadId, source, now } = a;
+  const base = recordId(county, kind, row, source);
+  // Kept before a record could be on several properties, or before undated ones were told apart from the day they came.
+  const legacy = await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.eq("sourceId", base)).first();
+  let added = 0;
+  for (const parcelId of ids) {
+    const sourceId = `${base}#${parcelId}`;
+    const existing = legacy?.parcelId === parcelId ? legacy : await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.eq("sourceId", sourceId)).first();
+    const facts = {
+      ...(row.address ? { address: row.address.slice(0, 200) } : {}),
+      ...(row.owner ? { owner: row.owner.slice(0, 200) } : {}),
+      ...(row.detail ? { detail: row.detail.slice(0, 200) } : {}),
+      ...(row.caseNumber ? { caseNumber: row.caseNumber.slice(0, 80) } : {}),
+      ...(row.owedCents !== undefined ? { owedCents: row.owedCents } : {}),
+      ...(row.yearsOwed !== undefined ? { yearsOwed: row.yearsOwed } : {}),
+      ...(row.contactName ? { contactName: row.contactName.slice(0, 120) } : {}),
+      ...(uploadId ? { uploadId } : {}),
+      ...(source ? { source } : {}),
+    };
+    if (existing) {
+      // Still owed as of this roll; a court record keeps the day it was filed.
+      await ctx.db.patch(existing._id, { ...facts, ...(row.date ? { date: row.date } : kind === "tax_delinquent" ? { date: now.slice(0, 10) } : {}) });
+      continue;
+    }
+    await ctx.db.insert("sellerRecords", { county, kind, parcelId, ...facts, date: row.date ?? now.slice(0, 10), sourceId, importedAt: now });
+    added++;
+  }
+  return added;
+}
+
+async function placedBefore(ctx: QueryCtx, base: string): Promise<Id<"parcels">[]> {
+  const kept = await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.gte("sourceId", `${base}#`).lt("sourceId", `${base}#\uffff`)).take(NAME_MAX);
+  return kept.flatMap((r) => (r.parcelId ? [r.parcelId] : []));
+}
+
+/** Places rows on the roll and keeps them. The homes touched are rescored in the background. */
+async function takeRows(ctx: MutationCtx, a: { county: string; kind: RecordKind; rows: RecordLine[]; uploadId?: Id<"sellerUploads">; source?: "cad" }) {
+  const now = nowIso();
+  const touched = new Set<Id<"parcels">>();
+  let added = 0;
+  let already = 0;
+  const unmatched: Unmatched[] = [];
+  for (const row of a.rows) {
+    const found = await place(ctx, row, a.county, a.kind);
+    const { candidates } = found;
+    // Not told apart by the roll, but placed by staff the last time this record came: it's still about that property.
+    const ids = found.ids.length ? found.ids : await placedBefore(ctx, recordId(a.county, a.kind, row, a.source));
+    if (!ids.length) {
+      unmatched.push({ line: row.line, text: [row.address, row.owner, row.caseNumber].filter(Boolean).join(" · "), row, candidates });
+      continue;
+    }
+    if (await keepRecord(ctx, { ...a, row, ids, now })) added++;
+    else already++;
+    for (const id of ids) touched.add(id);
+  }
+  // A few homes change at once; a county's file is rescored in the background.
+  if (touched.size <= 50) {
+    for (const id of touched) {
+      const parcel = await ctx.db.get(id);
+      if (parcel) await restack(ctx, parcel, Date.now());
+    }
+  } else await restackSoon(ctx, [...touched]);
+  return { added, already, unmatched };
+}
+
+async function restackSoon(ctx: MutationCtx, ids: Id<"parcels">[]) {
+  for (let i = 0; i < ids.length; i += 100) await ctx.scheduler.runAfter(0, internal.signals.recomputeParcels, { ids: ids.slice(i, i + 100) });
+}
+
+/** After records change: the lists are counted again and the county's owners regrouped, which the Outreach lists read. */
+async function relist(ctx: MutationCtx, county: "Midland" | "Ector") {
+  await ctx.scheduler.runAfter(0, internal.signals.recount, {});
+  // After the homes just touched have been rescored.
+  await ctx.scheduler.runAfter(5000, internal.outreachRebuild.rebuild, { county });
+}
 
 /**
- * A court or tax list from a records request (pasted, or a CSV with a header): each row matched to the one home it
- * is, by address, or by the owner's name when there's no address (probate and divorce lists often have none). Matched
- * rows are kept and their homes restacked at once; the rows that couldn't be matched come back, so staff can fix
- * them. Sending the same list again adds nothing.
+ * A short pasted list in one go (up to RECORDS_MAX rows): each row on the property it's about, by address, or by the
+ * owner's name when there's no address. The rows that couldn't be placed come back. Sending it again adds nothing.
  */
 export const addRecords = mutation({
   args: { county: v.string(), kind: recordKind, text: v.string() },
   handler: async (ctx, { county, kind, text }) => {
     await requireStaff(ctx);
-    if (!isSellerCounty(county)) throw new Error(`Seller lists are kept for ${SELLER_COUNTIES.join(" and ")} only`);
-    const lines = parseRecords(text).slice(0, RECORDS_MAX);
+    checkCounty(county);
+    const file = readRecordFile(text, kind);
+    if (file.rows.length > RECORDS_MAX) fail("INVALID", `That list has ${file.rows.length.toLocaleString("en-US")} rows. Reload the page to upload a list this long.`);
+    const r = await takeRows(ctx, { county, kind, rows: file.rows });
+    if (r.added || r.already) await relist(ctx, county);
+    return { read: file.read, added: r.added, already: r.already, unmatched: r.unmatched.slice(0, 200).map(({ line, text }) => ({ line, text })), unmatchedCount: r.unmatched.length, kinds: [...RECORD_KINDS] };
+  },
+});
+
+/** What a file would do if it were saved, a few rows of it at a time; nothing is written (recordFilesRun.ts check). */
+export const previewRows = internalQuery({
+  args: { county: v.string(), kind: recordKind, source: taxSource, rows: v.array(recordLine) },
+  handler: async (ctx, { county, kind, source, rows }) => {
+    let matched = 0;
+    let unclear = 0;
+    for (const row of rows) {
+      const { ids, candidates } = await place(ctx, row, county, kind);
+      if (ids.length || (await placedBefore(ctx, recordId(county, kind, row, source))).length) matched++;
+      else if (candidates.length) unclear++;
+    }
+    return { matched, unclear };
+  },
+});
+
+/**
+ * Begins a checked file of `rows` rows, saved after this in steps (uploadRows) and closed with finishUpload. Internal:
+ * recordFiles.ts asks for staff before it saves a file.
+ */
+export const startUpload = internalMutation({
+  args: { county: v.string(), kind: recordKind, rows: v.number(), source: taxSource, startedBy: v.id("users") },
+  handler: async (ctx, { county, kind, rows, source, startedBy }) => {
+    checkCounty(county);
+    if (!Number.isInteger(rows) || rows < 1) fail("INVALID", "There are no rows to add in that file");
+    return await ctx.db.insert("sellerUploads", { county, kind, ...(source ? { source } : {}), rows, received: 0, matched: 0, status: "loading", startedBy, startedAt: nowIso() });
+  },
+});
+
+export const uploadRows = internalMutation({
+  args: { uploadId: v.id("sellerUploads"), offset: v.number(), rows: v.array(recordLine) },
+  handler: async (ctx, { uploadId, offset, rows }) => {
+    const upload = await ctx.db.get(uploadId);
+    if (!upload || upload.status !== "loading") fail("NOT_FOUND", "That upload is closed. Send the file again.");
+    if (rows.length > UPLOAD_CHUNK) fail("INVALID", `Send up to ${UPLOAD_CHUNK} rows at a time`);
+    // Steps arrive in order and once each, so a finished upload is known to have had every row.
+    if (offset !== upload.received || upload.received + rows.length > upload.rows) fail("INVALID", "Part of the file went missing. Send it again.");
+    const r = await takeRows(ctx, { county: upload.county, kind: upload.kind, rows, uploadId, source: upload.source });
+    await ctx.db.patch(uploadId, { received: upload.received + rows.length, matched: upload.matched + r.added + r.already });
+    return r;
+  },
+});
+
+/** The records of a file's county, kind and office that weren't in it. */
+async function missingFrom(ctx: QueryCtx | MutationCtx, u: Doc<"sellerUploads">, max: number) {
+  const base = () => ctx.db.query("sellerRecords");
+  const before = await base().withIndex("by_county_kind_source_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).eq("source", u.source).lt("uploadId", u._id)).take(max);
+  if (before.length >= max) return before;
+  const after = await base().withIndex("by_county_kind_source_and_upload", (q) => q.eq("county", u.county).eq("kind", u.kind).eq("source", u.source).gt("uploadId", u._id)).take(max - before.length);
+  return [...before, ...after];
+}
+
+/**
+ * Closes a file once every row is in. For a tax roll it also says how many on file weren't in this one: they have paid,
+ * or this isn't the whole roll. Nothing is dropped until staff say so (replaceRoll).
+ */
+export const finishUpload = internalMutation({
+  args: { uploadId: v.id("sellerUploads") },
+  handler: async (ctx, { uploadId }) => {
+    const u = await ctx.db.get(uploadId);
+    if (!u) fail("NOT_FOUND", "That upload isn't here");
+    if (u.received !== u.rows) fail("INVALID", `Only ${u.received.toLocaleString("en-US")} of ${u.rows.toLocaleString("en-US")} rows arrived. Send the file again.`);
+    if (u.status === "loading") {
+      await ctx.db.patch(uploadId, { status: "done", finishedAt: nowIso() });
+      checkCounty(u.county);
+      if (u.matched) await relist(ctx, u.county);
+    }
+    if (u.kind !== "tax_delinquent" || !u.matched) return { missing: 0, partial: false };
+    const missing = (await missingFrom(ctx, u, MISSING_MAX)).length;
+    return { missing, partial: missing > PARTIAL_SHARE * (missing + u.matched) };
+  },
+});
+
+/**
+ * A new tax roll takes the last one's place: the owners who aren't on it have paid, and drop off. Only the newest
+ * finished roll can, only when asked, and when it would drop more than half of what's on file, only when that was said
+ * out loud (`mostGone`).
+ */
+export const replaceRoll = mutation({
+  args: { uploadId: v.id("sellerUploads"), mostGone: v.optional(v.boolean()) },
+  handler: async (ctx, { uploadId, mostGone }) => {
+    await requireStaff(ctx);
+    const u = await ctx.db.get(uploadId);
+    if (!u || u.kind !== "tax_delinquent" || u.status !== "done" || !u.matched) fail("INVALID", "Only a finished tax roll can replace the last one");
+    const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", u.county).eq("kind", u.kind)).order("desc").filter((q) => q.eq(q.field("source"), u.source)).first();
+    if (newest?._id !== uploadId) fail("INVALID", "A newer tax roll has been uploaded since. Use that one.");
+    const missing = (await missingFrom(ctx, u, MISSING_MAX)).length;
+    if (missing > PARTIAL_SHARE * (missing + u.matched) && !mostGone) fail("INVALID", "This would remove more than half of the tax list. Check that the file is the whole roll.");
+    await ctx.db.patch(uploadId, { status: "replacing", dropped: 0 });
+    await ctx.scheduler.runAfter(0, internal.signals.dropMissing, { uploadId });
+    return { missing };
+  },
+});
+
+/** One step of replaceRoll: the next records that weren't in the new roll go, and their homes are rescored. */
+export const dropMissing = internalMutation({
+  args: { uploadId: v.id("sellerUploads") },
+  handler: async (ctx, { uploadId }) => {
+    const u = await ctx.db.get(uploadId);
+    if (!u || u.status !== "replacing") return null;
+    const gone = await missingFrom(ctx, u, 200);
+    for (const r of gone) await ctx.db.delete(r._id);
+    await restackSoon(ctx, [...new Set(gone.flatMap((r) => (r.parcelId ? [r.parcelId] : [])))]);
+    const dropped = (u.dropped ?? 0) + gone.length;
+    if (gone.length === 200) {
+      await ctx.db.patch(uploadId, { dropped });
+      await ctx.scheduler.runAfter(0, internal.signals.dropMissing, { uploadId });
+      return null;
+    }
+    await ctx.db.patch(uploadId, { status: "replaced", dropped });
+    checkCounty(u.county);
+    await relist(ctx, u.county);
+    return null;
+  },
+});
+
+/** Rows staff placed by hand, each on the property they picked: one go for all of them, since the owners are regrouped after. */
+export const placeRecords = mutation({
+  args: { county: v.string(), kind: recordKind, picks: v.array(v.object({ row: recordLine, parcelIds: v.array(v.id("parcels")) })), uploadId: v.optional(v.id("sellerUploads")) },
+  handler: async (ctx, { county, kind, picks, uploadId }) => {
+    await requireStaff(ctx);
+    checkCounty(county);
+    if (!picks.length || picks.length > 100) fail("INVALID", "Place up to 100 records at a time");
+    const upload = uploadId && (await ctx.db.get(uploadId));
+    if (uploadId && (!upload || upload.county !== county || upload.kind !== kind)) fail("INVALID", "That upload is a different list");
     const now = nowIso();
-    const touched = new Set<Id<"parcels">>();
-    let added = 0;
-    let already = 0;
-    const unmatched: Array<{ line: number; text: string }> = [];
-    for (const r of lines) {
-      if (!r.address && !r.owner) continue;
-      const parcelId = (r.address ? await matchParcel(ctx, r.address, county) : undefined) ?? (r.owner ? await matchOwner(ctx, r.owner, county) : undefined);
-      if (!parcelId) {
-        unmatched.push({ line: r.line, text: [r.address, r.owner, r.caseNumber].filter(Boolean).join(" · ") });
-        continue;
-      }
-      const date = r.date ?? now.slice(0, 10);
-      const sourceId = `record:${county}:${kind}:${(r.caseNumber ?? `${r.address ?? ""}|${r.owner ?? ""}|${date}`).toUpperCase()}`;
-      const existing = await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.eq("sourceId", sourceId)).first();
-      if (existing) {
-        already++;
-        continue;
-      }
-      await ctx.db.insert("sellerRecords", {
-        county,
-        kind,
-        parcelId,
-        ...(r.address ? { address: r.address } : {}),
-        ...(r.owner ? { owner: r.owner } : {}),
-        ...(r.detail ? { detail: r.detail } : {}),
-        ...(r.caseNumber ? { caseNumber: r.caseNumber } : {}),
-        date,
-        sourceId,
-        importedAt: now,
-      });
-      added++;
-      touched.add(parcelId);
+    let placed = 0;
+    for (const { row, parcelIds } of picks) {
+      if (!parcelIds.length || parcelIds.length > CANDIDATES_MAX) fail("INVALID", "Pick the property each record is about");
+      for (const id of parcelIds) if ((await ctx.db.get(id))?.county !== county) fail("NOT_FOUND", "That property isn't on this county's roll");
+      await keepRecord(ctx, { county, kind, row, ids: parcelIds, uploadId, source: upload?.source, now });
+      placed++;
     }
-    const at = Date.now();
-    for (const id of touched) {
-      const parcel = await ctx.db.get(id);
-      if (parcel) await restack(ctx, parcel, at);
-    }
-    if (touched.size) {
-      await ctx.scheduler.runAfter(0, internal.signals.recount, {});
-      // The likely-to-sell list in Outreach picks the new records up once the county's owners are regrouped.
-      await ctx.scheduler.runAfter(0, internal.outreachRebuild.rebuild, { county: county as "Midland" | "Ector" });
-    }
-    return { read: lines.length, added, already, unmatched: unmatched.slice(0, 200), unmatchedCount: unmatched.length, kinds: [...RECORD_KINDS] };
+    await restackSoon(ctx, [...new Set(picks.flatMap((p) => p.parcelIds))]);
+    if (upload) await ctx.db.patch(upload._id, { matched: upload.matched + placed });
+    await relist(ctx, county);
+    return { placed };
   },
 });
 
@@ -751,9 +1028,116 @@ export const recordCounts = query({
     const out: Array<{ county: string; kind: string; count: number }> = [];
     for (const county of SELLER_COUNTIES)
       for (const kind of RECORD_KINDS) {
-        const n = (await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county).eq("kind", kind)).take(10001)).length;
+        const n = (await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county).eq("kind", kind)).take(5001)).length;
         if (n) out.push({ county, kind, count: n });
       }
     return out;
+  },
+});
+
+/** The county sends a new delinquent roll each quarter; the courts' and the clerk's records are asked for each month. */
+const DUE_DAYS: Record<RecordKind, number> = { tax_delinquent: 92, probate: 31, lis_pendens: 31, divorce: 31, eviction: 31 };
+/** Notices must be up 21 days before a sale, so by then the next sale's homes can be looked up. */
+const NOTICE_DAYS = 21;
+
+/**
+ * Which records it's time to ask for: a kind never uploaded, or last uploaded longer ago than its office sends it.
+ * Midland's always; Odessa's once it has been started. And the next foreclosure sale's homes, once its notices are up.
+ */
+export const recordsDue = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    const now = Date.now();
+    const records: Array<{ county: string; kind: RecordKind; last?: string; due: boolean }> = [];
+    for (const county of SELLER_COUNTIES)
+      for (const kind of RECORD_KINDS) {
+        const uploads = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", county).eq("kind", kind)).order("desc").take(10);
+        const last =
+          uploads.find((u) => u.finishedAt && u.matched)?.finishedAt ??
+          (await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county).eq("kind", kind)).order("desc").first())?.importedAt;
+        if (!last && county !== COUNTY) continue;
+        records.push({ county, kind, ...(last ? { last } : {}), due: !last || now - Date.parse(last) > DUE_DAYS[kind] * DAY_MS });
+      }
+    const saleDate = nextAuction(now);
+    const homes = (await ctx.db.query("foreclosures").withIndex("by_county_and_sale", (q) => q.eq("county", COUNTY).eq("saleDate", saleDate)).take(500)).length;
+    const days = Math.round((Date.parse(`${saleDate}T12:00:00Z`) - now) / DAY_MS);
+    return { records, auction: { saleDate, homes, due: homes === 0 && days <= NOTICE_DAYS } };
+  },
+});
+
+// ---- The wholesale lists ----
+
+/** The wholesale lists for a county: how many owners each has, and how new its newest record is. */
+export const wholesaleLists = query({
+  args: { county: v.string() },
+  handler: async (ctx, { county }) => {
+    await requireStaff(ctx);
+    checkCounty(county);
+    const owners = await ctx.db.query("permitSources").withIndex("by_source", (q) => q.eq("source", ownersSource(county))).unique();
+    const newestOf = async (kind: string) =>
+      (RECORD_KINDS as readonly string[]).includes(kind)
+        ? (await ctx.db.query("sellerRecords").withIndex("by_county_kind_and_date", (q) => q.eq("county", county).eq("kind", kind as RecordKind)).order("desc").first())?.date
+        : undefined;
+    const lists = [];
+    for (const key of WHOLESALE_KEYS) {
+      const dates = (await Promise.all(WHOLESALE[key].lists.map(newestOf))).filter((d): d is string => Boolean(d)).sort();
+      const uploads = WHOLESALE[key].lists.filter((l) => (RECORD_KINDS as readonly string[]).includes(l));
+      lists.push({
+        key,
+        label: WHOLESALE[key].label,
+        blurb: WHOLESALE[key].blurb,
+        count: owners?.facetCounts?.[wholesaleFacet(key)] ?? 0,
+        ...(dates.length ? { newest: dates[dates.length - 1] } : {}),
+        /** Goes only by records staff upload, and none are on file. */
+        empty: uploads.length > 0 && uploads.length === WHOLESALE[key].lists.length && !dates.length,
+      });
+    }
+    return { county, lists, countedAt: owners?.syncedAt };
+  },
+});
+
+/** One page of a county's uploaded records on the properties they're about, for the owners rebuild (lib/wholesale.ts). */
+export const wholesaleRecordPage = internalQuery({
+  args: { cursor: v.optional(v.string()), county: v.string() },
+  handler: async (ctx, { cursor, county }) => {
+    const since = new Date(Date.now() - RECORD_YEARS * 365 * DAY_MS).toISOString().slice(0, 10);
+    const page = await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county)).paginate({ cursor: cursor ?? null, numItems: 500 });
+    const kept = page.page.filter((r) => r.parcelId && r.date >= since);
+    const parcels = await Promise.all(kept.map((r) => ctx.db.get(r.parcelId!)));
+    // Owed to both tax offices, it's one debt: the newest from each, together.
+    const owed = await Promise.all(kept.map(async (r) => {
+      if (r.kind !== "tax_delinquent") return {};
+      const all = (await ctx.db.query("sellerRecords").withIndex("by_parcel", (q) => q.eq("parcelId", r.parcelId)).take(50)).filter((x) => x.kind === "tax_delinquent" && x.date >= since);
+      const offices = [...new Map(all.map((x) => [x.source ?? "", x])).values()];
+      if (offices.length < 2) return { owedCents: r.owedCents, yearsOwed: r.yearsOwed };
+      const cents = offices.flatMap((x) => x.owedCents ?? []);
+      const years = offices.flatMap((x) => x.yearsOwed ?? []);
+      return { owedCents: cents.length ? cents.reduce((a, b) => a + b) : undefined, yearsOwed: years.length ? Math.max(...years) : undefined };
+    }));
+    const rows = kept.flatMap((r, i) => {
+      const p = parcels[i];
+      const { owedCents, yearsOwed } = owed[i];
+      if (!p || p.retiredAt) return [];
+      return [{
+        parcelId: p._id, address: p.siteAddress, useCode: p.useCode, ...(p.marketValueCents !== undefined ? { valueCents: p.marketValueCents } : {}),
+        lists: [r.kind as string],
+        // A tax roll's date is only the day it was sent.
+        ...(r.kind !== "tax_delinquent" ? { date: r.date } : {}),
+        ...(owedCents !== undefined ? { owedCents } : {}),
+        ...(yearsOwed !== undefined ? { yearsOwed } : {}),
+        ...(r.contactName ? { contactName: r.contactName } : {}),
+      }];
+    });
+    return { rows, continueCursor: page.continueCursor, isDone: page.isDone };
+  },
+});
+
+/** What's posted for foreclosure now, for the owners rebuild to leave out (lib/foreclosureHold.ts). */
+export const postedForSale = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const posted = await postedNow(ctx);
+    return { parcels: [...posted.parcels], owners: [...posted.owners], addresses: [...posted.addresses] };
   },
 });

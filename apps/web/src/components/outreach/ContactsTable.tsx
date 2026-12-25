@@ -46,6 +46,7 @@ const KIND: Record<OutreachWho, string> = {
   active_buyer: 'Active buyer',
   flipper: 'Flipper',
   land: 'Land',
+  wholesale: 'Wholesale',
   custom: 'Custom',
 };
 const SIGNAL_LABEL: Record<OutreachSignal['kind'], string> = { code_violation: 'Code violation', dilapidated: 'Dilapidated', demolition: 'Demolition order', stalled_permit: 'Stalled permit' };
@@ -71,8 +72,9 @@ const StatusBadge: React.FC<{ row: OutreachContact }> = ({ row }) =>
 
 /** An owner's badge under the name, or nothing when it's New. (Research has its column: an answer is for reading, not for a tag.) */
 const Badges: React.FC<{ row: OutreachContact }> = ({ row }) =>
-  row.status === 'new' ? null : (
+  row.status === 'new' && !row.hold ? null : (
     <span className="mt-0.5 flex flex-wrap gap-1" data-testid="badges">
+      {row.hold && <span className={`${badge} text-red-300 border-red-400/40`}>Do not contact</span>}
       <StatusBadge row={row} />
     </span>
   );
@@ -1300,6 +1302,7 @@ export const ContactSheet: React.FC<{
   return (
     <SlideOutDrawer isOpen onClose={close} title={row.name} width="md">
       <div className="p-6 space-y-5">
+        {row.hold && <p className="border border-red-400/40 p-3 text-sm text-red-300">{row.hold}</p>}
         <p className="text-sm text-gray-300">
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}

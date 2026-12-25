@@ -24,6 +24,13 @@ const owner = (id: string, over: Record<string, unknown> = {}) =>
   }) as unknown as OutreachContact;
 
 describe('the texting export', () => {
+  it('leaves out an owner posted for foreclosure, from the texting file and the CSV', () => {
+    const held = owner('z', { hold: 'Do not contact' });
+    expect(textNumber(held)).toEqual({ leftOut: 'hold' });
+    expect(textNumbers([held])).toEqual([]);
+    expect(outreachCsv([held, owner('a')]).split('\n')).toHaveLength(2);
+  });
+
   it('takes one checked, unflagged mobile an owner, and says why anyone else is left out', () => {
     expect(textNumber(owner('a'))).toEqual({ phone: '4325550100' });
     // No number yet, or only a practice one.

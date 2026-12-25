@@ -10,6 +10,8 @@ import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
+import type { RecordKind, RecordLine } from '../../convex/lib/signals';
+import type { WholesaleKey } from '../../convex/lib/wholesale';
 import type { HazardRules, Hazards } from '../../convex/lib/landHazards';
 import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
 import type { LandMap } from '../../convex/lib/landMap';
@@ -1372,6 +1374,8 @@ export const callsAPI = {
 
 /** Midland's monthly courthouse foreclosure auction, kept by hand in Ops. */
 export const foreclosuresAPI = {
+  /** Homes posted for a sale still to come, to look at only. */
+  upcoming: (): Promise<{ homes: PostedHome[]; nextSale: string }> => run('query', api.foreclosures.upcoming, {}),
   sale: (saleDate?: string) => run('query', api.foreclosures.sale, defined({ saleDate })),
   addMany: (saleDate: string, kind: 'mortgage' | 'tax', addresses: string) =>
     run('mutation', api.foreclosures.addMany, { saleDate, kind, addresses }),
@@ -1383,6 +1387,82 @@ export const foreclosuresAPI = {
     note?: string;
   }) => run('mutation', api.foreclosures.update, defined(args)),
   remove: (id: string) => run('mutation', api.foreclosures.remove, { id }),
+};
+
+/** A row that wasn't placed on a property, and the ones it might be. */
+export type UnplacedRecord = {
+  line: number;
+  text: string;
+  row: RecordLine;
+  candidates: Array<{ parcelId: string; address: string; owner: string; useCode: string; valueCents?: number }>;
+};
+export type RecordsDue = { records: Array<{ county: string; kind: RecordKind; last?: string; due: boolean }>; auction: { saleDate: string; homes: number; due: boolean } };
+export type WholesaleCounts = {
+  county: string;
+  lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; empty: boolean }>;
+  countedAt?: string;
+};
+export type PostedHome = { id: string; address: string; kind: 'mortgage' | 'tax'; saleDate: string; daysLeft: number; owner?: string; marketValueCents?: number; deedDate?: string };
+
+/** A county list that has come in: checked, and on the lists only once staff save it. */
+export type RecordFileRow = {
+  id: string;
+  county: string;
+  kind: RecordKind;
+  source?: 'cad';
+  name: string;
+  from?: string;
+  requestId?: string;
+  receivedAt: string;
+  status: 'held' | 'checking' | 'ready' | 'saving' | 'saved' | 'unreadable' | 'failed' | 'set_aside';
+  error?: string;
+  check?: { read: number; rows: number; matched: number; unclear: number; paid: number; empty: number; foreclosures: number; newest?: string; warnings: string[] };
+  progress?: number;
+  saved?: { matched: number; unclear: number; notFound: number; missing: number; partial: boolean };
+  uploadId?: string;
+  placed: number[];
+};
+export type OfficeReply = { id: string; from: string; subject: string; text: string; trusted: boolean; auto: boolean; receivedAt: string; files: number; error?: string; stuck: boolean };
+export type OfficeAsk = {
+  id: string;
+  email: string;
+  subject: string;
+  body: string;
+  repeat: boolean;
+  repliesHere: boolean;
+  status: 'sending' | 'sent' | 'failed' | 'unsure';
+  error?: string;
+  sentAt?: string;
+  answeredAt?: string;
+  wroteBackAt?: string;
+  late: boolean;
+  replies: OfficeReply[];
+};
+export type OfficeAsks = { offices: Array<{ key: string; asked?: OfficeAsk }>; signature: { name: string; phone: string } };
+
+/** County records: asking the offices for them, and the lists that come back (staff). */
+export const recordsAPI = {
+  offices: (): Promise<OfficeAsks> => run('query', api.recordRequests.offices, {}),
+  send: (args: { office: string; email: string; name: string; phone: string; subject: string; body: string; repeat: boolean }): Promise<{ ok: boolean; error?: string }> =>
+    run('action', api.recordRequests.send, args),
+  setRepeat: (id: string, repeat: boolean) => run('mutation', api.recordRequests.setRepeat, { id, repeat }),
+  writeBack: (id: string, text: string): Promise<{ ok: boolean; error?: string }> => run('action', api.recordRequests.writeBack, { id, text }),
+  retryReply: (replyId: string) => run('mutation', api.recordRequests.retryReply, { replyId }),
+  files: (): Promise<RecordFileRow[]> => run('query', api.recordFiles.list, {}),
+  /** Puts a file, or a pasted list, in private storage and has it checked. */
+  add: async (args: { file: Blob; name: string; county: string; kind: RecordKind; source?: 'cad' }): Promise<string> => {
+    const url = await run('mutation', api.recordFiles.uploadUrl, {});
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': args.file.type || 'application/octet-stream' }, body: args.file });
+    if (!res.ok) throw new Error(`the upload failed (${res.status})`);
+    const { storageId } = (await res.json()) as { storageId: string };
+    return run('mutation', api.recordFiles.fromUpload, defined({ storageId, name: args.name, county: args.county, kind: args.kind, source: args.source }));
+  },
+  check: (id: string) => run('mutation', api.recordFiles.checkNow, { id }),
+  save: (id: string) => run('mutation', api.recordFiles.save, { id }),
+  setAside: (id: string) => run('mutation', api.recordFiles.setAside, { id }),
+  original: (id: string): Promise<string | null> => run('query', api.recordFiles.original, { id }),
+  unclear: (id: string): Promise<UnplacedRecord[]> => run('action', api.recordFiles.unclear, { id }),
+  placed: (id: string, lines: number[]) => run('mutation', api.recordFiles.placed, { id, lines }),
 };
 
 /** Motivated-seller lists: Midland homes stacked by public-record signals (staff). */
@@ -1399,6 +1479,12 @@ export const sellersAPI = {
   addRecords: (args: { county: string; kind: 'tax_delinquent' | 'probate' | 'lis_pendens' | 'divorce' | 'eviction'; text: string }) =>
     run('mutation', api.signals.addRecords, args),
   recordCounts: () => run('query', api.signals.recordCounts, {}),
+  /** The accounts that weren't on this tax roll come off the lists: they've paid. */
+  replaceRoll: (uploadId: string, mostGone?: boolean): Promise<{ missing: number }> => run('mutation', api.signals.replaceRoll, defined({ uploadId, mostGone })),
+  placeRecords: (args: { county: string; kind: RecordKind; uploadId?: string; picks: Array<{ row: RecordLine; parcelIds: string[] }> }): Promise<{ placed: number }> =>
+    run('mutation', api.signals.placeRecords, defined(args)),
+  recordsDue: (): Promise<RecordsDue> => run('query', api.signals.recordsDue, {}),
+  wholesaleLists: (county: string): Promise<WholesaleCounts> => run('query', api.signals.wholesaleLists, { county }),
   home: (parcelId: string) => run('query', api.signals.home, { parcelId }),
   status: () => run('query', api.signals.status, {}),
   syncNow: () => run('action', api.signals.syncNow, {}),
@@ -1412,7 +1498,7 @@ export const reportAPI = {
 
 // ---- Outreach ----
 
-export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'active_buyer' | 'flipper' | 'land' | 'custom';
+export type OutreachWho = 'investor' | 'builder' | 'manager' | 'commercial' | 'portfolio' | 'multifamily' | 'storage' | 'industrial' | 'wealthy' | 'recent_buyer' | 'absentee' | 'long_owned' | 'violation' | 'stalled' | 'contractor' | 'designer' | 'occupant' | 'realtor' | 'storage_seller' | 'industrial_seller' | 'commercial_seller' | 'multifamily_seller' | 'home_seller' | 'likely_seller' | 'active_buyer' | 'flipper' | 'land' | 'wholesale' | 'custom';
 export type OutreachDefinition = {
   county: string;
   who: OutreachWho;
@@ -1434,6 +1520,8 @@ export type OutreachDefinition = {
   minAcres?: number;
   sellerLists?: string[];
   minSellerLists?: number;
+  /** Which wholesale list (staff). */
+  wholesale?: WholesaleKey;
   /** Land filters apply to each parcel before the qualifying holdings are counted. */
   minParcelAcres?: number;
   maxParcelAcres?: number;
@@ -1496,6 +1584,8 @@ export type OutreachContact = {
   /** A storage owner's name on the sign ("KO Storage"), when the roll's name is only the LLC behind it. */
   brand?: string;
   kinds: OutreachWho[];
+  /** Why this owner must not be contacted (a property of theirs is posted for a foreclosure sale). */
+  hold?: string;
   hasLandDeal?: boolean;
   listIds: string[];
   status: OutreachRowStatus;

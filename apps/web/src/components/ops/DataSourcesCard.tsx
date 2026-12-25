@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { isStaff } from '../../lib/roles';
-import { permitsAPI, sellersAPI } from '../../lib/api';
+import { permitsAPI, recordsAPI, sellersAPI, type OfficeAsks, type RecordFileRow } from '../../lib/api';
+import { AskOffices } from './AskOffices';
 import { AuctionCard } from './AuctionCard';
+import { RecordsInbox } from './RecordsInbox';
+import { RecordsUpload } from './RecordsUpload';
 import { secondary } from './ui';
 
 const SOURCES = '/ops?tab=sources';
@@ -37,147 +40,72 @@ export function DataSourcesCard() {
             </Link>
           ))}
         </nav>
-        <Link to="/outreach?sellers=1" className="text-sm text-[#7fb2e5] underline underline-offset-2">
-          View sellers in Outreach
-        </Link>
+        <span className="flex flex-wrap gap-x-4">
+          <Link to="/outreach?sellers=1&view=wholesale" className="inline-flex items-center min-h-[44px] text-sm text-[#7fb2e5] underline underline-offset-2">
+            Wholesale lists
+          </Link>
+          <Link to="/outreach?sellers=1" className="inline-flex items-center min-h-[44px] text-sm text-[#7fb2e5] underline underline-offset-2">
+            View sellers in Outreach
+          </Link>
+        </span>
       </div>
       {auction ? <AuctionCard /> : <SourcesCard />}
     </div>
   );
 }
 
-/** The letters asking the county offices for foreclosure, lis pendens, probate, divorce and tax-delinquent records. */
-const RECORDS_REQUESTS = 'https://claude.ai/artifact/5474qEqQ25TmXB2y2WPrar';
-
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : 'server error');
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 type Owners = { syncedAt: string; fetched: number; lastAppliedAt?: string; error?: string } | null | undefined;
 
-type RecordKind = 'tax_delinquent' | 'probate' | 'lis_pendens' | 'divorce' | 'eviction';
-const RECORD_KINDS: Array<[RecordKind, string]> = [
-  ['tax_delinquent', 'Tax-delinquent'],
-  ['probate', 'Probate'],
-  ['lis_pendens', 'Lis pendens'],
-  ['divorce', 'Divorce'],
-  ['eviction', 'Eviction'],
-];
-const COUNTY_NAMES: Array<[string, string]> = [
-  ['Midland', 'Midland'],
-  ['Ector', 'Odessa (Ector)'],
-];
-type Uploaded = { read: number; added: number; already: number; unmatched: Array<{ line: number; text: string }>; unmatchedCount: number };
+type Signals = { source: { syncedAt: string; fetched: number; added: number; updated: number; error?: string } | null; stacked: number; total: number };
 
-/**
- * A court or tax list from a records request, pasted or picked as a CSV: each row is matched to the one home it is,
- * by address or, with none, by the owner's name; the homes' scores change at once, and the rows that couldn't be
- * matched are listed to fix and send again.
- */
-function RecordsUpload() {
-  const [county, setCounty] = useState('Midland');
-  const [kind, setKind] = useState<RecordKind>('tax_delinquent');
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Uploaded | null>(null);
+/** County records: lists that came in, asking for more, and adding one by hand. Looks again while the app is working on a list. */
+function CountyRecords() {
+  const [files, setFiles] = useState<RecordFileRow[]>([]);
+  const [asks, setAsks] = useState<OfficeAsks | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [counts, setCounts] = useState<Array<{ county: string; kind: string; count: number }>>([]);
-  const loadCounts = useCallback(() => {
-    sellersAPI.recordCounts().then(setCounts).catch(() => undefined);
-  }, []);
-  useEffect(() => {
-    loadCounts();
-  }, [loadCounts]);
-
-  const send = async () => {
-    setBusy(true);
-    setError(null);
-    setResult(null);
+  // Goes up when a list is saved or changed, so the counts and what's due are read again.
+  const [version, setVersion] = useState(0);
+  const load = useCallback(async () => {
     try {
-      setResult(await sellersAPI.addRecords({ county, kind, text }));
-      loadCounts();
+      const [f, a] = await Promise.all([recordsAPI.files(), recordsAPI.offices()]);
+      setFiles(f);
+      setAsks(a);
+      setError(null);
     } catch (err) {
       setError(errorText(err));
-    } finally {
-      setBusy(false);
     }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const working = files.some((f) => f.status === 'checking' || f.status === 'saving');
+  const wasWorking = useRef(false);
+  useEffect(() => {
+    if (wasWorking.current && !working) setVersion((v) => v + 1);
+    wasWorking.current = working;
+    const timer = setInterval(load, working ? 2500 : 60_000);
+    return () => clearInterval(timer);
+  }, [working, load]);
+  const changed = () => {
+    load();
+    setVersion((v) => v + 1);
   };
-  const field = 'bg-[#181818] border border-[#333] rounded px-2 py-1.5 text-sm text-white';
   return (
-    <section className="border border-[#2A2A2A] rounded p-4 space-y-3" aria-label="Upload records">
-      <span className="block text-sm font-medium text-white">Court and tax records</span>
-      <span className="block text-xs text-gray-500">
-        Paste a list, or pick the CSV the county office sent. With a header, the columns are found by name (address, owner or decedent, date filed,
-        case or account); without one, each line is an address. A row with no address is matched by the owner's name.
-      </span>
-      <div className="flex flex-wrap gap-2">
-        <select aria-label="County" value={county} onChange={(e) => setCounty(e.target.value)} className={field}>
-          {COUNTY_NAMES.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Kind of record" value={kind} onChange={(e) => setKind(e.target.value as RecordKind)} className={field}>
-          {RECORD_KINDS.map(([v, l]) => (
-            <option key={v} value={v}>
-              {l}
-            </option>
-          ))}
-        </select>
-        <label className={`${secondary} cursor-pointer`}>
-          Pick a CSV
-          <input
-            type="file"
-            accept=".csv,text/csv,text/plain"
-            className="sr-only"
-            aria-label="Records file"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              if (file) setText(await file.text());
-            }}
-          />
-        </label>
-      </div>
-      <textarea
-        aria-label="Records"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        rows={6}
-        placeholder={'Cause Number,Decedent,Date Filed,Property Address\n2026-123,John A Smith,5/8/2026,1209 W Ohio Ave'}
-        className={`${field} w-full font-mono text-xs`}
-      />
-      <button type="button" className={secondary} disabled={busy || !text.trim()} onClick={send}>
-        {busy ? 'Matching…' : 'Add to the lists'}
-      </button>
-      {error && <p className="text-xs text-red-300">{error}</p>}
-      {result && (
-        <div className="text-xs text-gray-300 space-y-1" role="status" data-testid="records-result">
-          <p>
-            Read {result.read.toLocaleString()} row{result.read === 1 ? '' : 's'}: {result.added.toLocaleString()} added
-            {result.already ? `, ${result.already.toLocaleString()} already in` : ''}
-            {result.unmatchedCount ? `, ${result.unmatchedCount.toLocaleString()} not matched to a home` : ''}. Outreach's Likely to sell list picks the new ones up in a few minutes.
-          </p>
-          {result.unmatched.length > 0 && (
-            <ul className="text-gray-500 list-disc pl-5">
-              {result.unmatched.map((u) => (
-                <li key={u.line}>
-                  Line {u.line}: {u.text || '(empty)'}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-      {counts.length > 0 && (
-        <p className="text-xs text-gray-500" data-testid="records-counts">
-          On file: {counts.map((c) => `${COUNTY_NAMES.find(([v]) => v === c.county)?.[1] ?? c.county} ${RECORD_KINDS.find(([v]) => v === c.kind)?.[1] ?? c.kind} ${c.count.toLocaleString()}`).join(' · ')}
+    <>
+      {error && (
+        <p className="text-sm text-red-300" role="alert">
+          The county lists couldn't be read: {error}
         </p>
       )}
-    </section>
+      <RecordsInbox files={files} onChange={changed} />
+      {asks && <AskOffices asks={asks} onChange={changed} />}
+      <RecordsUpload version={version} onAdded={changed} />
+    </>
   );
 }
-type Signals = { source: { syncedAt: string; fetched: number; added: number; updated: number; error?: string } | null; stacked: number; total: number };
 
 /** The appraisal roll and the city's records behind the lists: when each was read, and a button to read it now. */
 function SourcesCard() {
@@ -222,6 +150,7 @@ function SourcesCard() {
   const row = 'border border-[#2A2A2A] rounded p-4 flex flex-wrap items-center justify-between gap-3';
   return (
     <div className="space-y-4">
+      <CountyRecords />
       <section className={row} aria-label="Appraisal roll">
         <span className="min-w-0">
           <span className="block text-sm font-medium text-white">Owners · Midland appraisal roll</span>
@@ -254,24 +183,6 @@ function SourcesCard() {
         <button type="button" className={secondary} disabled={busy !== null} onClick={() => run('records')}>
           {busy === 'records' ? 'Starting…' : 'Sync records'}
         </button>
-      </section>
-
-      <RecordsUpload />
-
-      <section className="border border-dashed border-[#333] rounded p-4" aria-label="By hand">
-        <span className="block text-sm font-medium text-white">By hand</span>
-        <span className="block text-xs text-gray-500 mt-0.5">
-          Use Auction above to record courthouse sales. Tax-delinquent, probate, lis pendens, divorce and eviction lists go in the upload above.
-        </span>
-        <a
-          href={RECORDS_REQUESTS}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-block mt-2 text-sm text-[#7fb2e5] underline underline-offset-2"
-        >
-          Records request letters to the county
-        </a>
-        <span className="block text-xs text-gray-500 mt-0.5">Fill them in and send them; the files the offices send back are what the upload takes.</span>
       </section>
 
       {note && (
