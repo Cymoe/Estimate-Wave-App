@@ -1,0 +1,111 @@
+name: One-time read-only list check
+on:
+  push:
+    branches: [claude/epic-rubin-a8qhcz]
+    paths: ['.github/workflows/tmp-list-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Read counts, print them sealed
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          PUB: MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAncNtK+pGrnQJNL6qsx3j7yfVv3kGrV+mOQg2QnADR3dVjW7psUWcNlxQ1GqXaTqIjjrunN4TbJlSmK57J0mw4BC2dggG1QgTcAvMvqHrlCNSJeiTv+rMyEmcQA+O+K8HthV6rFLNnNlmEb7AlEc28+Ul1tcrCHsQGAeDCCuUOVxvTx+aD3ENIOvw0l2HSAdBi32H26i410maIKkQayDpRStNrfM98n84BNKJZOV7TfvrsoPLqv2WddJzBLwycNS2m/lzI/nuKWHLV1AvAn0TRodCsO5B6RFJagIRTmlhXjv0ZP0lW4++yzpRGZ/FKkKcuPPvTtr0zJjNhAfmqGJzeQ+dQlepGrJzntDib7hy/S7PdQya4l+u2NfkTREtIGenEusnDV/xTZD8IFGIEhduVHJOr4oRvrvYcC4yR3FOPZqVwlFMO07sjj9VMb5H+X/caEV5VqQ3MciSQLU55CgOWLR5CXQ3CZZDdyq6PmpaytvV7GEEWG6Yvj5PZolggE7LAgMBAAE=
+        run: |
+          node --input-type=module <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import c from "node:crypto";
+          const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
+          if (key?.match(/^(?:dev|prod|preview):([a-z0-9-]+)\|.+$/)?.[1] !== "basic-owl-573") throw Error("Wrong deployment");
+          // Read-only queries that already exist. Nothing is printed unsealed.
+          const read = (name, args = {}) => {
+            const r = spawnSync("../../node_modules/.bin/convex", ["run", name, JSON.stringify(args)],
+              { encoding: "utf8", timeout: 60000, env: { ...process.env, CONVEX_DEPLOY_KEY: key } });
+            try { if (r.status === 0) return JSON.parse(r.stdout); } catch {}
+            return { failed: name };
+          };
+          for (let i = 0; i < 0; i++) {
+            const q = read("outreach:readiness").lookupQueue;
+            if (q && !q.running && !q.waiting) break;
+            await new Promise(r => setTimeout(r, 12000));
+          }
+          const table = (name, limit) => {
+            const r = spawnSync("../../node_modules/.bin/convex", ["data", name, "--limit", String(limit), "--format", "json"],
+              { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 28, env: { ...process.env, CONVEX_DEPLOY_KEY: key } });
+            try { if (r.status === 0) return JSON.parse(r.stdout); } catch {}
+            return [];
+          };
+          const lists = Object.fromEntries(table("outreachLists", 200).map(l => [l._id, l.title]));
+          const budgets = table("outreachBudgets", 6).map(b => ({ list: lists[b.listId], made: new Date(b._creationTime).toISOString(),
+            usedMicros: b.usedMicros, blocked: b.blocked, phones: b.callablePhones, emails: b.verifiedEmails, providers: b.providers }));
+          const queued = {};
+          for (const q of table("outreachQueue", 1000)) { const n = [lists[q.listId], q.state, q.freeWaits ? "waited" : ""].join("|"); queued[n] = (queued[n] ?? 0) + 1; }
+          const out = { at: new Date().toISOString(), queue: read("outreach:readiness").lookupQueue, budgets, queued,
+            treg: table("sourcePace", 200).filter(p => p.source.startsWith("treg")).map(p => [p.source, p.reason, new Date(p.nextAt).toISOString()]),
+            usage: table("outreachLiteUsage", 5).map(u => [u.month, u.reserved]), holds: read("outreach:creditHolds"),
+            gaps: [...new Set(budgets.map(b => b.list).filter(Boolean))].slice(0, 3).map(l => [l, read("outreach:listGaps", { title: l })]) };
+          // Counts for the newest lookup's list. Rows never leave this step.
+          const latest = table("outreachBudgets", 1)[0]?.listId;
+          const on = new Set(table("outreachMembers", 8000).filter(m => m.listId === latest).map(m => m.contactId));
+          const tally = {}; const add = x => { tally[x] = (tally[x] ?? 0) + 1; };
+          for (const p of table("outreachContacts", 8000).filter(p => on.has(p._id))) {
+            add("owners"); add(`reach ${p.person ? "person" : p.company ? "company, no person" : "individual"}/${p.phones?.length ? "phone" : "-"}/${p.emails?.length ? "email" : "-"}`);
+            for (const f of ["person", "phone", "email"]) { const e = p.enrichment?.[f]; if (!e) continue; add(`${f} status ${e.status}`);
+              if (e.error) add(`${f} error ${e.error.replace(/\d{4,}/g, "#").slice(0, 70)}`);
+              for (const t of e.tries ?? []) add(`${f} ${t.source} ${t.outcome}${t.outcome === "skipped" || t.outcome === "error" ? " " + (t.note ?? "").replace(/\d{4,}/g, "#").slice(0, 60) : ""}`); }
+          }
+          const seen = x => { try { return table(x, 500); } catch { return []; } };
+          const title = id => (lists[id] ?? "").slice(0, 12);
+          const cross = {}; const put = x => { cross[x] = (cross[x] ?? 0) + 1; };
+          for (const p of table("outreachContacts", 8000)) {
+            const l = (p.listIds ?? []).map(title).find(t => /^(Landlords|Company inv)/.test(t)); if (!l || !p.company) continue;
+            const tries = p.enrichment?.person?.tries ?? []; const said = s => { const t = tries.filter(t => t.source === s).at(-1); return t ? t.outcome === "error" ? "error " + (t.note ?? "").slice(0, 32) : t.outcome : "not asked"; };
+            const c = said("claude"); if (!/skipped|not asked/.test(c)) put(`${l} claude ${c} -> ${p.phones?.length ? "phone" : "no phone"} ${p.emails?.length ? "email" : "no email"}`);
+            if (p.person) { if (/429/.test(said("tx-comptroller"))) put(`${l} named, state error, named by ${p.person.source}`); continue; }
+            put(`${l} NO NAME: state ${said("tx-comptroller")} | roll ${said("roll")} | opensos ${said("opensosdata")} | exa ${said("exa")} | claude ${c}`);
+            put(`${l} NO NAME kind: ${/\b(TRUST|ESTATE)\b/i.test(p.company) ? "trust/estate" : /\b(LP|LTD|L P)\b/i.test(p.company) ? "LP" : /\bLLC|L L C\b/i.test(p.company) ? "LLC" : /\bINC|CORP/i.test(p.company) ? "corp" : "other"} mailed ${p.mailing?.state === "TX" ? "in Texas" : "outside Texas"}`);
+          }
+          out.cross = cross;
+          const newest = table("outreachBudgets", 1)[0]?.listId; const held = {}; const add2 = x => { held[x] = (held[x] ?? 0) + 1; };
+          const mids = Object.keys(lists).filter(i => /^Company inv/.test(lists[i] ?? ""));
+          for (const p of table("outreachContacts", 8000)) for (const [n, ids] of [["landlords", [newest]], ["investors", mids]]) {
+            if (!(p.listIds ?? []).some(i => ids.includes(i))) continue;
+            const who = new Set(["phone", "email"].flatMap(f => (p.enrichment?.[f]?.tries ?? []).filter(t => /identity (needs )?review/.test(t.note ?? "")).map(t => t.source)));
+            const reach = p.phones?.length || p.emails?.length ? "reached" : "nothing yet";
+            if (who.size) { add2(`${n} ${reach}: some answer held`); for (const w of who) add2(`${n} ${reach}: held ${w}`); } else add2(`${n} ${reach}: none held`);
+          }
+          out.held = held;
+          out.usa = { mode: table("sourcePace", 200).filter(p => p.source.startsWith("usaskips")).map(p => [p.source, p.reason, p.nextAt]),
+            lists: seen("usaskipsLists").map(l => ({ at: l._creationTime, accepted: !!l.remote, tries: l.tries })),
+            rows: seen("usaskipsRows").map(r => [r.state, r.status, r.left, r._creationTime]),
+            replies: seen("outreachReceipts").filter(r => r.source === "usaskips").map(r => [r._creationTime, r.status, r.billed, r.review]) };
+          const newestAt = table("outreachBudgets", 1)[0]?._creationTime ?? 0;
+          const fails = {}, whys = {}; const bump = (o, x) => { o[x] = (o[x] ?? 0) + 1; };
+          for (const p of table("outreachContacts", 8000).filter(p => on.has(p._id))) for (const f of ["phone", "email"]) {
+            const e = p.enrichment?.[f]; if (!e) continue;
+            const marks = (p[f + "s"] ?? []); if (marks.length) bump(fails, `${f} shown: ${marks.every(m => m.marked) ? "labeled " + marks[0].marked : f === "phone" && marks.every(m => m.unchecked) ? "not checked" : f === "phone" && marks.every(m => m.dnc || m.litigator) ? "dnc" : "good"}`);
+            if (e.status !== "failed") continue;
+            const err = (e.error ?? "").replace(/\d{4,}/g, "#").slice(0, 60);
+            bump(fails, `${f} FAILED ${err} | this run ${Date.parse(e.at) > newestAt - 60000} | other field ${(p[(f === "phone" ? "email" : "phone") + "s"] ?? []).length ? "has" : "none"}`);
+            for (const t of e.tries ?? []) if (t.outcome === "error" || (t.outcome === "skipped" && t.note !== "Not connected")) bump(whys, `${f} [${err.slice(0, 28)}] ${t.source} ${t.outcome}: ${(t.note ?? "").replace(/\d{4,}/g, "#").slice(0, 90)}`);
+            if (/no longer eligible/.test(err) && f === "phone") bump(whys, `ELIGIBLE kind ${/TRUST/i.test(p.name) ? "trust" : /ESTATE/i.test(p.name) ? "estate" : "other"} company ${!!p.company} person ${!!p.person} status ${p.status} name ${p.name}`);
+          }
+          out.fails = fails; out.whys = whys;
+          out.sourceHolds = seen("sourceCredit").map(({ source, note, _creationTime }) => [source, note, new Date(_creationTime).toISOString()]);
+          out.pace = table("sourcePace", 200).map(p => [p.source, p.reason, new Date(p.nextAt).toISOString()]);
+          out.latest = { list: lists[latest], tally };
+          const k = c.randomBytes(32), iv = c.randomBytes(12), g = c.createCipheriv("aes-256-gcm", k, iv);
+          const body = Buffer.concat([g.update(JSON.stringify(out)), g.final()]);
+          const pub = c.createPublicKey({ key: Buffer.from(process.env.PUB, "base64"), type: "spki", format: "der" });
+          console.log("SEALED " + [c.publicEncrypt({ key: pub, oaepHash: "sha256" }, k), iv, g.getAuthTag(), body].map(b => b.toString("base64")).join("."));
+          NODE
+# second look
