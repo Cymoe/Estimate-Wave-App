@@ -58,6 +58,22 @@ afterEach(async () => {
 });
 
 describe('Prospects', () => {
+  test('a long list opens with 100 and shows more when asked, from the start again on another tab', async () => {
+    const many = Array.from({ length: 150 }, (_, i) => ({ ...one, id: `m${i}`, company: `Roofer ${i}` }));
+    const list = api.list as jest.Mock;
+    list.mockImplementation(async (_org: string, { limit = 100 }: { limit?: number }) => many.slice(0, limit));
+    await render();
+    const shown = () => document.body.querySelectorAll('[data-testid="prospects"] li').length;
+    expect(shown()).toBe(100);
+    await click('Show more');
+    expect(list).toHaveBeenLastCalledWith('o1', expect.objectContaining({ limit: 200 }));
+    expect(shown()).toBe(150);
+    expect(button('Show more')).toBeUndefined();
+    await click('Interested');
+    expect(shown()).toBe(100);
+    list.mockImplementation(async () => [one, two]);
+  });
+
   it('names the account, and opens a company with its script and a number to dial', async () => {
     await render();
     expect(document.body.textContent).toContain('Webb Leads');
