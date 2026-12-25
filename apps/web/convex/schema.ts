@@ -1,3 +1,4 @@
+import { PROSPECT_OUTCOMES, PROSPECT_STATUSES } from "./lib/prospects";
 import { defineSchema, defineTable } from "convex/server";
 import { authTables } from "@convex-dev/auth/server";
 import { v } from "convex/values";
@@ -834,6 +835,10 @@ export const adScript = v.object({
   shots: v.optional(v.array(adShot)),
 });
 
+/** Where a business we sell to stands, and how a call to it went (lib/prospects.ts). */
+export const prospectStatus = v.union(...PROSPECT_STATUSES.map((s) => v.literal(s)));
+export const prospectOutcome = v.union(...PROSPECT_OUTCOMES.map((o) => v.literal(o)));
+
 export default defineSchema({
   ...authTables,
   // National Sales Registry's recruiting (recruiting/tables.ts): Jordan's clients, applicants and texts, and the recruiting ads.
@@ -905,6 +910,8 @@ export default defineSchema({
     // link to the company's review page, and the reward for a referral that
     // becomes a signed job. Each card shows in the portal only when set.
     perks: v.optional(v.object({ reviewUrl: v.optional(v.string()), referralReward: v.optional(v.string()) })),
+    // What callers say on Prospects calls (prospects.saveScript); absent means lib/prospects.ts DEFAULT_SCRIPT.
+    prospectScript: v.optional(v.string()),
     // The office line (convex/agent.ts): the owner texts Webb Leads and an agent
     // works the company for them, asking before anything goes out or is spent.
     officeLine: v.optional(
@@ -1283,6 +1290,60 @@ export default defineSchema({
     .index("by_phone", ["phone", "at"])
     .index("by_caller_and_at", ["callerId", "at"])
     .index("by_at", ["at"]),
+
+  // The businesses a company sells to by phone (prospects.ts), from a
+  // spreadsheet. `place` orders each status: new companies best first (below
+  // zero), then the time a missed call or a callback is due, or when it ended.
+  prospects: defineTable({
+    organizationId: v.id("organizations"),
+    importId: v.string(),
+    company: v.string(),
+    phone: v.string(),
+    trade: v.string(),
+    tier: v.optional(v.string()),
+    email: v.optional(v.string()),
+    website: v.optional(v.string()),
+    city: v.optional(v.string()),
+    address: v.optional(v.string()),
+    market: v.optional(v.string()),
+    rating: v.optional(v.number()),
+    reviews: v.optional(v.number()),
+    notes: v.optional(v.string()),
+    contactName: v.optional(v.string()),
+    status: prospectStatus,
+    place: v.number(),
+    lastCalledAt: v.optional(v.string()),
+    lastOutcome: v.optional(prospectOutcome),
+    lastNote: v.optional(v.string()),
+    createdBy: v.id("users"),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_phone", ["organizationId", "phone"])
+    .index("by_status_and_place", ["organizationId", "status", "place"])
+    .index("by_trade_and_place", ["organizationId", "trade", "status", "place"])
+    .index("by_import", ["organizationId", "importId", "lastCalledAt"])
+    .searchIndex("search_company", { searchField: "company", filterFields: ["organizationId"] }),
+
+  // Every sales call to a prospect, and how it went.
+  prospectCalls: defineTable({
+    organizationId: v.id("organizations"),
+    prospectId: v.id("prospects"),
+    callerId: v.id("users"),
+    outcome: prospectOutcome,
+    note: v.optional(v.string()),
+    at: v.string(),
+  })
+    .index("by_prospect", ["prospectId", "at"])
+    .index("by_organization_and_at", ["organizationId", "at"]),
+
+  // How many prospects are in each trade and status, kept as they move.
+  prospectCounts: defineTable({
+    organizationId: v.id("organizations"),
+    trade: v.string(),
+    status: prospectStatus,
+    count: v.number(),
+  }).index("by_place", ["organizationId", "trade", "status"]),
 
   // Homes posted for Midland's monthly courthouse foreclosure auction (first
   // Tuesday; lib/foreclosures.ts), typed in by staff from the county clerk's

@@ -121,6 +121,7 @@ import type * as organizations from "../organizations.js";
 import type * as pricingModes from "../pricingModes.js";
 import type * as projects from "../projects.js";
 import type * as publicEstimates from "../publicEstimates.js";
+import type * as prospects from "../prospects.js";
 import type * as scoutWeekly from "../scoutWeekly.js";
 import type * as emailOutreach from "../emailOutreach.js";
 import type * as seed from "../seed.js";
@@ -243,6 +244,7 @@ declare const fullApi: ApiFromModules<{
   pricingModes: typeof pricingModes;
   projects: typeof projects;
   publicEstimates: typeof publicEstimates;
+  prospects: typeof prospects;
   scoutWeekly: typeof scoutWeekly;
   emailOutreach: typeof emailOutreach;
   seed: typeof seed;

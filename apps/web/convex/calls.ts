@@ -160,7 +160,7 @@ export const removeOldDnc = internalMutation({
 });
 
 /** Someone asked not to be called (on a call, or by calling in): never dialed again. */
-async function addAsked(ctx: MutationCtx, phone: string, by: Id<"users">, note?: string) {
+export async function addAsked(ctx: MutationCtx, phone: string, by: Id<"users">, note?: string) {
   const rows = await ctx.db
     .query("doNotCall")
     .withIndex("by_phone", (q) => q.eq("phone", phone))
