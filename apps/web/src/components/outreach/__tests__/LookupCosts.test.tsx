@@ -14,7 +14,7 @@ const row = {
   id: 'sample', created: 1234, requestId: 'req_demo', source: 'tracerfy', label: 'Sample LLC',
   billed: 'hit', credits: 5, saved: false, reason: 'No contact saved.', candidatePhones: 0, candidateEmails: 0, replayable: true,
 };
-let mockReport: Omit<typeof base, 'capCents'> & { capCents?: number; receipts?: typeof receipts; hasReceiptReview?: boolean };
+let mockReport: Omit<typeof base, 'capCents'> & { capCents?: number; receipts?: typeof receipts; hasReceiptReview?: boolean; atCost?: boolean; costMicros?: number };
 jest.mock('../../../lib/api', () => ({ outreachAPI: {
   watchCosts: (_org: string, _list: string, report: (r: unknown) => void) => {
     report(mockReport);
@@ -122,4 +122,12 @@ it('does not leak a delayed result between list views and handles an empty revie
   expect(el.textContent).not.toContain(row.label);
   await click('Review flagged');
   expect(el.textContent).toContain('No flagged replies remain.');
+});
+
+it('shows the platform owner only what the search companies charge', async () => {
+  mockReport = { ...base, receipts, blocked: 94, atCost: true, costMicros: 2_800_000 };
+  await show();
+  expect(el.querySelector('summary')?.textContent).toBe('Last search · Cost about $2.80 · 0 new phones · 3 new emails');
+  expect(el.textContent).not.toMatch(/wallet|\$19\.46|94/);
+  expect(el.textContent).toContain('to finish it');
 });

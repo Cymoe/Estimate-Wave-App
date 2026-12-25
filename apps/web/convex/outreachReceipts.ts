@@ -154,7 +154,12 @@ export const record = internalMutation({
         receipts.review--;
       }
     }
-    await ctx.db.patch(budget._id, { receipts });
+    // A miss or an out-of-credit refusal costs nothing. The cap keeps counting the
+    // reservation. Only the cost shown to the owner leaves it out.
+    const entry = budget.providers.find(p => p.source === args.source);
+    if (entry?.units && (args.billed === "miss" || args.status === 402))
+      entry.freeMicros = Math.min(entry.usedMicros, (entry.freeMicros ?? 0) + entry.usedMicros / entry.units);
+    await ctx.db.patch(budget._id, { receipts, providers: budget.providers });
     if (args.file) await ctx.scheduler.runAfter(lifetime, internal.outreachReceipts.expire, { id });
     return id;
   },

@@ -18,7 +18,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
-import { fail, isStaff, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
+import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
 import { contactSource } from "./lib/fieldPlan";
@@ -1675,7 +1675,7 @@ export const contacts = query({
   /** unlisted: the owners on no list (kept from deleted lists because they were worked), in place of a list. */
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), unlisted: v.optional(v.boolean()) },
   handler: async (ctx, { organizationId, listId, unlisted }) => {
-    const { organization } = await requirePro(ctx, organizationId);
+    const { user, organization } = await requirePro(ctx, organizationId);
     const all = await contactsOf(ctx, organizationId);
     const list = listId ? await ctx.db.get(listId) : null;
     const order = list && list.organizationId === organizationId ? listOrder(list.definition) : undefined;
@@ -1721,6 +1721,8 @@ export const contacts = query({
       rows,
       coverage: coverageOf(picked),
       balanceCents: organization.walletBalanceCents ?? 0,
+      /** The viewer owns the platform and pays the sources directly: no wallet, no prices. */
+      atCost: isSuperAdmin(user),
       /** Phones the company can still find free (its first FREE_LOOKUPS). */
       freeLookups: freeLookupsLeft(organization),
       bulkDnc: phoneScrub(process.env).connected && !simulating(),
@@ -1761,7 +1763,7 @@ const UNLISTED_COUNT_MAX = 1000;
 export const contactsPage = query({
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), unlisted: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, { organizationId, listId, unlisted, cursor }) => {
-    const { organization } = await requirePro(ctx, organizationId);
+    const { user, organization } = await requirePro(ctx, organizationId);
     const paging = { cursor: cursor ?? null, numItems: ownersPage() };
     const list = listId ? await ctx.db.get(listId) : null;
     let picked: Doc<"outreachContacts">[] = [];
@@ -1820,6 +1822,8 @@ export const contactsPage = query({
       cursor: next,
       facts: {
         balanceCents: organization.walletBalanceCents ?? 0,
+        /** The viewer owns the platform and pays the sources directly: no wallet, no prices. */
+        atCost: isSuperAdmin(user),
         freeLookups: freeLookupsLeft(organization),
         bulkDnc: phoneScrub(process.env).connected && !simulating(),
         screeningPriced: screeningPriced(),
@@ -3423,9 +3427,11 @@ const enrichDef = mutationDef({
       }
       if (open.length) jobs.push({ contact: c, fields: open, rows, retrySources: Object.keys(retrySources).length ? retrySources : undefined });
     }
-    const prices = jobs.filter((j) => j.fields.includes("phone")).map((j) => phoneCents(j.contact));
+    // The platform's owner pays the sources directly, so nothing is charged to a wallet for their lookups.
+    const atCost = isSuperAdmin(user);
+    const prices = atCost ? [] : jobs.filter((j) => j.fields.includes("phone")).map((j) => phoneCents(j.contact));
     const phones = prices.length;
-    const answers = jobs.filter((j) => j.fields.includes("research")).length;
+    const answers = atCost ? 0 : jobs.filter((j) => j.fields.includes("research")).length;
     const balance = organization.walletBalanceCents ?? 0;
     // Lookups still running are charged when they land, so what they could cost is spoken for already.
     const running = phones || answers ? await heldLookups(ctx, organizationId) : { phones: [], research: 0 };
@@ -3501,7 +3507,7 @@ const enrichDef = mutationDef({
         at: now,
         notBefore: Date.now() + delay,
         state: "queued",
-        ...(isSampleRun(contact) ? { free: true } : remaining.includes("phone") ? { phoneCents: phoneCents(contact) } : {}),
+        ...(isSampleRun(contact) ? { free: true } : remaining.includes("phone") ? { phoneCents: atCost ? 0 : phoneCents(contact) } : {}),
       });
     }
     // One pump now, and one for each later turn of a sister company.
@@ -3556,6 +3562,7 @@ export async function heldLookups(ctx: QueryCtx | MutationCtx, organizationId: I
     const rows = await ctx.db.query("outreachQueue").withIndex("by_state_and_organization", (q) => q.eq("state", state).eq("organizationId", organizationId)).collect();
     for (const r of rows) {
       if (r.free) continue;
+      if (r.phoneCents === 0) continue;
       if (r.fields.includes("phone")) held.phones.push(r.phoneCents ?? UNLOCK_CENTS);
       if (r.fields.includes("research")) held.research++;
     }
@@ -4839,7 +4846,9 @@ const recordEnrichmentDef = mutationDef({
     const shared = source === "shared" || isSampleRun(c) || Boolean(simulated);
     const tregActivity = cellFor(cells, field).tregActivity;
     const mark = { budgetId, ...(tregActivity ? { tregActivity } : {}), ...(simulated ? { simulated: true } : {}) };
-    const price = shared ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
+    // The platform's owner pays the sources directly (enrich).
+    const asker = found && requestedBy ? await ctx.db.get(requestedBy) : null;
+    const price = shared || (asker && isSuperAdmin(asker)) ? 0 : field === "phone" ? phoneCents(c) : field === "research" ? RESEARCH_CENTS : 0;
     let chargedCents = 0;
     let unpaid = false;
     // A company's first phones found are on the house (FREE_LOOKUPS): counted on the company, nothing charged.
