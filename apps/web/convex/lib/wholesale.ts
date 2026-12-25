@@ -1,7 +1,7 @@
 // The wholesale lists (Outreach, Webb Leads staff only): owners of a property with a record that often comes before a
 // sale. Each list is one kind of record; "best" is a property on two kinds or more. Unlike the likely-to-sell list
 // these take lots, commercial buildings and company owners too. An owner with a property posted for the courthouse
-// foreclosure sale is listed like any other, but can't be looked up, written to or exported (lib/foreclosureHold.ts).
+// foreclosure sale is listed like any other.
 // Pure functions, free of server imports.
 import type { Property } from "./outreach";
 

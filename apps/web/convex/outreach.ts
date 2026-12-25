@@ -27,7 +27,7 @@ import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, rece
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
-import { HELD_TEXT, heldAmong } from "./lib/foreclosureHold";
+import { kindsLeft, seenAs, seenBy, seenIds, seesList } from "./lib/ownersSeen";
 import { isWholesaleKey, wholesaleKeyOf, wholesaleOn } from "./lib/wholesale";
 import { listsState, onDoNotCall } from "./calls";
 import { mutationDef, queryDef } from "./lib/actor";
@@ -903,21 +903,11 @@ const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = 
   ...(l.fresh && Date.parse(l.fresh.at) > Date.now() - FRESH_DAYS * 24 * 3600_000 ? { fresh: { since: l.fresh.since, count: l.fresh.count } } : {}),
 });
 
-/** A wholesale list goes only into a company whose people are all Webb Leads staff: everyone in a company sees its owners. */
-async function staffCompany(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
-  const members = await ctx.db.query("memberships").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
-  for (const m of members) {
-    const member = await ctx.db.get(m.userId);
-    if (member && !isStaff(member)) fail("FORBIDDEN", "Wholesale lists are private to Webb Leads staff, and this company has members who aren't. Switch to a company with only staff in it.");
-  }
-}
-
 /** Seller record combinations are staff research. The ordinary Likely to sell list stays available to Pro users. */
 async function checkSellerFilters(ctx: QueryCtx | MutationCtx, user: Doc<"users">, organizationId: Id<"organizations">, def: Definition) {
   if (def.who === "wholesale" || def.wholesale !== undefined) {
     if (!isStaff(user)) fail("FORBIDDEN", "Wholesale lists are only for Webb Leads staff.");
     if (def.who !== "wholesale" || !isWholesaleKey(def.wholesale) || !isSellerCounty(def.county) || def.sellerLists || def.minSellerLists !== undefined) fail("INVALID", "Pick one of the wholesale lists in Midland or Ector County.");
-    await staffCompany(ctx, organizationId);
     return;
   }
   if (!def.sellerLists && def.minSellerLists === undefined) return;
@@ -1115,6 +1105,12 @@ export async function contactForList(
   };
 }
 
+/** An owner as this person sees them on one of the company's lists. */
+async function inListAs(ctx: QueryCtx, user: Doc<"users">, c: Doc<"outreachContacts">, list: Doc<"outreachLists">, member?: Doc<"outreachMembers">) {
+  const shown = seenAs(user, c) && await contactForList(ctx, c, list, member);
+  return shown ? seenAs(user, c, shown) : null;
+}
+
 /** Just before a land campaign, check the parcel itself as well as the list snapshot. */
 export async function matchingLandParcel(ctx: QueryCtx, c: Doc<"outreachContacts">, list: Doc<"outreachLists">) {
   if (!c.property || !c.listIds.includes(list._id) || c.organizationId !== list.organizationId || list.removing || list.definition.who !== "land") return false;
@@ -1234,6 +1230,7 @@ export const extend = mutation({
     const { user } = await requirePro(ctx, organizationId);
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
+    if (list.definition.who === "wholesale") await requireStaff(ctx);
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
     if (list.prospectTrade) fail("INVALID", "Add businesses to this list in Prospects.");
     if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
@@ -1368,7 +1365,7 @@ export const dropUnlisted = internalMutation({
         continue;
       }
       const others = await Promise.all(listIds.map((id) => ctx.db.get(id)));
-      const kinds = [...new Set(others.flatMap((l) => (l ? [l.definition.who] : [])))];
+      const kinds = kindsLeft(c, others.map((l) => l?.definition.who));
       await ctx.db.patch(c._id, { listIds, kinds, ...filing({ ...c, listIds }), updatedAt: nowIso() });
       await ctx.db.delete(m._id);
     }
@@ -1389,7 +1386,7 @@ export const listsDef = queryDef({
     const { user } = await requirePro(ctx, organizationId);
     const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
     // A list being deleted (its last owners still coming off it in the background) is gone already.
-    return lists.filter((l) => !l.removing && (l.definition.who !== "wholesale" || isStaff(user))).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
+    return lists.filter((l) => !l.removing && seesList(user, l)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
   },
 });
 export const lists = query(listsDef);
@@ -1650,15 +1647,6 @@ const contactView = (
 });
 export type ContactView = ReturnType<typeof contactView>;
 
-/**
- * Owners as this person may see them: the wholesale lists' owners only for Webb Leads staff (createDef already keeps
- * those lists to all-staff companies; this covers someone who joins one later).
- */
-const seenBy = (user: Doc<"users">, rows: Doc<"outreachContacts">[]) => (isStaff(user) ? rows : rows.filter((c) => !c.kinds.includes("wholesale")));
-
-/** An owner posted for foreclosure, as the page gets them: why they're on hold, and nothing to reach them by. */
-const ON_HOLD = { hold: HELD_TEXT, phones: [], emails: [] };
-
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */
 export type SignalBadge = { kind: Doc<"signals">["kind"]; date: string; detail: string; fresh?: boolean };
 
@@ -1756,11 +1744,12 @@ export const contacts = query({
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), unlisted: v.optional(v.boolean()) },
   handler: async (ctx, { organizationId, listId, unlisted }) => {
     const { organization, user } = await requirePro(ctx, organizationId);
-    const all = seenBy(user, await contactsOf(ctx, organizationId));
+    const stored = (await contactsOf(ctx, organizationId)).filter((c) => seenAs(user, c));
+    const all = seenBy(user, stored);
     const list = listId ? await ctx.db.get(listId) : null;
     const order = list && list.organizationId === organizationId ? listOrder(list.definition) : undefined;
-    const selected = all.filter((c) => (unlisted ? c.listIds.length === 0 : !listId || c.listIds.includes(listId)));
-    const scoped = list ? await Promise.all(selected.map((c) => contactForList(ctx, c, list))) : selected;
+    const selected = list && !seesList(user, list) ? [] : stored.filter((c) => (unlisted ? c.listIds.length === 0 : !listId || c.listIds.includes(listId)));
+    const scoped = list ? await Promise.all(selected.map((c) => inListAs(ctx, user, c, list))) : seenBy(user, selected);
     const picked = scoped.filter((c): c is Doc<"outreachContacts"> => c !== null)
       .sort((a, b) => (order ? order.key(b) - order.key(a) || a.name.localeCompare(b.name) : b.createdAt.localeCompare(a.createdAt) || a.name.localeCompare(b.name)));
     // Sister entities across all the company's contacts, not only this list.
@@ -1792,11 +1781,10 @@ export const contacts = query({
     }
     const index = await knownOf(ctx, organizationId);
     const offers = sourceOffers(ctx, listId, isSuperAdmin(user));
-    const held = await heldAmong(ctx, picked);
     const rows = [];
     for (const [i, c] of picked.entries()) {
       const shown = gone.has(c._id) ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)), ...(held(c) ? ON_HOLD : {}) });
+      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)) });
     }
     return {
       rows,
@@ -1846,7 +1834,8 @@ export const contactsPage = query({
   handler: async (ctx, { organizationId, listId, unlisted, cursor }) => {
     const { organization, user } = await requirePro(ctx, organizationId);
     const paging = { cursor: cursor ?? null, numItems: ownersPage() };
-    const list = listId ? await ctx.db.get(listId) : null;
+    const asked = listId ? await ctx.db.get(listId) : null;
+    const list = asked && seesList(user, asked) ? asked : null;
     let picked: Doc<"outreachContacts">[] = [];
     let next: string | null = null;
     // On a list: when each owner joined it, so the ones it picked up on its own lately can be told apart.
@@ -1857,7 +1846,7 @@ export const contactsPage = query({
         for (const m of read.page) joinedAt.set(m.contactId, new Date(m._creationTime).toISOString());
         const owners = await Promise.all(read.page.map(async (m) => {
           const c = await ctx.db.get(m.contactId);
-          return c ? contactForList(ctx, c, list, m) : null;
+          return c ? inListAs(ctx, user, c, list, m) : null;
         }));
         picked = owners.filter((c): c is Doc<"outreachContacts"> => c !== null);
         next = read.isDone ? null : read.continueCursor;
@@ -1866,11 +1855,9 @@ export const contactsPage = query({
       const read = unlisted
         ? await ctx.db.query("outreachContacts").withIndex("by_organization_and_on_lists", (q) => q.eq("organizationId", organizationId).eq("onLists", 0)).paginate(paging)
         : await ctx.db.query("outreachContacts").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).order("desc").paginate(paging);
-      picked = read.page;
+      picked = seenBy(user, read.page);
       next = read.isDone ? null : read.continueCursor;
     }
-    picked = seenBy(user, picked);
-    const held = await heldAmong(ctx, picked);
     // Sister entities across all the company's contacts, not only this page: each family read once, by its index.
     const families = new Map<string, Array<{ id: Id<"outreachContacts">; name: string }>>();
     const related = async (c: Doc<"outreachContacts">) => {
@@ -1879,7 +1866,7 @@ export const contactsPage = query({
       let kin = families.get(f);
       if (!kin) {
         const owners = await ctx.db.query("outreachContacts").withIndex("by_organization_and_family", (q) => q.eq("organizationId", organizationId).eq("family", f)).take(PEERS_MAX);
-        kin = owners.filter(isCompany).map((o) => ({ id: o._id, name: o.name }));
+        kin = seenBy(user, owners).filter(isCompany).map((o) => ({ id: o._id, name: o.name }));
         families.set(f, kin);
       }
       return kin.filter((r) => r.id !== c._id);
@@ -1893,7 +1880,7 @@ export const contactsPage = query({
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)), ...(held(c) ? ON_HOLD : {}) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)) });
     }
     if (cursor) return { rows, cursor: next };
     const onNone = await ctx.db
@@ -1986,16 +1973,14 @@ export const changes = query({
     const rows = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
     const offers = sourceOffers(ctx, listId, isSuperAdmin(user));
-    const visible = seenBy(user, changed);
-    const held = await heldAmong(ctx, visible);
-    for (const original of visible) {
-      const c = list ? await contactForList(ctx, original, list) : original;
+    for (const original of changed) {
+      const c = list ? await inListAs(ctx, user, original, list) : seenAs(user, original);
       if (!c) continue;
       const signals = c.signals ? badgesOf(c.signals, fresh) : c.property ? await signalsFor(ctx, c.property.parcelId, fresh) : [];
       // A lead deleted in Leads leaves its owner New here, as the full read shows it.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status), ...(held(c) ? ON_HOLD : {}) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status) });
     }
     return { ...facts, reload: false as const, rows, upTo: changed.reduce((latest, c) => (c.updatedAt && c.updatedAt > latest ? c.updatedAt : latest), since) };
   },
@@ -2037,9 +2022,9 @@ export const textBlocked = query({
 export const properties = query({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), listId: v.optional(v.id("outreachLists")) },
   handler: async (ctx, { organizationId, contactId, listId }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c)) fail("NOT_FOUND", "That owner isn't here any more");
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
     if (listId && !c.listIds.includes(listId)) fail("NOT_FOUND", "That owner is not on this list.");
     const county = knownCounty(list?.definition.county ?? await countyOfOwner(ctx, c));
@@ -2134,9 +2119,9 @@ const PERSON_MAX = 60;
 export const person = query({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), name: v.string() },
   handler: async (ctx, { organizationId, contactId, name }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c)) fail("NOT_FOUND", "That owner isn't here any more");
     const county = knownCounty(await countyOfOwner(ctx, c));
     const facts = await personFacts(ctx, county, name, PERSON_MAX);
     return { ...facts, city: cityOf(county), deals: hasDeedHistory(county) };
@@ -2215,9 +2200,9 @@ export const MAP_SECOND = 5;
 export const connections = query({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), name: v.optional(v.string()) },
   handler: async (ctx, { organizationId, contactId, name }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "That owner isn't here any more");
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c)) fail("NOT_FOUND", "That owner isn't here any more");
     const county = knownCounty(await countyOfOwner(ctx, c));
     const nodes = new Map<string, { key: string; name: string; ring: 0 | 1 | 2; deals: number; via?: string }>();
     const links: Array<Deal & { fromKey: string; toKey: string }> = [];
@@ -2396,9 +2381,9 @@ export const sources = query({
 export const setBirthYear = mutation({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), key:v.string(), year:v.union(v.number(),v.null()) },
   handler: async (ctx,{organizationId,contactId,key,year}) => {
-    await requirePro(ctx,organizationId);
+    const { user } = await requirePro(ctx,organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual contact.");
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !individual(c) || c.key !== key) fail("NOT_FOUND","Refresh this individual contact.");
     if (year !== null && !validBirthYear(year)) fail("INVALID","Enter a valid adult birth year.");
     const recordedAt = nowIso();
     await ctx.db.patch(contactId,{ownerBirth:{year,identity:freeIdentity(c),recordedAt},...(year===null?{ageHints:undefined}:{}),updatedAt:recordedAt});
@@ -2414,9 +2399,9 @@ export const setBirthYear = mutation({
 export const setStatus = mutation({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), status: outreachRowStatus, note: v.optional(v.string()) },
   handler: async (ctx, { organizationId, contactId, status, note }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const contact = await ctx.db.get(contactId);
-    if (!contact || contact.organizationId !== organizationId) fail("NOT_FOUND", "No such contact");
+    if (!contact || contact.organizationId !== organizationId || !seenAs(user, contact)) fail("NOT_FOUND", "No such contact");
     // No note sent leaves the one there; an empty one clears it.
     const text = note === undefined ? contact.note : note.trim() || undefined;
     await ctx.db.patch(contactId, { status, note: text, updatedAt: nowIso() });
@@ -2668,8 +2653,7 @@ export const sendToLeads = mutation({
     const { user } = await requirePro(ctx, organizationId);
     const raw = await ctx.db.get(contactId);
     const contact = raw && listId ? await contactForList(ctx, raw, await requireList(ctx, organizationId, listId)) : raw;
-    if (!contact || contact.organizationId !== organizationId) fail("NOT_FOUND", "No such contact");
-    if ((await heldAmong(ctx, [raw]))(raw!)) fail("INVALID", HELD_TEXT);
+    if (!raw || !contact || contact.organizationId !== organizationId || !seenAs(user, raw)) fail("NOT_FOUND", "No such contact");
     // Another company of the same person already in Leads: this one joins that lead.
     const people = alongside?.length ? await operatorsAmong(ctx, organizationId, [contact], alongside) : undefined;
     const key = people?.keyOf(contactId);
@@ -2779,10 +2763,9 @@ export const sendManyToLeads = mutation({
     const peers: Peers = new Map();
     const sending: Doc<"outreachContacts">[] = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
-    const held = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
     for (const id of new Set(contactIds)) {
       const raw = await ctx.db.get(id);
-      if (raw && held(raw)) continue;
+      if (raw && !seenAs(user, raw)) continue;
       const contact = raw && list ? await contactForList(ctx, raw, list) : raw;
       if (contact && contact.organizationId === organizationId) sending.push(contact);
     }
@@ -2844,7 +2827,7 @@ async function removeStep(ctx: MutationCtx, list: Doc<"outreachLists">, alsoWork
         afterLookup = alsoWorked ? "drop" : "keep";
       }
     }
-    const kinds = [...new Set(listIds.map((id) => whoOf.get(id)).filter((w): w is Doc<"outreachLists">["definition"]["who"] => w !== undefined))];
+    const kinds = kindsLeft(c, listIds.map((id) => whoOf.get(id)));
     await ctx.db.patch(c._id, { listIds, kinds, ...filing({ ...c, listIds }), ...(afterLookup ? { afterLookup } : {}), updatedAt: nowIso() });
     await leaveLists(ctx, c._id, listId);
   }
@@ -2970,6 +2953,7 @@ export const remove = mutation({
     await requirePro(ctx, organizationId);
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
+    if (list.definition.who === "wholesale") await requireStaff(ctx);
     const step = await removeStep(ctx, list, alsoWorked === true);
     if (step.more) {
       await ctx.db.patch(listId, { removing: { alsoWorked: alsoWorked === true }, filling: undefined });
@@ -3247,6 +3231,7 @@ export const organizeList = mutation({
     await requirePro(ctx, organizationId);
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
+    if (list.definition.who === "wholesale") await requireStaff(ctx);
     const patch: Partial<Doc<"outreachLists">> = {};
     if (title !== undefined) {
       const t = title.trim().replace(/\s+/g, " ");
@@ -3487,15 +3472,10 @@ const enrichDef = mutationDef({
     const reviewed = new Map(sourceRetries?.map(retry => [retry.contactId, retry]));
     const offers = sourceOffers(ctx, listId, atCost);
     const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; retrySources?: SourceRetries }> = [];
-    const isHeldOwner = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);
-      if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "No such contact");
+      if (!c || c.organizationId !== organizationId || !seenAs(user, c)) fail("NOT_FOUND", "No such contact");
       if (listId && !c.listIds.includes(listId)) fail("INVALID", "This contact left the list. Refresh Outreach.");
-      if (isHeldOwner(c)) {
-        if (contactIds.length === 1) fail("INVALID", HELD_TEXT);
-        continue;
-      }
       const cells = cellsOf(c);
       // The owner's lookups waiting or running, and the fields they still have to fill. A cell marked running that none of
       // them covers has nothing behind it (stuck), and is asked for again like a failed one.
@@ -4809,9 +4789,10 @@ async function clearProgress(ctx: MutationCtx, contactId: Id<"outreachContacts">
 export const progress = query({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const rows = await ctx.db.query("outreachProgress").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).take(1000);
-    return rows.map((r) => ({ contactId: r.contactId, field: r.field, asking: r.asking, tries: r.tries }));
+    const seen = new Set(await seenIds(ctx, user, rows.map((r) => r.contactId)));
+    return rows.filter((r) => seen.has(r.contactId)).map((r) => ({ contactId: r.contactId, field: r.field, asking: r.asking, tries: r.tries }));
   },
 });
 

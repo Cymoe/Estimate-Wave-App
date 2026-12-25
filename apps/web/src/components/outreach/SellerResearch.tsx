@@ -76,8 +76,8 @@ export function SellerResearch() {
         {wholesale ? (
           <p className="text-sm text-gray-400">Tap a list to see its owners, then save it to find phones, email or export. Only Webb Leads staff can see these.</p>
         ) : <p className="text-sm text-gray-400">
-          Review one home at a time. Select any home to see the records behind its score. Homes posted for foreclosure are for research only. Do not contact
-          those owners.
+          Review one home at a time. Select any home to see the records behind its score. Homes posted for
+          foreclosure have their own list under Wholesale lists.
         </p>}
       </header>
       {wholesale ? (
@@ -92,7 +92,7 @@ export function SellerResearch() {
                       label: list.label,
                       blurb: list.blurb,
                       definition: { county, who: 'wholesale', wholesale: list.key },
-                      explanation: `${list.blurb}. Owners with a property posted for the foreclosure auction are marked Do not contact: they can't be looked up, emailed or exported.`,
+                      explanation: `${list.blurb}.`,
                     },
                   })
               : undefined

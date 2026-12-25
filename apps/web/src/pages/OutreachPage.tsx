@@ -1040,8 +1040,7 @@ const OutreachLists: React.FC = () => {
   const counts = useMemo(() => Object.fromEntries(SHOWS.map((s) => [s.value, (data?.rows ?? []).filter(s.has).length])) as Record<Show, number>, [data]);
   // What a lookup would run: never asked, failed, or a "none found" a month old (the sources refresh monthly).
   const needsPhone = (r: OutreachContact) => openToLook(r.enrichment.phone);
-  // Never one who must not be contacted: the server refuses it, so it isn't offered or counted.
-  const hasLock = (r: OutreachContact) => !r.hold && lookupFields(r).length > 0;
+  const hasLock = (r: OutreachContact) => lookupFields(r).length > 0;
   const atCost = Boolean(data?.atCost);
   const unlockCents = data?.unlockCents ?? 100;
   const companyUnlockCents = data?.companyUnlockCents ?? 200;
@@ -1051,7 +1050,7 @@ const OutreachLists: React.FC = () => {
   const balanceCents = data?.balanceCents ?? 0;
   const hitRate = data?.phoneHitRate;
   const researchCents = atCost ? 0 : (data?.researchCents ?? 25);
-  const needsResearch = (r: OutreachContact) => !r.hold && r.enrichment.research?.status !== 'found' && r.enrichment.research?.status !== 'running';
+  const needsResearch = (r: OutreachContact) => r.enrichment.research?.status !== 'found' && r.enrichment.research?.status !== 'running';
   /** "up to $200; about $136 at your 68% hit rate so far", for the most these phones could cost. */
   const estimate = (most: number) => {
     if (hitRate === undefined || most === 0) return `up to ${dollars(most)}`;
@@ -1376,7 +1375,7 @@ const OutreachLists: React.FC = () => {
   // Only owners you can reach go in bulk: a number that's OK to call, an email, or a client you already have. The rest wait for a lookup.
   const reachable = (r: OutreachContact) => r.phones.some(callOk) || r.emails.some((e) => !e.marked) || r.known?.kind === 'client';
   // One that matches a lead you already have is in Leads already: nothing to send (its card says so, and can still link it).
-  const waiting = rows.filter((r) => !r.hold && !r.leadId && r.status !== 'skip' && r.known?.kind !== 'lead');
+  const waiting = rows.filter((r) => !r.leadId && r.status !== 'skip' && r.known?.kind !== 'lead');
   const toSend = waiting.filter(reachable).slice(0, 500);
   // What that number is made of, said on the button: it's neither the list's size nor "Ready to call", since an owner
   // with only an email goes too, and ones already in Leads or skipped don't.

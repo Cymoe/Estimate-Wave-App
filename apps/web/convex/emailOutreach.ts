@@ -45,8 +45,8 @@ import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
 import { verifier, type Verdict } from "./lib/skipTrace";
-import { heldAmong } from "./lib/foreclosureHold";
 import { roomFor, cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
+import { seenAs, seenIds } from "./lib/ownersSeen";
 import { siteUrl } from "./delivery";
 
 /** How many owners one batch drafts. */
@@ -506,14 +506,12 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
     skipped[why] = (skipped[why] ?? 0) + 1;
     (who[why] ??= []).push({ id: contact._id, name: contact.name, ...(note ? { note } : {}) });
   };
-  const held = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
   for (const id of new Set(contactIds)) {
     const contact = await ctx.db.get(id);
     if (!contact || contact.organizationId !== organizationId) continue;
     const to = addressFor(contact.emails, contact.person?.name);
     const state = contact.email?.state;
     if (state === "opted_out") skip("opted_out", contact);
-    else if (held(contact)) skip("foreclosure", contact);
     else if (state === "emailed" || state === "replied") skip("emailed", contact, state === "replied" ? "replied" : undefined);
     else if (state === "scheduled") skip("in_progress", contact);
     else if (!to) {
@@ -538,8 +536,8 @@ export const leftOut = (skipped: Partial<Record<NotEmailed, number>>, who: Parti
 export const check = query({
   args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")) },
   handler: async (ctx, { organizationId, contactIds }) => {
-    await requirePro(ctx, organizationId);
-    const { picks, skipped, who } = await sortOut(ctx, organizationId, contactIds.slice(0, 1000));
+    const { user } = await requirePro(ctx, organizationId);
+    const { picks, skipped, who } = await sortOut(ctx, organizationId, await seenIds(ctx, user, contactIds.slice(0, 1000)));
     return { count: picks.length, sample: picks.filter((p) => p.sample).length, skipped: skippedText(skipped), left: leftOut(skipped, who) };
   },
 });
@@ -615,7 +613,7 @@ export const start = mutation({
     await requireMember(ctx, organizationId, "admin");
     const saved = campaignTemplate ? validateTemplate(campaignTemplate) : useTemplate ? await savedTemplate(ctx, organizationId) : null;
     if (useTemplate && !saved) fail("INVALID", "Save your template first");
-    const { picks: all, skipped } = await sortOut(ctx, organizationId, contactIds);
+    const { picks: all, skipped } = await sortOut(ctx, organizationId, await seenIds(ctx, user, contactIds));
     const picks = all.slice(0, BATCH_MAX);
     const contexts = await draftContexts(ctx, organizationId, listId, picks);
     if (picks.length === 0) return { campaignId: null, count: 0, skipped: skippedText(skipped), more: 0 };
@@ -748,7 +746,7 @@ async function campaignOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organ
 export const campaign = query({
   args: { organizationId: v.id("organizations"), campaignId: v.id("emailCampaigns") },
   handler: async (ctx, { organizationId, campaignId }) => {
-    const { organization } = await requireMember(ctx, organizationId);
+    const { organization, user } = await requireMember(ctx, organizationId);
     const campaign = await campaignOf(ctx, organizationId, campaignId);
     const emails = (await ctx.db.query("outreachEmails").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).collect()).filter((e) => e.status !== "cancelled");
     const byContact = new Map<Id<"outreachContacts">, Doc<"outreachEmails">[]>();
@@ -756,7 +754,7 @@ export const campaign = query({
     const owners = [];
     for (const [contactId, list] of byContact) {
       const c = await ctx.db.get(contactId);
-      if (!c) continue;
+      if (!c || !seenAs(user, c)) continue;
       const context = list.find((e) => e.step === 0)?.listContext;
       owners.push({
         contactId,
@@ -913,7 +911,7 @@ export const claim = internalMutation({
       return null;
     }
     const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
-    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact)) || (await heldAmong(ctx, [contact]))(contact)) {
+    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact))) {
       await dropFromCampaign(ctx, e.campaignId, e.contactId);
       return null;
     }
@@ -1242,9 +1240,9 @@ export const tellContractor = internalAction({
 export const ofOwner = query({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts") },
   handler: async (ctx, { organizationId, contactId }) => {
-    await requireMember(ctx, organizationId);
+    const { user } = await requireMember(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId) return null;
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c)) return null;
     const emails = (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect())
       .filter((e) => e.status !== "cancelled" && e.status !== "draft")
       .sort((a, b) => (a.sentAt ?? String(a.sendAt ?? "")).localeCompare(b.sentAt ?? String(b.sendAt ?? "")) || a.step - b.step);
