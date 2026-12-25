@@ -16,13 +16,6 @@ const SCRUBBED_AT_MOST = 3;
 export type TextLeftOut = "none" | "unchecked" | "flagged" | "landline";
 
 /**
- * A source said the person has died, opted out or is not to be contacted, or they are looked up for an estate. The mark
- * is about the person, so none of their numbers is texted, whichever one carries it. "Not verified yet" is only about an address.
- */
-export const leaveAlone = (r: { phones?: Array<{ marked?: string }>; emails?: Array<{ marked?: string }> }) =>
-  [...(r.phones ?? []), ...(r.emails ?? [])].some((x) => x.marked && x.marked !== "not verified yet");
-
-/**
  * The one number an owner can be texted at, or why there is none. Strict on purpose: only a mobile, only one the
  * Do Not Call scrub actually looked at (it ran, and the number is among the few it checks; a number copied from a
  * related owner was scrubbed there), never one flagged Do Not Call or as a litigator's, never a made-up practice number.

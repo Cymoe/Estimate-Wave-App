@@ -55,20 +55,15 @@ describe("texting owners one by one", () => {
     expect(JSON.stringify(owners)).not.toContain("auction");
   });
 
-  it("never brings up someone reported to have died or opted out, by any of their numbers", async () => {
+  it("still brings up an owner with a marked number, at another of theirs", async () => {
     const t = setup();
     const co = await proCompany(t);
-    const clean = mobile("4325550102");
-    const ids = [
-      await owner(t, co, "ROE DIED", { phones: [mobile("4325550101", { marked: "reported deceased" }), clean] }),
-      await owner(t, co, "ROE OPTED", { phones: [clean], emails: [{ email: "a@example.org", source: "x", marked: "opted out" }] }),
-    ];
-    expect(await nextFor(co, ids)).toEqual({ owners: [], leftOut: { number: 0, blocked: 0, texted: 0, aside: 2 } });
-    // Reported since the line was opened.
-    expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: ids[0], phone: clean.number })).blocked).toMatch(/Skip/);
-    // An address still to be checked says nothing about the person.
-    const fine = await owner(t, co, "ROE FINE", { phones: [clean], emails: [{ email: "b@example.org", source: "x", marked: "not verified yet" }] });
-    expect((await nextFor(co, [fine])).owners).toHaveLength(1);
+    const id = await owner(t, co, "ROE PAT", { phones: [mobile("4325550101", { marked: "reported deceased" }), mobile("4325550102")] });
+    expect((await nextFor(co, [id])).owners.map((o) => o.phone)).toEqual(["4325550102"]);
+    expect(await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: id, phone: "4325550102" })).toEqual({});
+    // Skipped on the page since the line was opened.
+    await t.run((ctx) => ctx.db.patch(id, { status: "skip" }));
+    expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: id, phone: "4325550102" })).blocked).toMatch(/Skip/);
   });
 
   it("keeps a sent text once, takes a mistake back, and leaves them out next time", async () => {

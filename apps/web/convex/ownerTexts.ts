@@ -9,7 +9,7 @@ import { fail, nowIso } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
 import { callingHours, centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
-import { greetingName, leaveAlone, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
+import { greetingName, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
 import { seenAs } from "./lib/ownersSeen";
 import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 
@@ -44,7 +44,7 @@ const savedTemplate = (ctx: Ctx, organizationId: Id<"organizations">) =>
   ctx.db.query("textTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
 
 /** Worked elsewhere or asked for no more: not someone to text now. */
-const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || leaveAlone(c) || c.email?.state === "opted_out" || c.email?.state === "replied";
+const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || c.email?.state === "opted_out" || c.email?.state === "replied";
 
 /** The company's message (the starting one until it's saved), today's count, and whether it's a time to text. */
 export const status = query({

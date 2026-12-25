@@ -32,7 +32,7 @@ const NONE = { number: 0, blocked: 0, texted: 0, aside: 0 };
 
 /** "Left out: 12 with no checked mobile, 3 on a Do Not Call list." */
 function leftOutText(l: TextQueue['leftOut']) {
-  const parts = [l.number && `${l.number} with no checked mobile number`, l.blocked && `${l.blocked} on a Do Not Call list`, l.texted && `${l.texted} texted already, or the same number`, l.aside && `${l.aside} skipped, answered, in Leads or not to be contacted`].filter(Boolean);
+  const parts = [l.number && `${l.number} with no checked mobile number`, l.blocked && `${l.blocked} on a Do Not Call list`, l.texted && `${l.texted} texted already, or the same number`, l.aside && `${l.aside} skipped, answered or in Leads`].filter(Boolean);
   return parts.length ? `Left out: ${parts.join(', ')}.` : '';
 }
 
