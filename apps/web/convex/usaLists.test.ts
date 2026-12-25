@@ -86,3 +86,23 @@ test("one person alone gets the quick single trace; company joins a list; off me
   vi.stubEnv("OUTREACH_USASKIPS_LISTS", "off");
   expect(await t.mutation(lists.route, {})).toHaveProperty("waitMs");
 });
+
+test("two lists out of credit never wait on each other", async () => {
+  const { t, ids } = await people(2);
+  const [first, second] = await t.run(async ctx => {
+    const made = [];
+    for (const row of ids) {
+      const id = await ctx.db.insert("usaskipsLists", { key: "key-" + row, busyUntil: 0, tries: 0 });
+      await ctx.db.patch(row, { state: "sent", listId: id });
+      made.push(id);
+    }
+    return made;
+  });
+  // A list already accepted may still hand credits back, so it is worth the wait.
+  await t.run(ctx => ctx.db.patch(second, { remote: "job" }));
+  await t.mutation(lists.short, { id: first });
+  expect(await t.mutation(lists.take, { id: ids[0], leave: false })).toBeNull();
+  await t.run(ctx => ctx.db.patch(second, { remote: undefined }));
+  await t.mutation(lists.short, { id: first });
+  expect(await t.mutation(lists.take, { id: ids[0], leave: false })).toMatchObject({ status: 402 });
+});

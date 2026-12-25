@@ -160,7 +160,8 @@ export const short = internalMutation({
   handler: async (ctx, { id }): Promise<void> => {
     const l = await ctx.db.get(id);
     if (!l) return;
-    const others = (await ctx.db.query("usaskipsLists").take(2)).length > 1;
+    // Only an accepted list holds credits. Two that were both refused would wait on each other.
+    const others = (await ctx.db.query("usaskipsLists").take(OPEN_LISTS)).some(o => o._id !== id && o.remote);
     const rows = await rowsOf(ctx, id);
     if (others) return void await ctx.db.patch(id, { busyUntil: Date.now() + 10_000 });
     if (rows.length > 1) {
