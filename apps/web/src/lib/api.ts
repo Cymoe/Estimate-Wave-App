@@ -1453,7 +1453,7 @@ export type WholesaleCounts = {
   lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; empty: boolean }>;
   countedAt?: string;
 };
-export type PostedHome = { id: string; address: string; kind: 'mortgage' | 'tax'; saleDate: string; daysLeft: number; owner?: string; marketValueCents?: number; deedDate?: string };
+export type PostedHome = { id: string; address: string; kind: 'mortgage' | 'tax'; saleDate: string; daysLeft: number; owner?: string; /** Everyone the roll has at the address, when it has several. */ owners?: string[]; marketValueCents?: number; deedDate?: string };
 
 /** A county list that has come in: checked, and on the lists only once staff save it. */
 export type RecordFileRow = {

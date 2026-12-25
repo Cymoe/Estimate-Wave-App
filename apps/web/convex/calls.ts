@@ -8,6 +8,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireCaller, requireStaff } from "./lib/access";
+import { foreclosuresOn } from "./lib/foreclosureHold";
 import { consumerBrand } from "./lib/support";
 import {
   CALL_WINDOW_DAYS,
@@ -346,19 +347,15 @@ type Home = {
  * Nor is a home on Midland's foreclosure auction in the last year or coming
  * up: its owner on the roll is the family losing it, and they're never called.
  */
-async function leaveOff(ctx: QueryCtx, parcelId: Id<"parcels">, from: string, now: number) {
+async function leaveOff(ctx: QueryCtx, parcel: Doc<"parcels">, from: string, now: number) {
   const calls = await ctx.db
     .query("outboundCalls")
-    .withIndex("by_parcel", (q) => q.eq("parcelId", parcelId))
+    .withIndex("by_parcel", (q) => q.eq("parcelId", parcel._id))
     .order("desc")
     .take(20);
   if (calls.some((c) => c.at >= from || c.outcome === "do_not_call")) return true;
   const foreclosureSince = since(LIST_DAYS.foreclosure, now).slice(0, 10);
-  const foreclosures = await ctx.db
-    .query("foreclosures")
-    .withIndex("by_parcel", (q) => q.eq("parcelId", parcelId))
-    .collect();
-  return foreclosures.some((f) => f.saleDate >= foreclosureSince);
+  return (await foreclosuresOn(ctx, parcel)).some((f) => f.saleDate >= foreclosureSince);
 }
 
 const homeOf = (p: Doc<"parcels">, why: string): Home => ({
@@ -405,7 +402,7 @@ export const list = query({
     const tradeName = trade?.name ?? (args.trade ? title(args.trade.replace(/-/g, " ")) : undefined);
     const homes: Home[] = [];
     const add = async (p: Doc<"parcels">, why: string) => {
-      if (homes.length >= MAX_HOMES || !callable(p) || (await leaveOff(ctx, p._id, calledSince, now))) return;
+      if (homes.length >= MAX_HOMES || !callable(p) || (await leaveOff(ctx, p, calledSince, now))) return;
       homes.push(homeOf(p, why));
     };
     const streetHomes = (street: string) =>

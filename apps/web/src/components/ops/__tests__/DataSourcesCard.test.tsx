@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let auctionHomes: unknown[] = [];
-const auctionAdd = jest.fn<Promise<{ added: number; skipped: number; unmatched: string[] }>, [string, string, string]>(async () => {
+const auctionAdd = jest.fn<Promise<{ added: number; skipped: number; changed?: number; unmatched: string[] }>, [string, string, string]>(async () => {
   auctionHomes = [
     { id: 'f1', address: '2709 Howdy Dr', kind: 'mortgage', status: 'posted', matched: true, ownerOnRoll: 'Cole Jane', marketValueCents: 24_000_000 },
     { id: 'f2', address: '410 Elm St', kind: 'mortgage', status: 'posted', matched: false },
@@ -197,6 +197,23 @@ describe('Ops Data Sources', () => {
     });
     await flush();
     expect(auctionUpdate).toHaveBeenLastCalledWith({ id: 'f2', status: 'back_to_lender' });
+  });
+
+  it('pasting a list again says how many were put right, and an address with two owners names both', async () => {
+    auctionHomes = [{ id: 'f1', address: '9 Oak St', kind: 'mortgage', status: 'posted', matched: true, ownerOnRoll: 'Cole Jane', owners: ['Cole Jane', 'Reyes Samuel'] }];
+    auctionAdd.mockResolvedValueOnce({ added: 0, skipped: 1, changed: 2, unmatched: [] });
+    await render('/ops?tab=sources&source=auction');
+    const card = () => document.body.querySelector('[data-testid="auction-card"]')!;
+    expect(card().textContent).toContain('2 owners at this address: Cole Jane; Reyes Samuel.');
+    expect(card().textContent).not.toContain('on the roll as');
+    await act(async () => {
+      const box = card().querySelector('textarea[aria-label="Posted addresses"]') as HTMLTextAreaElement;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, '1 A St\n2 A St\n9 Oak St');
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => (card().querySelector('form button[type="submit"]') as HTMLButtonElement).click());
+    await flush();
+    expect(card().textContent).toContain('Added 0 for Nov 3 · 2 changed to Mortgage · 1 already on it');
   });
 
   it('takes a home added by mistake off the auction, only after asking', async () => {

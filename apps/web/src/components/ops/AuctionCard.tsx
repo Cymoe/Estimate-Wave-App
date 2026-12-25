@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { foreclosuresAPI } from '../../lib/api';
 import { saleLabel } from '../../../convex/lib/foreclosures';
 import { useConfirm } from '../common/ConfirmDialog';
+import { ownersText } from '../outreach/PreForeclosure';
 import { input, primary, secondary, tap } from './ui';
 
 type Status = 'posted' | 'sold' | 'back_to_lender' | 'cancelled';
@@ -16,6 +17,8 @@ interface Home {
   salePriceCents?: number;
   matched: boolean;
   ownerOnRoll?: string;
+  /** Everyone the roll has at the address. */
+  owners?: string[];
   marketValueCents?: number;
 }
 
@@ -88,8 +91,9 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
           <span className="block text-sm text-white">{home.address}</span>
           <span className="block text-xs text-gray-500">
             {home.kind === 'tax' ? 'Tax sale' : 'Mortgage'}
-            {home.matched ? ` · on the roll as ${home.ownerOnRoll}${home.marketValueCents ? `, worth ${dollars(home.marketValueCents)}` : ''}` : ' · not found on the appraisal roll'}
+            {(home.owners?.length ?? 0) > 1 ? '' : home.matched ? ` · on the roll as ${home.ownerOnRoll}${home.marketValueCents ? `, worth ${dollars(home.marketValueCents)}` : ''}` : ' · not found on the appraisal roll'}
           </span>
+          {(home.owners?.length ?? 0) > 1 && <span className="block text-xs text-amber-300">{ownersText(home.owners!)} All are kept off the wholesale lists.</span>}
         </span>
         <span className="flex items-center gap-1">
           <select
@@ -172,10 +176,11 @@ export function AuctionCard() {
     setBusy(true);
     setNote(null);
     try {
-      const r: { added: number; skipped: number; unmatched: string[] } = await foreclosuresAPI.addMany(sale.saleDate, kind, pasted);
+      const r: { added: number; skipped: number; changed?: number; unmatched: string[] } = await foreclosuresAPI.addMany(sale.saleDate, kind, pasted);
       setNote(
         [
           `Added ${r.added} for ${saleLabel(sale.saleDate)}`,
+          r.changed ? `${r.changed} changed to ${kind === 'tax' ? 'Tax sale' : 'Mortgage'}` : '',
           r.skipped ? `${r.skipped} already on it` : '',
           r.unmatched.length ? `not on the appraisal roll: ${r.unmatched.join('; ')}` : '',
         ]

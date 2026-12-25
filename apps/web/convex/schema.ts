@@ -1390,6 +1390,7 @@ export default defineSchema({
     updatedAt: v.string(),
   })
     .index("by_county_and_sale", ["county", "saleDate"])
+    .index("by_county_and_address_key", ["county", "addressKey"])
     .index("by_parcel", ["parcelId"]),
 
   // Public records that say a home's owner may want to sell (lib/signals.ts):

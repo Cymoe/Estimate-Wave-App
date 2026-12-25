@@ -77,7 +77,7 @@ export function PreForeclosureList() {
   const { posted, error } = usePostedHomes();
   const [q, setQ] = useState('');
   const needle = q.trim().toLowerCase();
-  const shown = posted?.homes.filter((h) => !needle || `${h.address} ${h.owner ?? ''}`.toLowerCase().includes(needle)) ?? [];
+  const shown = posted?.homes.filter((h) => !needle || `${h.address} ${(h.owners ?? [h.owner]).join(' ')}`.toLowerCase().includes(needle)) ?? [];
   return (
     <section className="space-y-3" aria-label="Pre-foreclosure" data-testid="posted-homes">
       <p className="text-sm text-amber-300">Do not contact these owners. To look at only, until an attorney clears it.</p>
@@ -122,8 +122,13 @@ export function PreForeclosureList() {
                   <span className="min-w-0">
                     <span className="block text-sm text-white">{tidyCase(h.address)}</span>
                     <span className="block text-xs text-gray-500">
-                      {[h.owner ?? 'Not on the appraisal roll', h.kind === 'tax' ? 'Tax sale' : 'Mortgage', h.marketValueCents ? shortMoney(h.marketValueCents) : ''].filter(Boolean).join(' · ')}
+                      {[(h.owners?.length ?? 0) > 1 ? '' : (h.owner ?? 'Not on the appraisal roll'), h.kind === 'tax' ? 'Tax sale' : 'Mortgage', h.marketValueCents && !((h.owners?.length ?? 0) > 1) ? shortMoney(h.marketValueCents) : ''].filter(Boolean).join(' · ')}
                     </span>
+                    {(h.owners?.length ?? 0) > 1 && (
+                      <span className="block text-xs text-amber-300">
+                        {ownersText(h.owners!)} Leave them all alone.
+                      </span>
+                    )}
                   </span>
                   <span className="shrink-0 text-right">
                     <span className="block text-sm text-gray-200">{h.daysLeft === 0 ? 'Sale today' : `${h.daysLeft} day${h.daysLeft === 1 ? '' : 's'} left`}</span>
@@ -138,6 +143,10 @@ export function PreForeclosureList() {
     </section>
   );
 }
+
+/** An address the roll has several owners at: the notice is about one of them. */
+export const ownersText = (owners: string[]) =>
+  `${owners.length} owners at this address: ${owners.slice(0, 4).join('; ')}${owners.length > 4 ? ` and ${owners.length - 4} more` : ''}.`;
 
 /** Its row in the list picker. */
 export function PreForeclosureRow({ entry, onOpen }: { entry: PreForeclosureEntry; onOpen: () => void }) {
