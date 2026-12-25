@@ -150,8 +150,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     return fields.includes("research") ? await run(ctx, { contactId, fields: ["research"], queueId, bulk, listId, unified }) : undefined;
   }
   const setAside: Held = { phones: [], emails: [], marks: new Map() };
-  const plan = explicit && direct && input.fullPlan
-    ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
+  // Off the investor lists, someone already a client or lead, or with nothing on file to go by, keeps the ordinary lookup.
+  const contactFields = wanted.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
+  const known = explicit && direct && input.fullPlan && (input.investor || !!(input.company
+    ? await ctx.runQuery(internal.alternatePeople.records, { job: direct, fields: contactFields })
+    : await ctx.runQuery(internal.waterfallDiscovery.context, { job: direct, fields: contactFields })));
+  const plan = direct && known ? buildPersonPlan(ctx, direct, wanted, setAside, !input.investor) : undefined;
   // Someone sent on a list last turn: use that answer before asking anyone else.
   if (plan && queueId && !await listFinished(ctx, contactId, startedAt)) {
     const again: Field[] = await ctx.runMutation(internal.outreach.backInLine, { queueId, fields: wanted });
