@@ -1,5 +1,5 @@
 import { useContext, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { LIKELY_SELLER_MIN } from '../../../convex/lib/outreach';
 import { LISTS, type ListKey } from '../../../convex/lib/signals';
@@ -9,6 +9,7 @@ import { useTools } from '../market/tools';
 import { SellersCard } from '../ops/SellersCard';
 import { AskListSheet } from './AskListSheet';
 import { rememberList } from './listsStore';
+import { WholesaleLists } from './WholesaleLists';
 import type { Preset } from './presets';
 
 /** Staff research is per property. An Outreach list is a separate, company-owned list of eligible owners. */
@@ -18,6 +19,8 @@ export function SellerResearch() {
   const { unlocked } = useTools(organizationId);
   const { state } = useLocation();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const wholesale = params.get('view') === 'wholesale';
   const [start, setStart] = useState<{ organizationId: string; preset: Preset; sellerFilters: true } | null>(null);
   const back = state?.listId ? `/outreach/${encodeURIComponent(state.listId)}` : '/outreach';
   const preview = (county: string, picked: ListKey[], minLists: number) => {
@@ -55,13 +58,48 @@ export function SellerResearch() {
             Auction records
           </Link>
         </nav>
-        <h1 className="text-2xl font-semibold text-white">Seller filters</h1>
-        <p className="text-sm text-gray-400">
+        <nav className="inline-flex rounded border border-[#333] overflow-hidden" aria-label="Seller lists">
+          {([['Wholesale lists', '/outreach?sellers=1&view=wholesale', wholesale], ['Seller filters', '/outreach?sellers=1', !wholesale]] as const).map(([label, to, selected]) => (
+            <Link
+              key={to}
+              to={to}
+              state={state}
+              aria-current={selected ? 'page' : undefined}
+              className={`px-4 min-h-[44px] inline-flex items-center text-sm ${selected ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <h1 className="text-2xl font-semibold text-white">{wholesale ? 'Wholesale lists' : 'Seller filters'}</h1>
+        {wholesale ? (
+          <p className="text-sm text-gray-400">Tap a list to see its owners, then save it to find phones, email or export. Only Webb Leads staff can see these.</p>
+        ) : <p className="text-sm text-gray-400">
           Review one home at a time. Select any home to see the records behind its score. Homes posted for foreclosure are for research only. Do not contact
           those owners.
-        </p>
+        </p>}
       </header>
-      <SellersCard onPreview={unlocked && organizationId ? preview : undefined} />
+      {wholesale ? (
+        <WholesaleLists
+          onPick={
+            unlocked && organizationId
+              ? (county, list) =>
+                  setStart({
+                    organizationId,
+                    sellerFilters: true,
+                    preset: {
+                      label: list.label,
+                      blurb: list.blurb,
+                      definition: { county, who: 'wholesale', wholesale: list.key },
+                      explanation: `${list.blurb}. Owners with a property posted for foreclosure are left out.`,
+                    },
+                  })
+              : undefined
+          }
+        />
+      ) : (
+        <SellersCard onPreview={unlocked && organizationId ? preview : undefined} />
+      )}
       {unlocked && organizationId && start?.organizationId === organizationId && (
         <AskListSheet
           open

@@ -17,7 +17,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch } from "./schema";
+import { landParcel, listResults, outreachDefinition, outreachEmail, outreachField, outreachPerson, outreachPhone, outreachResearch, outreachTry, outreachRowStatus, ownerContact, ownerSignal, realtorLicense, scoutSearch, wholesaleProperty } from "./schema";
 import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
@@ -26,7 +26,9 @@ import { personalSources } from "./lib/personalSources";
 import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { normalizePhone } from "./lib/intake";
-import { LISTS } from "./lib/signals";
+import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
+import { HELD_TEXT, heldAmong } from "./lib/foreclosureHold";
+import { isWholesaleKey, wholesaleKeyOf, wholesaleOn } from "./lib/wholesale";
 import { listsState, onDoNotCall } from "./calls";
 import { mutationDef, queryDef } from "./lib/actor";
 import { callClaude } from "./lib/claude";
@@ -136,7 +138,7 @@ export const parcelPage = internalQuery({
         siteAddress: p.siteAddress,
         street: p.street,
         useCode: rollUse(p),
-        ...(isLandUse(p.useCode) ? { improved: hasImprovements(p), legal: p.legal, hazards: p.hazards } : {}),
+        ...(isLandUse(p.useCode) ? { improved: hasImprovements(p), legal: p.legal, hazards: p.hazards, signs: [...(isEstateName(p.owner) || isEstateName(p.owner2) ? ["inherited"] : []), ...(p.returnedMail ? ["mail_returned"] : [])] } : {}),
         landUse: p.landUse,
         vendorUse: p.vendorUse,
         owner: p.owner,
@@ -448,6 +450,7 @@ const ownerRow = v.object({
   license: v.optional(realtorLicense),
   brokerage: v.optional(v.string()),
   seller: v.optional(v.object({ score: v.number(), lists: v.array(v.string()) })),
+  wholesale: v.optional(v.array(wholesaleProperty)),
 });
 const facetRow = v.object({ facet: v.string(), sort: v.number() });
 
@@ -457,8 +460,8 @@ const OWNER_KEYS = [
 ] as const;
 const sameOwner = (a: Doc<"owners">, b: OwnerRow) =>
   OWNER_KEYS.every((k) => (a[k] ?? undefined) === (b[k] ?? undefined)) &&
-  JSON.stringify([a.landParcels, a.mailing, a.useCodes, a.streets, a.tops, a.signals, a.trades, a.contacts, a.sources, a.license, a.storageFrom, a.industrialFrom, a.sales, a.holds, a.soldBefore]) ===
-    JSON.stringify([b.landParcels, b.mailing, b.useCodes, b.streets, b.tops, b.signals, b.trades, b.contacts, b.sources, b.license, b.storageFrom, b.industrialFrom, b.sales, b.holds, b.soldBefore]);
+  JSON.stringify([a.landParcels, a.mailing, a.useCodes, a.streets, a.tops, a.signals, a.trades, a.contacts, a.sources, a.license, a.storageFrom, a.industrialFrom, a.sales, a.holds, a.soldBefore, a.seller, a.wholesale]) ===
+    JSON.stringify([b.landParcels, b.mailing, b.useCodes, b.streets, b.tops, b.signals, b.trades, b.contacts, b.sources, b.license, b.storageFrom, b.industrialFrom, b.sales, b.holds, b.soldBefore, b.seller, b.wholesale]);
 
 /**
  * An owner's facet rows made to match `facets`, stamped with this build.
@@ -714,18 +717,24 @@ const rowOf = (o: Doc<"owners">, facet: Facet): ListRow | null => {
   const p = propertyFor(row, facet) ?? o.tops.all;
   // A realtor owns nothing here: the row stands without a property. Anyone else without one is nothing to list.
   if (!p && o.kind !== "realtor") return null;
+  // A wholesale list is about the properties with records on them, not everything the owner has.
+  const list = wholesaleKeyOf(facet);
+  const listed = list && wholesaleOn(row, list);
+  const executor = listed?.find((x) => x.contactName)?.contactName;
   return {
     key: o.key,
     name: o.name,
     company: o.kind === "realtor" ? o.brokerage : o.company ? o.name : undefined,
     mailing: o.mailing,
     ...(p ? { property: { parcelId: p.parcelId as Id<"parcels">, address: title(p.address), useCode: p.useCode, valueCents: p.valueCents } } : {}),
-    properties: facet === "builder" ? holdings(row, facet) : o.parcels,
-    totalValueCents: o.totalValueCents,
+    properties: listed ? listed.length : facet === "builder" ? holdings(row, facet) : o.parcels,
+    totalValueCents: listed ? listed.reduce((sum, x) => sum + (x.valueCents ?? 0), 0) : o.totalValueCents,
     why: why(row, facet, o.county),
     ...(o.brand ? { brand: o.brand } : {}),
     ...(o.kind === "contractor" || o.kind === "designer" || o.kind === "occupant" ? { found: foundOnPermits(o.contacts) } : {}),
     ...(o.kind === "realtor" ? { found: foundOnLicense(row) } : {}),
+    // An estate is spoken for by its executor: lookups go to them, not to the person who died.
+    ...(executor && !o.company ? { found: { person: { name: executor, title: "Executor or administrator, per the probate", source: "probate" }, phones: [], emails: [], source: "probate" } } : {}),
   };
 };
 
@@ -894,8 +903,23 @@ const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = 
   ...(l.fresh && Date.parse(l.fresh.at) > Date.now() - FRESH_DAYS * 24 * 3600_000 ? { fresh: { since: l.fresh.since, count: l.fresh.count } } : {}),
 });
 
+/** A wholesale list goes only into a company whose people are all Webb Leads staff: everyone in a company sees its owners. */
+async function staffCompany(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+  const members = await ctx.db.query("memberships").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
+  for (const m of members) {
+    const member = await ctx.db.get(m.userId);
+    if (member && !isStaff(member)) fail("FORBIDDEN", "Wholesale lists are private to Webb Leads staff, and this company has members who aren't. Switch to a company with only staff in it.");
+  }
+}
+
 /** Seller record combinations are staff research. The ordinary Likely to sell list stays available to Pro users. */
-function checkSellerFilters(user: Doc<"users">, def: Definition) {
+async function checkSellerFilters(ctx: QueryCtx | MutationCtx, user: Doc<"users">, organizationId: Id<"organizations">, def: Definition) {
+  if (def.who === "wholesale" || def.wholesale !== undefined) {
+    if (!isStaff(user)) fail("FORBIDDEN", "Wholesale lists are only for Webb Leads staff.");
+    if (def.who !== "wholesale" || !isWholesaleKey(def.wholesale) || !isSellerCounty(def.county) || def.sellerLists || def.minSellerLists !== undefined) fail("INVALID", "Pick one of the wholesale lists in Midland or Ector County.");
+    await staffCompany(ctx, organizationId);
+    return;
+  }
   if (!def.sellerLists && def.minSellerLists === undefined) return;
   if (!isStaff(user)) fail("FORBIDDEN", "Only staff can use the seller record filters.");
   const n = def.minSellerLists ?? 1;
@@ -911,7 +935,7 @@ export const preview = query({
   args: { organizationId: v.id("organizations"), definition: outreachDefinition },
   handler: async (ctx, { organizationId, definition }) => {
     const { user } = await requirePro(ctx, organizationId);
-    checkSellerFilters(user, definition);
+    await checkSellerFilters(ctx, user, organizationId, definition);
     const built = await buildRows(ctx, definition, 0, PREVIEW_ROWS);
     return { count: built.count, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, limited: built.limited, rows: built.rows };
   },
@@ -938,7 +962,7 @@ export const previewInternal = internalQuery({
   args: { organizationId: v.id("organizations"), definition: outreachDefinition },
   handler: async (ctx, { organizationId, definition }) => {
     const { user } = await requirePro(ctx, organizationId);
-    checkSellerFilters(user, definition);
+    await checkSellerFilters(ctx, user, organizationId, definition);
     const built = await buildRows(ctx, definition, 0, PREVIEW_ROWS);
     return { count: built.count, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, limited: built.limited, rows: built.rows };
   },
@@ -974,7 +998,7 @@ export const createDef = mutationDef({
   args: { organizationId: v.id("organizations"), title: v.optional(v.string()), definition: outreachDefinition, scoutSearch: v.optional(scoutSearch) },
   handler: async (ctx, { organizationId, title: wanted, definition, scoutSearch: raw }) => {
     const { user } = await requirePro(ctx, organizationId);
-    checkSellerFilters(user, definition);
+    await checkSellerFilters(ctx, user, organizationId, definition);
     const search = raw && { prompt: raw.prompt.trim(), criteria: raw.criteria.trim(), requestId: raw.requestId.toLowerCase() };
     if (search) {
       if (!search.prompt || search.prompt.length > 500 || !search.criteria || search.criteria.length > 2000)
@@ -1056,6 +1080,8 @@ export const fillList = internalMutation({
 });
 
 type MemberSnapshot = NonNullable<Doc<"outreachMembers">["snapshot"]>;
+/** The lists that are about one property of an owner's, kept with the owner's place on that list. */
+const ownSnapshot = (who: Definition["who"]) => who === "land" || who === "likely_seller" || who === "wholesale";
 const snapshotOf = (row: ListRow): MemberSnapshot | undefined => row.property ? {
   property: row.property, properties: row.properties, totalValueCents: row.totalValueCents, why: row.why,
 } : undefined;
@@ -1070,7 +1096,7 @@ export async function contactForList(
   const def = list.definition;
   const land = def.who === "land";
   const fromLand = c.property && isLandUse(c.property.useCode) && c.kinds.includes("land");
-  if (!land && !fromLand && def.who !== "likely_seller") return c;
+  if (!land && !fromLand && def.who !== "likely_seller" && def.who !== "wholesale") return c;
   const m = member ?? await ctx.db.query("outreachMembers").withIndex("by_list_contact",
     (q) => q.eq("listId", list._id).eq("contactId", c._id)).first();
   let snapshot = m?.snapshot;
@@ -1107,6 +1133,7 @@ export async function matchingLandParcel(ctx: QueryCtx, c: Doc<"outreachContacts
 export async function requireList(ctx: QueryCtx, organizationId: Id<"organizations">, listId: Id<"outreachLists">) {
   const list = await ctx.db.get(listId);
   if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "That list is no longer available.");
+  if (list.definition.who === "wholesale") await requireStaff(ctx);
   return list;
 }
 
@@ -1133,7 +1160,7 @@ async function addRows(
       if (existing.listIds.includes(listId)) {
         // This is a list-specific snapshot. Never overwrite the owner's other
         // lists, notes, outreach status or deal history when the roll changes.
-        if (who === "land") {
+        if (who === "land" || who === "wholesale") {
           const member = await ctx.db.query("outreachMembers").withIndex("by_list_contact",
             q => q.eq("listId", listId).eq("contactId", existing._id)).first();
           const snapshot = snapshotOf(row);
@@ -1148,12 +1175,14 @@ async function addRows(
         listIds,
         kinds: existing.kinds.includes(who) ? existing.kinds : [...existing.kinds, who],
         ...(row.brand && !existing.brand ? { brand: row.brand } : {}),
+        // An estate already here learns who its executor is, unless someone was already found for it.
+        ...(row.found?.source === "probate" && !existing.person && !existing.phones?.length && !existing.emails?.length ? { person: row.found.person } : {}),
         ...filing({ ...existing, listIds }),
         // On a list again: what a delete decided for it once its lookup landed no longer applies.
         afterLookup: undefined,
         updatedAt: now,
       });
-      const snapshot = who === "land" || who === "likely_seller" || (existing.kinds.includes("land") && isLandUse(existing.property?.useCode)) ? snapshotOf(row) : undefined;
+      const snapshot = ownSnapshot(who) || (existing.kinds.includes("land") && isLandUse(existing.property?.useCode)) ? snapshotOf(row) : undefined;
       await ctx.db.insert("outreachMembers", { organizationId, listId, contactId: existing._id, snapshot });
       joined++;
     } else {
@@ -1186,7 +1215,7 @@ async function addRows(
         createdAt: now,
         updatedAt: now,
       });
-      await ctx.db.insert("outreachMembers", { organizationId, listId, contactId, snapshot: who === "land" || who === "likely_seller" ? snapshotOf(row) : undefined });
+      await ctx.db.insert("outreachMembers", { organizationId, listId, contactId, snapshot: ownSnapshot(who) ? snapshotOf(row) : undefined });
       added++;
       joined++;
     }
@@ -1202,10 +1231,11 @@ async function addRows(
 export const extend = mutation({
   args: { organizationId: v.id("organizations"), listId: v.id("outreachLists") },
   handler: async (ctx, { organizationId, listId }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
+    if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
     // The background fill is still adding this list's first owners: the next page would run into it.
     if (list.filling) fail("INVALID", "Still adding owners to this list; load more once it's done");
     const built = await buildRows(ctx, list.definition, list.rowCount);
@@ -1246,7 +1276,7 @@ export const refreshLists = internalMutation({
     const onPlan = new Map<Id<"organizations">, boolean>();
     let due = 0;
     for (const l of page.page) {
-      if (l.research || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land")) continue;
+      if (l.research || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land" && l.definition.who !== "wholesale")) continue;
       const since = l.refreshedAt ?? l.createdAt;
       const changed = [await stampOf(ownersSource(l.definition.county)), DAILY_KINDS.has(l.definition.who) && l.definition.county === COUNTY ? await stampOf(REFRESH_SOURCE) : undefined];
       if (!changed.some((at) => at !== undefined && at > since)) continue;
@@ -1303,6 +1333,46 @@ export const refreshList = internalMutation({
     const recent = new Date(Date.parse(startedAt) - FRESH_DAYS * 24 * 3600_000).toISOString();
     const fresh = joined === 0 ? list.fresh : list.fresh && list.fresh.at > recent ? { since: list.fresh.since, at: startedAt, count: list.fresh.count + joined } : { since: startedAt, at: startedAt, count: joined };
     await ctx.db.patch(a.listId, { rowCount: list.rowCount + joined, total: built.total, parcelCount: built.parcelCount, truncated: built.truncated, refreshedAt: startedAt, fresh });
+    // Owners who paid their taxes, sold, or were posted for foreclosure come off a wholesale list.
+    if (list.definition.who === "wholesale") await ctx.scheduler.runAfter(0, internal.outreach.dropUnlisted, { listId: a.listId });
+    return null;
+  },
+});
+
+/**
+ * One step of taking off a wholesale list the owners its records no longer name. Unlike the other lists these go stale
+ * in a way that matters: someone who has paid must not be written to about it. An owner already worked stays.
+ */
+export const dropUnlisted = internalMutation({
+  args: { listId: v.id("outreachLists"), cursor: v.optional(v.string()) },
+  handler: async (ctx, { listId, cursor }) => {
+    const list = await ctx.db.get(listId);
+    const key = list?.definition.wholesale;
+    if (!list || list.removing || list.filling || !isWholesaleKey(key)) return null;
+    const page = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", listId)).paginate({ cursor: cursor ?? null, numItems: 100 });
+    let dropped = 0;
+    for (const m of page.page) {
+      const c = await ctx.db.get(m.contactId);
+      if (!c || !c.listIds.includes(listId)) {
+        await ctx.db.delete(m._id);
+        continue;
+      }
+      const owner = await ctx.db.query("owners").withIndex("by_county_and_key", (q) => q.eq("county", list.definition.county).eq("key", c.key)).first();
+      if (owner && wholesaleOn(owner, key).length) continue;
+      if (worthKeeping(c, await leadGone(ctx, c)) || lookingUp(c)) continue;
+      dropped++;
+      const listIds = c.listIds.filter((id) => id !== listId);
+      if (!listIds.length) {
+        await dropOwner(ctx, c._id);
+        continue;
+      }
+      const others = await Promise.all(listIds.map((id) => ctx.db.get(id)));
+      const kinds = [...new Set(others.flatMap((l) => (l ? [l.definition.who] : [])))];
+      await ctx.db.patch(c._id, { listIds, kinds, ...filing({ ...c, listIds }), updatedAt: nowIso() });
+      await ctx.db.delete(m._id);
+    }
+    if (dropped) await ctx.db.patch(listId, { rowCount: Math.max(0, list.rowCount - dropped) });
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.outreach.dropUnlisted, { listId, cursor: page.continueCursor });
     return null;
   },
 });
@@ -1315,10 +1385,10 @@ export const refreshList = internalMutation({
 export const listsDef = queryDef({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
     // A list being deleted (its last owners still coming off it in the background) is gone already.
-    return lists.filter((l) => !l.removing).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
+    return lists.filter((l) => !l.removing && (l.definition.who !== "wholesale" || isStaff(user))).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
   },
 });
 export const lists = query(listsDef);
@@ -1526,8 +1596,13 @@ function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff 
   };
 }
 
+/** A company still without a person, that Claude's web search has never been asked about: worth another try inside the month. */
+const webDue = (c: Doc<"outreachContacts">) => !!process.env.ANTHROPIC_API_KEY && !simulating() && isCompany(c) && !c.person && !isSampleRun(c) &&
+  cellsOf(c).person.status === "none" && !answered(cellsOf(c).person.tries ?? []).includes("claude");
+
 const contactView = (
-  retries: SourceRetries,
+  /** web: offer Claude's web search for the decision maker, on the platform owner's lists. */
+  retries: SourceRetries & { web?: boolean },
   c: Doc<"outreachContacts">,
   signals: SignalBadge[],
   related: Array<{ id: Id<"outreachContacts">; name: string }> = [],
@@ -1564,6 +1639,7 @@ const contactView = (
   research: c.research,
   enrichment: {
     ...cellsOf(c), research: cellFor(cellsOf(c), "research"),
+    ...(retries.web && { person: { ...cellsOf(c).person, retrySources: ["claude"] } }),
     ...(retries.phone && { phone: { ...cellsOf(c).phone, retrySources: retries.phone } }),
     ...(retries.email && { email: { ...cellsOf(c).email, retrySources: retries.email } }),
   },
@@ -1578,6 +1654,15 @@ const contactView = (
   createdAt: c.createdAt,
 });
 export type ContactView = ReturnType<typeof contactView>;
+
+/**
+ * Owners as this person may see them: the wholesale lists' owners only for Webb Leads staff (createDef already keeps
+ * those lists to all-staff companies; this covers someone who joins one later).
+ */
+const seenBy = (user: Doc<"users">, rows: Doc<"outreachContacts">[]) => (isStaff(user) ? rows : rows.filter((c) => !c.kinds.includes("wholesale")));
+
+/** An owner posted for foreclosure, as the page gets them: why they're on hold, and nothing to reach them by. */
+const ON_HOLD = { hold: HELD_TEXT, phones: [], emails: [] };
 
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */
 export type SignalBadge = { kind: Doc<"signals">["kind"]; date: string; detail: string; fresh?: boolean };
@@ -1675,8 +1760,8 @@ export const contacts = query({
   /** unlisted: the owners on no list (kept from deleted lists because they were worked), in place of a list. */
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), unlisted: v.optional(v.boolean()) },
   handler: async (ctx, { organizationId, listId, unlisted }) => {
-    const { user, organization } = await requirePro(ctx, organizationId);
-    const all = await contactsOf(ctx, organizationId);
+    const { organization, user } = await requirePro(ctx, organizationId);
+    const all = seenBy(user, await contactsOf(ctx, organizationId));
     const list = listId ? await ctx.db.get(listId) : null;
     const order = list && list.organizationId === organizationId ? listOrder(list.definition) : undefined;
     const selected = all.filter((c) => (unlisted ? c.listIds.length === 0 : !listId || c.listIds.includes(listId)));
@@ -1712,10 +1797,11 @@ export const contacts = query({
     }
     const index = await knownOf(ctx, organizationId);
     const offers = sourceOffers(ctx, listId);
+    const held = await heldAmong(ctx, picked);
     const rows = [];
     for (const [i, c] of picked.entries()) {
       const shown = gone.has(c._id) ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push(contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)));
+      rows.push({ ...contactView({ ...await offers(shown), web: isSuperAdmin(user) && webDue(shown) }, shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)), ...(held(c) ? ON_HOLD : {}) });
     }
     return {
       rows,
@@ -1763,7 +1849,7 @@ const UNLISTED_COUNT_MAX = 1000;
 export const contactsPage = query({
   args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")), unlisted: v.optional(v.boolean()), cursor: v.optional(v.union(v.string(), v.null())) },
   handler: async (ctx, { organizationId, listId, unlisted, cursor }) => {
-    const { user, organization } = await requirePro(ctx, organizationId);
+    const { organization, user } = await requirePro(ctx, organizationId);
     const paging = { cursor: cursor ?? null, numItems: ownersPage() };
     const list = listId ? await ctx.db.get(listId) : null;
     let picked: Doc<"outreachContacts">[] = [];
@@ -1788,6 +1874,8 @@ export const contactsPage = query({
       picked = read.page;
       next = read.isDone ? null : read.continueCursor;
     }
+    picked = seenBy(user, picked);
+    const held = await heldAmong(ctx, picked);
     // Sister entities across all the company's contacts, not only this page: each family read once, by its index.
     const families = new Map<string, Array<{ id: Id<"outreachContacts">; name: string }>>();
     const related = async (c: Doc<"outreachContacts">) => {
@@ -1810,7 +1898,7 @@ export const contactsPage = query({
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push(contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)));
+      rows.push({ ...contactView({ ...await offers(shown), web: isSuperAdmin(user) && webDue(shown) }, shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)), ...(held(c) ? ON_HOLD : {}) });
     }
     if (cursor) return { rows, cursor: next };
     const onNone = await ctx.db
@@ -1892,7 +1980,7 @@ export const CHANGES_MAX = 300;
 export const changes = query({
   args: { organizationId: v.id("organizations"), since: v.string(), listId: v.optional(v.id("outreachLists")) },
   handler: async (ctx, { organizationId, since, listId }) => {
-    const { organization } = await requirePro(ctx, organizationId);
+    const { organization, user } = await requirePro(ctx, organizationId);
     const facts = { balanceCents: organization.walletBalanceCents ?? 0, freeLookups: freeLookupsLeft(organization), removedAt: organization.outreachRemovedAt };
     const changed = await ctx.db
       .query("outreachContacts")
@@ -1903,14 +1991,16 @@ export const changes = query({
     const rows = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
     const offers = sourceOffers(ctx, listId);
-    for (const original of changed) {
+    const visible = seenBy(user, changed);
+    const held = await heldAmong(ctx, visible);
+    for (const original of visible) {
       const c = list ? await contactForList(ctx, original, list) : original;
       if (!c) continue;
       const signals = c.signals ? badgesOf(c.signals, fresh) : c.property ? await signalsFor(ctx, c.property.parcelId, fresh) : [];
       // A lead deleted in Leads leaves its owner New here, as the full read shows it.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push(contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status));
+      rows.push({ ...contactView({ ...await offers(shown), web: isSuperAdmin(user) && webDue(shown) }, shown, signals, undefined, undefined, lead?.status), ...(held(c) ? ON_HOLD : {}) });
     }
     return { ...facts, reload: false as const, rows, upTo: changed.reduce((latest, c) => (c.updatedAt && c.updatedAt > latest ? c.updatedAt : latest), since) };
   },
@@ -2584,6 +2674,7 @@ export const sendToLeads = mutation({
     const raw = await ctx.db.get(contactId);
     const contact = raw && listId ? await contactForList(ctx, raw, await requireList(ctx, organizationId, listId)) : raw;
     if (!contact || contact.organizationId !== organizationId) fail("NOT_FOUND", "No such contact");
+    if ((await heldAmong(ctx, [raw]))(raw!)) fail("INVALID", HELD_TEXT);
     // Another company of the same person already in Leads: this one joins that lead.
     const people = alongside?.length ? await operatorsAmong(ctx, organizationId, [contact], alongside) : undefined;
     const key = people?.keyOf(contactId);
@@ -2693,8 +2784,10 @@ export const sendManyToLeads = mutation({
     const peers: Peers = new Map();
     const sending: Doc<"outreachContacts">[] = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
+    const held = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
     for (const id of new Set(contactIds)) {
       const raw = await ctx.db.get(id);
+      if (raw && held(raw)) continue;
       const contact = raw && list ? await contactForList(ctx, raw, list) : raw;
       if (contact && contact.organizationId === organizationId) sending.push(contact);
     }
@@ -3398,11 +3491,16 @@ const enrichDef = mutationDef({
     const atCost = isSuperAdmin(user);
     const reviewed = new Map(sourceRetries?.map(retry => [retry.contactId, retry]));
     const offers = sourceOffers(ctx, listId);
-    const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; retrySources?: SourceRetries }> = [];
+    const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; web: boolean; retrySources?: SourceRetries }> = [];
+    const isHeldOwner = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);
       if (!c || c.organizationId !== organizationId) fail("NOT_FOUND", "No such contact");
       if (listId && !c.listIds.includes(listId)) fail("INVALID", "This contact left the list. Refresh Outreach.");
+      if (isHeldOwner(c)) {
+        if (contactIds.length === 1) fail("INVALID", HELD_TEXT);
+        continue;
+      }
       const cells = cellsOf(c);
       // The owner's lookups waiting or running, and the fields they still have to fill. A cell marked running that none of
       // them covers has nothing behind it (stuck), and is asked for again like a failed one.
@@ -3413,7 +3511,9 @@ const enrichDef = mutationDef({
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
-      if (open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f])))) {
+      // A person Claude names opens the searches that need one, so phone and email go along, less what already answered.
+      const web = atCost && open.includes("person") && webDue(c);
+      if (!web && open.some(f => (f === "phone" || f === "email") && (preview?.[f] || recentMiss(cells[f])))) {
         const available = await offers(c);
         for (const f of retryFields) {
           if (!open.includes(f)) continue;
@@ -3427,7 +3527,7 @@ const enrichDef = mutationDef({
           }
         }
       }
-      if (open.length) jobs.push({ contact: c, fields: open, rows, retrySources: Object.keys(retrySources).length ? retrySources : undefined });
+      if (open.length) jobs.push({ contact: c, fields: open, rows, web, retrySources: Object.keys(retrySources).length ? retrySources : undefined });
     }
     const prices = atCost ? [] : jobs.filter((j) => j.fields.includes("phone")).map((j) => phoneCents(j.contact));
     const phones = prices.length;
@@ -3455,7 +3555,7 @@ const enrichDef = mutationDef({
     // Sister entities wait their turn: the first finds the person and the phone, the rest find the same person free and copy it.
     const place = new Map<string, number>();
     const later = new Set<number>(jobs.length ? [0] : []);
-    for (const { contact, fields: open, rows, retrySources } of jobs) {
+    for (const { contact, fields: open, rows, web, retrySources } of jobs) {
       const family = isCompany(contact) && open.some((f) => f === "phone" || f === "email") ? familyKey(contact.name) : undefined;
       const turn = family ? (place.get(family) ?? 0) : 0;
       if (family) place.set(family, turn + 1);
@@ -3464,8 +3564,12 @@ const enrichDef = mutationDef({
       const cells = { ...cellsOf(contact) };
       // Only the free searches were left: the sources that already answered are not bought again.
       const channels = retryFields.filter(f => open.includes(f));
-      const finishing = channels.length > 0 && channels.every(f => freeCut(cells[f]));
+      const finishing = channels.length > 0 && (web || channels.every(f => freeCut(cells[f])));
       const already = finishing ? answered(retryFields.flatMap(f => cells[f].tries ?? [])) : [];
+      // Nor is a paid source that could not name the company's decision maker in the last 30 days, unless asked for on purpose.
+      const personAt = cells.person.at;
+      if (open.includes("person") && personAt && Date.now() - Date.parse(personAt) < 30 * 86_400_000 && !reviewed.get(contact._id)?.repeatRecent)
+        already.push(...answered(cells.person.tries ?? []).filter(s => PERSON_SOURCES.includes(s) && !already.includes(s)));
       for (const f of open) cells[f] = {
         status: "running", at: now, requestedBy: user._id, budgetId,
         ...((f === "phone" || f === "email") && (retrySources?.[f] || finishing) ? { tries: cells[f].tries } : {}),
@@ -3844,18 +3948,65 @@ export const waitForFree = internalMutation({
   handler: async (): Promise<Doc<"outreachQueue">["fields"]> => [],
 });
 
+/** Paid sources asked only for the person behind a company. */
+const PERSON_SOURCES = ["opensosdata", "cobalt", "claude"];
+const EXA_PAGES_MS = 30 * 86_400_000;
+/** The pages an earlier search on the owner's account answered with, if it is under 30 days old. */
+export const ownerSearchPages = internalQuery({
+  args: { query: v.string() },
+  handler: async (ctx, { query }) => {
+    const row = await ctx.db.query("outreachExaPages").withIndex("by_query", q => q.eq("query", query)).order("desc").first();
+    return row && row._creationTime > Date.now() - EXA_PAGES_MS ? row.pages : null;
+  },
+});
+
+/** The free Treg tools now used up, and when each opens again. */
+export const tregPauses = internalQuery({
+  args: {},
+  handler: async (ctx): Promise<Record<string, number>> => Object.fromEntries((await ctx.db.query("sourcePace")
+    .withIndex("by_source", q => q.gte("source", "treg:").lt("source", "treg;")).take(50))
+    .filter(r => r.nextAt > Date.now()).map(r => [r.source, r.nextAt])),
+});
+
+export const pauseTreg = internalMutation({
+  args: { source: v.string(), reason: v.string(), until: v.number() },
+  handler: async (ctx, { source, reason, until }) => {
+    if (!/^treg:(\*|[a-z0-9.-]{1,60})$/.test(source)) return;
+    const row = await ctx.db.query("sourcePace").withIndex("by_source", q => q.eq("source", source)).unique();
+    if (row && row.nextAt > until) return;
+    if (row) await ctx.db.patch(row._id, { nextAt: until, reason });
+    else await ctx.db.insert("sourcePace", { source, nextAt: until, reason });
+  },
+});
+
+/** Adds a source whose price is known only after it answers to the lookup's cost. */
+async function addCost(ctx: MutationCtx, queueId: Id<"outreachQueue">, source: string, micros: number, free = 0) {
+  const job = await ctx.db.get(queueId);
+  const budget = job?.budgetId && await ctx.db.get(job.budgetId);
+  if (!budget) return;
+  const entry = budget.providers.find(p => p.source === source) ?? { source, units: 0, usedMicros: 0, blocked: 0 };
+  const next = { ...entry, units: entry.units + 1, usedMicros: entry.usedMicros + micros,
+    ...(source === "exa-account" && { freeMicros: (entry.freeMicros ?? 0) + free }) };
+  await ctx.db.patch(budget._id, { usedMicros: budget.usedMicros + micros,
+    providers: [...budget.providers.filter(p => p.source !== source), next] });
+}
+
+export const recordClaude = internalMutation({
+  args: { queueId: v.id("outreachQueue"), micros: v.number() },
+  handler: async (ctx, { queueId, micros }) => addCost(ctx, queueId, "claude", micros),
+});
+
 /** One search on the platform owner's Exa account, in the lookup's cost. */
 export const recordOwnerSearch = internalMutation({
-  args: { queueId: v.id("outreachQueue"), micros: v.number() },
-  handler: async (ctx, { queueId, micros }) => {
-    const free = await countOwnerSearch(ctx, micros);
-    const job = await ctx.db.get(queueId);
-    const budget = job?.budgetId && await ctx.db.get(job.budgetId);
-    if (!budget) return;
-    const entry = budget.providers.find(p => p.source === "exa-account") ?? { source: "exa-account", units: 0, usedMicros: 0, blocked: 0 };
-    const next = { ...entry, units: entry.units + 1, usedMicros: entry.usedMicros + micros, freeMicros: (entry.freeMicros ?? 0) + free };
-    await ctx.db.patch(budget._id, { usedMicros: budget.usedMicros + micros,
-      providers: [...budget.providers.filter(p => p.source !== "exa-account"), next] });
+  // pages: what it answered, as JSON, kept for a repeat of the same search.
+  args: { queueId: v.id("outreachQueue"), micros: v.number(), query: v.string(), pages: v.optional(v.string()) },
+  handler: async (ctx, { queueId, micros, query, pages }) => {
+    if (pages) {
+      for (const old of await ctx.db.query("outreachExaPages").withIndex("by_query", q => q.eq("query", query)).take(10)) await ctx.db.delete(old._id);
+      for (const old of await ctx.db.query("outreachExaPages").withIndex("by_creation_time", q => q.lt("_creationTime", Date.now() - EXA_PAGES_MS)).take(5)) await ctx.db.delete(old._id);
+      await ctx.db.insert("outreachExaPages", { query, pages });
+    }
+    await addCost(ctx, queueId, "exa-account", micros, await countOwnerSearch(ctx, micros));
   },
 });
 
@@ -4653,7 +4804,7 @@ export const contactForTrace = internalQuery({
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
       // Asked for by the platform's owner, who sees every number found and its Do Not Call label.
-      atCost: await askedByOwner(ctx, [cells.phone, cells.email].find(c => c.status === "running")?.requestedBy ?? cells.phone.requestedBy),
+      atCost: await askedByOwner(ctx, [cells.phone, cells.email, cells.person].find(c => c.status === "running")?.requestedBy ?? cells.phone.requestedBy),
       // Addresses already on the contact: the mobile finder keys off one.
       emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
       fields,

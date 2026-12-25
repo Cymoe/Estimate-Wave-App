@@ -45,6 +45,7 @@ import { tidyCase } from "./lib/addressCase";
 import { cityOf, knownCounty } from "./lib/outreach";
 import { open } from "./lib/secretBox";
 import { verifier, type Verdict } from "./lib/skipTrace";
+import { heldAmong } from "./lib/foreclosureHold";
 import { roomFor, cellFor, cellsOf, contactForList, isSampleRun, leadFromReply, matchingLandParcel, requireList, requirePro } from "./outreach";
 import { siteUrl } from "./delivery";
 
@@ -505,12 +506,14 @@ export async function sortOut(ctx: QueryCtx | MutationCtx, organizationId: Id<"o
     skipped[why] = (skipped[why] ?? 0) + 1;
     (who[why] ??= []).push({ id: contact._id, name: contact.name, ...(note ? { note } : {}) });
   };
+  const held = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
   for (const id of new Set(contactIds)) {
     const contact = await ctx.db.get(id);
     if (!contact || contact.organizationId !== organizationId) continue;
     const to = addressFor(contact.emails, contact.person?.name);
     const state = contact.email?.state;
     if (state === "opted_out") skip("opted_out", contact);
+    else if (held(contact)) skip("foreclosure", contact);
     else if (state === "emailed" || state === "replied") skip("emailed", contact, state === "replied" ? "replied" : undefined);
     else if (state === "scheduled") skip("in_progress", contact);
     else if (!to) {
@@ -586,18 +589,20 @@ async function stillLand(ctx: QueryCtx, email: Doc<"outreachEmails">, contact?: 
 /** Research, mailing addresses and code cases can describe another property owned by this contact. */
 export function draftFacts(c: Doc<"outreachContacts">, context: ListContext | undefined, city: string): Omit<DraftInput, "sender" | "followUps"> {
   const address = tidyCase(context ? context.property?.address : c.property?.address);
+  // Someone's unpaid taxes, divorce or late parent is why we picked them, never something to write to them about.
+  const quiet = c.kinds.includes("wholesale");
   return {
     owner: {
       name: c.name,
       company: c.company,
-      person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: c.person.title, source: c.person.source } : undefined,
+      person: c.person && !cellFor(cellsOf(c), "person").simulated ? { name: c.person.name, title: quiet ? undefined : c.person.title, source: c.person.source } : undefined,
       property: address ? { address, city: context ? cityOf(context.county) : city, state: "TX" } : undefined,
       mailing: context ? {} : { ...c.mailing, address: tidyCase(c.mailing.address), city: tidyCase(c.mailing.city) },
     },
     land: context?.land,
-    why: context?.why ?? c.why,
-    signals: context ? [] : (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
-    research: !context && c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined,
+    why: quiet ? "Owns a property we would like to buy" : context?.why ?? c.why,
+    signals: context || quiet ? [] : (c.signals ?? []).slice(0, 2).map((s) => `${SIGNAL_WORDS[s.kind] ?? s.kind}, ${s.detail}, ${new Date(s.date).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`),
+    research: !context && !quiet && c.research && !cellFor(cellsOf(c), "research").simulated && !isSampleRun(c) && !/^NOTHING FOUND/i.test(c.research.answer) ? c.research.answer : undefined,
   };
 }
 
@@ -908,7 +913,7 @@ export const claim = internalMutation({
       return null;
     }
     const first = e.step > 0 ? (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", e.contactId)).collect()).find((x) => x.campaignId === e.campaignId && x.step === 0) : undefined;
-    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact))) {
+    if (!recipientStillMatches(contact, e.to) || !(await stillLand(ctx, first ?? e, contact)) || (await heldAmong(ctx, [contact]))(contact)) {
       await dropFromCampaign(ctx, e.campaignId, e.contactId);
       return null;
     }

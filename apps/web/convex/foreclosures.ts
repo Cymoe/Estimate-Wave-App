@@ -150,3 +150,34 @@ export const sale = query({
     return { saleDate: date, saleDates: recentAuctions(), homes };
   },
 });
+
+/**
+ * Every home posted for a sale still to come, soonest first: the pre-foreclosure list. To look at only: it carries no
+ * phone, email or mailing address, and nothing on it leads to one, since these owners are not contacted.
+ */
+export const upcoming = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now());
+    const rows = await ctx.db
+      .query("foreclosures")
+      .withIndex("by_county_and_sale", (q) => q.eq("county", MIDLAND_PARCELS.county).gte("saleDate", today))
+      .take(1000);
+    const homes = [];
+    for (const f of rows.filter((r) => r.status === "posted").sort((a, b) => a.saleDate.localeCompare(b.saleDate) || a.address.localeCompare(b.address))) {
+      const p = f.parcelId ? await ctx.db.get(f.parcelId) : null;
+      homes.push({
+        id: f._id,
+        address: f.address,
+        kind: f.kind,
+        saleDate: f.saleDate,
+        daysLeft: Math.round((Date.parse(f.saleDate) - Date.parse(today)) / 86_400_000),
+        owner: p ? ownerName(p.owner) : undefined,
+        marketValueCents: p?.marketValueCents,
+        deedDate: p?.deedDate,
+      });
+    }
+    return { homes, nextSale: nextAuction() };
+  },
+});

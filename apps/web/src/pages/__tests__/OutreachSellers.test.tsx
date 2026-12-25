@@ -20,6 +20,19 @@ const sellers = jest.fn(async () => ({
     { key: 'out_of_state', label: 'Out-of-state owner' },
   ],
 }));
+const wholesaleLists = jest.fn(async (county: string) => ({
+  county,
+  countedAt: '2026-12-24T12:00:00.000Z',
+  lists: [
+    { key: 'tax', label: 'Tax-delinquent', blurb: 'Behind on property taxes, most owed first', count: 212, newest: '2026-12-20', empty: false },
+    { key: 'divorce', label: 'Divorce', blurb: 'A divorce filed by or against the owner', count: 0, empty: true },
+    { key: 'vacant', label: 'Vacant or moved out', blurb: 'Mail came back', count: 40, empty: false },
+  ],
+}));
+const upcoming = jest.fn(async () => ({
+  nextSale: '2027-01-05',
+  homes: [{ id: 'f1', address: '6 FIR ST', kind: 'mortgage', saleDate: '2027-01-05', daysLeft: 12, owner: 'Posted Pam', marketValueCents: 24_000_000 }],
+}));
 jest.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { role } }) }));
 jest.mock('../../hooks/useMediaQuery', () => ({ useMediaQuery: () => false }));
 jest.mock('../../components/layouts/DashboardLayout', () => ({
@@ -38,7 +51,9 @@ jest.mock('../../lib/api', () => ({
   sellersAPI: {
     sellers: () => sellers(),
     status: async () => ({ source: null }),
+    wholesaleLists: (county: string) => wholesaleLists(county),
   },
+  foreclosuresAPI: { upcoming: () => upcoming() },
 }));
 
 import OutreachPage from '../OutreachPage';
@@ -138,4 +153,39 @@ it('keeps the county and minimum when retrying a failed preview', async () => {
   expect(preview).toHaveBeenLastCalledWith('o1', { county: 'Midland', who: 'likely_seller', minSellerLists: 1 });
   expect(document.querySelector('#outreach-title')).not.toBeNull();
   expect(create).not.toHaveBeenCalled();
+});
+
+it('wholesale lists: each with its count and newest records, one tap to a preview, saved only on request', async () => {
+  await show('/outreach/l1');
+  await act(async () => link('Wholesale lists')!.click());
+  const card = (key: string) => document.querySelector<HTMLElement>(`[data-testid="wholesale-${key}"]`)!;
+  expect(card('tax').textContent).toContain('212');
+  expect(card('tax').textContent).toContain('Newest record Dec 20, 2026');
+  expect(card('divorce').tagName).toBe('DIV');
+  expect(card('divorce').querySelector('a')!.getAttribute('href')).toBe('/ops?tab=sources');
+  await click('Odessa (Ector)');
+  expect(wholesaleLists).toHaveBeenLastCalledWith('Ector');
+  await act(async () => card('tax').click());
+  const definition = { county: 'Ector', who: 'wholesale', wholesale: 'tax' };
+  expect(preview).toHaveBeenCalledWith('o1', definition);
+  expect(document.querySelector('[data-testid="built"]')!.textContent).toContain('Back to wholesale lists');
+  expect(create).not.toHaveBeenCalled();
+  await click('Save list');
+  expect(create).toHaveBeenCalledWith('o1', definition, expect.stringContaining('Tax-delinquent'));
+});
+
+it('pre-foreclosure homes are to look at: days left, a warning, and nothing to tap', async () => {
+  await show('/outreach?sellers=1&view=wholesale');
+  const box = document.querySelector('[data-testid="posted-homes"]')!;
+  expect(box.textContent).toContain('Do not contact these owners');
+  expect(box.textContent).toContain('12 days left');
+  expect(box.querySelectorAll('a, button')).toHaveLength(0);
+});
+
+it('never shows the wholesale lists to a company admin', async () => {
+  role = 'admin';
+  await show('/outreach?sellers=1&view=wholesale');
+  expect(wholesaleLists).not.toHaveBeenCalled();
+  expect(upcoming).not.toHaveBeenCalled();
+  expect(link('Wholesale lists')).toBeUndefined();
 });
