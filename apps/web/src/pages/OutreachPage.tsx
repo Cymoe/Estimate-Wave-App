@@ -1659,6 +1659,9 @@ const OutreachLists: React.FC = () => {
                 <Link to="/outreach?sellers=1&view=wholesale" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Wholesale lists
                 </Link>
+                <Link to="/outreach?sellers=1&view=cash" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
+                  Cash sales
+                </Link>
                 <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Seller filters
                 </Link>
