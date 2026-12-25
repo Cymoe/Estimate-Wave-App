@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { outreachCsv } from "../src/components/outreach/outreachCsv";
-import { textNumber } from "./lib/ownerText";
+import { ON_DNC, textNumber } from "./lib/ownerText";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { setup, signUp } from "./test.setup";
@@ -939,7 +939,7 @@ describe("bulk DNC screening in Outreach", () => {
     const phones = done.flatMap((r) => r.phones);
     expect(phones.filter((p) => p.dnc).map((p) => p.number).sort()).toEqual(["4325550402", "4325550403", "4325550406"]);
     expect(phones.filter((p) => p.litigator).map((p) => p.number)).toEqual(["4325550405"]);
-    expect([...new Set(done.map(textNumber).flatMap((x) => ("phone" in x ? [x.phone] : [])))]).toEqual(["4325550401"]);
+    expect([...new Set(done.map((r) => textNumber(r)?.phone))]).toEqual(["4325550401"]);
     expect(result.balanceCents).toBe(0);
     expect((await charges()).map((c) => c.contactId).sort()).toEqual([...ids].sort());
     expect(await queue()).toEqual([]);
@@ -983,7 +983,7 @@ describe("bulk DNC screening in Outreach", () => {
     await advance();
     const done = (await read()).rows.filter((r) => ids.includes(r.id));
     expect(done.map((r) => r.phones.find((p) => p.number === "4325550401")?.dnc)).toEqual([true, true]);
-    expect(done.map(textNumber).some((x) => "phone" in x)).toBe(false);
+    expect(done.map((r) => textNumber(r)?.notes)).toEqual([[ON_DNC], [ON_DNC]]);
   });
 
   test("the last owner on another page reuses fresh screening results and requests new ones after 24 hours", async () => {

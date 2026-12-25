@@ -25,23 +25,23 @@ const owner = (id: string, over: Record<string, unknown> = {}) =>
   }) as unknown as OutreachContact;
 
 describe('the number to text', () => {
-  it('takes one checked, unflagged mobile an owner, and says why anyone else is left out', () => {
-    expect(textNumber(owner('a'))).toEqual({ phone: '4325550100' });
-    // No number yet, or only a practice one.
-    expect(textNumber(owner('b', { phones: [] }))).toEqual({ leftOut: 'none' });
-    expect(textNumber(owner('c', { enrichment: { phone: { ...scrubbed, simulated: true } } }))).toEqual({ leftOut: 'none' });
-    // The Do Not Call scrub never ran, or failed: the number isn't known to be clear.
-    expect(textNumber(owner('d', { enrichment: { phone: { status: 'found', tries: [{ source: 'tracerfy-dnc', outcome: 'error' }] } } }))).toEqual({ leftOut: 'unchecked' });
-    expect(textNumber(owner('e', { enrichment: { phone: { status: 'found' } } }))).toEqual({ leftOut: 'unchecked' });
-    // A number copied from a related owner was scrubbed there.
-    expect(textNumber(owner('f', { enrichment: { phone: { status: 'found', source: 'shared' } } }))).toEqual({ phone: '4325550100' });
-    // Landlines can't take a text; a flagged mobile is never used, a clean one after it is.
-    expect(textNumber(owner('g', { phones: [{ number: '4325550111', type: 'landline', source: 'x' }] }))).toEqual({ leftOut: 'landline' });
-    expect(textNumber(owner('h', { phones: [{ number: '4325550112', type: 'mobile', dnc: true, source: 'x' }] }))).toEqual({ leftOut: 'flagged' });
-    expect(textNumber(owner('i', { phones: [{ number: '4325550113', type: 'mobile', litigator: true, source: 'x' }, { number: '4325550114', type: 'mobile', source: 'x' }] }))).toEqual({ phone: '4325550114' });
-    // Only the few numbers the scrub looks at count: a fourth was never checked.
-    const fourth = [1, 2, 3].map((n) => ({ number: `432555020${n}`, type: 'landline', source: 'x' })).concat({ number: '4325550204', type: 'mobile', source: 'x' });
-    expect(textNumber(owner('j', { phones: fourth }))).toEqual({ leftOut: 'landline' });
+  it('takes the cleanest mobile, and notes what to know instead of leaving anyone out', () => {
+    const m = (number: string, over = {}) => ({ number, type: 'mobile', source: 'x', ...over });
+    expect(textNumber(owner('a'))).toEqual({ phone: '4325550100', notes: [] });
+    // Nothing to text: no number, a practice one, or only a landline.
+    expect(textNumber(owner('b', { phones: [] }))).toBeUndefined();
+    expect(textNumber(owner('c', { enrichment: { phone: { ...scrubbed, simulated: true } } }))).toBeUndefined();
+    expect(textNumber(owner('d', { phones: [m('4325550111', { type: 'landline' })] }))).toBeUndefined();
+    // A clean number comes before a noted one, wherever it is.
+    expect(textNumber(owner('e', { phones: [m('4325550113', { litigator: true }), m('4325550112', { dnc: true }), m('4325550114')] }))).toEqual({ phone: '4325550114', notes: [] });
+    // With no clean one, the least noted comes up, and says so.
+    expect(textNumber(owner('f', { phones: [m('4325550113', { litigator: true }), m('4325550112', { dnc: true })] }))).toEqual({ phone: '4325550112', notes: ['On the Do Not Call list'] });
+    expect(textNumber(owner('g', { phones: [m('4325550115', { marked: 'reported deceased' })] }))!.notes).toEqual(['Reported deceased']);
+    // The scrub never ran, or never looked that far down.
+    expect(textNumber(owner('h', { enrichment: { phone: { status: 'found' } } }))!.notes).toEqual(['Not checked against the Do Not Call list']);
+    const fourth = [1, 2, 3].map((n) => m(`432555020${n}`, { type: 'landline' })).concat(m('4325550204'));
+    expect(textNumber(owner('i', { phones: fourth }))).toEqual({ phone: '4325550204', notes: ['Not checked against the Do Not Call list'] });
+    expect(textNumber(owner('j', { enrichment: { phone: { status: 'found', source: 'shared' } } }))!.notes).toEqual([]);
   });
 
   it('the ordinary export shows the litigator flag too', () => {

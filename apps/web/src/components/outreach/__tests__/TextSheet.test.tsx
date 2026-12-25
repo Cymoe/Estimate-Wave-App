@@ -11,8 +11,8 @@ jest.mock('../../../lib/api', () => ({
 }));
 const api = ownerTextsAPI as jest.Mocked<typeof ownerTextsAPI>;
 const status = (over = {}) => ({ template: { sender: 'Sam', body: TEXT_BODY }, saved: true, sentToday: 3, perDay: 50, recent: [], ...over });
-const jane = { contactId: 'c1', name: 'Cole Jane', first: 'Jane', address: '3 Oak St', phone: '4325550100' };
-const estate = { contactId: 'c2', name: 'Roe Estate', first: '', phone: '4325550101' };
+const jane = { contactId: 'c1', name: 'Cole Jane', first: 'Jane', address: '3 Oak St', phone: '4325550100', notes: [] };
+const estate = { contactId: 'c2', name: 'Roe Estate', first: '', phone: '4325550101', notes: ['On the Do Not Call list', 'Already in Leads'] };
 
 let root: Root;
 const show = async () => {
@@ -39,7 +39,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   localStorage.clear();
   api.status.mockResolvedValue(status());
-  api.next.mockResolvedValue({ owners: [jane, estate], leftOut: { number: 1, blocked: 0, texted: 0, aside: 0 } });
+  api.next.mockResolvedValue({ owners: [jane, estate], leftOut: { number: 1, stopped: 0, texted: 0, skipped: 0 } });
   api.check.mockResolvedValue({});
   api.sent.mockResolvedValue('t1');
   api.stop.mockResolvedValue({ name: 'Cole Jane' });
@@ -57,6 +57,9 @@ it('goes one owner at a time: open the text, say it was sent, the next comes up'
   expect(api.sent).toHaveBeenCalledWith('o1', 'c1', '4325550100');
   expect(localStorage.length).toBe(0);
   expect(id('text-body')!.textContent).toMatch(/^Hi, this is Sam\..*selling your property\?/);
+  // What to know about them is shown, and it's still theirs to send or skip.
+  expect(id('text-notes')!.textContent).toBe('On the Do Not Call list · Already in Leads');
+  expect(id('open-text')).not.toBeNull();
   // Undo goes back to the owner it was about, whoever was skipped since.
   await tap(button('Skip'));
   expect(id('text-done')!.textContent).toBe("That's everyone on this list.");
@@ -66,7 +69,7 @@ it('goes one owner at a time: open the text, say it was sent, the next comes up'
 });
 
 it('asks about the open text again when the phone dropped the page', async () => {
-  api.next.mockResolvedValue({ owners: [estate, jane], leftOut: { number: 0, blocked: 0, texted: 0, aside: 0 } });
+  api.next.mockResolvedValue({ owners: [estate, jane], leftOut: { number: 0, stopped: 0, texted: 0, skipped: 0 } });
   localStorage.setItem('owner-text-opened:o1', jane.phone);
   await show();
   expect(document.body.textContent).toContain('Did you send it?');

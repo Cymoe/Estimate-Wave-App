@@ -9,7 +9,7 @@ import { fail, nowIso } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
 import { callingHours, centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
-import { greetingName, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
+import { greetingName, ON_DNC, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
 import { seenAs } from "./lib/ownersSeen";
 import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 
@@ -43,8 +43,30 @@ async function recent(ctx: Ctx, organizationId: Id<"organizations">, user: Doc<"
 const savedTemplate = (ctx: Ctx, organizationId: Id<"organizations">) =>
   ctx.db.query("textTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
 
-/** Worked elsewhere or asked for no more: not someone to text now. */
-const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || c.email?.state === "opted_out" || c.email?.state === "replied";
+const phonesOf = (c: Doc<"outreachContacts">) => [...new Set((c.phones ?? []).map((p) => normalizePhone(p.number)).filter((p): p is string => Boolean(p)))];
+
+/**
+ * Why an owner isn't brought up: skipped by hand, texted already, or asked us to stop, at any of their numbers. Nothing
+ * else leaves anyone out; the rest is a note for the person texting.
+ */
+async function notNow(ctx: Ctx, c: Doc<"outreachContacts">): Promise<"skipped" | "texted" | "stopped" | undefined> {
+  if (c.status === "skip") return "skipped";
+  const phones = phonesOf(c);
+  for (const phone of phones) {
+    const listed = await ctx.db.query("doNotCall").withIndex("by_phone", (q) => q.eq("phone", phone)).collect();
+    if (listed.some((r) => r.list === "asked")) return "stopped";
+  }
+  for (const phone of phones) if (await textsTo(ctx, c.organizationId, phone)) return "texted";
+  return undefined;
+}
+
+/** What else to know before texting them: where they stand with the company. */
+const standing = (c: Doc<"outreachContacts">) =>
+  [
+    c.clientId ? "Already a client" : c.leadId && "Already in Leads",
+    c.status === "not_interested" && "Marked not interested",
+    c.email?.state === "opted_out" ? "Unsubscribed from your emails" : c.email?.state === "replied" && "Answered your email",
+  ].filter((n): n is string => Boolean(n));
 
 /** The company's message (the starting one until it's saved), today's count, and whether it's a time to text. */
 export const status = query({
@@ -88,31 +110,30 @@ export const next = query({
     if (contactIds.length > TEXT_PAGE) fail("INVALID", "Too many owners at once");
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
     const lists = await listsState(ctx);
-    const leftOut = { number: 0, blocked: 0, texted: 0, aside: 0 };
-    const owners: Array<{ contactId: Id<"outreachContacts">; name: string; first: string; address?: string; phone: string }> = [];
+    const leftOut = { number: 0, stopped: 0, texted: 0, skipped: 0 };
+    const owners: Array<{ contactId: Id<"outreachContacts">; name: string; first: string; address?: string; phone: string; notes: string[] }> = [];
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);
       const seen = c && seenAs(user, c);
       if (!c || !seen || c.organizationId !== organizationId) continue;
-      if (setAside(c)) {
-        leftOut.aside++;
+      const why = await notNow(ctx, c);
+      if (why) {
+        leftOut[why]++;
         continue;
       }
-      const t = textNumber({ phones: c.phones ?? [], enrichment: { phone: cellsOf(c).phone } });
-      const phone = "phone" in t ? normalizePhone(t.phone) : undefined;
-      if (!phone) {
-        leftOut["leftOut" in t && t.leftOut === "flagged" ? "blocked" : "number"]++;
-        continue;
-      }
-      if (await onDoNotCall(ctx, phone, lists)) {
-        leftOut.blocked++;
+      const best = textNumber({ phones: c.phones ?? [], enrichment: { phone: cellsOf(c).phone } });
+      const phone = best && normalizePhone(best.phone);
+      if (!best || !phone) {
+        leftOut.number++;
         continue;
       }
       // One text a number, however many owners share it (a couple, a person and their LLC).
-      if (owners.some((o) => o.phone === phone) || (await textsTo(ctx, organizationId, phone))) {
+      if (owners.some((o) => o.phone === phone)) {
         leftOut.texted++;
         continue;
       }
+      // The uploaded national or Texas list.
+      const listed = !best.notes.includes(ON_DNC) && (await onDoNotCall(ctx, phone, lists));
       // The property the open list picked them for.
       const shown = list ? await contactForList(ctx, c, list) : c;
       if (!shown) continue;
@@ -124,6 +145,7 @@ export const next = query({
         // A tract with no house number reads as nonsense in a text.
         address: address && /^\d+\s+\S/.test(address) ? tidyCase(address) : undefined,
         phone,
+        notes: [...best.notes, ...(listed ? [ON_DNC] : []), ...standing(c)],
       });
     }
     return { owners, leftOut };
@@ -136,10 +158,9 @@ export const check = query({
   handler: async (ctx, { organizationId, contactId, phone }): Promise<{ blocked?: string }> => {
     const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || setAside(c)) return { blocked: "Skip this one. They were taken off the line since you opened it." };
-    const normalized = normalizePhone(phone);
-    if (!normalized || (await onDoNotCall(ctx, normalized, await listsState(ctx)))) return { blocked: "This number is on a Do Not Call list." };
-    if (await textsTo(ctx, organizationId, normalized)) return { blocked: "This number was texted already." };
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !phonesOf(c).includes(normalizePhone(phone) ?? "")) return { blocked: "This owner isn't here any more. Skip to the next one." };
+    const why = await notNow(ctx, c);
+    if (why) return { blocked: { skipped: "You skipped this owner.", texted: "This owner was texted already.", stopped: "They asked you to stop." }[why] };
     if ((await sentToday(ctx, organizationId)) >= TEXTS_A_DAY) return { blocked: `That's ${TEXTS_A_DAY} texts today. Pick it up again tomorrow.` };
     const hours = callingHours();
     return hours.open ? {} : { blocked: hours.reason?.replace("Calls are allowed", "You can text") };
