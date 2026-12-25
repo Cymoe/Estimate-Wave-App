@@ -33,7 +33,7 @@ jobs:
             try { if (r.status === 0) return JSON.parse(r.stdout); } catch {}
             return { failed: name };
           };
-          for (let i = 0; i < 75; i++) {
+          for (let i = 0; i < 0; i++) {
             const q = read("outreach:readiness").lookupQueue;
             if (q && !q.running && !q.waiting) break;
             await new Promise(r => setTimeout(r, 12000));
