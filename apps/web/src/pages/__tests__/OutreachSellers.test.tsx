@@ -99,7 +99,7 @@ it('shows research and full exports to staff without company tools, never the co
   expect(contacts).not.toHaveBeenCalled();
   expect(link('Back to Ops')?.getAttribute('href')).toBe('/ops');
   expect(button('Preview Likely to sell')).toBeUndefined();
-  expect(document.body.textContent).toContain('Research only · Do not contact');
+  expect(document.body.textContent).not.toContain('Do not contact');
   expect(document.body.textContent).toContain('Export CSV');
   expect(document.querySelector('[data-testid="actions"]')).toBeNull();
 });

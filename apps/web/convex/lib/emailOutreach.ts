@@ -107,7 +107,7 @@ export function recipientStillMatches(contact: { emails?: EmailLike[]; person?: 
   return primaryChannels(contact.emails, contact.person?.name).some(e => channelKey(e) === to.trim().toLowerCase());
 }
 
-export type NotEmailed = "no_email" | "bad_email" | "other_officer" | "opted_out" | "emailed" | "in_progress" | "foreclosure";
+export type NotEmailed = "no_email" | "bad_email" | "other_officer" | "opted_out" | "emailed" | "in_progress";
 export const NOT_EMAILED_TEXT: Record<NotEmailed, (n: number) => string> = {
   no_email: (n) => `${n} ${n === 1 ? "has" : "have"} no email yet: find phones & emails first`,
   other_officer: (n) => n + (n === 1 ? " has" : " have") + " an email for a different decision maker",
@@ -115,7 +115,6 @@ export const NOT_EMAILED_TEXT: Record<NotEmailed, (n: number) => string> = {
   opted_out: (n) => `${n} asked not to be emailed`,
   emailed: (n) => `${n} already emailed`,
   in_progress: (n) => `${n} already in an email being written or sent`,
-  foreclosure: (n) => `${n} ${n === 1 ? "has" : "have"} a property posted for a foreclosure sale: do not contact`,
 };
 
 // ---- The footer and the reply address ----

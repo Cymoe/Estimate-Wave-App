@@ -20,7 +20,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
-import { foreclosuresOn } from "./lib/foreclosureHold";
+import { foreclosuresOn } from "./lib/foreclosuresAt";
 import { syncContactSignals } from "./lib/contactSignals";
 import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
 import { ownerKey, ownersSource } from "./lib/outreach";

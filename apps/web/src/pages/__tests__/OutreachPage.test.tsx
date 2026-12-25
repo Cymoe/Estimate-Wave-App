@@ -1110,28 +1110,18 @@ describe('the Outreach page', () => {
     expect(path).toBe('/leads?lead=lead1');
   });
 
-  it('an owner posted for foreclosure is listed and marked, with nothing to look up, send or press', async () => {
+  it('an owner on Pre-foreclosure is worked like any other', async () => {
     narrowScreen = true;
     lists = [list];
-    const hold = 'This owner has a property posted for a foreclosure sale. Do not contact them.';
-    contacts = { ...twoContacts(), rows: [contact('r1', { hold, name: 'Posted Pam' }), contact('r2', { name: 'Baker Bob' })] };
+    contacts = { ...twoContacts(), rows: [contact('r1', { name: 'Posted Pam', kinds: ['wholesale'], why: 'Pre-foreclosure, sale Jan 5' }), contact('r2', { name: 'Baker Bob' })] };
     await render('/outreach/l1');
-    const [held, other] = Array.from(document.body.querySelectorAll('[data-testid="contact-card"]'));
-    const shown = (el: Element) => !el.className.split(' ').includes('hidden');
-    expect(held.textContent).toContain('Posted Pam');
-    expect(held.textContent).toContain('Do not contact');
-    expect(shown(held.querySelector('[data-testid="card-actions"]')!)).toBe(false);
-    expect(shown(other.querySelector('[data-testid="card-actions"]')!)).toBe(true);
-    // Only the other owner counts toward a lookup or research.
+    expect(document.body.textContent).not.toContain('Do not contact');
+    const posted = document.body.querySelector('[data-testid="contact-card"]')!;
+    expect(posted.querySelector('[data-testid="to-leads"]')!.textContent).toContain('To Leads');
+    // Both owners count toward a lookup and research.
     const header = document.body.querySelector('[data-testid="actions"]')!.textContent;
-    expect(header).toContain('find phones (1)');
-    expect(header).toContain('Research with AI (1)');
-    await act(async () => (Array.from(held.querySelectorAll('button')).find((b) => b.textContent?.includes('Posted Pam')) as HTMLButtonElement).click());
-    await flush();
-    const actions = document.body.querySelector('[data-testid="sheet-actions"]')!;
-    expect(actions.querySelector('[data-testid="to-leads"]')).toBeNull();
-    expect(document.body.textContent).toContain('No lookups for this owner.');
-    expect(document.body.querySelector('[data-testid="unlock-terms"]')).toBeNull();
+    expect(header).toContain('find phones (2)');
+    expect(header).toContain('Research with AI (2)');
   });
 
   it('on a phone the header is one button and a More menu, and the list, search and a status filter share one line', async () => {

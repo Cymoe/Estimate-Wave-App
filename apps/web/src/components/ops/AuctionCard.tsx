@@ -71,7 +71,7 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
   const remove = async () => {
     const yes = await confirm({
       title: `Remove ${home.address}?`,
-      message: 'Only for an address added by mistake. It comes off the auction list, and its owner is no longer marked Do not contact because of it.',
+      message: 'Only for an address added by mistake. It comes off the auction list, and its owner comes off the Pre-foreclosure list.',
       confirmLabel: 'Remove',
     });
     if (!yes) return;
@@ -96,7 +96,7 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
             {home.kind === 'tax' ? 'Tax sale' : 'Mortgage'}
             {(home.owners?.length ?? 0) > 1 ? '' : home.matched ? ` · on the roll as ${home.ownerOnRoll}${home.marketValueCents ? `, worth ${dollars(home.marketValueCents)}` : ''}` : ' · not found on the appraisal roll'}
           </span>
-          {(home.owners?.length ?? 0) > 1 && <span className="block text-xs text-amber-300">{ownersText(home.owners!)} All are marked Do not contact.</span>}
+          {(home.owners?.length ?? 0) > 1 && <span className="block text-xs text-amber-300">{ownersText(home.owners!)} All are on the Pre-foreclosure list.</span>}
         </span>
         <span className="flex items-center gap-1">
           <select

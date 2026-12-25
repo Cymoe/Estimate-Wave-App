@@ -145,7 +145,6 @@ function HomeDialog({ parcelId, onClose }: { parcelId: string; onClose: () => vo
                 .join(' · ')}
             </p>
           )}
-          {home.lists.includes('pre_foreclosure') && <p className="text-sm text-amber-200">Research only. Do not contact this owner.</p>}
           {home.foreclosures.length > 0 && (
             <p className="text-sm text-amber-200/90">
               {home.foreclosures.map((f) => `Courthouse auction ${f.saleDate}: ${f.status.replace(/_/g, ' ')}`).join(' · ')}
@@ -353,7 +352,7 @@ export function SellersCard({ onPreview }: { onPreview?: (county: string, picked
           </button>
           <p className="text-sm text-gray-400 max-w-xl">
             {picked.includes('pre_foreclosure')
-              ? 'Remove Pre-foreclosure to preview an Outreach list. Those records are for research only.'
+              ? 'Remove Pre-foreclosure to preview here. Those homes have their own list under Wholesale lists.'
               : 'Only eligible owners whose highest-scoring home matches these filters can enter the list. Homes posted for foreclosure are excluded.'}
           </p>
         </div>
@@ -382,7 +381,7 @@ export function SellersCard({ onPreview }: { onPreview?: (county: string, picked
                 <button type="button" onClick={() => setOpen(h.parcelId)} className="w-full text-left px-3 py-3 [@media(hover:hover)]:hover:bg-[#181818]">
                   <span className="flex flex-wrap items-baseline justify-between gap-2">
                     <span className="text-sm text-white">{h.address}</span>
-                    {h.lists.includes('pre_foreclosure') && <span className="text-xs text-amber-200">Research only · Do not contact</span>}
+                    {h.lists.includes('pre_foreclosure') && <span className="text-xs text-amber-200">Pre-foreclosure</span>}
                     <span className="text-xs text-gray-400">score {h.score}</span>
                   </span>
                   <span className="block text-xs text-gray-400 mt-0.5">
