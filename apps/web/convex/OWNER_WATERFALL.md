@@ -134,13 +134,13 @@ Leads on its own. A number whose check failed says "DNC not checked", and the
 next Find checks it again without buying it. A reply about someone else is still
 held. Other accounts still see only checked numbers.
 
-When a free search reaches its limit, that source is skipped for the rest of
-the lookup and the approved paid sources continue. A field they leave empty then
-waits under the same approval and finishes the free searches when the limit
-clears, about 15 seconds apart per owner and up to 24 times. Paid sources that
-already answered are not asked again. LeadMagic can run then if a free search
-found the company's website. The phone's price stays held while it waits. An owner
-still cut short shows **Try again**, never "none found" for 30 days. USASkips
+When a free search reaches its limit, nobody waits for it. The approved paid
+sources continue and the owner finishes with what was found. An owner still
+missing something shows **Try again**, never "none found" for 30 days, and the
+next Find asks only what was cut short. Paid sources that already answered are
+not asked again. The platform owner's lookups use their own Exa account instead,
+set as `OUTREACH_EXA_KEY` in Convex. Its searches appear in the lookup's cost
+after the $10 monthly credit. Other accounts never use that key. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 

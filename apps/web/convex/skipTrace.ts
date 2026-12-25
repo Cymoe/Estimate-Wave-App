@@ -12,7 +12,7 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
-import { answered, FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
+import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
 import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
@@ -32,9 +32,9 @@ import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
 import { recheckEvidence, oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
 import { officerPlan, officerEvidence } from "./lib/officerSearch";
 import { freeCompany } from "./lib/freeCompany";
-import { starterKey, ownerMatch } from "./lib/ownerSearch";
+import { ownerSearchKey, starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
-import { liteSearch, exaSearch } from "./lib/exa";
+import { liteSearch, keyedSearch, LITE_MICROS, exaSearch } from "./lib/exa";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
@@ -245,7 +245,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   let exaPaused = false, tregPaused = false;
   const lookup = lookupSearch(ctx, direct, () => {
     exaPaused = !!plan;
-  });
+  }, input.atCost ? ownerSearchKey(process.env) : undefined);
   const search: typeof lookup = query => exaPaused ? Promise.resolve([]) : lookup(query);
   const { calls, observed } = observeTreg();
   const send = memoTreg(current, async (url, init) => {
@@ -333,15 +333,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   let phonesChecked = false;
   const order: Field[] = ["person", "phone", "email"];
   const retrying = new Set<Field>();
-  // The paid sources had their turn without waiting. A field they left empty
-  // goes back for the free searches once their limit clears.
-  if (plan && queueId && !retrySources && !hold && cutShort.size) {
-    const open = outcomes.filter(o => !o.source && o.errors.every(e => e.endsWith(IDENTITY_REVIEW)) && o.tries.some(t => t.note === FREE_LIMIT));
-    const waiting: Field[] = open.length ? await ctx.runMutation(internal.outreach.waitForFree, {
-      queueId, fields: open.map(o => ({ field: o.field, tries: o.tries })), asked: answered(outcomes.flatMap(o => o.tries)),
-    }) : [];
-    for (const o of open) if (waiting.includes(o.field)) retrying.add(o.field);
-      else o.errors.push(FREE_LIMIT_ERROR);
+  // A free search at its limit never holds an owner up. The field ends here,
+  // and the next Find asks only what was cut short.
+  if (plan && !retrySources && !hold && cutShort.size) for (const o of outcomes) {
+    if (!o.source && o.errors.every(e => e.endsWith(IDENTITY_REVIEW)) && o.tries.some(t => t.note === FREE_LIMIT)) o.errors.push(FREE_LIMIT_ERROR);
   }
   // Read before the phone goes to its Do Not Call check, which closes this lookup.
   const labeled: Found = input.atCost && plan && outcomes.some(o => !o.source && (o.field === "phone" || o.field === "email"))
@@ -756,8 +751,8 @@ export const tryPerson = internalAction({
   },
 });
 
-async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void, strict=false) {
-  const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
+async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void, strict=false, patience?: number) {
+  const wait = await ctx.runMutation(internal.outreach.exaSlot, patience === undefined ? {} : { patience });
   if (wait < 0) { limited?.(); return []; }
   if (wait > 0) {
     await new Promise(resolve => setTimeout(resolve, wait));
@@ -771,13 +766,39 @@ async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void,
   return result.pages;
 }
 
+// The owner's account answers what the free search would not. Exa allows ten a
+// second, so calls share one line. Undefined when the account cannot help.
+async function accountSearch(ctx: ActionCtx, queueId: TraceArgs["queueId"] & string, query: string, key: string) {
+  for (const last of [false, true]) {
+    const wait = await reserveSlot(ctx)("exa-account", 150);
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    const answer = await keyedSearch(query, key).catch(() => undefined);
+    if (answer === "limited" && !last) {
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      continue;
+    }
+    if (typeof answer === "string") {
+      console.warn("Exa account search unavailable: " + answer);
+      return;
+    }
+    // A lost reply may still be charged.
+    await ctx.runMutation(internal.outreach.recordOwnerSearch, { queueId, micros: answer?.micros ?? LITE_MICROS });
+    return answer?.pages;
+  }
+}
+
 // Cache only for the lifetime of one contact. Distinct queries still use the
 // same deployment-wide pacing, Starter cap and verifier leases as older runs.
-function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">, cooldown?: () => void) {
+function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">, cooldown?: () => void, account?: string) {
   const requests = new Map<string, ReturnType<typeof publicSearch>>();
   async function search(query: string) {
     let limited = false;
-    const results = await publicSearch(ctx, query, () => { limited = true; });
+    const results = await publicSearch(ctx, query, () => { limited = true; }, false, account ? 3_000 : undefined);
+    if (limited && job && account) {
+      const pages = await accountSearch(ctx, job.queueId, query, account);
+      if (!pages) cooldown?.();
+      return pages ?? results;
+    }
     const key = job && limited && starterKey(process.env);
     if (!key || !job || !await ctx.runMutation(internal.outreach.reserveLookupLite, job)) {
       if (limited) cooldown?.();

@@ -649,59 +649,74 @@ test.each(["reached", "never reached"])("an owner USASkips cannot get to goes ba
   });
 }, 20_000);
 
-test.each(["clears", "never clears"])("free searches cut short by their limit finish later without buying anything twice, limit %s", async mode => {
+test.each(["no key", "account", "key refused", "client"])("a free search at its limit never holds an owner up, %s", async mode => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
-  const { t, target, enqueue, responses, requests } = await fixture(person);
+  const { t, target, enqueue, responses, requests, userId } = await fixture(person);
   responses.answer = hit;
   enableSearch();
   vi.stubEnv("LEADMAGIC_API_KEY", "fixture-only");
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, leadmagic: 20_000 }));
+  if (mode !== "no key") vi.stubEnv("OUTREACH_EXA_KEY", "owner-key");
+  if (mode !== "client") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  // Only the last search still falls inside the month's credit.
+  const month = "owner-" + new Date().toISOString().slice(0, 7);
+  await t.run(ctx => ctx.db.insert("outreachLiteUsage", { month, reserved: 9_996_000 }));
   const original = fetch;
-  const from = Date.now();
-  let asked = 0;
+  let asked = 0, account = 0;
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
-    if (String(url) === exa) return mode === "never clears" || Date.now() < from + 30 * 60_000
-      ? new Response("limited", { status: 429 }) : original(url, init);
+    if (String(url) === exa) return new Response("limited", { status: 429 });
+    if (String(url) === "https://api.exa.ai/search") {
+      account++;
+      expect(new Headers(init?.headers).get("x-api-key")).toBe("owner-key");
+      if (mode === "key refused") return new Response("", { status: 401 });
+      return Response.json({ results: responses.pages.map(p => ({ ...p, highlights: [p.text] })), costDollars: { total: 0.004 } });
+    }
     if (String(url) === finder) return original(url, init);
     if (url !== usaTrace) throw Error("Unexpected provider");
     asked++;
     return Response.json({ found: false, credits_charged: 0 });
   }));
-  await enqueue(target, "one-approval", 5);
-  const cell = () => t.run(async ctx => (await ctx.db.get(target.contactId))!.enrichment!.email);
-  await vi.waitFor(async () => {
-    vi.advanceTimersByTime(0);
-    expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ state: "queued", freeWaits: 1, asked: ["usaskips"] }]);
-  }, { timeout: 5_000 });
-  // The paid source had its turn at once, and the owner is not called a miss while the free ones wait.
-  expect(asked).toBe(1);
-  expect(await cell()).toMatchObject({ status: "running" });
-  // Let each worker finish before the clock moves to the next wait.
-  for (let i = 0; i < 400; i++) {
-    const rows = await t.run(ctx => ctx.db.query("outreachQueue").collect());
-    if (!rows.length) break;
-    vi.advanceTimersByTime(rows.every(r => r.state === "queued") ? Math.max(0, Math.min(...rows.map(r => r.notBefore)) - Date.now()) : 0);
-    await new Promise(resolve => setImmediate(resolve));
-    await t.finishInProgressScheduledFunctions();
-  }
-  expect(asked).toBe(1);
-  // The company website the free search found is what lets LeadMagic be asked.
-  expect(requests).toHaveLength(mode === "clears" ? 1 : 0);
-  const done = await cell();
-  if (mode === "clears") {
-    expect(done.tries?.some(x => x.note === FREE_LIMIT)).toBe(false);
-    expect(done.tries).toContainEqual(expect.objectContaining({ source: "leadmagic", outcome: "hit" }));
+  await enqueue(target, "one-approval", 50);
+  const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+  const cell = await t.run(async ctx => (await ctx.db.get(target.contactId))!.enrichment!.email);
+  const [budget] = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
+  const exaCost = budget.providers.find(p => p.source === "exa-account");
+  // With the website found, the email comes before USASkips has to be paid.
+  expect(asked).toBe(mode === "account" ? 0 : 1);
+  if (mode === "account") {
+    // The company website the account found is what lets LeadMagic be asked.
+    expect(requests).toHaveLength(1);
+    expect(cell).toMatchObject({ status: "found", source: "leadmagic" });
+    expect(account).toBeGreaterThan(1);
+    expect(exaCost).toMatchObject({ units: account, usedMicros: account * 4_000, freeMicros: 4_000 });
   } else {
-    expect(done).toMatchObject({ status: "failed", error: FREE_LIMIT_ERROR });
+    expect(account).toBe(mode === "key refused" ? 1 : 0);
+    expect(exaCost).toBeUndefined();
+    expect(cell).toMatchObject({ status: "failed", error: FREE_LIMIT_ERROR });
     // Another tap finishes only what was left.
+    vi.setSystemTime(Date.now() + 40_000);
     await enqueue(target, "second-approval", 5);
     expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ asked: ["usaskips"] }]);
   }
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
+});
+
+test("an owner still waiting for a free search from before finishes at the next turn of the queue", async () => {
+  const { t, target, enqueue } = await fixture();
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => new Response("limited", { status: 429 })));
+  await enqueue(target, "waiting", 0);
   await t.run(async ctx => {
-    expect(await ctx.db.query("outreachWorkAttempts").collect()).toHaveLength(mode === "clears" ? 2 : 1);
-    expect(await ctx.db.query("walletTransactions").collect()).toEqual([]);
+    const job = (await ctx.db.query("outreachQueue").first())!;
+    await ctx.db.patch(job._id, { state: "queued", startedAt: undefined, freeWaits: 3, notBefore: Date.now() + 50 * 60_000 });
   });
-}, 30_000);
+  const from = Date.now();
+  await t.mutation(internal.outreach.pump, {});
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  expect(Date.now() - from).toBeLessThan(60_000);
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").first())).toBeNull();
+  expect(await t.run(async ctx => (await ctx.db.get(target.contactId))!.enrichment!.email.status)).toBe("failed");
+});
 
 test("an owner already marked as a miss while the free searches were limited opens again at once", async () => {
   const { t, target, enqueue } = await fixture();

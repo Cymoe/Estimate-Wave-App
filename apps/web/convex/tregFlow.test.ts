@@ -1,3 +1,4 @@
+import { FREE_LIMIT } from "./lib/sourceRetries";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { openBudget } from "./outreachCosts";
@@ -105,10 +106,9 @@ test.each([true, false])("the Treg breakdown counts each request once regardless
   expect(await t.run(ctx => ctx.db.query("outreachBudgets").unique())).toMatchObject({ usedMicros: 0 });
   for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses"] as const)
     expect(await t.run(ctx => ctx.db.query(table).collect())).toEqual([]);
-  // Exa is at its limit here. Without a mailbox the owner waits for it instead of counting as a miss.
-  const waiting = await t.run(ctx => ctx.db.query("outreachQueue").collect());
-  if (valid) expect(waiting).toEqual([]);
-  else expect(waiting).toMatchObject([{ state: "queued", fields: ["email"], freeWaits: 1 }]);
+  // Exa is at its limit here. Without a mailbox the owner still finishes, and stays open to another try.
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  if (!valid) expect(cell).toMatchObject({ status: "failed", tries: expect.arrayContaining([expect.objectContaining({ source: "exa", note: FREE_LIMIT })]) });
 });
 
 test("stale, mismatched or repeated writes cannot inflate results or overwrite another lookup", async () => {

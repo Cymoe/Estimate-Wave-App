@@ -42,6 +42,7 @@ export const sourceName = (s: string) =>
     propwire: 'PropWire',
     leadsbyalex: 'Leads by Alex',
     exa: 'Exa',
+    'exa-account': 'Exa (your account)',
     treg: 'Treg',
     quickenrich: 'QuickEnrich',
     'treg-company': 'Treg company lookup',
@@ -141,7 +142,7 @@ export const askingText = (s?: string, since?: string) =>
   s
     ? ({
         roll: 'Reading the appraisal roll',
-        'free-limit': 'Finishing free searches later',
+        'free-limit': 'Finishing up',
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
         linked: 'Checking related owner records',
