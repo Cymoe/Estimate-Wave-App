@@ -5,6 +5,7 @@ import type { MutationCtx } from "../_generated/server";
 import { splitName, STATE_NAMES, isCompanyName } from "./skipTrace";
 import { birthEvidence, validBirthYear, combineBands, reportedAges, years, type AgeHints } from "./ownerAge";
 import { validEmail, validPhone } from "./individualProviders";
+import { LITE_MICROS } from "./exa";
 
 export function individual(c: { name: string; company?: string; kinds: string[] }) {
   return (
@@ -173,18 +174,23 @@ export function ownerMatch(
 
 // Never borrow EXA_API_KEY or a general billing account. The explicit flag
 // certifies that the dedicated team has no paid credits or payment method.
+// Once the owner's own key is set this one is off: both may belong to the same
+// Exa account, and shared searches must never reach the owner's card.
 export const starterKey = (env: Record<string, string | undefined>) =>
-  env.OUTREACH_EXA_STARTER_ONLY === "true" ? env.OUTREACH_EXA_STARTER_KEY?.trim() || undefined : undefined;
+  !ownerSearchKey(env) && env.OUTREACH_EXA_STARTER_ONLY === "true" ? env.OUTREACH_EXA_STARTER_KEY?.trim() || undefined : undefined;
 /** The platform owner's own Exa account. It may be billed, so only the owner's lookups use it. */
 export const ownerSearchKey = (env: Record<string, string | undefined>) => env.OUTREACH_EXA_KEY?.trim() || undefined;
 /** Exa gives an account this much each calendar month before it charges. */
 const EXA_FREE_MICROS = 10_000_000;
 /** Adds one search to the month's total and says how much of it the monthly credit covered. */
 export async function countOwnerSearch(ctx: MutationCtx, micros: number) {
-  const month = "owner-" + new Date().toISOString().slice(0, 7);
-  const row = await ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", month)).unique();
-  const before = row?.reserved ?? 0;
-  if (row) await ctx.db.patch(row._id, { reserved: before + micros });
+  const now = new Date().toISOString().slice(0, 7);
+  const month = "owner-" + now;
+  const usage = (key: string) => ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", key)).unique();
+  const row = await usage(month);
+  // The older key's searches this month came out of the same credit.
+  const before = (row?.reserved ?? 0) + ((await usage(now))?.reserved ?? 0) * LITE_MICROS;
+  if (row) await ctx.db.patch(row._id, { reserved: row.reserved + micros });
   else await ctx.db.insert("outreachLiteUsage", { month, reserved: micros });
   return Math.min(micros, Math.max(0, EXA_FREE_MICROS - before));
 }
