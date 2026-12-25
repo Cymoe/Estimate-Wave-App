@@ -2433,6 +2433,18 @@ export default defineSchema({
     probeAt: v.number(),
   }).index("by_source", ["source"]),
 
+  // People waiting on a USASkips list (usaLists.ts). Names, addresses and
+  // answers are sealed, and a row is deleted once its answer is used or saved.
+  usaskipsRows: defineTable({
+    queueId: v.id("outreachQueue"), contactId: v.id("outreachContacts"), budgetId: v.id("outreachBudgets"),
+    box: v.string(), state: v.union(v.literal("waiting"), v.literal("sent"), v.literal("answered")),
+    listId: v.optional(v.id("usaskipsLists")), left: v.boolean(),
+    status: v.optional(v.number()), answer: v.optional(v.string()), answeredAt: v.optional(v.number()),
+  }).index("by_state", ["state"]).index("by_list", ["listId"]).index("by_contact", ["contactId"]),
+  usaskipsLists: defineTable({
+    key: v.string(), remote: v.optional(v.string()), busyUntil: v.number(), tries: v.number(),
+  }),
+
   sourcePace: defineTable({
     source: v.string(),
     nextAt: v.number(),

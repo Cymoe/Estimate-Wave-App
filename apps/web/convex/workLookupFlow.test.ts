@@ -634,6 +634,7 @@ test.each(["reached", "never reached"])("an owner USASkips cannot get to goes ba
     asked++;
     return Response.json({ found: false, credits_charged: 0 });
   }));
+  vi.stubEnv("OUTREACH_USASKIPS_LISTS", "off");
   // Other owners hold the one shared USASkips slot past this worker's time.
   await t.run(ctx => ctx.db.insert("sourcePace", { source: "usaskips-trace", nextAt: Date.now() + (mode === "reached" ? 9 : 600) * 60_000 }));
   await enqueue(target, "one-approval", 2);
@@ -648,6 +649,60 @@ test.each(["reached", "never reached"])("an owner USASkips cannot get to goes ba
     expect(await ctx.db.query("outreachQueue").first()).toBeNull();
   });
 }, 20_000);
+
+const usaJobs = "https://usaskips.com/api/public/v1/jobs";
+test.each(["read", "late", "unreadable", "refused", "no credit", "dropped"])("people who need USASkips together go in as one list, %s", async mode => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, target, enqueue, responses } = await fixture(person);
+  responses.pages = [];
+  enableSearch();
+  const original = fetch;
+  const keys: string[] = [];
+  let singles = 0;
+  let sent: { id: string }[] = [];
+  let ready = Infinity;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    const found = { found: false };
+    if (url === usaTrace) { singles++; return Response.json({ ...found, credits_charged: 0 }); }
+    if (url === usaJobs) {
+      const body = JSON.parse(String(init!.body));
+      expect(body.rows).toMatchObject([{ first_name: "Dana", last_name: "Reyes", zip: "79701" }]);
+      keys.push(new Headers(init!.headers).get("Idempotency-Key")!);
+      if (mode === "refused") return new Response("no", { status: 422 });
+      if (mode === "no credit") return new Response("no", { status: 402 });
+      if (mode === "dropped" && keys.length === 1) throw Error("connection lost");
+      sent = body.rows;
+      ready = Date.now() + (mode === "late" ? 14 : 1) * 60_000;
+      return Response.json({ job_id: "one-list", status: "pending", credits_held: 1 });
+    }
+    if (url === usaJobs + "/one-list") return Response.json({ status: Date.now() < ready ? "processing" : "completed" });
+    if (String(url).startsWith(usaJobs + "/one-list/results")) return Response.json({
+      results: mode === "unreadable" ? [{ something: "else" }] : [{ id: sent[0].id, ...found }] });
+    throw Error("Unexpected provider " + url);
+  }));
+  // Someone else is on the single line, so this owner joins a list.
+  await t.run(ctx => ctx.db.insert("sourcePace", { source: "usaskips-trace", nextAt: Date.now() + 60_000 }));
+  await enqueue(target, "one-approval", 2);
+  const pulse = setInterval(() => vi.advanceTimersByTime(1_000), 1);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0), 5_000).finally(() => clearInterval(pulse));
+  // One purchase, however long it took and whatever was retried.
+  expect(keys).toHaveLength(mode === "dropped" ? 2 : 1);
+  expect(new Set(keys).size).toBe(1);
+  expect(singles).toBe(mode === "refused" ? 1 : 0);
+  await t.run(async ctx => {
+    expect(await ctx.db.query("outreachBudgets").collect()).toMatchObject([{ usedMicros: 20_000, walletCents: 0 }]);
+    expect(await ctx.db.query("outreachWorkAttempts").collect()).toHaveLength(1);
+    const receipts = await ctx.db.query("outreachReceipts").collect();
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject(mode === "unreadable" ? { status: 200, review: true } :
+      mode === "no credit" ? { status: 402 } : { status: 200, billed: "miss", review: false });
+    expect((await ctx.db.get(target.contactId))!.enrichment!.email.status).toBe(mode === "unreadable" || mode === "no credit" ? "failed" : "none");
+    for (const table of ["usaskipsRows", "usaskipsLists", "outreachQueue"] as const) expect(await ctx.db.query(table).collect()).toEqual([]);
+    const lists = await ctx.db.query("sourcePace").withIndex("by_source", q => q.eq("source", "usaskips-list")).unique();
+    expect(lists?.reason).toBe(mode === "unreadable" || mode === "refused" ? "off" : undefined);
+  });
+}, 30_000);
 
 test.each(["no key", "account", "key refused", "client", "older key only"])("a free search at its limit never holds an owner up, %s", async mode => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };

@@ -16,7 +16,7 @@ import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
 import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
-import { gateUsaTrace } from "./usaTraceGate";
+import { listFinished, usaLookup } from "./usaLists";
 import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
@@ -162,6 +162,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const setAside: Held = { phones: [], emails: [], marks: new Map() };
   const plan = explicit && direct && input.investor
     ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
+  // Someone sent on a list last turn: use that answer before asking anyone else.
+  if (plan && queueId && !await listFinished(ctx, contactId, startedAt)) {
+    const again: Field[] = await ctx.runMutation(internal.outreach.backInLine, { queueId, fields: wanted });
+    if (again.length) return;
+  }
   let hold: string | undefined;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
@@ -169,7 +174,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const work = input.investor ? workLookup(async (identity, address) => !!job &&
     ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
-    const metered = budgetedFetch(source, async id => {
+    const metered = (send?: typeof fetch) => budgetedFetch(source, async id => {
       // A metadata-only receipt can still yield fields from this reply.
       // Deny further reservations across every adapter in the same job.
       if (storageState.review) throw new ReceiptUnavailable("review");
@@ -182,11 +187,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
         if (plan && !message.includes("already checked") && !message.startsWith("Already checked")) hold = message;
         throw error;
       }
-    });
-    const archived = receiptFetch(ctx, queueId, contactId, source, who, metered, storageState);
-    // A single synchronous trace may take up to two minutes. Keep its
-    // transport single-shot even when the response is slow or incomplete.
-    if (source === "usaskips") return gateUsaTrace(ctx, archived, startedAt, current);
+    }, send);
+    const archive = (send?: typeof fetch) => receiptFetch(ctx, queueId, contactId, source, who, metered(send), storageState);
+    // USASkips answers people together as a list, or one alone. Either way
+    // each person is sent once, even when the response is slow or incomplete.
+    if (source === "usaskips") return usaLookup(ctx, { queueId, contactId, input: who }, archive, startedAt, current);
+    const archived = archive();
     // A restricted retry must never repeat a potentially billed request
     // in the transport, even on the older path without discovery enabled.
     if (retrySources || (work && isWorkFinder(source)) || (plan && personalSource(source)))
