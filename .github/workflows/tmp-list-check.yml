@@ -1,0 +1,28 @@
+name: One-time read-only list check
+on:
+  push:
+    branches: [claude/epic-rubin-a8qhcz]
+    paths: ['.github/workflows/tmp-list-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Count why the account search was refused
+        working-directory: apps/web
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: |
+          export CONVEX_DEPLOY_KEY="${CONVEX_DEPLOY_KEY//%7[Cc]/|}"
+          case "$CONVEX_DEPLOY_KEY" in *:basic-owl-573\|*) ;; *) echo "Wrong deployment"; exit 1;; esac
+          timeout 45 ../../node_modules/.bin/convex logs --history 10000 --success > "$RUNNER_TEMP/l" 2>/dev/null || true
+          echo "lines $(wc -l < "$RUNNER_TEMP/l")"
+          grep -oE 'Exa account search unavailable: (exhausted|limited|configuration)' "$RUNNER_TEMP/l" | sort | uniq -c || true
+          rm -f "$RUNNER_TEMP/l"
