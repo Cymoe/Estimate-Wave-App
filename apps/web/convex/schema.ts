@@ -513,7 +513,7 @@ export const outreachDefinition = v.object({
   minAcres: v.optional(v.number()),
   sellerLists: v.optional(v.array(v.string())),
   minSellerLists: v.optional(v.number()),
-  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
+  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
   minParcelAcres: v.optional(v.number()),
   maxParcelAcres: v.optional(v.number()),
   maxParcels: v.optional(v.number()),
@@ -540,6 +540,7 @@ export const wholesaleProperty = v.object({
   date: v.optional(v.string()),
   owedCents: v.optional(v.number()),
   yearsOwed: v.optional(v.number()),
+  saleDate: v.optional(v.string()),
   contactName: v.optional(v.string()),
 });
 
@@ -1326,6 +1327,8 @@ export default defineSchema({
     reviews: v.optional(v.number()),
     notes: v.optional(v.string()),
     contactName: v.optional(v.string()),
+    // The same business in Outreach, where its email and owner are looked up.
+    contactId: v.optional(v.id("outreachContacts")),
     status: prospectStatus,
     place: v.number(),
     lastCalledAt: v.optional(v.string()),
@@ -1801,6 +1804,8 @@ export default defineSchema({
 
   // A company's saved outreach lists, and their rows as they were when saved.
   outreachLists: defineTable({
+    // The businesses in Prospects (prospects.ts), one list a trade. Filled from there, never from county records.
+    prospectTrade: v.optional(v.string()),
     // County searches keep their original filters and normal list refresh behavior.
     scoutSearch: v.optional(scoutSearch),
     research: v.optional(v.object({
@@ -1925,6 +1930,8 @@ export default defineSchema({
     mail: v.optional(v.string()),
     // The decision maker's own address as a key, to find the same person behind another owner.
     home: v.optional(v.string()),
+    // A business's own site, when it's known: lookups start from it instead of guessing one from the name.
+    website: v.optional(v.string()),
     status: outreachRowStatus,
     note: v.optional(v.string()),
     // Earlier call tracking, no longer written (calls are worked in Leads).

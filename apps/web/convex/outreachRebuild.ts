@@ -8,7 +8,6 @@ import { internal } from "./_generated/api";
 import type { FunctionArgs } from "convex/server";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { AddressCounter, ContractorGrouper, DealIndex, OWNERS_VERSION, facetsOf, OccupantGrouper, OwnerGrouper, RealtorGrouper, SELLER_YEARS, SellerGrouper, newBuildId, occupantsSince, permitsSince, type Condensed, type CondensedOccupant, type CondensedPermit, type CondensedRealtor, type CondensedSold, type DealParcel, type GroupedRow, type Property, ownersSource } from "./lib/outreach";
-import { isPosted } from "./lib/foreclosureHold";
 import { COUNTY_ROLLS, MIDLAND_PARCELS } from "./lib/parcels";
 import { isSellerCounty } from "./lib/signals";
 import { wholesaleSigns, type WholesaleProperty } from "./lib/wholesale";
@@ -88,16 +87,18 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
     await readAll<SellerRow>((cursor) => ctx.runQuery(internal.outreach.sellerPage, { cursor, county }), {
       addAll: (rows) => {
         grouper.addSellers(rows);
-        wholesale.push(...rows.filter((r) => wholesaleSigns(r.lists).length).map((r) => ({ ...r.property, lists: r.lists })));
+        // What's posted for foreclosure is read below, as it stands now: a home's score can be from before its sale.
+        for (const r of rows) {
+          const lists = wholesaleSigns(r.lists).filter((l) => l !== "pre_foreclosure");
+          if (lists.length) wholesale.push({ ...r.property, lists });
+        }
       },
     });
     // The wholesale lists: what the roll and the city say about a property, then the records staff uploaded, lots and
-    // company owners included. Nothing of an owner with a property posted for foreclosure.
-    const forSale: { parcels: string[]; owners: string[]; addresses: string[] } = await ctx.runQuery(internal.signals.postedForSale, {});
-    const posted = { parcels: new Set(forSale.parcels), owners: new Set(forSale.owners), addresses: new Set(forSale.addresses) };
-    const held = (key: string, p: WholesaleProperty) => isPosted(posted, key, p);
-    grouper.addWholesale([...wholesale, ...land], held);
-    if (isSellerCounty(county)) await readAll<WholesaleProperty>((cursor) => ctx.runQuery(internal.signals.wholesaleRecordPage, { cursor, county }), { addAll: (rows) => grouper.addWholesale(rows, held) });
+    // company owners included, and the properties posted for a foreclosure sale.
+    const posted: WholesaleProperty[] = isSellerCounty(county) ? await ctx.runQuery(internal.foreclosures.postedProperties, { county }) : [];
+    grouper.addWholesale([...wholesale, ...land, ...posted]);
+    if (isSellerCounty(county)) await readAll<WholesaleProperty>((cursor) => ctx.runQuery(internal.signals.wholesaleRecordPage, { cursor, county }), { addAll: (rows) => grouper.addWholesale(rows) });
     // The companies on recent permits, as rows of their own: the builders, and the architects and engineers who applied.
     const permits = new ContractorGrouper();
     const designers = new ContractorGrouper("designer");

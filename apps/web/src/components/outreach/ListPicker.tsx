@@ -3,7 +3,6 @@ import { ChevronDown, LayoutGrid, Pin, Search, X } from 'lucide-react';
 import type { OutreachListSummary } from '../../lib/api';
 import { WHO_LABEL } from '../../../convex/lib/outreach';
 import { countyOf } from './county';
-import { PreForeclosureRow, type PreForeclosureEntry } from './PreForeclosure';
 import { listProgress, ownerTotal, recentLists, rememberList, UNLISTED } from './listsStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 
@@ -27,7 +26,6 @@ export function ListPicker({
   compact = false,
   unlisted = 0,
   count,
-  preForeclosure,
 }: {
   lists: OutreachListSummary[];
   currentId?: string;
@@ -40,8 +38,6 @@ export function ListPicker({
   unlisted?: number;
   /** How many owners All owners (or Not on a list) shows, beside its name; a list's own count comes from the list. */
   count?: number;
-  /** Staff only: the homes posted for the foreclosure auction, a list to look at beside the company's own. */
-  preForeclosure?: PreForeclosureEntry;
 }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
@@ -92,7 +88,7 @@ export function ListPicker({
     const groups = new Map<string, OutreachListSummary[]>();
     for (const l of live) {
       if (l.pinned) continue;
-      const g = byCounty ? countyOf(l.definition.county).label.replace(/, TX/, '') : (WHO_LABEL[l.who] ?? 'Other');
+      const g = byCounty ? (l.definition.county === 'Texas' ? 'Across Texas' : countyOf(l.definition.county).label.replace(/, TX/, '')) : (WHO_LABEL[l.who] ?? 'Other');
       groups.set(g, [...(groups.get(g) ?? []), l]);
     }
     return { search: null, pinned, recent, groups: [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])) };
@@ -140,17 +136,6 @@ export function ListPicker({
       </section>
     );
 
-  const needle = q.trim().toLowerCase();
-  const showPosted = Boolean(preForeclosure) && 'pre-foreclosure auction'.includes(needle);
-  const posted = showPosted && preForeclosure && (
-    <PreForeclosureRow
-      entry={preForeclosure}
-      onOpen={() => {
-        setOpen(false);
-        preForeclosure.onOpen();
-      }}
-    />
-  );
   const liveCount = lists.length;
   // The box and its panel on a wide screen: one width, whatever the list is called.
   const WIDE = 'w-[26rem]';
@@ -215,8 +200,6 @@ export function ListPicker({
             )}
           </ul>
         )}
-        {/* Under All owners, or among what a search finds. */}
-        {posted}
         {sections.search ? (
           sections.search.length ? (
             <ul>
@@ -224,7 +207,7 @@ export function ListPicker({
                 <Row key={l.id} l={l} />
               ))}
             </ul>
-          ) : posted ? null : (
+          ) : (
             <p className="px-4 py-3 text-sm text-gray-500">No list matches “{q}”.</p>
           )
         ) : (

@@ -5,15 +5,18 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { parcelsPosted } from "./lib/foreclosureHold";
-import { isAuctionDay, nextAuction, parseAddresses, recentAuctions } from "./lib/foreclosures";
+import { centralToday, isAuctionDay, nextAuction, parseAddresses, recentAuctions } from "./lib/foreclosures";
 import { normalizePhone } from "./lib/intake";
 import { MIDLAND_PARCELS, addressKey, ownerName } from "./lib/parcels";
 
 const kind = v.union(v.literal("mortgage"), v.literal("tax"));
 const status = v.union(v.literal("posted"), v.literal("sold"), v.literal("back_to_lender"), v.literal("cancelled"));
+
+/** Groups the owners again, as an upload does, so the Pre-foreclosure list has what's posted now. */
+const regroup = (ctx: MutationCtx) => ctx.scheduler.runAfter(5000, internal.outreachRebuild.rebuild, { county: MIDLAND_PARCELS.county });
 
 /** Works out again the lists of every property at a posted address. */
 async function rescore(ctx: MutationCtx, ids: Id<"parcels">[]) {
@@ -88,6 +91,7 @@ export const addMany = mutation({
     }
     // Posted homes go on the Pre-foreclosure list.
     await rescore(ctx, homes);
+    if (homes.length) await regroup(ctx);
     return { added, skipped, changed, unmatched };
   },
 });
@@ -127,6 +131,7 @@ export const update = mutation({
       updatedAt: nowIso(),
     });
     await rescore(ctx, await idsAt(ctx, row));
+    if (next !== row.status) await regroup(ctx);
     return null;
   },
 });
@@ -139,6 +144,7 @@ export const remove = mutation({
     if (!row) return null;
     await ctx.db.delete(id);
     await rescore(ctx, await idsAt(ctx, row));
+    await regroup(ctx);
     return null;
   },
 });
@@ -175,34 +181,15 @@ export const sale = query({
   },
 });
 
-/**
- * Every home posted for a sale still to come, soonest first: the pre-foreclosure list. To look at only: it carries no
- * phone, email or mailing address, and nothing on it leads to one, since these owners are not contacted.
- */
-export const upcoming = query({
-  args: {},
-  handler: async (ctx) => {
-    await requireStaff(ctx);
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(Date.now());
-    const rows = await ctx.db
-      .query("foreclosures")
-      .withIndex("by_county_and_sale", (q) => q.eq("county", MIDLAND_PARCELS.county).gte("saleDate", today))
-      .take(1000);
-    const homes = [];
-    for (const f of rows.filter((r) => r.status === "posted").sort((a, b) => a.saleDate.localeCompare(b.saleDate) || a.address.localeCompare(b.address))) {
-      const { parcel: p, owners } = await ownersAt(ctx, f);
-      homes.push({
-        id: f._id,
-        address: f.address,
-        kind: f.kind,
-        saleDate: f.saleDate,
-        daysLeft: Math.round((Date.parse(f.saleDate) - Date.parse(today)) / 86_400_000),
-        owner: p ? ownerName(p.owner) : undefined,
-        owners,
-        marketValueCents: p?.marketValueCents,
-        deedDate: p?.deedDate,
-      });
-    }
-    return { homes, nextSale: nextAuction() };
+/** The properties posted for a county's sales still to come, for the owners rebuild (lib/wholesale.ts): every one the roll has at each address. */
+export const postedProperties = internalQuery({
+  args: { county: v.string() },
+  handler: async (ctx, { county }) => {
+    const rows = await ctx.db.query("foreclosures").withIndex("by_county_and_sale", (q) => q.eq("county", county).gte("saleDate", centralToday())).take(1000);
+    const out = [];
+    for (const f of rows.filter((r) => r.status === "posted"))
+      for (const p of await parcelsPosted(ctx, f))
+        out.push({ parcelId: p._id, address: p.siteAddress, useCode: p.useCode, ...(p.marketValueCents !== undefined ? { valueCents: p.marketValueCents } : {}), lists: ["pre_foreclosure"], saleDate: f.saleDate });
+    return out;
   },
 });

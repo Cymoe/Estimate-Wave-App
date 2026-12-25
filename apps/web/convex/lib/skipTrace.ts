@@ -79,6 +79,8 @@ export type TraceInput = {
   /** Absent when the owner owns nothing here (a realtor): sources that trace from an address skip. */
   property?: { address: string; city: string; state: string; zip?: string };
   mailing: { address?: string; city?: string; state?: string; zip?: string };
+  /** The business's own site, when it's known. */
+  website?: string;
   /** A past owner (a recent sellers' list): the property is the one they sold, so they're looked for where their mail goes. */
   seller?: boolean;
   /** Addresses already on the contact or found earlier in this lookup: a mobile finder keys off one. */

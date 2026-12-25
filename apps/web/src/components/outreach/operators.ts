@@ -104,7 +104,7 @@ export function operatorEmails(op: Operator): OutreachEmail[] {
 }
 
 /** A group's owners still to be sent: not in Leads, not skipped, not already matching a lead the company has. */
-export const operatorWaiting = (op: Operator) => op.members.filter((m) => !m.leadId && m.status !== 'skip' && m.known?.kind !== 'lead');
+export const operatorWaiting = (op: Operator) => op.members.filter((m) => !m.hold && !m.leadId && m.status !== 'skip' && m.known?.kind !== 'lead');
 
 /** One thing drawn in the list: a person with their entities under them, or an owner (on its own, or one of a group's). */
 export type OwnerItem = { kind: 'operator'; op: Operator; shown: OutreachContact[]; open: boolean } | { kind: 'owner'; row: OutreachContact; op?: Operator };

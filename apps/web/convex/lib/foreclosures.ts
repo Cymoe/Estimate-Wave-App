@@ -20,9 +20,13 @@ export function isAuctionDay(date: string): boolean {
   return Boolean(m) && auctionDay(Number(m![1]), Number(m![2])) === date;
 }
 
+/** Today in Midland. */
+export const centralToday = (ms = Date.now()): string =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+
 /** The next auction on or after today (Central time). */
 export function nextAuction(ms = Date.now()): string {
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
+  const today = centralToday(ms);
   const [y, m] = today.split("-").map(Number);
   const thisMonth = auctionDay(y, m);
   return thisMonth >= today ? thisMonth : m === 12 ? auctionDay(y + 1, 1) : auctionDay(y, m + 1);

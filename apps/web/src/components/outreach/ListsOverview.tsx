@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Pencil, Pin, Search, Trash2 } from 'lucide-react';
 import type { OutreachListSummary } from '../../lib/api';
-import { entryLine, type PreForeclosureEntry } from './PreForeclosure';
 import { inMoney, landTotals, ownerTotal } from './listsStore';
 import { WHO_LABEL } from '../../../convex/lib/outreach';
 
@@ -19,15 +18,12 @@ export function ListsOverview({
   onOrganize,
   onDelete,
   onBack,
-  preForeclosure,
 }: {
   lists: OutreachListSummary[];
   onOpen: (id: string) => void;
   onOrganize: (id: string, change: { title?: string; pinned?: boolean }) => Promise<void>;
   onDelete: (list: OutreachListSummary) => void;
   onBack: () => void;
-  /** Staff only: the homes posted for the foreclosure auction. */
-  preForeclosure?: PreForeclosureEntry;
 }) {
   const [q, setQ] = useState('');
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -39,7 +35,6 @@ export function ListsOverview({
       .filter((l) => !needle || `${l.title} ${WHO_LABEL[l.who]} ${l.definition.county}`.toLowerCase().includes(needle))
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.createdAt.localeCompare(a.createdAt));
   }, [lists, q]);
-  const posted = preForeclosure && 'pre-foreclosure auction'.includes(q.trim().toLowerCase()) ? preForeclosure : undefined;
   const act = async (id: string, change: { title?: string; pinned?: boolean }) => {
     setError(null);
     try {
@@ -70,7 +65,7 @@ export function ListsOverview({
         </div>
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
-      {shown.length === 0 && !(posted && q) && <p className="text-sm text-gray-400">{q ? `No list matches “${q}”.` : 'No lists yet: ask for one with the + button.'}</p>}
+      {shown.length === 0 && <p className="text-sm text-gray-400">{q ? `No list matches “${q}”.` : 'No lists yet: ask for one with the + button.'}</p>}
       <ul className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {shown.map((l) => {
           const landMatches = l.who === 'land' ? landTotals(l) : undefined;
@@ -169,20 +164,6 @@ export function ListsOverview({
             </li>
           );
         })}
-        {posted && (
-          <li className="border border-[#333333] bg-[#121212] p-4 flex flex-col gap-3" data-testid="pre-foreclosure-list-card">
-            <div>
-              <span className="block text-base font-semibold text-white">Pre-foreclosure</span>
-              <span className="block text-xs text-gray-500 mt-0.5">Midland · homes posted for the foreclosure auction</span>
-            </div>
-            <p className="text-sm text-amber-300">{entryLine(posted.count)}</p>
-            <div className="mt-auto">
-              <button type="button" onClick={posted.onOpen} aria-label="Open Pre-foreclosure" className={`${small} border-[#336699] text-white`}>
-                Open
-              </button>
-            </div>
-          </li>
-        )}
       </ul>
     </div>
   );

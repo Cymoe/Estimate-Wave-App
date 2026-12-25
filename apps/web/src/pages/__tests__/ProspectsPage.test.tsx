@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -44,7 +45,7 @@ let root: ReturnType<typeof createRoot>;
 async function render() {
   const el = document.body.appendChild(document.createElement('div'));
   root = createRoot(el);
-  await act(async () => root.render(<ProspectsPage />));
+  await act(async () => root.render(<MemoryRouter><ProspectsPage /></MemoryRouter>));
   await flush();
 }
 beforeEach(() => {
