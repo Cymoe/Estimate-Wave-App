@@ -136,7 +136,18 @@ email never counts as ready to call and is never emailed, texted or sent to
 Leads on its own. A number whose check failed says "DNC not checked", and the
 next Find checks it again without buying it. Other accounts still see only checked numbers.
 
-When a free search reaches its limit, nobody waits for it. The approved paid
+An email found when no mailbox check is left (free allowances used up, no paid
+check approved) is shown to the platform's owner as "not verified yet". It is
+never emailed or sent to Leads. The next Find checks that same address first and
+buys nothing new while it still can't be checked. A bad address then comes off.
+
+A trust or estate is searched as the person its name gives (`trustPerson` in
+`lib/ownerSearch.ts`). One that names no full person ("Doe Family Trust") settles
+as nothing found with no search. Estate answers say "from an estate, may have
+died", so estates are only searched for the platform's owner.
+
+When a free search reaches its limit, nobody waits for it. The page says
+"Nothing found yet", not that the lookup failed. The approved paid
 sources continue and the owner finishes with what was found. An owner still
 missing something shows **Try again**, never "none found" for 30 days, and the
 next Find asks only what was cut short. Paid sources that already answered are

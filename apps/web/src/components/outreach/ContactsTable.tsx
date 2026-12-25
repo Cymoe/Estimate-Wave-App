@@ -14,7 +14,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, cutShort, markColor, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -242,13 +242,14 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
             <span className="block truncate text-[11px] text-gray-500">Manual retry required</span>
           </span>
         );
+      const cut = cutShort(cell);
       return (
         <span className="flex items-start gap-2 min-w-0">
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
+            {cut ? <span className="text-gray-500 whitespace-nowrap">Nothing found yet</span> : <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Lookup failed</span>
-            </span>
-            {cell.error && (
+            </span>}
+            {cell.error && !cut && (
               <span className="block truncate text-[11px] text-gray-500" title={cell.error}>
                 {cell.error}
               </span>
@@ -261,9 +262,9 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
                 e.stopPropagation();
                 onRetry();
               }}
-              className={`${reach} shrink-0 px-2 min-h-[28px] text-xs text-amber-300 border border-amber-400/60 hover:bg-amber-400/10 whitespace-nowrap`}
+              className={`${reach} shrink-0 px-2 min-h-[28px] text-xs whitespace-nowrap border ${cut ? 'text-[#7fb0e0] border-[#336699] hover:bg-[#336699]/20' : 'text-amber-300 border-amber-400/60 hover:bg-amber-400/10'}`}
             >
-              Retry
+              {cut ? 'Try again' : 'Retry'}
             </button>
           )}
         </span>
@@ -601,7 +602,7 @@ export const ContactsTable: React.FC<{
               <span className="text-white">{email.email}</span>
               <MatchedOfficer row={r} detail={email} />
               {email.verified ? <span className="block text-[11px] text-gray-500">verified</span> : null}
-              {email.marked ? <span className="block text-[11px] text-red-400">{email.marked}</span> : null}
+              {email.marked ? <span className={`block text-[11px] ${markColor(email.marked)}`}>{email.marked}</span> : null}
             </>
           ) : (
             <Empty cell={r.enrichment.email} onRetry={() => onRetry(r, 'email')} />
@@ -1099,12 +1100,14 @@ export const creditWaitOf = (c: OutreachCell) => (c.status === 'failed' ? /^(.+?
 const lookupError = (c: OutreachCell) => {
   const provider = creditWaitOf(c);
   if (provider) return `${provider} lookup on hold. Check the balance before retrying.`;
+  if (cutShort(c)) return 'Nothing found yet. A free search was used up for the day; the next Find includes it.';
   return c.error ?? "The lookup didn't go through.";
 };
 
 /** What a step came to, for the badge at its right. */
 const stepBadge = (c: OutreachCell) => {
   if (creditWaitOf(c)) return 'On hold · free';
+  if (cutShort(c)) return 'Nothing yet · free';
   return c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
 };
 
@@ -1430,7 +1433,7 @@ export const ContactSheet: React.FC<{
                       {e.email}
                     </a>
                     {e.verified && <span className="text-[11px] text-gray-500"> verified</span>}
-                    {e.marked && <span className="text-[11px] text-red-400"> · {e.marked}</span>}
+                    {e.marked && <span className={`text-[11px] ${markColor(e.marked)}`}> · {e.marked}</span>}
                     <MatchedOfficer row={row} detail={e} />
                     {forOfficer(e, row.person?.name) && e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
                     {forOfficer(e, row.person?.name) && e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}

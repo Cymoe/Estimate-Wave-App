@@ -85,7 +85,7 @@ export function mailboxChecks(free: Options["freeCheck"], paid: Verifier, curren
     }
     return prior;
   }
-  const deferred = new Set<string>();
+  const deferred = new Map<string, Email>();
   const paidCache = new Map<string, Promise<Check>>();
   async function checkPaid(address: string): Promise<Check> {
     const key = address.trim().toLowerCase();
@@ -120,7 +120,7 @@ export function mailboxChecks(free: Options["freeCheck"], paid: Verifier, curren
       }
       let answer = await verify(e.email);
       if (answer.verdict === "pause" && allowPaid) answer = await checkPaid(e.email);
-      if (allowPaid && answer.verdict === "pause") deferred.add(e.email.trim().toLowerCase());
+      if (allowPaid && answer.verdict === "pause") deferred.set(e.email.trim().toLowerCase(), e);
       if (answer.verdict === "valid") kept.push({ ...e, verified: true });
       else if (!requireValid && answer.verdict !== "invalid") kept.push(e);
       if (requireValid && kept.length) break;

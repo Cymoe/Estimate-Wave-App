@@ -35,7 +35,7 @@ import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
 import { isSellerResearch, isStaff } from '../lib/roles';
 import { DEFAULT_ROWS, FREE_LOOKUPS, MAX_ROWS, cityOf, listOrder } from '../../convex/lib/outreach';
-import { callOk, dueAgain, isSimulated, mailOnly, lookupFields, newSourcesOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
+import { callOk, cutShort, dueAgain, isSimulated, mailOnly, lookupFields, newSourcesOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
 import { operatorsOf } from '../components/outreach/operators';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -72,7 +72,7 @@ const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => bo
   { value: 'replied', label: 'Replied', has: (r) => r.email?.state === 'replied' },
   /** Looked up and nobody to call: these go out by mail (Export gives the addresses). Shown only when there are some. */
   { value: 'mail', label: 'Mail only', has: mailOnly },
-  { value: 'needs', label: 'Needs you', has: (r) => Object.values(r.enrichment).some((c) => c.status === 'failed') },
+  { value: 'needs', label: 'Needs you', has: (r) => Object.values(r.enrichment).some((c) => c.status === 'failed' && !cutShort(c)) },
 ];
 /** Owner, company, person or either street, any case. */
 const matches = (r: OutreachContact, q: string) => {

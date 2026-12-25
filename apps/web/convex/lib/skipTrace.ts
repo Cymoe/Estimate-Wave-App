@@ -85,6 +85,9 @@ export type TraceInput = {
   emails?: string[];
 };
 
+/** Found, but no mailbox check could be made yet. Shown with this label, never emailed, and checked again by the next Find. */
+export const NOT_VERIFIED = "not verified yet";
+
 /** Why an address-bound source can't take this owner, or nothing when it can. */
 export const needsProperty = (input: TraceInput): string | undefined => (input.property ? undefined : "No property address on file");
 
