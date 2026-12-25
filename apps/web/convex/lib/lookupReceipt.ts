@@ -76,17 +76,30 @@ export function isAmbiguousEnformion(input: TraceInput, body: unknown): boolean 
 }
 
 // A reply saying this person has died or must not be contacted ends the
-// lookup everywhere. Any other doubtful reply only rules out its own source.
-function restricted(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(restricted);
-  if (!object(value)) return false;
-  return Object.entries(value).some(([key, v]) =>
-    (!!v && /^(?:is)?(?:deceased|suppressed|optedout|optout|litigator|tcpa|donotcontact)$/i.test(key.replace(/[_-]/g, ""))) ||
-    restricted(v));
+// lookup everywhere. The mark must be on the person asked for, or on a reply
+// that names nobody else. One on a relative, a neighbor or a single number
+// does not count. Any other doubtful reply only rules out its own source.
+const marked = (r: RecordValue) => Object.entries(r).some(([key, v]) =>
+  !!v && /^(?:is)?(?:deceased|suppressed|optedout|optout|litigator|tcpa|donotcontact)$/i.test(key.replace(/[_-]/g, "")));
+function records(value: unknown): RecordValue[] {
+  if (Array.isArray(value)) return value.flatMap(records);
+  return object(value) ? [value, ...Object.entries(value).filter(([key]) => key !== "name").flatMap(([, v]) => records(v))] : [];
 }
-export function doNotPursue(body: string): boolean {
+export function doNotPursue(input: TraceInput, body: string): boolean {
   try {
-    return restricted(JSON.parse(body));
+    const all = records(JSON.parse(body));
+    if (!all.length) return false;
+    const who = target(input);
+    const first = word(who.first), last = word(who.last);
+    const named = (r: RecordValue) => typeof r.name === "string" && r.name.trim() !== "" || nameFields(r, "first").length > 0 || nameFields(r, "last").length > 0;
+    const asked = (r: RecordValue) => {
+      if (!first || !last) return false;
+      if (nameFields(r, "first").includes(first) && nameFields(r, "last").includes(last)) return true;
+      const full = splitName(typeof r.name === "string" ? r.name : "", "person");
+      return word(full.first) === first && word(full.last) === last;
+    };
+    if (all.some(r => marked(r) && asked(r))) return true;
+    return marked(all[0]) && !all.some(r => named(r) && !asked(r));
   } catch {
     return false;
   }

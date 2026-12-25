@@ -146,28 +146,26 @@ function sameIdentity({ who, address }: Identity, result: Row) {
 // Keep returned channels as candidates. The normal email verification and
 // phone screening rules still apply, even if a supplier marked a line clean.
 function candidates(source: string, wanted: Wanted, numbers: unknown[], addresses: unknown[]): Found {
+  // Not this person's to use, or not a working phone.
+  const unusable = new Set<string>();
   const phones = rankPhones(
     (wanted.phone ? numbers : []).flatMap((p) => {
       const number = validPhone(text(row(p) ? p.number : p));
       if (!number) return [];
+      if (row(p) && (p.deceased || p.opted_out || p.suppressed || p.disconnected || p.isConnected === false ||
+          p.verified === false || /fax/i.test(text(p.type)))) unusable.add(number);
       return [
         {
           number,
           source,
           line: "personal" as const,
           type: phoneType(row(p) ? p.type : undefined),
-          ...(row(p) &&
-          (excluded(p) ||
-            p.disconnected ||
-            p.isConnected === false ||
-            p.verified === false ||
-            /fax/i.test(text(p.type)))
-            ? { dnc: true }
-            : {}),
+          ...(row(p) && excluded(p) ? { dnc: true } : {}),
+          ...(row(p) && (p.litigator || p.tcpa) ? { litigator: true } : {}),
         },
       ];
     }),
-  ).filter((p) => !p.dnc);
+  ).filter((p) => !unusable.has(p.number));
   const blocked = new Set<string>();
   const emails = dedupeEmails(
     (wanted.email ? addresses : []).flatMap((e) => {
@@ -179,6 +177,13 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
     }),
   ).filter((e) => !blocked.has(e.email));
   return { ...(phones.length ? { phones } : {}), ...(emails.length ? { emails } : {}) };
+}
+
+// A live answer offers only numbers that may be OK to call, so the search goes on
+// past a Do Not Call number. The receipt keeps the flagged ones (parseAddressLookup).
+function withoutFlagged(found: Found): Found {
+  const phones = found.phones?.filter(p => !p.dnc && !p.litigator);
+  return { ...(phones?.length && { phones }), ...(found.emails && { emails: found.emails }) };
 }
 
 async function read(res: Response): Promise<Row> {
@@ -276,12 +281,12 @@ function millionPhones(env: Env, paid?: Paid) {
         !qualifiedOfficer({ name: who.name, source: "millionphones", title: text(p.title) })
       )
         return {};
-      return candidates(
+      return withoutFlagged(candidates(
         "millionphones",
         wanted,
         Array.isArray(data.phones) ? data.phones : list(data.phone_numbers),
         data.email_status === "verified" ? [data.email] : [],
-      );
+      ));
     },
   );
 }
@@ -317,7 +322,7 @@ function addressReply(name: Bundled, id: Identity, body: Row, wanted: Wanted): F
   if (body.found === false) return phones.length || emails.length ? undefined : {};
   if ((!phones.length && !emails.length) || excluded(body) || !sameIdentity(id, body)) return;
   const numbers = phones.map(p => row(p) && p.line_type
-    ? { ...p, type: p.line_type, dnc: p.dnc || /fax/i.test(text(p.type)) } : p);
+    ? { ...p, type: p.line_type, suppressed: p.suppressed || /fax/i.test(text(p.type)) } : p);
   const found = candidates(name, both, numbers, emails);
   if (!found.phones?.length && !found.emails?.length) return;
   return {
@@ -364,7 +369,7 @@ function usaSkips(env: Env, submitted: Set<string>, paid?: Paid) {
       const body = response.status === 200 ? await read(response).catch(() => undefined) : undefined;
       const answer = body && addressReply("usaskips", id, body, wanted);
       if (!answer) throw new ReceiptUnavailable("review");
-      return answer;
+      return withoutFlagged(answer);
     },
   );
 }
@@ -487,7 +492,7 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
       // A name and city are only candidate evidence, never authority to
       // attribute a phone or email. Stop here for review of the receipt.
       if (!("who" in id)) throw new ReceiptUnavailable("review");
-      return addressReply(name, id, body, wanted) ?? {};
+      return withoutFlagged(addressReply(name, id, body, wanted) ?? {});
     },
   );
 }

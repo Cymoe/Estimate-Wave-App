@@ -122,7 +122,14 @@ person and address. Recheck suppression, email validity and phone screening.
 A reply that may describe someone else stays private and rules out only its
 own source for that person and address. The lookup moves on to the next approved
 source, and a later lookup does not buy that reply again. A reply that marks the
-person deceased, opted out, suppressed or a litigator stops the lookup.
+requested person deceased, opted out, suppressed or a litigator stops the lookup.
+A mark on a relative, someone else or a single number does not.
+
+The platform's owner sees every number found for the right person. One on a Do
+Not Call list carries that label, once no source had a better one. One whose
+check failed says "DNC not checked". It never counts as ready to call, and the
+next Find checks it again without buying it. Other accounts still see only
+checked numbers.
 
 When a free search reaches its limit, that source is skipped for the rest of
 the lookup and the approved paid sources continue. A field they leave empty then

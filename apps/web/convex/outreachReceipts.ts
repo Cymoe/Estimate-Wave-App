@@ -9,7 +9,7 @@ import { forOfficer } from "./lib/emailOutreach";
 import { bundledSources } from "./lib/fieldPlan";
 import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
-import { ReceiptUnavailable, type TraceInput } from "./lib/skipTrace";
+import { ReceiptUnavailable, type Found, type TraceInput } from "./lib/skipTrace";
 
 export const lifetime = 14 * 86400000;
 const noArchive = "The private copy could not be saved. Check with the provider before any retry.";
@@ -35,6 +35,9 @@ export function contactChannel<T extends { receiptId?: ReceiptId }>(channel: T) 
   return visible;
 }
 
+export const flaggedPhones = (found: Found, input: TraceInput) => (found.phones ?? []).filter(p => p.dnc || p.litigator)
+  .map(p => ({ ...p, ...(input.company && input.person ? { matchedOfficer: input.person.name } : {}) }));
+
 // Only the inputs used by the lookup adapters. No research or unrelated
 // contact fields, even when the caller passed a richer contact document.
 function traceInput({ name, company, person, property, mailing, seller, emails, workEmail }: TraceInput): TraceInput {
@@ -45,7 +48,7 @@ function traceInput({ name, company, person, property, mailing, seller, emails, 
 // propagates unchanged. One physical reply gets one receipt even if both
 // contact fields consume it. There is deliberately no provider retry here.
 export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId: Job["contactId"],
-  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean } = {}): typeof fetch {
+  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean; flagged?: NonNullable<Found["phones"]> } = {}): typeof fetch {
   // One USASkips submission per transport. A new poll supersedes the
   // previous provisional status only within that exact submission.
   let pending: ReceiptId | undefined;
@@ -91,7 +94,9 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
           attributed = Response.json(source === "enformion" ? { person } : { hit: billed === "hit", persons: [person] });
         }
       }
-      closed = (ambiguous || !!reason) && doNotPursue(body);
+      closed = (ambiguous || !!reason) && doNotPursue(input, body);
+      // This person's numbers on a Do Not Call list. Never dialed, but the owner can still see them.
+      if (!ambiguous && !reason) storageState.flagged?.push(...flaggedPhones(found, input));
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
       let needsCheck = (source === "usaskips" && billed !== "miss") || source === "millionphones";

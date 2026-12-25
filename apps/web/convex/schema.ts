@@ -648,6 +648,8 @@ export const outreachPhone = v.object({
   /** Whose line: the person's own, or the business's. From the source, then the carrier's word. */
   line: v.optional(v.union(v.literal("personal"), v.literal("work"))),
   dnc: v.optional(v.boolean()),
+  /** The Do Not Call check did not go through. Shown to the platform's owner, never treated as OK to call. */
+  unchecked: v.optional(v.boolean()),
   verified: v.optional(v.boolean()),
   score: v.optional(v.number()),
   source: v.string(),
@@ -722,6 +724,8 @@ export const outreachCell = v.object({
   asking: v.optional(v.string()),
   /** Made up by the simulated chain, run while no phone source is connected: never charged, cleared with the sample data. */
   simulated: v.optional(v.boolean()),
+  /** A number here still needs its Do Not Call check. */
+  unchecked: v.optional(v.boolean()),
 });
 export const outreachEnrichment = v.object({ phone: outreachCell, email: outreachCell, person: outreachCell, research: v.optional(outreachCell) });
 /** What the AI found on the web about an owner, with where it read it. */

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analyzeReceipt, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import type { TraceInput } from "./lib/skipTrace";
 
 const input: TraceInput = {
@@ -32,7 +32,8 @@ describe("offline lookup receipts", () => {
     expect(reply).toEqual({
       ...(source === "usaskips" ? { billed: "hit", credits: 1 } : { billed: "unknown" }),
       found: {
-        phones: [{ number: "4325550100", type: "mobile", line: "personal", source }],
+        phones: [{ number: "4325550100", type: "mobile", line: "personal", source },
+          { number: "4325550101", type: "unknown", line: "personal", source, dnc: true }],
         emails: [{ email: "dana@example.test", source }],
       },
     });
@@ -226,4 +227,16 @@ describe("offline lookup receipts", () => {
     const state = await analyzeReceipt("opensosdata", JSON.stringify(registry), 200, input);
     expect(state.found.person).toMatchObject({ name: "Dana Reyes", source: "opensosdata" });
   });
+});
+
+it.each([
+  [{ persons: [{ first_name: "Dana", last_name: "Reyes", deceased: true }] }, true],
+  [{ name: "Dana Reyes", opted_out: true }, true],
+  [{ person: { name: { firstName: "Dana", lastName: "Reyes" }, litigator: true } }, true],
+  [{ opted_out: true, person: {} }, true],
+  [{ name: "Pat Stone", opted_out: true }, false],
+  [{ persons: [{ first_name: "Dana", last_name: "Reyes" }, { first_name: "Pat", last_name: "Stone", deceased: true }] }, false],
+  [{ name: "Dana Reyes", phones: [{ number: "4325550100", tcpa: true }], relatives: [{ name: "Lee Reyes", deceased: true }] }, false],
+])("only a mark on the person asked for ends the lookup (%#)", (body, stop) => {
+  expect(doNotPursue(input, JSON.stringify(body))).toBe(stop);
 });

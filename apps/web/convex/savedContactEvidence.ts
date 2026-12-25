@@ -16,7 +16,7 @@ import { officerName, personAttemptKey } from "./lib/personAlternatives";
 import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
 import { dedupeEmails, rankPhones, type Field, type Found, type TraceInput, type Vendor } from "./lib/skipTrace";
-import { lifetime } from "./outreachReceipts";
+import { flaggedPhones, lifetime } from "./outreachReceipts";
 import { currentDiscovery } from "./waterfallDiscovery";
 
 const jobArgs = v.object({
@@ -34,6 +34,8 @@ type Results = {
   reviewKeys: string[];
   /** A saved reply says not to pursue this person, or the lookup is no longer current. */
   stop?: boolean;
+  /** This person's saved numbers on a Do Not Call list. */
+  flagged?: NonNullable<Found["phones"]>;
 };
 
 // Bounded, indexed reads. A missing archive, a still-open prior job or
@@ -128,7 +130,7 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): 
         (row.requestId && row.requestId !== answer.requestId)) return hold;
     const owner = subject(saved.input);
     if (!owner) return hold;
-    if (answer.reason || row.reason) return { ...hold, stop: doNotPursue(saved.body) };
+    if (answer.reason || row.reason) return { ...hold, stop: doNotPursue(saved.input, saved.body) };
     const found = {
       phones: answer.found.phones?.map(p => ({ ...p, receiptId: row._id })),
       emails: answer.found.emails?.map(e => ({ ...e, receiptId: row._id })),
@@ -172,6 +174,7 @@ export async function savedContactEvidence(
   const result = { ...empty, covered, review, coveredKeys, reviewKeys, ...(relevant.some(r => r.stop) && { stop: true }) };
   const usable = relevant.filter(r => !review.includes(r.source) && r.found);
   if (!usable.some(r => r.found?.phones?.length || r.found?.emails?.length)) return result;
+  if (requested.includes("phone")) result.flagged = usable.filter(r => sameZip(r, input)).flatMap(r => flaggedPhones(r.found!, input));
   const identity = current.identity;
   const officer = input.company && officerName(input.person)?.name;
   const attribution = officer ? { matchedOfficer: officer } : {};
