@@ -15,6 +15,29 @@ export type Posted = {
   addresses: Set<string>;
 };
 
+/** The most properties one posted address can be: a condo building's units share one. */
+const AT_ADDRESS_MAX = 100;
+
+/**
+ * Every property a posted address could be. A notice gives an address, and the roll can have several properties under
+ * one (a house and the land beside it), so all their owners are left alone, not only the first one found.
+ */
+export async function parcelsPosted(ctx: QueryCtx | MutationCtx, f: Pick<Doc<"foreclosures">, "county" | "addressKey" | "parcelId">): Promise<Doc<"parcels">[]> {
+  const here = (await ctx.db.query("parcels").withIndex("by_county_and_address_key", (q) => q.eq("county", f.county).eq("addressKey", f.addressKey)).take(AT_ADDRESS_MAX)).filter(
+    (p) => !p.retiredAt,
+  );
+  const first = f.parcelId ? await ctx.db.get(f.parcelId) : null;
+  // The one it was matched to leads, unless the roll has dropped it for another at the address.
+  return first && (!first.retiredAt || here.length === 0) ? [first, ...here.filter((p) => p._id !== first._id)] : here;
+}
+
+/** The auction entries about a property: the ones matched to it, and any other for its address. */
+export async function foreclosuresOn(ctx: QueryCtx | MutationCtx, parcel: Pick<Doc<"parcels">, "_id" | "county" | "addressKey">): Promise<Doc<"foreclosures">[]> {
+  const matched = await ctx.db.query("foreclosures").withIndex("by_parcel", (q) => q.eq("parcelId", parcel._id)).collect();
+  const here = await ctx.db.query("foreclosures").withIndex("by_county_and_address_key", (q) => q.eq("county", parcel.county).eq("addressKey", parcel.addressKey)).collect();
+  return [...new Map([...matched, ...here].map((f) => [f._id, f])).values()];
+}
+
 /** A home still marked posted this long after its sale: nobody has recorded what happened, so its owner is left alone. */
 const UNRECORDED_DAYS = 35;
 
@@ -26,15 +49,16 @@ export async function postedNow(ctx: QueryCtx | MutationCtx, now = Date.now()): 
     const rows = await ctx.db.query("foreclosures").withIndex("by_county_and_sale", (q) => q.eq("county", county).gte("saleDate", since)).collect();
     for (const f of rows) {
       if (f.status !== "posted") continue;
-      const p = f.parcelId ? await ctx.db.get(f.parcelId) : null;
-      if (!p) {
+      const here = await parcelsPosted(ctx, f);
+      if (!here.length) {
         const key = looseKey(f.address);
         if (key) out.addresses.add(key);
-        continue;
       }
-      out.parcels.add(p._id);
-      const key = OwnerGrouper.keyFor(p);
-      if (key) out.owners.add(key);
+      for (const p of here) {
+        out.parcels.add(p._id);
+        const key = OwnerGrouper.keyFor(p);
+        if (key) out.owners.add(key);
+      }
     }
   }
   return out;

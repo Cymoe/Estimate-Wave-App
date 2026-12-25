@@ -56,10 +56,10 @@ describe("the auction list in Ops", () => {
 
     expect(
       await staff.as.mutation(api.foreclosures.addMany, { saleDate: "2026-11-03", kind: "mortgage", addresses: "2709 Howdy Drive\n410 Elm St" }),
-    ).toEqual({ added: 2, skipped: 0, unmatched: ["410 Elm St"] });
+    ).toEqual({ added: 2, skipped: 0, changed: 0, unmatched: ["410 Elm St"] });
     expect(
       await staff.as.mutation(api.foreclosures.addMany, { saleDate: "2026-11-03", kind: "tax", addresses: "2709 HOWDY DR" }),
-    ).toEqual({ added: 0, skipped: 1, unmatched: [] });
+    ).toEqual({ added: 0, skipped: 0, changed: 1, unmatched: [] });
 
     const sale = await staff.as.query(api.foreclosures.sale, {});
     expect(sale.saleDate).toBe("2026-11-03");
@@ -69,6 +69,42 @@ describe("the auction list in Ops", () => {
       ["410 Elm St", "posted", false, undefined],
     ]);
     await expect(company.as.query(api.foreclosures.sale, {})).rejects.toThrow(/staff/);
+  });
+
+  test("pasting a list again puts a wrong kind of sale right, once, and never on a home already sold", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const staff = await signUp(t, "ops@tolliver.example", { role: "staff" });
+    const add = (kind: "mortgage" | "tax", addresses: string) => staff.as.mutation(api.foreclosures.addMany, { saleDate: "2026-11-03", kind, addresses });
+    const kinds = async () => (await staff.as.query(api.foreclosures.sale, {})).homes.map((h) => [h.address, h.kind]);
+    await add("tax", "1 Elm St\n2 Elm St\n3 Elm St");
+    const sold = (await staff.as.query(api.foreclosures.sale, {})).homes.find((h) => h.address === "3 Elm St")!;
+    await staff.as.mutation(api.foreclosures.update, { id: sold.id, status: "sold" });
+
+    // The same address written two ways in one paste is one home.
+    expect(await add("mortgage", "1 Elm St\n1 Elm Street\n2 Elm St\n3 Elm St\n4 Elm St")).toMatchObject({ added: 1, changed: 2, skipped: 2 });
+    expect((await kinds()).sort()).toEqual([["1 Elm St", "mortgage"], ["2 Elm St", "mortgage"], ["3 Elm St", "tax"], ["4 Elm St", "mortgage"]]);
+    expect(await add("mortgage", "1 Elm St\n2 Elm St")).toMatchObject({ added: 0, changed: 0, skipped: 2 });
+  });
+
+  test("an address with several owners on the roll shows them all; one the roll has dropped isn't shown", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    const t = setup();
+    const staff = await signUp(t, "ops@tolliver.example", { role: "staff" });
+    const gone = await addParcel(t, "2600 E COUNTY RD 9", "OLD OWNER");
+    await t.run((ctx) => ctx.db.patch(gone, { retiredAt: "2026-10-01T00:00:00.000Z" }));
+    const first = await addParcel(t, "2600 E COUNTY RD 9", "COLE JANE");
+    const second = await addParcel(t, "2600 E COUNTY RD 9", "REYES SAMUEL");
+    await staff.as.mutation(api.foreclosures.addMany, { saleDate: "2026-11-03", kind: "mortgage", addresses: "2600 E County Road 9" });
+    expect((await staff.as.query(api.foreclosures.sale, {})).homes[0]).toMatchObject({ matched: true, ownerOnRoll: "Cole Jane", owners: ["Cole Jane", "Reyes Samuel"] });
+    expect((await staff.as.query(api.foreclosures.upcoming, {})).homes[0]).toMatchObject({ owner: "Cole Jane", owners: ["Cole Jane", "Reyes Samuel"] });
+    // Neither is on a call list, and both homes' records say it.
+    for (const parcelId of [first, second]) expect((await staff.as.query(api.signals.home, { parcelId }))!.foreclosures).toHaveLength(1);
+    const next = await addParcel(t, "2602 E COUNTY RD 9", "HALL JAMES");
+    await t.run(async (ctx) => {
+      for (const id of [first, second, next]) await ctx.db.patch(id, { street: "E COUNTY RD 9" });
+    });
+    expect((await staff.as.query(api.calls.list, { kind: "street", street: "E County Rd 9" })).homes.map((h) => h.parcelId)).toEqual([next]);
   });
 
   test("after the sale: sold with a buyer, back to the lender clears it, and a home can be taken off", async () => {

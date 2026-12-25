@@ -211,6 +211,22 @@ it('pre-foreclosure homes are to look at: days left, a warning, a search, and no
   expect(box.querySelectorAll('[data-testid="posted-home"]')).toHaveLength(1);
 });
 
+it('an address with two owners names both, and a search for either finds it', async () => {
+  upcoming.mockResolvedValueOnce({
+    nextSale: '2027-01-05',
+    homes: [...posted, { id: 'f3', address: '9 OAK ST', kind: 'mortgage', saleDate: '2027-01-05', daysLeft: 12, owner: 'Cole Jane', owners: ['Cole Jane', 'Reyes Samuel'], marketValueCents: 24_000_000 }],
+  });
+  await show('/outreach?sellers=1&view=preforeclosure');
+  const box = at('posted-homes')!;
+  expect(box.textContent).toContain('2 owners at this address: Cole Jane; Reyes Samuel. Leave them all alone.');
+  await act(async () => {
+    const search = box.querySelector('input')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'reyes');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(at('posted-count')!.textContent).toBe('1 of 3 homes');
+});
+
 it('points to the Auction page when no homes are in yet', async () => {
   upcoming.mockResolvedValueOnce({ nextSale: '2027-01-05', homes: [] });
   await show('/outreach?sellers=1&view=wholesale');

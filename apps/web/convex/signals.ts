@@ -20,7 +20,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
-import { postedNow } from "./lib/foreclosureHold";
+import { foreclosuresOn, postedNow } from "./lib/foreclosureHold";
 import { syncContactSignals } from "./lib/contactSignals";
 import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
 import { ownerKey, ownersSource } from "./lib/outreach";
@@ -352,12 +352,7 @@ async function restack(ctx: MutationCtx, parcel: Doc<"parcels">, now: number) {
     .collect();
   const signals = [...city, ...records.map((r) => ({ kind: r.kind, detail: r.detail ?? "", caseNumber: r.caseNumber, date: r.date, sourceId: r.sourceId }))];
   const today = new Date(now).toISOString().slice(0, 10);
-  const preForeclosure = (
-    await ctx.db
-      .query("foreclosures")
-      .withIndex("by_parcel", (q) => q.eq("parcelId", parcel._id))
-      .collect()
-  ).some((f) => f.status === "posted" && f.saleDate >= today);
+  const preForeclosure = (await foreclosuresOn(ctx, parcel)).some((f) => f.status === "posted" && f.saleDate >= today);
   const landlord = await isLandlord(ctx, parcel);
   const stack = stackFor(parcel, signals, { preForeclosure, landlord }, now);
   const existing = await ctx.db
@@ -690,10 +685,7 @@ export const home = query({
       .withIndex("by_parcel", (q) => q.eq("parcelId", parcelId))
       .order("desc")
       .take(100);
-    const foreclosures = await ctx.db
-      .query("foreclosures")
-      .withIndex("by_parcel", (q) => q.eq("parcelId", parcelId))
-      .collect();
+    const foreclosures = await foreclosuresOn(ctx, parcel);
     const records = await ctx.db
       .query("sellerRecords")
       .withIndex("by_parcel", (q) => q.eq("parcelId", parcelId))

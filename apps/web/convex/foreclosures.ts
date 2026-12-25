@@ -4,9 +4,10 @@
 // bought. Rules for the dates: lib/foreclosures.ts.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import { mutation, query } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
+import { parcelsPosted } from "./lib/foreclosureHold";
 import { isAuctionDay, nextAuction, parseAddresses, recentAuctions } from "./lib/foreclosures";
 import { normalizePhone } from "./lib/intake";
 import { MIDLAND_PARCELS, addressKey, ownerName } from "./lib/parcels";
@@ -14,7 +15,23 @@ import { MIDLAND_PARCELS, addressKey, ownerName } from "./lib/parcels";
 const kind = v.union(v.literal("mortgage"), v.literal("tax"));
 const status = v.union(v.literal("posted"), v.literal("sold"), v.literal("back_to_lender"), v.literal("cancelled"));
 
-/** Adds the homes posted for one sale, one address a line. Ones already on that sale are skipped. */
+/** Works out again the lists of every property at a posted address. */
+async function rescore(ctx: MutationCtx, ids: Id<"parcels">[]) {
+  const all = [...new Set(ids)];
+  for (let i = 0; i < all.length; i += 100) await ctx.scheduler.runAfter(0, internal.signals.recomputeParcels, { ids: all.slice(i, i + 100) });
+}
+const idsAt = async (ctx: MutationCtx, f: Pick<Doc<"foreclosures">, "county" | "addressKey" | "parcelId">) => (await parcelsPosted(ctx, f)).map((p) => p._id);
+
+/** Who the roll says owns the property at a posted address: usually one, and every one of them when it has several there. */
+async function ownersAt(ctx: QueryCtx, f: Doc<"foreclosures">) {
+  const here = await parcelsPosted(ctx, f);
+  return { parcel: here[0] as Doc<"parcels"> | undefined, owners: [...new Set(here.map((p) => ownerName(p.owner)))] };
+}
+
+/**
+ * Adds the homes posted for one sale, one address a line. Ones already on that sale are skipped, except that a home
+ * still posted takes the kind of sale given now: pasting a list again is how a wrong kind is put right.
+ */
 export const addMany = mutation({
   args: { saleDate: v.string(), kind, addresses: v.string() },
   handler: async (ctx, args) => {
@@ -23,39 +40,45 @@ export const addMany = mutation({
     const lines = parseAddresses(args.addresses);
     if (lines.length === 0) fail("INVALID", "Paste at least one address");
     if (lines.length > 200) fail("INVALID", "Add at most 200 at a time");
-    const existing = new Set(
+    const existing = new Map<string, Doc<"foreclosures"> | null>(
       (
         await ctx.db
           .query("foreclosures")
           .withIndex("by_county_and_sale", (q) => q.eq("county", MIDLAND_PARCELS.county).eq("saleDate", args.saleDate))
           .collect()
-      ).map((f) => f.addressKey),
+      ).map((f) => [f.addressKey, f]),
     );
     const now = nowIso();
     let added = 0;
     let skipped = 0;
+    let changed = 0;
     const unmatched: string[] = [];
     const homes: Id<"parcels">[] = [];
     for (const address of lines) {
       const key = addressKey(address);
       if (!key || existing.has(key)) {
-        skipped++;
+        const had = existing.get(key);
+        if (had) {
+          homes.push(...(await idsAt(ctx, had)));
+          existing.set(key, null);
+        }
+        if (had?.status === "posted" && had.kind !== args.kind) {
+          await ctx.db.patch(had._id, { kind: args.kind, updatedAt: now });
+          changed++;
+        } else skipped++;
         continue;
       }
-      existing.add(key);
-      const parcel = await ctx.db
-        .query("parcels")
-        .withIndex("by_county_and_address_key", (q) => q.eq("county", MIDLAND_PARCELS.county).eq("addressKey", key))
-        .first();
-      if (!parcel) unmatched.push(address);
-      else homes.push(parcel._id);
+      existing.set(key, null);
+      const here = await idsAt(ctx, { county: MIDLAND_PARCELS.county, addressKey: key });
+      if (!here.length) unmatched.push(address);
+      homes.push(...here);
       await ctx.db.insert("foreclosures", {
         county: MIDLAND_PARCELS.county,
         saleDate: args.saleDate,
         kind: args.kind,
         address: address.slice(0, 200),
         addressKey: key,
-        parcelId: parcel?._id,
+        parcelId: here[0],
         status: "posted",
         addedBy: user._id,
         addedAt: now,
@@ -64,8 +87,8 @@ export const addMany = mutation({
       added++;
     }
     // Posted homes go on the Pre-foreclosure list.
-    if (homes.length) await ctx.scheduler.runAfter(0, internal.signals.recomputeParcels, { ids: homes });
-    return { added, skipped, unmatched };
+    await rescore(ctx, homes);
+    return { added, skipped, changed, unmatched };
   },
 });
 
@@ -103,7 +126,7 @@ export const update = mutation({
       note: args.note !== undefined ? args.note.trim().slice(0, 300) || undefined : row.note,
       updatedAt: nowIso(),
     });
-    if (row.parcelId) await ctx.scheduler.runAfter(0, internal.signals.recomputeParcels, { ids: [row.parcelId] });
+    await rescore(ctx, await idsAt(ctx, row));
     return null;
   },
 });
@@ -115,7 +138,7 @@ export const remove = mutation({
     const row = await ctx.db.get(id);
     if (!row) return null;
     await ctx.db.delete(id);
-    if (row.parcelId) await ctx.scheduler.runAfter(0, internal.signals.recomputeParcels, { ids: [row.parcelId] });
+    await rescore(ctx, await idsAt(ctx, row));
     return null;
   },
 });
@@ -132,7 +155,7 @@ export const sale = query({
       .collect();
     const homes = [];
     for (const f of rows.sort((a, b) => a.address.localeCompare(b.address))) {
-      const parcel = f.parcelId ? await ctx.db.get(f.parcelId) : null;
+      const { parcel, owners } = await ownersAt(ctx, f);
       homes.push({
         id: f._id,
         address: f.address,
@@ -144,6 +167,7 @@ export const sale = query({
         note: f.note,
         matched: Boolean(parcel),
         ownerOnRoll: parcel ? ownerName(parcel.owner) : undefined,
+        owners,
         marketValueCents: parcel?.marketValueCents,
       });
     }
@@ -166,7 +190,7 @@ export const upcoming = query({
       .take(1000);
     const homes = [];
     for (const f of rows.filter((r) => r.status === "posted").sort((a, b) => a.saleDate.localeCompare(b.saleDate) || a.address.localeCompare(b.address))) {
-      const p = f.parcelId ? await ctx.db.get(f.parcelId) : null;
+      const { parcel: p, owners } = await ownersAt(ctx, f);
       homes.push({
         id: f._id,
         address: f.address,
@@ -174,6 +198,7 @@ export const upcoming = query({
         saleDate: f.saleDate,
         daysLeft: Math.round((Date.parse(f.saleDate) - Date.parse(today)) / 86_400_000),
         owner: p ? ownerName(p.owner) : undefined,
+        owners,
         marketValueCents: p?.marketValueCents,
         deedDate: p?.deedDate,
       });
