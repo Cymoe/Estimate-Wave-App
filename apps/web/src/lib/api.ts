@@ -1378,7 +1378,7 @@ export type ProspectDetail = {
 /** The businesses a company sells to by phone (convex/prospects.ts). Staff only. */
 export const prospectsAPI = {
   overview: (organizationId: string) => run<ProspectOverview>('query', api.prospects.overview, { organizationId }),
-  list: (organizationId: string, args: { tab: 'call' | 'callback' | 'interested' | 'done'; trade?: string; search?: string }) =>
+  list: (organizationId: string, args: { tab: 'call' | 'callback' | 'interested' | 'done'; trade?: string; search?: string; limit?: number }) =>
     run<Prospect[]>('query', api.prospects.list, defined({ organizationId, ...args })),
   open: (organizationId: string, id: string) => run<ProspectDetail>('query', api.prospects.open, { organizationId, id }),
   importRows: (organizationId: string, importId: string, rows: ProspectRow[]) =>

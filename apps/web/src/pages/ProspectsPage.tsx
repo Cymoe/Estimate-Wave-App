@@ -343,6 +343,12 @@ function Workspace({ org }: { org: string }) {
   const [search, setSearch] = useState('');
   const [rows, setRows] = useState<Prospect[]>();
   const [open, setOpen] = useState('');
+  // Asking for more lasts only while the same list is on screen.
+  const [asked, setAsked] = useState({ view: '', limit: PAGE });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [full, setFull] = useState(false);
+  const view = JSON.stringify([org, tab, trade, search]);
+  const limit = asked.view === view ? asked.limit : PAGE;
   const [importing, setImporting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState('');
@@ -358,18 +364,19 @@ function Workspace({ org }: { org: string }) {
     const turn = ++latest.current;
     setError(null);
     try {
-      const [o, r] = await Promise.all([prospectsAPI.overview(org), prospectsAPI.list(org, { tab, trade: trade || undefined, search: search || undefined })]);
+      const [o, r] = await Promise.all([prospectsAPI.overview(org), prospectsAPI.list(org, { tab, trade: trade || undefined, search: search || undefined, limit: limit > PAGE ? limit : undefined })]);
       if (turn !== latest.current) return;
       setOverview(o);
       setRows(r);
+      setFull(r.length >= limit);
     } catch (err) {
       if (turn === latest.current) setError(describeError(err, "The list couldn't be loaded."));
+    } finally {
+      if (turn === latest.current) setLoadingMore(false);
     }
-  }, [org, tab, trade, search]);
-  useEffect(() => {
-    setRows(undefined);
-    void load();
-  }, [load]);
+  }, [org, tab, trade, search, limit]);
+  useEffect(() => setRows(undefined), [view]);
+  useEffect(() => void load(), [load]);
   // An answer that lands after the page has moved to another company is dropped.
   useEffect(() => () => void latest.current++, []);
 
@@ -500,7 +507,24 @@ function Workspace({ org }: { org: string }) {
               ))}
             </ul>
           )}
-          {rows && rows.length === 50 && <p className="mt-3 text-xs text-gray-500">Showing the first 50.</p>}
+          {rows && rows.length > 0 && full && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              {limit < MOST && (
+                <button
+                  type="button"
+                  className={`${secondary} min-h-[44px]`}
+                  disabled={loadingMore}
+                  onClick={() => {
+                    setLoadingMore(true);
+                    setAsked({ view, limit: Math.min(MOST, limit + PAGE) });
+                  }}
+                >
+                  {loadingMore ? 'Loading…' : 'Show more'}
+                </button>
+              )}
+              <p className="text-xs text-gray-500">Showing the first {rows.length.toLocaleString()}.</p>
+            </div>
+          )}
         </>
       )}
 
@@ -510,6 +534,10 @@ function Workspace({ org }: { org: string }) {
     </>
   );
 }
+
+/** Companies shown at a time, and the most the list goes to. Past that, search. */
+const PAGE = 100;
+const MOST = 1000;
 
 /**
  * Prospects, for Webb Leads staff: the businesses the chosen company sells to

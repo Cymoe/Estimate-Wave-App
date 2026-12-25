@@ -22,7 +22,7 @@ async function start(rows: unknown[] = [row(1), row(2), row(3, { tier: "A" })]) 
   const boss = await signUp(t, "boss@example.com", { role: "super_admin" });
   const { organizationId } = boss;
   await boss.as.mutation(api.prospects.importRows, { organizationId, importId: IMPORT, rows });
-  const list = (tab: "call" | "callback" | "interested" | "done", more: { trade?: string; search?: string } = {}) => boss.as.query(api.prospects.list, { organizationId, tab, ...more });
+  const list = (tab: "call" | "callback" | "interested" | "done", more: { trade?: string; search?: string; limit?: number } = {}) => boss.as.query(api.prospects.list, { organizationId, tab, ...more });
   const names = async (...args: Parameters<typeof list>) => (await list(...args)).map((p) => p.company);
   const counts = async () => Object.fromEntries((await boss.as.query(api.prospects.overview, { organizationId })).counts.map((c) => [`${c.trade}/${c.status}`, c.count]));
   const log = (id: Id<"prospects">, outcome: "no_answer" | "voicemail" | "callback" | "interested" | "not_interested" | "wrong_number" | "do_not_call", more = {}) =>
@@ -126,6 +126,13 @@ describe("a list the owner had loaded", () => {
     await s.as.mutation(api.organizations.create, { data: { name: "Webb Leads" } });
     await expect(s.t.mutation(internal.prospects.loadList, args)).rejects.toThrow(/More than one/);
   });
+});
+
+test("a tab opens with 100 companies and gives more when asked", async () => {
+  const s = await start(Array.from({ length: 130 }, (_, i) => row(i, { phone: `432555${1000 + i}` })));
+  expect(await s.list("call")).toHaveLength(100);
+  expect(await s.list("call", { limit: 200 })).toHaveLength(130);
+  expect(await s.list("call", { search: "Roofer", limit: 200 })).toHaveLength(130);
 });
 
 describe("calls", () => {

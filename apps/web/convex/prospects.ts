@@ -16,7 +16,9 @@ import { prospectOutcome } from "./schema";
 
 type Ctx = QueryCtx | MutationCtx;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const PAGE = 50;
+/** How many companies a tab opens with, and the most it can be asked for. */
+const PAGE = 100;
+const MOST = 1000;
 
 /** Webb Leads staff who belong to this company (the owner belongs to every one). */
 async function requireSeller(ctx: Ctx, organizationId: Id<"organizations">) {
@@ -195,7 +197,7 @@ export const overview = query({
 });
 
 /**
- * One tab of the page, up to 50: `call` is who to ring now, best first, with
+ * One tab of the page, up to 100 unless asked for more: `call` is who to ring now, best first, with
  * companies that didn't pick up back the next day; `callback` soonest first;
  * `interested` and `done` newest first. `search` looks through all of them.
  */
@@ -205,15 +207,17 @@ export const list = query({
     tab: v.union(v.literal("call"), v.literal("callback"), v.literal("interested"), v.literal("done")),
     trade: v.optional(v.string()),
     search: v.optional(v.string()),
+    limit: v.optional(v.number()),
   },
-  handler: async (ctx, { organizationId, tab, trade, search }) => {
+  handler: async (ctx, { organizationId, tab, trade, search, limit }) => {
     await requireSeller(ctx, organizationId);
+    const size = Math.min(MOST, Math.max(1, Math.floor(limit || PAGE)));
     const words = search?.trim().slice(0, 100);
     if (words) {
       return await ctx.db
         .query("prospects")
         .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId))
-        .take(PAGE);
+        .take(size);
     }
     const read = (status: ProspectStatus, order: "asc" | "desc", until = Number.MAX_SAFE_INTEGER) =>
       (trade
@@ -225,12 +229,12 @@ export const list = query({
             .withIndex("by_status_and_place", (q) => q.eq("organizationId", organizationId).eq("status", status).lte("place", until))
       )
         .order(order)
-        .take(PAGE);
+        .take(size);
     if (tab === "call") return await read("to_call", "asc", Date.now());
     if (tab === "callback") return await read("callback", "asc");
     if (tab === "interested") return await read("interested", "desc");
     const done = await Promise.all((["not_interested", "wrong_number", "do_not_call"] as const).map((s) => read(s, "desc")));
-    return done.flat().sort((a, b) => b.place - a.place).slice(0, PAGE);
+    return done.flat().sort((a, b) => b.place - a.place).slice(0, size);
   },
 });
 
