@@ -38,12 +38,14 @@ export function trustPerson(c: { name: string; company?: string }) {
 export const searchName = (c: { name: string; company?: string }) => trustPerson(c) ?? c.name;
 
 /**
- * Who gets the full source order, saved replies and labeled answers: investors, and the wholesale lists' owners when the
- * platform's owner asks. One whose name names nobody (heirs, a bank) keeps the ordinary lookup by address.
+ * Who gets the full source order, saved replies and labeled answers: investors, and on every other list the owners a
+ * search can name, when the platform's owner asks. One whose name names nobody (heirs, a bank) keeps the ordinary
+ * lookup by address. So do realtors and imported people, whose names aren't written surname first as the roll's are.
  */
 export const fullPlan = (c: { name: string; company?: string; kinds: string[] }, atCost: boolean) =>
   c.kinds.includes("investor") ||
-  (atCost && c.kinds.includes("wholesale") && ((c.company !== undefined && !c.kinds.includes("realtor")) || individual(c) || !!trustPerson(c)));
+  (atCost && !c.kinds.includes("realtor") &&
+    (c.company !== undefined || (c.kinds.some(k => k !== "custom") && (individual(c) || !!trustPerson(c)))));
 
 type Owner = { name: string; kinds?: string[]; mailing: { city?: string; state?: string; address?: string; zip?: string } };
 export const norm = (s: string) =>

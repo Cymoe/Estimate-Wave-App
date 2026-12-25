@@ -22,8 +22,8 @@ import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, r
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
 import { contactSource, extraSource, ownerOnly } from "./lib/fieldPlan";
-import { personalSources } from "./lib/personalSources";
-import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
+import { personalRequest, personalSources, unusualName } from "./lib/personalSources";
+import { FREE_LIMIT, NOT_READ, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
 import { kindsLeft, seenAs, seenBy, seenIds, seesList } from "./lib/ownersSeen";
@@ -1576,10 +1576,19 @@ function sourceOffers(ctx: QueryCtx, listId: Id<"outreachLists"> | null | undefi
     const offer: SourceRetries = {};
     if (isSampleRun(c)) return offer;
     const everySource = discovery && fullPlan(c, atCost && !staff);
-    // A wholesale owner's first lookup could be approved for every source and still have asked only the ordinary ones.
-    // A source with no turn on record is offered, once: any turn, even a skipped one, is recorded.
-    const passedOver = (name: string) => everySource && !c.kinds.includes("investor") && extraSource(name) &&
-      !retryFields.some(f => cells[f].source === name || cells[f].tries?.some(t => t.source === name));
+    const investor = c.kinds.includes("investor");
+    // A name some sources couldn't read then and can now. The property's city isn't needed to tell.
+    const who = { name: searchName(c), company: c.company, person: c.person, mailing: c.mailing,
+      ...(c.key.startsWith("seller:") ? { seller: true } : c.property ? { property: { address: c.property.address, city: "-", state: "TX" } } : {}) };
+    const unread = atCost && !staff && everySource && unusualName(who);
+    const readNow = (t: { source: string; outcome: string; note?: string }) =>
+      unread && t.outcome === "skipped" && NOT_READ.includes(t.note ?? "") && !!personalRequest(t.source, who);
+    const history = (f: keyof SourceRetries) => ({ ...cells[f], ...(unread && { tries: cells[f].tries?.filter(t => !readNow(t)) }) });
+    // An ordinary lookup could be approved for every source and still have asked only some. One with no turn on record is
+    // offered, once: any turn, even a skipped one, is recorded.
+    const passedOver = (name: string) => atCost && !staff && everySource && extraSource(name) &&
+      !retryFields.some(f => cells[f].source === name || history(f).tries?.some(t => t.source === name)) &&
+      (!investor || retryFields.some(f => cells[f].tries?.some(t => t.source === name)));
     const legacy = new Set<keyof SourceRetries>();
     for (const field of retryFields) {
       const cell = cells[field];
@@ -1589,9 +1598,11 @@ function sourceOffers(ctx: QueryCtx, listId: Id<"outreachLists"> | null | undefi
       if (id && !snapshots.has(id)) snapshots.set(id, await ctx.db.get(id));
       const budget = id && snapshots.get(id);
       if (!id || (budget && budget.organizationId === c.organizationId && !budget.lookupSources)) legacy.add(field);
-      const allowed = eligibleSources(field, cell, cells[field === "phone" ? "email" : "phone"], sources,
+      const allowed = eligibleSources(field, history(field), history(field === "phone" ? "email" : "phone"), sources,
         everySource,
-        budget && budget.organizationId === c.organizationId ? budget.lookupSources?.filter(name => !passedOver(name)) : undefined)
+        // An approval from before source lists were kept: only what was passed over is new.
+        (budget && budget.organizationId === c.organizationId && budget.lookupSources ||
+          (everySource && !investor && !staff && cell.tries?.length ? sources.map(s => s.name) : undefined))?.filter(name => !passedOver(name)))
         .filter(name => !holds!.has(name));
       if (allowed.length) offer[field] = allowed;
     }

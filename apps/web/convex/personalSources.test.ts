@@ -241,8 +241,8 @@ describe("Operator-confirmed personal address contracts", () => {
     { ...company, person: { ...company.person!, address: "PO Box 1, Midland, TX 79701" } },
     { ...company, person: { ...company.person!, title: "Registered Agent" } },
     { ...company, person: { ...company.person!, via: "Second LLC" } },
-    { name: "REYES DANA & JORDAN", mailing: company.mailing },
-    { name: "REYES DANA JR", mailing: company.mailing },
+    { name: "REYES & JORDAN", mailing: company.mailing },
+    { name: "REYES DANA ET AL", mailing: company.mailing },
     { name: "EXAMPLE LLC", mailing: company.mailing },
   ])("skips people with no direct evidence or supported street, case %#", async (input) => {
     const { get, paid } = fake(usa, addressHit);

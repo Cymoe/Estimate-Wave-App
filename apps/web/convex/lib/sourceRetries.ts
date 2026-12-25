@@ -21,6 +21,8 @@ export const answered = (tries: Tries) => [...new Set(tries.filter(t => t.source
 export const recentMiss = (cell: Cell) =>
   cell.status === "none" && !freeCut(cell) && !!cell.at && Date.now() < Date.parse(cell.at) + 30 * 86_400_000;
 
+/** Why a person source passed over an owner whose name it couldn't read: a couple, or a Jr or Sr. */
+export const NOT_READ = ["Requires a named individual with a supported street and ZIP", "Needs a full name and an address", "Needs an officer with a known city"];
 const attempted = (t: Attempt) => t.outcome !== "skipped" || t.note === MISSED_BEFORE;
 
 // A disconnected step is evidence. An empty cell by itself is not. Older

@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { savedContactEvidence, type SavedEvidenceCache } from "../savedContactEvidence";
 import { validEmail, validPhone } from "./individualProviders";
+import { unusualName } from "./personalSources";
 import { companyAlternatives, officerName, personAlternatives, personAttemptKey } from "./personAlternatives";
 import { personalSource } from "./fieldPlan";
 import { doubt } from "./lookupReceipt";
@@ -21,7 +22,7 @@ export type ContactPlan = {
   accept: (input: TraceInput, result: Found, fields: Field[]) => Promise<Found>;
 };
 
-export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], held: Held = { phones: [], emails: [], marks: new Map() }) {
+export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], held: Held = { phones: [], emails: [], marks: new Map() }, ordinary = false) {
   const mark = (item: { marked?: string }, key: string) => {
     const marked = item.marked ?? held.marks.get(key);
     return marked ? { marked } : {};
@@ -105,12 +106,23 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], he
       stop ||= !!saved.stop;
       lastTarget = { input: last, covered: saved.covered, review: saved.review };
     }
+    // Off the investor lists, an officer with no home address is still asked about at the company's, as before.
+    let atCompany: (typeof targets)[number] | undefined;
+    if (ordinary && input.company && !streets.length && officerName(input.person)) {
+      const saved = await savedContactEvidence(ctx, job, input, fields, cache, held);
+      if (saved.vendor) reuse.push({ ...saved.vendor, trace: (_, f) => saved.vendor!.trace(input, f) });
+      stop ||= !!saved.stop;
+      atCompany = { input, covered: saved.covered, review: saved.review };
+    }
     stopped ||= stop;
     return {
       reuse,
       stop,
       targets(v) {
         if (!personalSource(v.name)) return [{input}];
+        const traced = v.name === "tracerfy" || v.name === "enformion";
+        // Two names on one line, or a Jr or Sr, may be answered with someone else. Only the platform's owner sees those labels.
+        if (!input.atCost && !traced && unusualName(input)) return [];
         if (v.name === "millionphones") return people.map(input => ({input}));
         if (v.name === "usaskips-search" || v.name === "fastappend") {
           if (!input.company) return [{input}];
@@ -122,7 +134,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], he
           const cityOnly = people.filter(x => !withStreet.has(key(x)));
           return [...(v.name === "fastappend" ? streets : []), ...cityOnly].map(input => ({input}));
         }
-        return (v.name === "skipmatch" ? lastTarget ? [lastTarget] : [] : targets).map(({input, covered, review}) => ({ input,
+        return (v.name === "skipmatch" ? lastTarget ? [lastTarget] : [] : traced && atCompany ? [atCompany] : targets).map(({input, covered, review}) => ({ input,
           note: review.includes(v.name) ? "Earlier reply needs identity review" :
             covered.includes(v.name) ? "Already checked this person and address" : undefined }));
       },

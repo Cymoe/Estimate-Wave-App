@@ -21,9 +21,9 @@ const clean = (at?: { address?: string; city?: string; state?: string; zip?: str
   at?.address?.trim() && at.city?.trim() && at.state?.trim()
     ? { address: at.address.trim(), city: at.city.trim(), state: at.state.trim().toUpperCase(), ...(at.zip && { zip: at.zip.slice(0, 5) }) } : undefined;
 export const skipmatchPerson = (
-  who: { first: string; last: string; generation?: string } | undefined, home: TraceInput["mailing"] | undefined, property: TraceInput["property"],
+  who: { first: string; last: string } | undefined, home: TraceInput["mailing"] | undefined, property: TraceInput["property"],
 ): SkipmatchPerson | undefined => {
-  if (!who || who.generation || who.first.length < 2 || who.last.length < 2) return;
+  if (!who || who.first.length < 2 || who.last.length < 2) return;
   const mailing = clean(home), at = clean(property);
   return mailing || at ? { first: who.first, last: who.last, ...(mailing && { mailing }), ...(at && { property: at }) } : undefined;
 };

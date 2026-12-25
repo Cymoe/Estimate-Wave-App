@@ -60,10 +60,11 @@ Under **Data sources → How phone and email lookups work**, staff can compare
 the live connection flags with the order in `lib/fieldPlan.ts`. The reference
 never makes a provider request. A connection alone does not authorize a lookup.
 
-The platform owner's lookups on the wholesale lists follow the same order, with
-saved replies read first and unclear answers labeled. An owner whose name names
-nobody (heirs, a bank) keeps the ordinary lookup, and so do everyone else's
-(`fullPlan` in `lib/ownerSearch.ts`).
+The platform owner's lookups on every other list follow the same order, with
+saved replies read first and unclear answers labeled. Heirs, banks, realtors and
+imported people keep the ordinary lookup, and so do everyone else's (`fullPlan`
+in `lib/ownerSearch.ts`). Of a couple, the first person named is searched. An
+answer about a Jr or Sr is labeled unless it names the same one.
 
 For newly approved investor searches with free discovery enabled, check the
 filing roster and supported personal addresses. Ignore unrelated entities,

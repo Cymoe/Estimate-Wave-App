@@ -67,33 +67,45 @@ function personalIdentity(input: TraceInput) {
   )
     return;
   const who = input.company ? officer(input)?.who : rollName(input);
-  if (!who || who.generation) return;
+  if (!who) return;
   return {
     who,
     address: { street: at.address, city: at.city.trim(), state: at.state.toUpperCase(), zip: at.zip },
   };
 }
 
+const SPOUSE = /\s*(?:&|\b(?:and|et\s?ux|et\s?vir)\b)/i;
+const GENERATION = /[\s,]+(jr|sr|ii|iii|iv)\b\.?/i;
+/** Two owners on one line, or a Jr or Sr: searched for the platform's owner only. */
+export const unusualName = (input: Pick<TraceInput, "name" | "company" | "person">) =>
+  !input.company && !input.person && (SPOUSE.test(input.name) || GENERATION.test(input.name));
+
+/** The person an owner's line on the roll names, surname first. Of a couple, the first one named. */
 function rollName(input: TraceInput) {
-  // The appraisal roll is surname first. Don't drop an unknown second owner
-  // or silently strip a generational suffix before the vendor is asked.
-  if (input.person || /[&/]|\b(?:and|et\s?(?:ux|vir|al)|jr|sr|ii|iii|iv)\b/i.test(input.name)) return;
-  const match = /^([^,\s]+),?\s+([^,]+)$/.exec(input.name.trim());
-  return match && officerName({ name: match[1] + ", " + match[2], source: "roll" });
+  if (input.person || /\/|\bet\s?al\b/i.test(input.name)) return;
+  const first = input.name.split(SPOUSE)[0].trim();
+  // The suffix is kept apart: an answer is only sure when it names the same one.
+  const generation = GENERATION.exec(first)?.[1];
+  const match = /^([^,\s]+),?\s+([^,]+)$/.exec(first.replace(GENERATION, "").trim());
+  if (!match || GENERATION.test(match[0])) return;
+  const who = officerName({ name: match[1] + ", " + match[2], source: "roll" });
+  return who && { ...who, generation };
 }
 
 // The rental's address stands in when we have no home address. Skipmatch says
 // whether the name matched, so an officer with no home address can be asked about.
 function skipmatchTarget(input: TraceInput) {
   const who = input.company ? officerName(input.person) : rollName(input);
-  return skipmatchPerson(who ?? undefined, (input.company && streetAddress(input.person?.address)) || input.mailing, input.property);
+  if (input.company && who?.generation) return;
+  // Someone else lives at a home that was sold.
+  return skipmatchPerson(who ?? undefined, (input.company && streetAddress(input.person?.address)) || input.mailing, input.seller ? undefined : input.property);
 }
 
 // Use the same city key even if a street is later added to the record.
 // A company owning property in a city is not proof the officer lives there.
 function localCandidate(input: TraceInput) {
   const who = input.company ? officer(input)?.who : rollName(input);
-  if (!who || who.generation) return;
+  if (!who) return;
   const place = input.company ? who.place : input.mailing;
   const city = place?.city?.trim(),
     state = place?.state?.trim().toUpperCase();
@@ -139,10 +151,14 @@ export function personalRequest(
 type Identity = NonNullable<ReturnType<typeof personalIdentity>>;
 function sameIdentity({ who, address }: Identity, result: Row) {
   const returned = officerName({ name: text(result.name), source: "contact" });
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
+  const generation = plain(who.generation ?? "");
+  const said = [returned?.generation ?? "", text(result.suffix)].map(plain).filter(Boolean);
   if (
     !returned ||
-    returned.generation ||
-    result.suffix ||
+    (result.suffix && !text(result.suffix)) ||
+    said.some(s => s !== generation) ||
+    (generation && !said.length) ||
     (result.first_name && norm(text(result.first_name)) !== norm(who.first)) ||
     (result.last_name && norm(text(result.last_name)) !== norm(who.last)) ||
     norm(returned.first) !== norm(who.first) ||
@@ -514,19 +530,20 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
 }
 
 /** What a finished Skipmatch search says about the person asked for. Undefined when it may be someone else. */
-export function parseSkipmatch(body: Row, wanted: Wanted = both): Found | undefined {
+export function parseSkipmatch(body: Row, input: TraceInput, wanted: Wanted = both): Found | undefined {
   if (!isSkipmatchAnswer(body)) return;
   if (!body.found) return body.phones.length || body.emails.length ? undefined : {};
-  return skipmatchSure(body) ? candidates("skipmatch", wanted, body.phones, body.emails) : undefined;
+  // It never says Jr or Sr, so a father and son can't be told apart.
+  return skipmatchSure(body) && !(!input.company && rollName(input)?.generation) ? candidates("skipmatch", wanted, body.phones, body.emails) : undefined;
 }
 function skipMatch(env: Env, paid?: Paid) {
   return source("skipmatch", !!skipmatchKey(env), paid, skipmatchTarget, "Needs a full name and an address",
-    async (person, wanted, send) => {
+    async (person, wanted, send, input) => {
       const res = await send("https://skipmatch.com/api/v1/searches", { method: "POST", body: JSON.stringify(person) });
       if (res.status === 504) throw Error("Skipmatch is still working on this one. The next Find picks it up.");
       if (res.status === 403) throw Error("Skipmatch refused. Check the key's permissions, its daily limit and the terms on skipmatch.com.");
       if (!res.ok) throw Error("Skipmatch HTTP " + res.status);
-      const found = parseSkipmatch(await read(res), wanted);
+      const found = parseSkipmatch(await read(res), input, wanted);
       if (!found) throw new ReceiptUnavailable("review");
       return found;
     });
