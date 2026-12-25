@@ -25,11 +25,9 @@ import { contactSource, extraSource, ownerOnly } from "./lib/fieldPlan";
 import { personalRequest, personalSources, unusualName } from "./lib/personalSources";
 import { FREE_LIMIT, NOT_READ, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
-import { normalizePhone } from "./lib/intake";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
 import { kindsLeft, seenAs, seenBy, seenIds, seesList } from "./lib/ownersSeen";
 import { isWholesaleKey, wholesaleKeyOf, wholesaleOn } from "./lib/wholesale";
-import { listsState, onDoNotCall } from "./calls";
 import { mutationDef, queryDef } from "./lib/actor";
 import { callClaude } from "./lib/claude";
 import { setupMissing as gmailSetupMissing } from "./lib/gmail";
@@ -2010,31 +2008,6 @@ export const changes = query({
 export const PROPERTIES_MAX = 300;
 /** How many earlier owners a property shows. */
 const DEEDS_SHOWN = 5;
-
-/**
- * Of these numbers, the ones no text should go to: a person who asked not to be contacted again, or a number on the
- * national or Texas Do Not Call list staff uploaded (calls.ts). For the texting export, on top of the flags each
- * number already carries from its own scrub. Returns the numbers as they were sent.
- */
-export const TEXT_CHECK_MAX = 400;
-export const textBlocked = query({
-  args: { organizationId: v.id("organizations"), phones: v.array(v.string()) },
-  handler: async (ctx, { organizationId, phones }) => {
-    await requirePro(ctx, organizationId);
-    if (phones.length > TEXT_CHECK_MAX) fail("INVALID", "Too many numbers at once");
-    const lists = await listsState(ctx);
-    const blocked: string[] = [];
-    const texted: string[] = [];
-    for (const phone of phones) {
-      const normalized = normalizePhone(phone);
-      // A number that can't be read as one isn't texted either.
-      if (!normalized || (await onDoNotCall(ctx, normalized, lists))) blocked.push(phone);
-      // Already texted from someone's own phone (ownerTexts.ts).
-      else if (await ctx.db.query("ownerTexts").withIndex("by_organization_and_phone", (q) => q.eq("organizationId", organizationId).eq("phone", normalized)).first()) texted.push(phone);
-    }
-    return { blocked, texted };
-  },
-});
 
 /**
  * Everything an owner holds on the roll, the most valuable first: the owner's row keeps only its top property, so the
