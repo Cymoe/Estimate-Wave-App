@@ -171,7 +171,7 @@ test("with no price for variable-cost AI, neither the person fallback nor resear
   await run();
   const { owner, budget } = await read();
   expect(fetch).not.toHaveBeenCalled();
-  expect(budget).toMatchObject({ usedMicros: 0, providers: [{ source: "claude", blocked: 2 }] });
+  expect(budget).toMatchObject({ usedMicros: 0, providers: [{ source: "claude", blocked: 1 }] });
   expect(owner.enrichment?.research.status).toBe("failed");
 });
 

@@ -142,7 +142,10 @@ not asked again. The platform owner's lookups use their own Exa account instead,
 set as `OUTREACH_EXA_KEY` in Convex. Its searches appear in the lookup's cost
 after the $10 monthly credit. Its answers are kept for 30 days, so another try does
 not buy the same search again. Other accounts never use that key,
-and setting it turns the older Starter key below off for everyone. USASkips
+and setting it turns the older Starter key below off for everyone. Treg's
+"ask again in a few seconds" is waited out, up to twice. A Treg tool that is
+used up for the day is skipped until it resets while its other tools go on
+(`lib/tregLimits.ts`). USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
@@ -185,7 +188,11 @@ again when the plan changes.
   For example, if a $20 approval has $19.90 reserved for tracing, only
   five more two-cent checks fit.
 - Missing or invalid rates block that provider. Invalid JSON blocks all paid
-  requests. Variable-price Claude research is skipped in contact lookups.
+  requests. Variable-price Claude research is skipped in contact
+  lookups, except the platform owner's. There it is asked last, only about a
+  company nobody else could name a person for, and its actual price is added
+  to the lookup's cost. OpenSOSData is asked first. Neither is asked again
+  within 30 days of a miss.
   No rates are supplied by the browser.
 
 ### Provider settings
