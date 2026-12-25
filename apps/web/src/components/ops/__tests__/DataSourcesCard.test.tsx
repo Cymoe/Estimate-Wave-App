@@ -228,7 +228,7 @@ describe('Ops Data Sources', () => {
       await flush();
     };
     await removeElm();
-    expect(document.body.textContent).toContain('no longer kept off the wholesale lists');
+    expect(document.body.textContent).toContain('no longer marked Do not contact');
     await answer('Cancel');
     expect(auctionRemove).not.toHaveBeenCalled();
     await removeElm();

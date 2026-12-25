@@ -20,12 +20,12 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
-import { foreclosuresOn, postedNow } from "./lib/foreclosureHold";
+import { foreclosuresOn } from "./lib/foreclosureHold";
 import { syncContactSignals } from "./lib/contactSignals";
 import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
 import { ownerKey, ownersSource } from "./lib/outreach";
 import { WHOLESALE, WHOLESALE_KEYS, wholesaleFacet } from "./lib/wholesale";
-import { nextAuction } from "./lib/foreclosures";
+import { centralToday, nextAuction } from "./lib/foreclosures";
 import { MIDLAND, isOccupancy } from "./lib/permits";
 import {
   LANDLORD_HOMES,
@@ -1071,8 +1071,17 @@ export const wholesaleLists = query({
       (RECORD_KINDS as readonly string[]).includes(kind)
         ? (await ctx.db.query("sellerRecords").withIndex("by_county_kind_and_date", (q) => q.eq("county", county).eq("kind", kind as RecordKind)).order("desc").first())?.date
         : undefined;
+    // Midland's auction only: nobody pastes another county's.
+    const today = centralToday();
+    const coming = (await ctx.db.query("foreclosures").withIndex("by_county_and_sale", (q) => q.eq("county", county).gte("saleDate", today)).take(1000)).filter((f) => f.status === "posted");
     const lists = [];
     for (const key of WHOLESALE_KEYS) {
+      if (key === "pre_foreclosure") {
+        if (county !== COUNTY) continue;
+        const count = owners?.facetCounts?.[wholesaleFacet(key)] ?? 0;
+        lists.push({ key, label: WHOLESALE[key].label, blurb: WHOLESALE[key].blurb, count, saleDate: coming[0]?.saleDate ?? nextAuction(), empty: !coming.length });
+        continue;
+      }
       const dates = (await Promise.all(WHOLESALE[key].lists.map(newestOf))).filter((d): d is string => Boolean(d)).sort();
       const uploads = WHOLESALE[key].lists.filter((l) => (RECORD_KINDS as readonly string[]).includes(l));
       lists.push({
@@ -1122,14 +1131,5 @@ export const wholesaleRecordPage = internalQuery({
       }];
     });
     return { rows, continueCursor: page.continueCursor, isDone: page.isDone };
-  },
-});
-
-/** What's posted for foreclosure now, for the owners rebuild to leave out (lib/foreclosureHold.ts). */
-export const postedForSale = internalQuery({
-  args: {},
-  handler: async (ctx) => {
-    const posted = await postedNow(ctx);
-    return { parcels: [...posted.parcels], owners: [...posted.owners], addresses: [...posted.addresses] };
   },
 });

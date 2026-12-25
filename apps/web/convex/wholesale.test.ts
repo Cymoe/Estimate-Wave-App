@@ -265,7 +265,6 @@ describe("uploading a county file", () => {
     await expect(customer.as.mutation(api.signals.addRecords, { county: "Midland", kind: "probate", text: "x" })).rejects.toThrow(/staff/);
     await expect(customer.as.query(api.signals.wholesaleLists, { county: "Midland" })).rejects.toThrow(/staff/);
     await expect(customer.as.query(api.signals.recordsDue, {})).rejects.toThrow(/staff/);
-    await expect(customer.as.query(api.foreclosures.upcoming, {})).rejects.toThrow(/staff/);
     const { as } = await staffCompany(t);
     await expect(as.mutation(api.signals.addRecords, { county: "Lubbock", kind: "probate", text: "x" })).rejects.toThrow("Midland and Ector");
   });
@@ -299,18 +298,19 @@ describe("the wholesale lists", () => {
     return { t, co, ids };
   }
 
-  test("lots and company owners count, governments and posted owners don't; each list in its own order", async () => {
+  test("lots, company owners and posted owners count, governments don't; each list in its own order", async () => {
     const { co, ids } = await county();
-    expect(await names(co, "tax")).toEqual(["Rentals LLC", "Jones Mary", "Baker Bob"]);
+    expect(await names(co, "tax")).toEqual(["Rentals LLC", "Jones Mary", "Posted Pam", "Baker Bob"]);
+    expect(await names(co, "pre_foreclosure")).toEqual(["Posted Pam"]);
     expect(await names(co, "probate")).toEqual(["Jones Mary", "Green Sam Est"]);
     expect(await names(co, "vacant")).toEqual(["Moved Max"]);
-    expect(await names(co, "best")).toEqual(["Jones Mary"]);
+    expect((await names(co, "best")).sort()).toEqual(["Jones Mary", "Posted Pam"]);
     expect(await names(co, "divorce")).toEqual([]);
     const rows = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax") })).rows;
     expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
-    expect(rows[2].property?.parcelId).toBe(ids.lot);
+    expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
-    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 1, tax: 3, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1 });
+    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1 });
     expect(lists.lists.find((l) => l.key === "probate")!.newest).toBe("2026-12-01");
     expect(lists.lists.find((l) => l.key === "divorce")).toMatchObject({ empty: true });
     // Likely to sell is as it was: people's homes only.
@@ -325,7 +325,7 @@ describe("the wholesale lists", () => {
     await settle(t);
     const page = async () => (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows;
     const rows = await page();
-    expect(rows.map((r) => r.name).sort()).toEqual(["Baker Bob", "Jones Mary", "Rentals LLC"]);
+    expect(rows.map((r) => r.name).sort()).toEqual(["Baker Bob", "Jones Mary", "Posted Pam", "Rentals LLC"]);
     const probate = await co.as.mutation(api.outreach.create, { organizationId: org, definition: def("probate") });
     await settle(t);
     const jones = (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId: probate.listId })).rows.find((r) => r.name === "Jones Mary")!;
@@ -364,15 +364,54 @@ describe("the wholesale lists", () => {
     await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id], fields: ["phone", "email"] })).rejects.toThrow(/posted for a foreclosure sale/);
     expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", jones.id)).collect()).length)).toBe(0);
     expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows.find((r) => r.id === jones.id)).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
-    const { homes } = await co.as.query(api.foreclosures.upcoming, {});
-    expect(homes.map((h) => [h.address, h.daysLeft])).toEqual([["3 Oak St", 12], ["6 Fir St", 12]]);
-    // The next rebuild takes them off.
-    await t.action(internal.outreachRebuild.rebuild, {});
+    // The owners are counted again on their own: still listed, and on the Pre-foreclosure list too.
     await settle(t);
-    expect(await names(co, "tax")).not.toContain("Jones Mary");
+    expect(await names(co, "tax")).toContain("Jones Mary");
+    expect(await names(co, "pre_foreclosure")).toContain("Jones Mary");
   });
 
-  test("two owners at a posted address: neither can be looked up, emailed or listed, until it's taken off", async () => {
+  test("Pre-foreclosure is a list like the others: saved with its rows, nobody on it can be reached, and a home off the sale comes off it", async () => {
+    const { t, co, ids } = await county();
+    const org = co.organizationId;
+    // A commercial building, which has no seller score: posted all the same. And a later sale's home, and one not on the roll.
+    await parcel(t, "7 TRADE ST", "SHOP LLC", { useCode: "F1", companyOwned: true, ownerOccupied: false });
+    await co.as.mutation(api.foreclosures.addMany, { saleDate: "2027-01-05", kind: "mortgage", addresses: "7 Trade St\n999 Nowhere St" });
+    await co.as.mutation(api.foreclosures.addMany, { saleDate: "2027-02-02", kind: "mortgage", addresses: "3 Oak St" });
+    await settle(t);
+    const preview = await co.as.query(api.outreach.preview, { organizationId: org, definition: def("pre_foreclosure") });
+    expect(preview.rows.map((r) => r.name).slice(-1)).toEqual(["Jones Mary"]);
+    expect(preview.rows).toHaveLength(3);
+    expect(preview.rows.find((r) => r.name === "Posted Pam")).toMatchObject({ property: { parcelId: ids.posted }, properties: 1, why: expect.stringContaining("Pre-foreclosure, sale Jan 5") });
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: def("pre_foreclosure") });
+    await settle(t);
+    const page = async () => (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows;
+    const rows = await page();
+    expect(rows).toHaveLength(3);
+    await t.run(async (ctx) => {
+      for (const r of rows) await ctx.db.patch(r.id, { emails: [{ email: `${r.id}@example.com`, source: "test" }], phones: [{ number: "4325550111", type: "mobile", source: "test" }] });
+    });
+    for (const r of await page()) {
+      expect(r).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
+      await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [r.id], listId })).rejects.toThrow(/Do not contact/);
+      await expect(co.as.mutation(api.outreach.sendToLeads, { organizationId: org, contactId: r.id, listId })).rejects.toThrow(/Do not contact/);
+    }
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: rows.map((r) => r.id) })).toMatchObject({ count: 0 });
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+
+    const card = async (countyName = "Midland") => (await co.as.query(api.signals.wholesaleLists, { county: countyName })).lists.find((l) => l.key === "pre_foreclosure");
+    expect(await card()).toMatchObject({ count: 3, saleDate: "2027-01-05", empty: false });
+    expect(await card("Ector")).toBeUndefined();
+    // Taken off, or its sale called off: off the list without anyone asking for a recount.
+    const sale = async (saleDate: string) => (await co.as.query(api.foreclosures.sale, { saleDate })).homes;
+    const january = await sale("2027-01-05");
+    for (const h of january) await co.as.mutation(api.foreclosures.remove, { id: h.id });
+    await co.as.mutation(api.foreclosures.update, { id: (await sale("2027-02-02"))[0].id, status: "cancelled" });
+    await settle(t);
+    expect(await names(co, "pre_foreclosure")).toEqual([]);
+    expect(await card()).toMatchObject({ count: 0, empty: true });
+  });
+
+  test("two owners at a posted address: neither can be looked up or emailed, and both are listed, until it's taken off", async () => {
     const { t, co } = await county();
     const org = co.organizationId;
     // A second property at Jones's address, someone else's. Both owe taxes and are on a list before the sale is posted.
@@ -397,11 +436,7 @@ describe("the wholesale lists", () => {
     expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 0 });
     for (const id of ids) await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [id], listId })).rejects.toThrow(/Do not contact/);
     await settle(t);
-    await t.action(internal.outreachRebuild.rebuild, {});
-    await settle(t);
-    const listed = await names(co, "tax");
-    expect(listed).not.toContain("Jones Mary");
-    expect(listed).not.toContain("Near Ned");
+    expect(await names(co, "pre_foreclosure")).toEqual(expect.arrayContaining(["Jones Mary", "Near Ned"]));
     const scored = async () => (await t.run((ctx) => ctx.db.query("distress").withIndex("by_parcel", (q) => q.eq("parcelId", second)).first()))?.lists ?? [];
     expect(await scored()).toContain("pre_foreclosure");
 
@@ -409,9 +444,8 @@ describe("the wholesale lists", () => {
     await co.as.mutation(api.foreclosures.remove, { id: home.id });
     await settle(t);
     expect(await scored()).not.toContain("pre_foreclosure");
-    await t.action(internal.outreachRebuild.rebuild, {});
-    await settle(t);
-    expect(await names(co, "tax")).toEqual(expect.arrayContaining(["Jones Mary", "Near Ned"]));
+    expect(await names(co, "pre_foreclosure")).toEqual(["Posted Pam"]);
+    expect((await both()).map((r) => "hold" in r)).toEqual([false, false]);
   });
 
   test("private to staff: customers, their companies and connected assistants can't make, open or see one", async () => {

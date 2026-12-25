@@ -1,6 +1,6 @@
 // Owners who must not be contacted: a property of theirs is posted for an upcoming courthouse foreclosure sale
-// (foreclosures.ts). The wholesale lists leave them out, and every way of reaching an owner (a lookup, an email, a
-// text, Leads) asks here again, since a home can be posted after its owner joined a list.
+// (foreclosures.ts). The wholesale lists show them, marked, and every way of reaching an owner (a lookup, an email, a
+// text, Leads) asks here first.
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { OwnerGrouper } from "./outreach";

@@ -1,13 +1,15 @@
 // The wholesale lists (Outreach, Webb Leads staff only): owners of a property with a record that often comes before a
 // sale. Each list is one kind of record; "best" is a property on two kinds or more. Unlike the likely-to-sell list
-// these take lots, commercial buildings and company owners too. A property posted for the courthouse foreclosure sale
-// is never on one, nor is its owner (lib/foreclosureHold.ts). Pure functions, free of server imports.
+// these take lots, commercial buildings and company owners too. An owner with a property posted for the courthouse
+// foreclosure sale is listed like any other, but can't be looked up, written to or exported (lib/foreclosureHold.ts).
+// Pure functions, free of server imports.
 import type { Property } from "./outreach";
 
 /** Each list, what the page calls it, and the records (lib/signals.ts LISTS) that put a property on it. */
 export const WHOLESALE = {
   best: { label: "Best bets", blurb: "On two or more of these lists", lists: [] },
   tax: { label: "Tax-delinquent", blurb: "Behind on property taxes, most owed first", lists: ["tax_delinquent"] },
+  pre_foreclosure: { label: "Pre-foreclosure", blurb: "Posted for the courthouse foreclosure auction", lists: ["pre_foreclosure"] },
   probate: { label: "Probate and inherited", blurb: "Probate filed, or an estate or heirs on the deed", lists: ["probate", "inherited"] },
   lis_pendens: { label: "Lis pendens", blurb: "A lawsuit recorded against the property", lists: ["lis_pendens"] },
   divorce: { label: "Divorce", blurb: "A divorce filed by or against the owner", lists: ["divorce"] },
@@ -37,6 +39,8 @@ export type WholesaleProperty = Property & {
   date?: string;
   owedCents?: number;
   yearsOwed?: number;
+  /** The foreclosure sale it's posted for. */
+  saleDate?: string;
   /** The executor or administrator a probate names. */
   contactName?: string;
 };
@@ -57,6 +61,8 @@ const DOLLAR_CAP = 1e12 - 1;
 function rank(p: WholesaleProperty, key: WholesaleKey): number {
   const worth = Math.min(p.valueCents ?? 0, 1e11);
   if (key === "tax") return Math.min(p.owedCents ?? 0, DOLLAR_CAP);
+  // The soonest sale first, the most valuable first within one.
+  if (key === "pre_foreclosure") return 1e13 - (p.saleDate ? Date.parse(p.saleDate) : 9e12) + worth / 1e4;
   if (key === "best") return kindsOn(p) * 1e12 + Math.min((p.owedCents ?? 0) + worth, DOLLAR_CAP);
   // A dated court record outranks what the roll alone says (an estate's name on the deed).
   const at = p.date && !(key === "probate" && !p.lists.includes("probate")) && key !== "vacant" ? Date.parse(p.date) : NaN;
@@ -85,6 +91,7 @@ export function mergeWholesale(had: WholesaleProperty | undefined, p: WholesaleP
     ...(p.date && (!had.date || p.date > had.date) ? { date: p.date } : {}),
     ...(p.owedCents !== undefined ? { owedCents: p.owedCents } : {}),
     ...(p.yearsOwed !== undefined ? { yearsOwed: p.yearsOwed } : {}),
+    ...(p.saleDate && (!had.saleDate || p.saleDate < had.saleDate) ? { saleDate: p.saleDate } : {}),
     ...(p.contactName ? { contactName: p.contactName } : {}),
   };
 }

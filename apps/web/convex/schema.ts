@@ -513,7 +513,7 @@ export const outreachDefinition = v.object({
   minAcres: v.optional(v.number()),
   sellerLists: v.optional(v.array(v.string())),
   minSellerLists: v.optional(v.number()),
-  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
+  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
   minParcelAcres: v.optional(v.number()),
   maxParcelAcres: v.optional(v.number()),
   maxParcels: v.optional(v.number()),
@@ -540,6 +540,7 @@ export const wholesaleProperty = v.object({
   date: v.optional(v.string()),
   owedCents: v.optional(v.number()),
   yearsOwed: v.optional(v.number()),
+  saleDate: v.optional(v.string()),
   contactName: v.optional(v.string()),
 });
 

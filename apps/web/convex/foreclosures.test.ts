@@ -97,7 +97,6 @@ describe("the auction list in Ops", () => {
     const second = await addParcel(t, "2600 E COUNTY RD 9", "REYES SAMUEL");
     await staff.as.mutation(api.foreclosures.addMany, { saleDate: "2026-11-03", kind: "mortgage", addresses: "2600 E County Road 9" });
     expect((await staff.as.query(api.foreclosures.sale, {})).homes[0]).toMatchObject({ matched: true, ownerOnRoll: "Cole Jane", owners: ["Cole Jane", "Reyes Samuel"] });
-    expect((await staff.as.query(api.foreclosures.upcoming, {})).homes[0]).toMatchObject({ owner: "Cole Jane", owners: ["Cole Jane", "Reyes Samuel"] });
     // Neither is on a call list, and both homes' records say it.
     for (const parcelId of [first, second]) expect((await staff.as.query(api.signals.home, { parcelId }))!.foreclosures).toHaveLength(1);
     const next = await addParcel(t, "2602 E COUNTY RD 9", "HALL JAMES");

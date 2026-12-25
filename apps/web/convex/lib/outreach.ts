@@ -11,6 +11,7 @@ import { kindOfBusiness } from "./outlets";
 import { MIDLAND_PARCELS, addressKey, isCommercialUse, isCompanyOwner, isLandUse, isMultifamilyUse, isResidentialUse, landKind, ownerName, parcelKind, type ParcelKind, storageOperator, streetKey } from "./parcels";
 import { tradesForPermit } from "./permits";
 import { tradeLabel } from "./workTypes";
+import { saleLabel } from "./foreclosures";
 import { WHOLESALE, isWholesaleKey, keepWholesale, mergeWholesale, wholesaleFacet, wholesaleFacets, wholesaleKeyOf, wholesaleOn, type WholesaleFacet, type WholesaleKey, type WholesaleProperty } from "./wholesale";
 
 export type Mailing = { address?: string; city?: string; state?: string; zip?: string };
@@ -432,7 +433,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 22;
+export const OWNERS_VERSION = 23;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -904,14 +905,14 @@ export class OwnerGrouper {
 
   /**
    * Properties with records the wholesale lists go by, each onto its owner: homes, lots and buildings, a company's too.
-   * Not a government's, a school's or a church's, nor any property of an owner with one posted for foreclosure.
+   * Not a government's, a school's or a church's.
    */
-  addWholesale(rows: WholesaleProperty[], held: (key: string, p: WholesaleProperty) => boolean = () => false) {
+  addWholesale(rows: WholesaleProperty[]) {
     let attached = 0;
     for (const p of rows) {
       const key = this.parcelOwner.get(p.parcelId);
       const g = key ? this.byOwner.get(key) : undefined;
-      if (!key || !g || isInstitutionalLandOwner(g.owner) || held(key, p)) continue;
+      if (!key || !g || isInstitutionalLandOwner(g.owner)) continue;
       g.wholesale ??= new Map();
       g.wholesale.set(p.parcelId, mergeWholesale(g.wholesale.get(p.parcelId), p));
       attached++;
@@ -2033,7 +2034,7 @@ export function listOrder(def: Definition): { label: string; key: (row: { proper
   if (facet === "storage_seller" || facet === "industrial_seller" || isRecentSeller(facet)) return { label: "newest sale first", key: () => 0 };
   if (facet === "likely_seller") return { label: "most signs of selling first", key: () => 0 };
   const list = wholesaleKeyOf(facet);
-  if (list) return { label: list === "tax" ? "most owed first" : list === "best" ? "most records first" : list === "vacant" ? "highest value first" : "newest record first", key: () => 0 };
+  if (list) return { label: list === "tax" ? "most owed first" : list === "best" ? "most records first" : list === "vacant" ? "highest value first" : list === "pre_foreclosure" ? "soonest sale first" : "newest record first", key: () => 0 };
   if (facet === "active_buyer") return { label: "most bought first", key: () => 0 };
   if (facet === "flipper") return { label: "most resales first", key: () => 0 };
   return { label: "highest value first", key: (r) => r.property?.valueCents ?? r.totalValueCents };
@@ -2045,6 +2046,7 @@ function wholesaleWhy(row: OwnerRow, key: WholesaleKey): string {
   if (!p) return WHOLESALE[key].label;
   const words = p.lists.map((l) => {
     if (l === "tax_delinquent" && p.owedCents) return `Tax-delinquent, owes ${shortMoney(p.owedCents)}${p.yearsOwed ? ` over ${plural(p.yearsOwed, "year")}` : ""}`;
+    if (l === "pre_foreclosure" && p.saleDate) return `Pre-foreclosure, sale ${saleLabel(p.saleDate)}`;
     if (l === "probate" && p.contactName) return `Probate, executor ${p.contactName}`;
     return SELLER_WORDS[l] ?? l.replace(/_/g, " ");
   });
