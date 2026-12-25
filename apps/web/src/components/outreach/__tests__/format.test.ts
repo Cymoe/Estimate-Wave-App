@@ -54,5 +54,5 @@ it('opens an owner again at once when the free searches were cut short', () => {
   const at = new Date().toISOString();
   expect(openToLook({ status: 'none', at, tries: [{ note: 'Free search limit reached' }] })).toBe(true);
   expect(openToLook({ status: 'none', at, tries: [{ note: 'No match' }] })).toBe(false);
-  expect(askingText('free-limit')).toBe('Finishing free searches later');
+  expect(askingText('free-limit')).toBe('Finishing up');
 });

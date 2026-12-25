@@ -659,8 +659,12 @@ export const outreachPhone = v.object({
   litigator: v.optional(v.boolean()),
   /** The checker's A to F grade for reaching someone on this line. */
   grade: v.optional(v.string()),
+  /** What a search company said about this person or number ("opted out"). Shown to the platform's owner, never treated as OK to call. */
+  marked: v.optional(v.string()),
 });
 export const outreachEmail = v.object({
+  /** The same, for an address: shown, never emailed on its own. */
+  marked: v.optional(v.string()),
   receiptId: v.optional(v.id("outreachReceipts")),
   matchedOfficer: v.optional(v.string()),
   email: v.string(),

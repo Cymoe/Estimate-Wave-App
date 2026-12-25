@@ -175,6 +175,19 @@ export function ownerMatch(
 // certifies that the dedicated team has no paid credits or payment method.
 export const starterKey = (env: Record<string, string | undefined>) =>
   env.OUTREACH_EXA_STARTER_ONLY === "true" ? env.OUTREACH_EXA_STARTER_KEY?.trim() || undefined : undefined;
+/** The platform owner's own Exa account. It may be billed, so only the owner's lookups use it. */
+export const ownerSearchKey = (env: Record<string, string | undefined>) => env.OUTREACH_EXA_KEY?.trim() || undefined;
+/** Exa gives an account this much each calendar month before it charges. */
+const EXA_FREE_MICROS = 10_000_000;
+/** Adds one search to the month's total and says how much of it the monthly credit covered. */
+export async function countOwnerSearch(ctx: MutationCtx, micros: number) {
+  const month = "owner-" + new Date().toISOString().slice(0, 7);
+  const row = await ctx.db.query("outreachLiteUsage").withIndex("by_month", q => q.eq("month", month)).unique();
+  const before = row?.reserved ?? 0;
+  if (row) await ctx.db.patch(row._id, { reserved: before + micros });
+  else await ctx.db.insert("outreachLiteUsage", { month, reserved: micros });
+  return Math.min(micros, Math.max(0, EXA_FREE_MICROS - before));
+}
 export const monthAfter = (time: number) => {
   const d = new Date(time);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1, 0, 5);

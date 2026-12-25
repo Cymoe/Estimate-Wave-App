@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, labelMarks, withMarks, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import type { TraceInput } from "./lib/skipTrace";
 
 const input: TraceInput = {
@@ -239,4 +239,22 @@ it.each([
   [{ name: "Dana Reyes", phones: [{ number: "4325550100", tcpa: true }], relatives: [{ name: "Lee Reyes", deceased: true }] }, false],
 ])("only a mark on the person asked for ends the lookup (%#)", (body, stop) => {
   expect(doNotPursue(input, JSON.stringify(body))).toBe(stop);
+});
+
+it("turns a mark on the person into a label and leaves everyone else's records alone", async () => {
+  const other = { first_name: "Pat", last_name: "Stone", deceased: true, phones: [{ number: "4325550199" }] };
+  const body = JSON.stringify({ hit: true, credits_deducted: 5, persons: [
+    { ...person, opted_out: true, phones: [{ number: "4325550100" }, { number: "4325550101", tcpa: true }] }, other] });
+  const { body: labeled, marks } = labelMarks(input, body);
+  expect([...marks]).toEqual([["4325550100", "opted out"], ["4325550101", "opted out"], ["dana@example.test", "opted out"]]);
+  expect(JSON.parse(labeled).persons[1]).toEqual(other);
+  expect(doNotPursue(input, labeled)).toBe(false);
+  const { found } = await analyzeReceipt("tracerfy", labeled, 200, input);
+  expect(withMarks(found, marks)).toMatchObject({
+    phones: [{ number: "4325550100", marked: "opted out" }, { number: "4325550101", marked: "opted out", dnc: true }],
+    emails: [{ email: "dana@example.test", marked: "opted out" }],
+  });
+  // A reply about someone else is never opened up.
+  const wrong = JSON.stringify({ name: "Pat Stone", opted_out: true, phones: ["4325550199"] });
+  expect(labelMarks(input, wrong).body).toBe(wrong);
 });

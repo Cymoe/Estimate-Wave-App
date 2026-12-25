@@ -1458,11 +1458,11 @@ export type OutreachPhoneType = 'mobile' | 'landline' | 'voip' | 'unknown';
 /** Whose line: the person's own, or the business's. */
 export type OutreachPhoneLine = 'personal' | 'work';
 /** line: personal or work, from the source and the carrier; litigator: the subscriber is a known TCPA litigator; grade: the checker's A to F for reaching someone on the line. */
-export type OutreachPhone = { number: string; matchedOfficer?: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; /** The Do Not Call check did not go through. */ unchecked?: boolean; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
+export type OutreachPhone = { number: string; matchedOfficer?: string; type: OutreachPhoneType; line?: OutreachPhoneLine; dnc?: boolean; /** The Do Not Call check did not go through. */ unchecked?: boolean; /** What a search company said ("opted out"). */ marked?: string; verified?: boolean; score?: number; source: string; name?: string; litigator?: boolean; grade?: string };
 /** A reason some owners can't be emailed ("2 asked not to be emailed"), and who they are; note says more, like which address failed. */
 export type EmailLeftOut = { why: string; count: number; owners: Array<{ id: string; name: string; note?: string }> };
 /** nameMatch: whether the address belongs to the named person, by the contact check; grade: its A to F. */
-export type OutreachEmail = { email: string; matchedOfficer?: string; source: string; verified?: boolean; nameMatch?: boolean; grade?: string };
+export type OutreachEmail = { email: string; marked?: string; matchedOfficer?: string; source: string; verified?: boolean; nameMatch?: boolean; grade?: string };
 /** confirmedBy: other free sources that named the same person. via: the sister company whose filing names them, when the owner's own names nobody. */
 export type OutreachPerson = { name: string; title?: string; address?: string; source: string; confirmedBy?: string[]; via?: string };
 export type OutreachField = 'phone' | 'email' | 'person' | 'research';

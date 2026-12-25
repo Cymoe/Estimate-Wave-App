@@ -1,6 +1,6 @@
 // Coordinates one confirmed lookup. A company may have several real people,
 // but a lookup result belongs to exactly one of them, never to the whole roster.
-import { receiptFor } from "../outreachReceipts";
+import { receiptFor, type Held } from "../outreachReceipts";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
@@ -8,10 +8,9 @@ import { savedContactEvidence, type SavedEvidenceCache } from "../savedContactEv
 import { validEmail, validPhone } from "./individualProviders";
 import { companyAlternatives, officerName, personAlternatives, personAttemptKey } from "./personAlternatives";
 import { personalSource } from "./fieldPlan";
-import { rankPhones, type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
+import { dedupeEmails, rankPhones, type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
 
 type Job = { contactId: Id<"outreachContacts">; queueId: Id<"outreachQueue">; listId?: Id<"outreachLists"> };
-type Phones = NonNullable<Found["phones"]>;
 type Target = { input: TraceInput; note?: string };
 export type ContactPlan = {
   reuse: Vendor[];
@@ -21,13 +20,17 @@ export type ContactPlan = {
   accept: (input: TraceInput, result: Found, fields: Field[]) => Promise<Found>;
 };
 
-export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], flagged: Phones = []) {
+export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], held: Held = { phones: [], emails: [], marks: new Map() }) {
+  const mark = (item: { marked?: string }, key: string) => {
+    const marked = item.marked ?? held.marks.get(key);
+    return marked ? { marked } : {};
+  };
   const fields = requested.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
   const cache: SavedEvidenceCache = new Map();
   let identity: string | undefined;
   let stopped = false;
   // Suppressions apply equally to local, shared, web and paid evidence.
-  async function permitted(candidate: { number?: string; address?: string }) {
+  async function permitted(candidate: { number?: string; address?: string; labeled?: boolean }) {
     if (!identity) {
       const context = await ctx.runQuery(internal.waterfallDiscovery.context, { job, fields });
       if (!context) return false;
@@ -41,17 +44,20 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
       clean.phones = [];
       for (const p of result.phones.slice(0, 12)) {
         const number = validPhone(p.number);
-        if (number && (p.dnc || p.litigator) && p.grade !== "F") flagged.push({...p, number});
-        if (number && !p.dnc && !p.litigator && p.grade !== "F" && await permitted({number}))
-          clean.phones.push({...p, number});
+        if (!number || p.grade === "F") continue;
+        const line = {...p, number, ...mark(p, number)};
+        if (!p.dnc && !p.litigator && !line.marked && await permitted({number})) clean.phones.push(line);
+        else held.phones.push(line);
       }
     }
     if (result.emails?.length) {
       clean.emails = [];
       for (const e of result.emails.slice(0, 12)) {
         const address = validEmail(e.email);
-        if (address && e.nameMatch !== false && e.grade !== "F" && await permitted({address}))
-          clean.emails.push({...e, email:address});
+        if (!address || e.nameMatch === false || e.grade === "F") continue;
+        const inbox = {...e, email:address, ...mark(e, address)};
+        if (!inbox.marked && await permitted({address})) clean.emails.push(inbox);
+        else held.emails.push(inbox);
       }
     }
     return clean;
@@ -77,16 +83,15 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
     // The archived reply cache is local to this one org, list and queue row.
     // Even a missing or outdated address must not prevent the earlier
     // receipt from being inspected. Never import based on a city alone.
-    const historical = !streets.length ? await savedContactEvidence(ctx, job, input, fields, cache) : undefined;
+    const historical = !streets.length ? await savedContactEvidence(ctx, job, input, fields, cache, held) : undefined;
     let stop = !!historical?.stop;
     for (const who of streets) {
-      const saved = await savedContactEvidence(ctx, job, who, fields, cache);
+      const saved = await savedContactEvidence(ctx, job, who, fields, cache, held);
       if (saved.vendor) {
         const vendor = saved.vendor;
         reuse.push({ ...vendor, trace: (_, f) => vendor.trace(who, f) });
       }
       stop ||= !!saved.stop;
-      flagged.push(...saved.flagged ?? []);
       targets.push({input:who, covered:saved.covered, review:saved.review});
     }
     stopped ||= stop;
@@ -123,12 +128,19 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
       },
     };
   }
-  /** Numbers a source says are Do Not Call: shown with that label when nothing better was found. */
-  async function doNotCall() {
-    const kept: Phones = [];
-    if (stopped) return kept;
-    for (const p of rankPhones(flagged).slice(0, 3)) if (await permitted({ number: p.number })) kept.push(p);
-    return kept;
+  /** What carries a mark, for the platform's owner: shown with its label when nothing better was found. */
+  async function labeled(): Promise<Found> {
+    const phones: Held["phones"] = [], emails: Held["emails"] = [];
+    if (stopped) return {};
+    for (const p of rankPhones(held.phones)) {
+      if (phones.length < 3 && await permitted({ number: p.number, labeled: true })) phones.push({ ...p, ...mark(p, p.number) });
+    }
+    for (const e of dedupeEmails(held.emails)) {
+      if (emails.length >= 3 || !await permitted({ address: e.email, labeled: true })) continue;
+      const { marked = await permitted({ address: e.email }) ? undefined : "asked not to be emailed" } = { ...e, ...mark(e, e.email) };
+      emails.push({ ...e, ...(marked && { marked }) });
+    }
+    return { phones, emails };
   }
-  return { attempt, prepare, guard, doNotCall };
+  return { attempt, prepare, guard, labeled };
 }

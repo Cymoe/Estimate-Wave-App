@@ -175,7 +175,7 @@ type Contact = Doc<"outreachContacts">;
 type Phone = NonNullable<Contact["phones"]>[number];
 type Email = NonNullable<Contact["emails"]>[number];
 const verified = (e: Email) => e.verified === true ? e.email.trim().toLowerCase() : undefined;
-const callable = (p: Phone) => p.dnc === false && !p.litigator ? normalizePhone(p.number) : undefined;
+const callable = (p: Phone) => p.dnc === false && !p.litigator && !p.marked ? normalizePhone(p.number) : undefined;
 
 // Runs in the same transaction that actually publishes the result and charges
 // the wallet. Failed, unpaid, simulated and shared lookups do not add yield.

@@ -123,6 +123,14 @@ export async function exaSearch(query: string, fetchFn = fetch, strict = false):
 
 // Dedicated Starter credentials only. No Agent, summaries, enrichment or extra pages.
 export async function liteSearch(query: string, key: string, request = fetch) {
+  const answer = await keyedSearch(query, key, request);
+  return typeof answer === "string" ? answer : answer.micros > LITE_MICROS ? "configuration" : answer.pages;
+}
+
+/** Exa's price for one Lite search, used when a reply does not state its own. */
+export const LITE_MICROS = 4_000;
+/** One Lite search on an account, with what Exa says it cost. */
+export async function keyedSearch(query: string, key: string, request = fetch) {
   const res = await request("https://api.exa.ai/search", {
     method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(12_000),
     headers: { "Content-Type": "application/json", "x-api-key": key },
@@ -134,6 +142,7 @@ export async function liteSearch(query: string, key: string, request = fetch) {
   if (!res.ok || res.redirected || Number(res.headers.get("content-length")) > maxBytes) throw new Error();
   const data = record(await res.json());
   if (!Array.isArray(data.results) || data.error) throw new Error();
-  if (Number(record(data.costDollars).total) > 0.004) return "configuration";
-  return pagesOf({ structuredContent: data }, true);
+  const total = Number(record(data.costDollars).total);
+  const micros = Number.isFinite(total) && total >= 0 ? Math.round(total * 1_000_000) : LITE_MICROS;
+  return { pages: pagesOf({ structuredContent: data }, true), micros };
 }

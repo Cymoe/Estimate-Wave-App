@@ -7,7 +7,7 @@ import { action, internalMutation, internalQuery, query, type ActionCtx, type Mu
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { forOfficer } from "./lib/emailOutreach";
 import { bundledSources } from "./lib/fieldPlan";
-import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace, labelMarks, withMarks } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
 import { ReceiptUnavailable, type Found, type TraceInput } from "./lib/skipTrace";
 
@@ -35,8 +35,13 @@ export function contactChannel<T extends { receiptId?: ReceiptId }>(channel: T) 
   return visible;
 }
 
-export const flaggedPhones = (found: Found, input: TraceInput) => (found.phones ?? []).filter(p => p.dnc || p.litigator)
-  .map(p => ({ ...p, ...(input.company && input.person ? { matchedOfficer: input.person.name } : {}) }));
+/** What was found for the right person but carries a mark: held back while the other sources are asked, then shown with its label. */
+export type Held = { phones: NonNullable<Found["phones"]>; emails: NonNullable<Found["emails"]>; marks: Map<string, string> };
+export function holdFlagged(held: Held, found: Found, input: TraceInput) {
+  const owner = input.company && input.person ? { matchedOfficer: input.person.name } : {};
+  for (const p of found.phones ?? []) if (p.dnc || p.litigator || p.marked) held.phones.push({ ...p, ...owner });
+  for (const e of found.emails ?? []) if (e.marked) held.emails.push({ ...e, ...owner });
+}
 
 // Only the inputs used by the lookup adapters. No research or unrelated
 // contact fields, even when the caller passed a richer contact document.
@@ -48,7 +53,7 @@ function traceInput({ name, company, person, property, mailing, seller, emails, 
 // propagates unchanged. One physical reply gets one receipt even if both
 // contact fields consume it. There is deliberately no provider retry here.
 export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId: Job["contactId"],
-  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean; flagged?: NonNullable<Found["phones"]> } = {}): typeof fetch {
+  source: string, input: TraceInput, send: typeof fetch, storageState: { failed?: boolean; review?: boolean; held?: Held } = {}): typeof fetch {
   // One USASkips submission per transport. A new poll supersedes the
   // previous provisional status only within that exact submission.
   let pending: ReceiptId | undefined;
@@ -66,10 +71,13 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
     let closed = false;
     let attributed: Response | undefined;
     try {
-      const body = await response.clone().text();
+      const original = await response.clone().text();
+      const labeled = input.atCost && storageState.held && response.ok ? labelMarks(input, original) : undefined;
+      const body = labeled?.body ?? original;
+      for (const [key, label] of labeled?.marks ?? []) storageState.held?.marks.set(key, label);
       ambiguous = response.ok && ((source === "tracerfy" && isAmbiguousTrace(input, body)) ||
         (source === "enformion" && isAmbiguousEnformion(input, body)));
-      const payload: Payload = { ...job, body, input: traceInput(input) };
+      const payload: Payload = { ...job, body: original, input: traceInput(input) };
       const box = await seal(JSON.stringify(payload));
       try {
         file = await ctx.storage.store(new Blob([box], { type: "application/octet-stream" }));
@@ -78,9 +86,15 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
         // The reply may already be billed. Retain the billing evidence
         // and let the ordinary importer use the response if possible.
       }
-      const { billed, credits, requestId, found, reason } = await analyzeReceipt(
+      const { billed, credits, requestId, found: read, reason } = await analyzeReceipt(
         source, body, status, input, response.headers.get("x-request-id") ?? undefined,
       );
+      const found = withMarks(read, labeled?.marks ?? new Map());
+      if (labeled) {
+        const headers = new Headers(response.headers);
+        for (const name of ["content-encoding", "content-length"]) headers.delete(name);
+        attributed = new Response(body, { status, headers });
+      }
       // Only the adjudicated person's channels may reach a named investor
       // lookup. In particular the legacy Enformion adapter drops DNC flags
       // and treats a connected line as verified. Preserve neither shortcut.
@@ -88,15 +102,14 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
         if (reason) ambiguous = true;
         if (!ambiguous) {
           const person = {
-            phones: found.phones?.filter(p => !p.dnc && !p.litigator) ?? [],
-            emails: found.emails ?? [],
+            phones: found.phones?.filter(p => !p.dnc && !p.litigator && !p.marked) ?? [],
+            emails: found.emails?.filter(e => !e.marked) ?? [],
           };
           attributed = Response.json(source === "enformion" ? { person } : { hit: billed === "hit", persons: [person] });
         }
       }
       closed = (ambiguous || !!reason) && doNotPursue(input, body);
-      // This person's numbers on a Do Not Call list. Never dialed, but the owner can still see them.
-      if (!ambiguous && !reason) storageState.flagged?.push(...flaggedPhones(found, input));
+      if (!ambiguous && !reason && storageState.held) holdFlagged(storageState.held, found, input);
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
       let needsCheck = (source === "usaskips" && billed !== "miss") || source === "millionphones";

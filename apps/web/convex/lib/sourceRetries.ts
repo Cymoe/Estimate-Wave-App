@@ -10,7 +10,7 @@ export const retryFields = ["phone", "email"] as const;
 export const SAVED_REPLY_HOLD = "Check the saved reply before buying another lookup.";
 /** A free search's turn that its limit cut short. It was not asked, so an owner is not finished until it has been. */
 export const FREE_LIMIT = "Free search limit reached";
-export const FREE_LIMIT_ERROR = "The free searches stayed at their limit. Try again to finish them. Paid searches that already missed are not bought again.";
+export const FREE_LIMIT_ERROR = "A free search hit its limit, so it was skipped. Try again later to include it. Paid searches that already missed are not bought again.";
 export const freeCut = (cell: { status: string; tries?: Tries }) =>
   (cell.status === "none" || (cell.status === "failed" && !cell.tries?.some(t => t.source === "lookup"))) &&
   !!cell.tries?.some(t => t.note === FREE_LIMIT);

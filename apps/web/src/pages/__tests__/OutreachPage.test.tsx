@@ -2325,6 +2325,16 @@ describe('the Outreach page', () => {
     expect(button('Find phones & emails (1)')).toBeTruthy();
   });
 
+  it('a person a search company marked is shown with the label, not as ready to call', async () => {
+    lists = [list];
+    const two = twoContacts();
+    contacts = { ...two, ...money, atCost: true, rows: [{ ...two.rows[0], phones: [{ number: '4325550188', type: 'mobile', source: 'usaskips', marked: 'opted out' }], emails: [], enrichment: { ...two.rows[0].enrichment, phone: { status: 'found' }, email: { status: 'none' }, person: { status: 'found' } } }] };
+    await render('/outreach/l1');
+    expect(document.body.textContent).toContain('(432) 555-0188');
+    expect(document.body.textContent).toContain('opted out');
+    expect(document.body.querySelector('a[href^="tel:"]')).toBeNull();
+  });
+
   it('the platform owner sees no wallet or prices, and an empty balance never blocks a search', async () => {
     lists = [list];
     contacts = { ...twoContacts(), ...money, balanceCents: 0, freeLookups: 0, atCost: true };

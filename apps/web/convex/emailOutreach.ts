@@ -1352,7 +1352,7 @@ const CHECK_BUDGET_MS = 7 * 60 * 1000;
 
 /** An owner's addresses still worth checking, in the order they'd be emailed: not flagged, not checked before. */
 const uncheckedOf = (c: Doc<"outreachContacts">) => {
-  const ok = (c.emails ?? []).filter((e) => e.nameMatch !== false && e.verified !== false && e.grade !== "F");
+  const ok = (c.emails ?? []).filter((e) => e.nameMatch !== false && e.verified !== false && e.grade !== "F" && !e.marked);
   // An address already known good is the one that gets emailed: nothing to check.
   if (ok.some((e) => e.verified === true)) return [];
   // The first of them has had its check and is kept: the owner is emailed there.
