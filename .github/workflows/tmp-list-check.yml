@@ -74,3 +74,4 @@ jobs:
           const pub = c.createPublicKey({ key: Buffer.from(process.env.PUB, "base64"), type: "spki", format: "der" });
           console.log("SEALED " + [c.publicEncrypt({ key: pub, oaepHash: "sha256" }, k), iv, g.getAuthTag(), body].map(b => b.toString("base64")).join("."));
           NODE
+# second look
