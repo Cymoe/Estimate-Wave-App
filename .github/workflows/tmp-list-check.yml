@@ -64,6 +64,17 @@ jobs:
               for (const t of e.tries ?? []) add(`${f} ${t.source} ${t.outcome}${t.outcome === "skipped" || t.outcome === "error" ? " " + (t.note ?? "").replace(/\d{4,}/g, "#").slice(0, 60) : ""}`); }
           }
           const seen = x => { try { return table(x, 500); } catch { return []; } };
+          const title = id => (lists[id] ?? "").slice(0, 12);
+          const cross = {}; const put = x => { cross[x] = (cross[x] ?? 0) + 1; };
+          for (const p of table("outreachContacts", 8000)) {
+            const l = (p.listIds ?? []).map(title).find(t => /^(Landlords|Company inv)/.test(t)); if (!l || !p.company) continue;
+            const tries = p.enrichment?.person?.tries ?? []; const said = s => { const t = tries.filter(t => t.source === s).at(-1); return t ? t.outcome === "error" ? "error " + (t.note ?? "").slice(0, 32) : t.outcome : "not asked"; };
+            const c = said("claude"); if (!/skipped|not asked/.test(c)) put(`${l} claude ${c} -> ${p.phones?.length ? "phone" : "no phone"} ${p.emails?.length ? "email" : "no email"}`);
+            if (p.person) { if (/429/.test(said("tx-comptroller"))) put(`${l} named, state error, named by ${p.person.source}`); continue; }
+            put(`${l} NO NAME: state ${said("tx-comptroller")} | roll ${said("roll")} | opensos ${said("opensosdata")} | exa ${said("exa")} | claude ${c}`);
+            put(`${l} NO NAME kind: ${/\b(TRUST|ESTATE)\b/i.test(p.company) ? "trust/estate" : /\b(LP|LTD|L P)\b/i.test(p.company) ? "LP" : /\bLLC|L L C\b/i.test(p.company) ? "LLC" : /\bINC|CORP/i.test(p.company) ? "corp" : "other"} mailed ${p.mailing?.state === "TX" ? "in Texas" : "outside Texas"}`);
+          }
+          out.cross = cross;
           out.usa = { mode: table("sourcePace", 200).filter(p => p.source.startsWith("usaskips")).map(p => [p.source, p.reason, p.nextAt]),
             lists: seen("usaskipsLists").map(l => ({ at: l._creationTime, accepted: !!l.remote, tries: l.tries })),
             rows: seen("usaskipsRows").map(r => [r.state, r.status, r.left, r._creationTime]),
