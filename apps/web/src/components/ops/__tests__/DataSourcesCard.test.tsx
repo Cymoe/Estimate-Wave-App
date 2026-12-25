@@ -12,6 +12,10 @@ const auctionAdd = jest.fn<Promise<{ added: number; skipped: number; unmatched: 
   ];
   return { added: 2, skipped: 0, unmatched: ['410 Elm St'] };
 });
+const auctionRemove = jest.fn<Promise<null>, [string]>(async (id) => {
+  auctionHomes = auctionHomes.filter((h) => (h as { id: string }).id !== id);
+  return null;
+});
 const auctionUpdate = jest.fn<Promise<null>, [Record<string, unknown>]>(async () => null);
 
 const replaceRoll = jest.fn<Promise<{ missing: number }>, unknown[]>(async () => ({ missing: 0 }));
@@ -63,7 +67,7 @@ jest.mock('../../../lib/api', () => ({
     sale: async (saleDate?: string) => ({ saleDate: saleDate ?? '2026-11-03', saleDates: ['2026-11-03', '2026-10-06'], homes: auctionHomes }),
     addMany: (saleDate: string, kind: string, addresses: string) => auctionAdd(saleDate, kind, addresses),
     update: (args: Record<string, unknown>) => auctionUpdate(args),
-    remove: async () => null,
+    remove: (id: string) => auctionRemove(id),
   },
   permitsAPI: { status: async () => ({ source: null, owners: ownersStatus, last30Days: 0 }), syncOwners: () => syncOwners() },
 }));
@@ -193,6 +197,27 @@ describe('Ops Data Sources', () => {
     });
     await flush();
     expect(auctionUpdate).toHaveBeenLastCalledWith({ id: 'f2', status: 'back_to_lender' });
+  });
+
+  it('takes a home added by mistake off the auction, only after asking', async () => {
+    auctionHomes = [
+      { id: 'f1', address: '2709 Howdy Dr', kind: 'mortgage', status: 'posted', matched: false },
+      { id: 'f2', address: '410 Elm St', kind: 'mortgage', status: 'posted', matched: false },
+    ];
+    await render('/ops?tab=sources&source=auction');
+    const removeElm = () => act(async () => document.body.querySelector<HTMLButtonElement>('button[aria-label="Remove 410 Elm St"]')!.click());
+    const answer = async (text: string) => {
+      await act(async () => Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === text)!.click());
+      await flush();
+    };
+    await removeElm();
+    expect(document.body.textContent).toContain('no longer kept off the wholesale lists');
+    await answer('Cancel');
+    expect(auctionRemove).not.toHaveBeenCalled();
+    await removeElm();
+    await answer('Remove');
+    expect(auctionRemove.mock.calls).toEqual([['f2']]);
+    expect(Array.from(document.body.querySelectorAll('[data-testid="auction-home"]')).map((h) => h.textContent)).toEqual([expect.stringContaining('2709 Howdy Dr')]);
   });
 
   it('a list picked or pasted goes off to be checked, from the office it came from', async () => {

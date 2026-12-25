@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import { foreclosuresAPI } from '../../lib/api';
 import { saleLabel } from '../../../convex/lib/foreclosures';
-import { input, primary, secondary } from './ui';
+import { useConfirm } from '../common/ConfirmDialog';
+import { input, primary, secondary, tap } from './ui';
 
 type Status = 'posted' | 'sold' | 'back_to_lender' | 'cancelled';
 
@@ -41,6 +43,7 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
   const [phone, setPhone] = useState(home.buyer?.phone ?? '');
   const [price, setPrice] = useState(home.salePriceCents ? String(Math.round(home.salePriceCents / 100)) : '');
   const [busy, setBusy] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
 
   const save = async (next: Status = status) => {
     setBusy(true);
@@ -59,8 +62,27 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
     }
   };
 
+  const remove = async () => {
+    const yes = await confirm({
+      title: `Remove ${home.address}?`,
+      message: 'Only for an address added by mistake. It comes off the auction list, and its owner is no longer kept off the wholesale lists because of it.',
+      confirmLabel: 'Remove',
+    });
+    if (!yes) return;
+    setBusy(true);
+    try {
+      await foreclosuresAPI.remove(home.id);
+      onSaved();
+    } catch (err) {
+      onError(`${home.address} wasn't removed: ${errorText(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <li className="py-3 space-y-2" data-testid="auction-home">
+      {confirmDialog}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <span className="min-w-0">
           <span className="block text-sm text-white">{home.address}</span>
@@ -69,23 +91,35 @@ function HomeRow({ home, onSaved, onError }: { home: Home; onSaved: () => void; 
             {home.matched ? ` · on the roll as ${home.ownerOnRoll}${home.marketValueCents ? `, worth ${dollars(home.marketValueCents)}` : ''}` : ' · not found on the appraisal roll'}
           </span>
         </span>
-        <select
-          aria-label={`What happened to ${home.address}`}
-          value={status}
-          disabled={busy}
-          onChange={(e) => {
-            const next = e.target.value as Status;
-            setStatus(next);
-            if (next !== 'sold') save(next);
-          }}
-          className="bg-[#181818] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
-        >
-          {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
-            <option key={s} value={s}>
-              {STATUS_LABEL[s]}
-            </option>
-          ))}
-        </select>
+        <span className="flex items-center gap-1">
+          <select
+            aria-label={`What happened to ${home.address}`}
+            value={status}
+            disabled={busy}
+            onChange={(e) => {
+              const next = e.target.value as Status;
+              setStatus(next);
+              if (next !== 'sold') save(next);
+            }}
+            className="bg-[#181818] border border-[#333] rounded px-2 py-1.5 text-sm text-white"
+          >
+            {(Object.keys(STATUS_LABEL) as Status[]).map((s) => (
+              <option key={s} value={s}>
+                {STATUS_LABEL[s]}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={remove}
+            disabled={busy}
+            aria-label={`Remove ${home.address}`}
+            title="Remove"
+            className={`${tap} text-gray-500 [@media(hover:hover)]:hover:text-red-300 disabled:opacity-50`}
+          >
+            <Trash2 className="w-4 h-4" aria-hidden />
+          </button>
+        </span>
       </div>
       {status === 'sold' && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
