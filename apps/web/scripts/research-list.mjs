@@ -2,7 +2,7 @@
 // stdin only. Never place plaintext in git, a dispatch field, or a log.
 import { fstatSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
@@ -112,7 +112,22 @@ function readPacket(notice, prefix) {
   return bytes.toString("utf8");
 }
 
+/** Businesses to call, saved to one company's Prospects. The same input always carries the same import id. */
+function prospectInput({ company, csv, ...rest }) {
+  if (Object.keys(rest).length || !company?.trim() || !csv?.trim()) throw Error();
+  const importId = "owner-" + createHash("sha256").update(JSON.stringify([company, csv])).digest("hex").slice(0, 32);
+  return { prospectList: { company, csv, importId } };
+}
+
 export async function researchRequest(raw, mode, send) {
+  if (mode === "--prospects") {
+    const input = prospectInput(raw);
+    if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
+    const key = JSON.parse(readPacket(await send(), "Research key "));
+    const result = await send(await seal(key, input));
+    if (!/^Research prospects (created|existing) \d+ of \d+ verified$/.test(result)) throw Error();
+    return result;
+  }
   const weekly = mode?.startsWith("--weekly-");
   if (weekly) validateWeekly(mode, raw, true);
   const reply = mode === "--weekly-due" ? await replyKey() : null;
