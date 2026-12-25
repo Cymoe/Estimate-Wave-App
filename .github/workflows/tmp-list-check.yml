@@ -44,7 +44,8 @@ jobs:
           const norm = x => (x ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
           const allLists = table("outreachLists", 400), pre = allLists.filter(l => l.definition?.wholesale === "pre_foreclosure");
           const orgs = [...new Set(allLists.map(l => l.organizationId))];
-          const members = table("outreachMembers", 20000), contacts = table("outreachContacts", 20000), budgets = table("outreachBudgets", 500);
+          const members = [], contacts = table("outreachContacts", 20000), budgets = table("outreachBudgets", 500);
+          const receipts = table("outreachReceipts", 400);
           const byId = new Map(contacts.map(c => [c._id, c]));
           const f = table("foreclosures", 1000), posted = read("foreclosures:postedProperties", { county: "Midland" });
           const postedIds = new Set((Array.isArray(posted) ? posted : []).map(p => p.parcelId));
@@ -52,10 +53,11 @@ jobs:
           const out = { at: iso(Date.now()), sizes: [members.length, contacts.length, budgets.length], queue: read("outreach:readiness").lookupQueue, foreclosures: rows,
             postedProperties: Array.isArray(posted) ? posted.length : posted, wholesale: allLists.filter(l => l.definition?.who === "wholesale").map(l => [l.definition.wholesale, l.title, l.rowCount, iso(l._creationTime), l.archivedAt ? "archived" : "", orgs.indexOf(l.organizationId)]) };
           out.lists = pre.map(l => {
-            const ids = members.filter(m => m.listId === l._id).map(m => m.contactId), t = {}, empty = {}, tries = {}, dates = {}, names = {}; let missing = 0;
+            const ids = contacts.filter(c => (c.listIds ?? []).includes(l._id)).map(c => c._id), t = {}, empty = {}, tries = {}, dates = {}, names = {}; let missing = 0;
             for (const id of ids) { const c = byId.get(id); if (!c) { missing++; continue; }
               const held = postedIds.has(c.property?.parcelId) || f.some(x => x.status === "posted" && norm(x.address) === norm(c.property?.address));
               const shape = c.company ? c.person ? "company, person" : "company, no person" : /\b(TRUST|ESTATE|HEIRS)\b/i.test(c.name) ? "trust/estate" : /&|\bAND\b/i.test(c.name) ? "couple" : "one person";
+              if (l.organizationId === orgs[0]) for (const r of receipts.filter(r => r.contactId === id)) bump(tries, `RECEIPT ${r.source} ${r.status} ${r.billed} ${clean(r.reason)} p${Math.min(1, r.candidatePhones ?? 0)} e${Math.min(1, r.candidateEmails ?? 0)}`);
               const P = c.phones?.length, E = c.emails?.length, H = held ? "HELD" : "not held";
               bump(t, `${H} | saved ${P ? "phone" : "-"} ${E ? "email" : "-"}`); bump(names, `${shape} | mailing ${/^\d/.test(c.mailing?.address ?? "") ? "street" : c.mailing?.address ? "po box/other" : "none"} zip ${!!c.mailing?.zip}`);
               if (P) bump(t, "phone " + (c.phones.every(p => p.marked) ? "labeled" : c.phones.every(p => p.dnc || p.litigator) ? "dnc" : "good"));
