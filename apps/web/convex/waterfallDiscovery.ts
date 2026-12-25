@@ -25,8 +25,8 @@ import { qualifiedOfficer, resolveWorkIdentity, type WorkIdentity } from "./lib/
 import { officerRecords } from "./lib/officerRecords";
 import { officerEvidence, officerPlan } from "./lib/officerSearch";
 import { cityOf, companyKey, COUNTY_PLACES } from "./lib/outreach";
-import { individual, ownerMatch, searchIdentity } from "./lib/ownerSearch";
-import { WORK_ALREADY_CHECKED, plainName, tregToken, type Email, type Found, type Phone, type TraceInput } from "./lib/skipTrace";
+import { individual, ownerMatch, searchIdentity, searchName, trustPerson } from "./lib/ownerSearch";
+import { NOT_VERIFIED, WORK_ALREADY_CHECKED, plainName, tregToken, type Email, type Found, type Phone, type TraceInput } from "./lib/skipTrace";
 
 const jobArgs = v.object({
   contactId: v.id("outreachContacts"),
@@ -59,7 +59,7 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
   )
     return;
   const c = await ctx.db.get(row.contactId);
-  if (!c || c.organizationId !== row.organizationId || (!isCompany(c) && !individual(c))) return;
+  if (!c || c.organizationId !== row.organizationId || (!isCompany(c) && !individual(c) && !trustPerson(c))) return;
   const cells = { ...cellsOf(c) };
   const requestedBy = cellFor(cells, fields[0]).requestedBy;
   // Retry authorizations live on the queue. Putting staff in a contact's
@@ -170,7 +170,7 @@ export const context: Read<typeof contextArgs, Context | null> = internalQuery({
       work: clues,
       identity,
       county,
-      name: c.name,
+      name: searchName(c),
       company: c.company,
       individual: !company,
       pending: cached?.pending,
@@ -228,7 +228,7 @@ export const allowed: Read<typeof allowedArgs, boolean> = internalQuery({
       address &&
       (isSampleAddress(address) ||
         known.has("e:" + address) ||
-        c.emails?.some((e) => validEmail(e.email) === address) ||
+        c.emails?.some((e) => e.marked !== NOT_VERIFIED && validEmail(e.email) === address) ||
         (!args.labeled && await suppressed(ctx, c.organizationId, address)))
     )
       return false;

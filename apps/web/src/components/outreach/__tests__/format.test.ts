@@ -1,4 +1,4 @@
-import { askingText, callOk, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, reachOf, sourceName } from '../format';
+import { askingText, callOk, cutShort, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, reachOf, sourceName } from '../format';
 
 it('limits recent misses to untried sources until the exact monthly refresh boundary', () => {
   const miss = { status: 'none', at: '2026-01-01T00:00:00Z' };
@@ -61,4 +61,11 @@ test('a phone or email that may be someone else never counts as ready to use', (
   const marked = 'listed under another name, may be someone else';
   expect(callOk({ marked })).toBe(false);
   expect(reachOf({ phones: [{ marked }], emails: [{ marked }], enrichment: { phone: { status: 'found' } } })).toBe('mail');
+});
+
+test('a used-up free search is nothing found yet, not a failure, and the next Find still includes it', () => {
+  const error = 'A free search hit its limit, so it was skipped. Try again later to include it. Paid searches that already missed are not bought again.';
+  expect(cutShort({ status: 'failed', error })).toBe(true);
+  expect(cutShort({ status: 'failed', error: 'HTTP 500' })).toBe(false);
+  expect(openToLook({ status: 'failed' })).toBe(true);
 });

@@ -1018,3 +1018,87 @@ test.each(["enformion", "tracerfy", "better"])("a reply about another name shows
   expect(leads).toHaveLength(1);
   expect(JSON.stringify(leads)).not.toContain("other@");
 });
+
+const street79 = { address: "10 Test Street", city: "Midland", state: "TX", zip: "79701" };
+test.each(["trust", "estate", "nobody", "client estate"])("a trust or estate is searched as the person it names, %s", async mode => {
+  const { t, as, organizationId, target, responses, userId } = await fixture();
+  responses.pages = [];
+  enableSearch();
+  vi.stubEnv("ZEROBOUNCE_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, zerobounce: 10_000 }));
+  const name = mode === "trust" ? "Dana C Reyes Living Trust" : mode.endsWith("estate") ? "Reyes Dana Estate" : "Reyes Family Trust";
+  await t.run(async ctx => {
+    if (mode !== "client estate") await ctx.db.patch(userId, { role: "super_admin" });
+    await ctx.db.patch(target.contactId, { name, company: undefined, person: undefined, mailing: street79, enrichment: { person: { status: "locked" }, phone: { status: "locked" }, email: { status: "locked" } } });
+  });
+  const original = fetch;
+  const asked: Record<string, unknown>[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url).includes("zerobounce")) return Response.json({ status: "valid" });
+    if (url !== usaTrace) return original(url, init);
+    asked.push(JSON.parse(String(init?.body)));
+    return Response.json({ found: true, credits_charged: 1, name: "Dana Reyes", current_address: "10 Test Street, Midland, TX 79701", phones: [], emails: ["dana@fixture.example"] });
+  }));
+  await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], bulk: true, fields: ["email"], providerBudget: { runKey: "find", capCents: 24 } });
+  const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+  const c = (await t.run(ctx => ctx.db.get(target.contactId)))!;
+  expect(c.name).toBe(name);
+  if (mode === "nobody" || mode === "client estate") {
+    expect(asked).toEqual([]);
+    expect(c.enrichment?.email).toMatchObject({ status: "none" });
+    expect(c.enrichment?.email.error).toBeUndefined();
+    return;
+  }
+  expect(asked).toHaveLength(1);
+  expect(JSON.stringify(asked[0])).toMatch(/"Dana".*"Reyes"/i);
+  expect(c.emails).toMatchObject([{ email: "dana@fixture.example" }]);
+  expect(c.emails![0].marked).toBe(mode === "estate" ? "from an estate, may have died" : undefined);
+  expect(!!addressFor(c.emails)).toBe(mode === "trust");
+});
+
+test.each(["valid", "invalid", "client"])("an email nobody could check is shown, never emailed, and checked by the next Find without buying it again, %s", async mode => {
+  const { t, as, organizationId, target, responses, userId } = await fixture({ ...officer, address: "10 Test Street, Midland, TX 79701" });
+  responses.pages = [];
+  enableSearch();
+  if (mode !== "client") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  const original = fetch;
+  let bought = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url).includes("zerobounce")) return Response.json({ status: mode });
+    if (url !== usaTrace) return original(url, init);
+    bought++;
+    return Response.json({ found: true, credits_charged: 1, name: "Dana Reyes", current_address: "10 Test Street, Midland, TX 79701", phones: [], emails: ["dana@fixture.example"] });
+  }));
+  const find = async (runKey: string) => {
+    const { queued } = await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], bulk: true, fields: ["email"], providerBudget: { runKey, capCents: 24 } });
+    expect(queued).toBe(1);
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+    return (await t.run(ctx => ctx.db.get(target.contactId)))!;
+  };
+  let c = await find("first");
+  if (mode === "client") return void expect(c.emails).toBeUndefined();
+  const shown = { email: "dana@fixture.example", source: "usaskips", marked: "not verified yet" };
+  expect(c.emails).toMatchObject([shown]);
+  expect(c.enrichment?.email).toMatchObject({ status: "found", unchecked: true });
+  expect(addressFor(c.emails, c.person?.name)).toBeUndefined();
+  // Still no check to be had: it stays on the page.
+  vi.setSystemTime(Date.now() + 5_000);
+  c = await find("second");
+  expect(c.emails).toMatchObject([shown]);
+  vi.stubEnv("ZEROBOUNCE_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, zerobounce: 10_000 }));
+  vi.setSystemTime(Date.now() + 5_000);
+  c = await find("third");
+  expect(bought).toBe(1);
+  if (mode === "invalid") {
+    expect(c.emails ?? []).toEqual([]);
+    expect(c.enrichment?.email.status).toBe("none");
+    return;
+  }
+  expect(c.emails).toMatchObject([{ email: "dana@fixture.example", verified: true }]);
+  expect(c.emails![0].marked).toBeUndefined();
+  expect(c.enrichment?.email.unchecked).toBeUndefined();
+  expect(addressFor(c.emails, c.person?.name)).toBe("dana@fixture.example");
+});

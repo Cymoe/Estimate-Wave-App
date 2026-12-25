@@ -95,12 +95,12 @@ import { forOfficer, primaryChannels } from "./lib/emailOutreach";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { validBirthYear } from "./lib/ownerAge";
-import { individual, starterKey, reserveLite, countOwnerSearch } from "./lib/ownerSearch";
+import { individual, isEstate, searchName, trustPerson, starterKey, reserveLite, countOwnerSearch } from "./lib/ownerSearch";
 import { freeKey, providers as emailProviders } from "./lib/freeEmail";
 import { oceanKey } from "./lib/leadOcean";
 import { toolsUnlocked } from "./lib/tools";
 import { WHO_RUNS_IT } from "./lib/research";
-import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, fullTitle, isCompanyName, needsAttention, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
+import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, NOT_VERIFIED, fullTitle, isCompanyName, needsAttention, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
 
 const COUNTY: string = MIDLAND_PARCELS.county;
@@ -3501,7 +3501,7 @@ const enrichDef = mutationDef({
       const rows = await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect();
       const covered = new Set(rows.flatMap((r) => r.fields));
       const open = FIELDS.filter(
-        (f) => fields.includes(f) && (f !== "person" || isCompany(c)) && (cellFor(cells, f).status !== "found" || (atCost && f === "phone" && cells.phone.unchecked)) && (cellFor(cells, f).status !== "running" || !covered.has(f)),
+        (f) => fields.includes(f) && (f !== "person" || isCompany(c)) && (cellFor(cells, f).status !== "found" || (atCost && (f === "phone" || f === "email") && cells[f].unchecked)) && (cellFor(cells, f).status !== "running" || !covered.has(f)),
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
@@ -4741,9 +4741,14 @@ export const contactForTrace = internalQuery({
     // A decision maker the simulated chain made up is nobody: the sources aren't told to look for them.
     const personCell = cellFor(cells, "person");
     const madeUp = "simulated" in personCell && personCell.simulated === true && !isSampleRun(c);
+    const atCost = await askedByOwner(ctx, [cells.phone, cells.email, cells.person].find(c => c.status === "running")?.requestedBy ?? cells.phone.requestedBy);
     return {
       ...(parcel && hasDistrictPage(parcel) && parcel.source !== "batchdata" ? { stillOwns: { cadId: parcel.cadId, owner: parcel.owner, ...(parcel.owner2 ? { owner2: parcel.owner2 } : {}) } } : {}),
-      name: c.name,
+      name: searchName(c),
+      /** Nobody is named here: a family trust, a church, a bank. An estate's answers need a label only the platform's owner sees. */
+      nobody: !isCompany(c) && !individual(c) && (!trustPerson(c) || (isEstate(c.name) && !atCost)),
+      estate: !isCompany(c) && isEstate(c.name),
+      unverified: (c.emails ?? []).filter(e => e.marked === NOT_VERIFIED),
       company: c.company,
       person: madeUp ? undefined : c.person,
       ...(c.property ? { property: { address: c.property.address, city: cityOf(await countyOfOwner(ctx, c)), state: "TX", zip: undefined as string | undefined } } : {}),
@@ -4752,9 +4757,9 @@ export const contactForTrace = internalQuery({
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
       // Asked for by the platform's owner, who sees every number found and its Do Not Call label.
-      atCost: await askedByOwner(ctx, [cells.phone, cells.email, cells.person].find(c => c.status === "running")?.requestedBy ?? cells.phone.requestedBy),
+      atCost,
       // Addresses already on the contact: the mobile finder keys off one.
-      emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).map((e) => e.email),
+      emails: primaryChannels(c.emails, madeUp ? undefined : c.person?.name).filter((e) => !e.marked).map((e) => e.email),
       fields,
       question: c.researchQuestion ?? DEFAULT_RESEARCH_QUESTION,
       properties: c.properties,
@@ -4982,14 +4987,17 @@ const recordEnrichmentDef = mutationDef({
       ? { status: "failed", at: now, requestedBy, source, error: UNPAID_ERROR, tries: savedTries, ...mark }
       : found
         ? { status: "found", at: now, requestedBy, source, chargedCents: price > 0 || (shared && field === "phone") ? chargedCents : undefined, tries: savedTries, ...mark,
-          ...(field === "phone" && phones.some(p => p.unchecked) ? { unchecked: true } : {}) }
+          ...(field === "phone" && phones.some(p => p.unchecked) || field === "email" && emails.some(e => e.marked === NOT_VERIFIED) ? { unchecked: true } : {}) }
         : error
           ? { status: "failed", at: now, requestedBy, error, tries: savedTries, ...(bulkDnc ? { bulkDnc } : {}), ...mark }
           : { status: "none", at: now, requestedBy, source, tries: savedTries, ...mark };
     await ctx.db.patch(contactId, {
       enrichment: cells,
       ...(field === "phone" && kept ? { phones: phones.map(contactChannel) } : {}),
-      ...(field === "email" && kept ? { emails: emails.map(contactChannel) } : {}),
+      ...(field === "email" && kept ? { emails: emails.map(contactChannel) }
+        // Checked at last, and no good.
+        : field === "email" && cells.email.status === "none" && c.emails?.some(e => e.marked === NOT_VERIFIED)
+          ? { emails: c.emails.filter(e => e.marked !== NOT_VERIFIED) } : {}),
       ...(field === "person" && kept ? { person, home: homeKey(person) } : {}),
       ...(field === "research" ? { research: kept ? research : c.research, researchQuestion: undefined } : {}),
       updatedAt: now,

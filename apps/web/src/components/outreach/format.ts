@@ -80,6 +80,10 @@ export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status ==
 const FREE_LIMIT = 'Free search limit reached';
 /** A "none found" old enough to try again (one with no date is). */
 export const dueAgain = (c: { status: string; at?: string; tries?: Array<{ note?: string }> }, now = Date.now()) => c.status === 'none' && (!c.at || c.tries?.some((t) => t.note === FREE_LIMIT) || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
+/** Finished, but a free search was used up for the day: nothing found yet, not a failure. The next Find includes it. */
+export const cutShort = (c: { status: string; error?: string }) => c.status === 'failed' && !!c.error?.includes('A free search hit its limit');
+/** An email or phone label that only says a check is still to come. */
+export const markColor = (marked?: string) => (marked === 'not verified yet' ? 'text-amber-300' : 'text-red-400');
 type LookupCell = { status: string; at?: string; retrySources?: string[]; unchecked?: boolean; tries?: Array<{ note?: string }> };
 /** During the monthly wait, only the sources offered by the server for this field may run. */
 export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>

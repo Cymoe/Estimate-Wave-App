@@ -15,7 +15,8 @@ import { analyzeReceipt, doNotPursue, isAmbiguousTrace, labelMarks, mismatched, 
 import { officerName, personAttemptKey } from "./lib/personAlternatives";
 import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
-import { dedupeEmails, rankPhones, type Field, type Found, type TraceInput, type Vendor } from "./lib/skipTrace";
+import { NOT_VERIFIED, dedupeEmails, rankPhones, type Field, type Found, type TraceInput, type Vendor } from "./lib/skipTrace";
+import { searchName } from "./lib/ownerSearch";
 import { holdFlagged, lifetime, type Held } from "./outreachReceipts";
 import { currentDiscovery } from "./waterfallDiscovery";
 
@@ -61,7 +62,7 @@ export const recent: RegisteredQuery<"internal", ObjectType<typeof scope>, Promi
           ...(readable && r.file ? { file: r.file } : {}) };
       }));
     }));
-    return { identity, name: c.name, company: c.company, rows: rows.flat() };
+    return { identity, name: searchName(c), company: c.company, rows: rows.flat() };
   },
 });
 
@@ -84,7 +85,7 @@ export const allowed: RegisteredQuery<"internal", ObjectType<typeof allowedArgs>
       !c.phones?.some(p => validPhone(p.number) === number) && !await onDoNotCall(ctx, number, lists)));
     const addresses = await Promise.all(args.addresses.map(async email =>
       args.fields.includes("email") && !isSampleAddress(email) && !known.has("e:" + email) &&
-      !c.emails?.some(e => validEmail(e.email) === email) && !await suppressed(ctx, c.organizationId, email)));
+      !c.emails?.some(e => e.marked !== NOT_VERIFIED && validEmail(e.email) === email) && !await suppressed(ctx, c.organizationId, email)));
     return { numbers, addresses };
   },
 });
