@@ -39,7 +39,8 @@ does not start. Provider requests use the credits already bought with each
 provider. All pages, field groups, retries, verification and screening share the
 same approval. A staff retry requires a new confirmation. Opening a preview does
 not create an approval. Standalone **Research with AI** remains a separate
-purchase. An approval made with a cap before this change keeps it. A provider
+purchase. An approval made with a cap before this change keeps it. The old
+$19.80 default is ignored if a page left open still sends it. A provider
 with no confirmed price is never called.
 
 Expand **Current lookup** or **Latest lookup** under the selected list to see
@@ -72,7 +73,7 @@ cost $2 from the separately approved wallet even if a number is blocked.
 
 Try one eligible source at a time and reconsider both missing fields after
 each reply. A positive check ends that field. An unverified mailbox stays on
-hold, a conflicting identity needs review and missing values remain blank.
+hold, a conflicting identity stays private and missing values remain blank.
 Enhanced searches need new approval.
 
 | Source in order | Minimum reservation in millionths of a dollar | Requirement |
@@ -118,26 +119,42 @@ sources are excluded. The queue only uses approved fields. A private reply
 can supply the other field during a later approved lookup for the same
 person and address. Recheck suppression, email validity and phone screening.
 
-If both fields stopped before USASkips because an older reply needed review,
-recheck that reply first. An empty, rejected EnformionGO suggestion or a
-matching Tracerfy reply without usable channels can qualify for a separate,
-explicit USASkips retry. The worker reopens the encrypted replies, checks
-the primary officer and street against the current filing, and uses only
-that person and address. Unresolved identity, prior attempts, opt-outs and
-unreadable evidence still block the retry. Rejected data stays private.
-Email checks on this retry use free sources. New phones still require DNC.
+A reply that may describe someone else stays private and rules out only its
+own source for that person and address. The lookup moves on to the next approved
+source, and a later lookup does not buy that reply again. A reply that marks the
+requested person deceased, opted out, suppressed or a litigator stops the lookup.
+A mark on a relative, someone else or a single number does not.
 
-When a free search reaches its limit, that source is skipped for the rest of
-the lookup and the approved paid sources continue. A field they leave empty then
-waits under the same approval and finishes the free searches when the limit
-clears, about 15 seconds apart per owner and up to 24 times. Paid sources that
-already answered are not asked again. LeadMagic can run then if a free search
-found the company's website. The phone's price stays held while it waits. An owner
-still cut short shows **Try again**, never "none found" for 30 days. USASkips
+That stop applies to other accounts. For the platform's owner a mark only adds a
+label ("opted out", "reported deceased"): the search goes on and every phone and
+email found for the right person is shown, marked ones once no source had a
+better one. Our own do-not-contact lists work the same way. A labeled phone or
+email never counts as ready to call and is never emailed, texted or sent to
+Leads on its own. A number whose check failed says "DNC not checked", and the
+next Find checks it again without buying it. A reply about someone else is still
+held. Other accounts still see only checked numbers.
+
+When a free search reaches its limit, nobody waits for it. The approved paid
+sources continue and the owner finishes with what was found. An owner still
+missing something shows **Try again**, never "none found" for 30 days, and the
+next Find asks only what was cut short. Paid sources that already answered are
+not asked again. The platform owner's lookups use their own Exa account instead,
+set as `OUTREACH_EXA_KEY` in Convex. Its searches appear in the lookup's cost
+after the $10 monthly credit. Its answers are kept for 30 days, so another try does
+not buy the same search again. Other accounts never use that key,
+and setting it turns the older Starter key below off for everyone. Treg's
+"ask again in a few seconds" is waited out, up to twice. A Treg tool that is
+used up for the day is skipped until it resets while its other tools go on
+(`lib/tregLimits.ts`). USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
-If USASkips runs out of credit, those held owners stay available. Ten minutes
+A source that fails, times out or runs out of credit never holds up the sources
+after it. When the platform's owner runs a lookup, no wallet is needed or
+charged. The page shows them what the sources charge, leaving out searches a
+source confirmed were free.
+
+If USASkips runs out of credit, those owners stay available. Ten minutes
 after the refusal, a new approval lets one owner check the account. An answer
 clears the hold, and the rest need another approval. A 402 refusal does not
 count as a purchase. A timeout or any other reply still blocks a repeat. Each
@@ -171,7 +188,11 @@ again when the plan changes.
   For example, if a $20 approval has $19.90 reserved for tracing, only
   five more two-cent checks fit.
 - Missing or invalid rates block that provider. Invalid JSON blocks all paid
-  requests. Variable-price Claude research is skipped in contact lookups.
+  requests. Variable-price Claude research is skipped in contact
+  lookups, except the platform owner's. There it is asked last, only about a
+  company nobody else could name a person for, and its actual price is added
+  to the lookup's cost. OpenSOSData is asked first. Neither is asked again
+  within 30 days of a miss.
   No rates are supplied by the browser.
 
 ### Provider settings
@@ -191,7 +212,7 @@ and set `OUTREACH_EXA_STARTER_ONLY=true` only after verifying those conditions.
 Never put a general-purpose key or a key with purchased credits here.
 Exa does not distinguish paid and free balances on a search request.
 Remove the flag before changing the team plan. Starter is skipped if the dedicated key or its
-free-only setting is missing.
+free-only setting is missing, or once `OUTREACH_EXA_KEY` is set.
 
 The application reserves at most 2,500 [Lite searches](https://exa.ai/docs/admin/pricing)
 per UTC calendar month across this deployment. Each request uses four

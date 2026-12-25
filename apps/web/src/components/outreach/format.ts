@@ -42,6 +42,7 @@ export const sourceName = (s: string) =>
     propwire: 'PropWire',
     leadsbyalex: 'Leads by Alex',
     exa: 'Exa',
+    'exa-account': 'Exa (your account)',
     treg: 'Treg',
     quickenrich: 'QuickEnrich',
     'treg-company': 'Treg company lookup',
@@ -67,8 +68,8 @@ export const sourceName = (s: string) =>
     'officer-records': 'Related officer records',
   })[s] ?? s;
 
-/** A number worth calling: not on the Do Not Call list and not a known litigator. */
-export const callOk = (p: { dnc?: boolean; litigator?: boolean }) => !p.dnc && !p.litigator;
+/** A number worth calling: checked, not on the Do Not Call list and not a known litigator. */
+export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }) => !p.dnc && !p.litigator && !p.unchecked && !p.marked;
 
 /** The sources refresh about monthly, so a "none found" is worth another try after this long. */
 export const TRY_AGAIN_DAYS = 30;
@@ -79,36 +80,39 @@ export const tryAgainFrom = (c: { status: string; at?: string }) => (c.status ==
 const FREE_LIMIT = 'Free search limit reached';
 /** A "none found" old enough to try again (one with no date is). */
 export const dueAgain = (c: { status: string; at?: string; tries?: Array<{ note?: string }> }, now = Date.now()) => c.status === 'none' && (!c.at || c.tries?.some((t) => t.note === FREE_LIMIT) || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
-type LookupCell = { status: string; at?: string; retrySources?: string[]; tries?: Array<{ note?: string }> };
+type LookupCell = { status: string; at?: string; retrySources?: string[]; unchecked?: boolean; tries?: Array<{ note?: string }> };
 /** During the monthly wait, only the sources offered by the server for this field may run. */
 export const newSourcesOnly = (c: LookupCell, now = Date.now()): string[] =>
   (c.status === 'none' || c.status === 'failed') && c.retrySources?.length && !dueAgain(c, now) ? c.retrySources : [];
 /** Include recent misses only if this field has an untried source. */
 export const openToLook = (c: LookupCell, now = Date.now()) =>
-  c.status === 'locked' || c.status === 'failed' || dueAgain(c, now) || newSourcesOnly(c, now).length > 0;
+  c.status === 'locked' || c.status === 'failed' || !!c.unchecked || dueAgain(c, now) || newSourcesOnly(c, now).length > 0;
 /** Only request unanswered fields, preserving each field's own refresh window. */
 export function lookupFields(row: OutreachContact): OutreachField[] {
   const fields: OutreachField[] = [];
   if (row.company && openToLook(row.enrichment.person)) fields.push('person');
-  if (openToLook(row.enrichment.phone)) fields.push('phone');
-  if (openToLook(row.enrichment.email)) fields.push('email');
+  // A new source for the person behind the company also reopens what nobody could find without a name.
+  const newName = !!row.company && newSourcesOnly(row.enrichment.person).length > 0;
+  const open = (c: LookupCell) => openToLook(c) || (newName && c.status === 'none');
+  if (open(row.enrichment.phone)) fields.push('phone');
+  if (open(row.enrichment.email)) fields.push('email');
   return fields;
 }
 /** Nobody to call: no phone found, or every number found is Do Not Call or a litigator. The mailing address is always there. */
-export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean }>; enrichment: { phone: { status: string } } }) =>
-  r.enrichment.phone.status === 'none' || (r.enrichment.phone.status === 'found' && r.phones.length > 0 && !r.phones.some(callOk));
+export const mailOnly = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; enrichment: { phone: { status: string } } }) =>
+  r.enrichment.phone.status === 'none' || (r.enrichment.phone.status === 'found' && r.phones.length > 0 && !r.phones.some(p => callOk(p) || p.unchecked));
 
 /**
  * Looked up, and nothing to call or write to: no number worth calling and no email. With real sources this is a
  * large share of any list, so it has a look of its own (quiet, the mailing address doing the talking) rather than a
  * row of misses. One not looked up yet isn't this: it still has a lookup to run.
  */
-export const nobodyToReach = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean }>; emails: unknown[]; enrichment: { phone: { status: string } } }) => mailOnly(r) && r.emails.length === 0;
+export const nobodyToReach = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; emails: unknown[]; enrichment: { phone: { status: string } } }) => mailOnly(r) && r.emails.length === 0;
 
 /** How an owner can be reached now: a number to call, else an email, else (looked up, nothing found) the mail; not looked up yet is none of these. */
 export type Reach = 'call' | 'email' | 'mail' | 'open';
-export const reachOf = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean }>; emails: unknown[]; enrichment: { phone: { status: string } } }): Reach =>
-  r.phones.some(callOk) ? 'call' : r.emails.length > 0 ? 'email' : mailOnly(r) ? 'mail' : 'open';
+export const reachOf = (r: { phones: Array<{ dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }>; emails: unknown[]; enrichment: { phone: { status: string } } }): Reach =>
+  r.phones.some(callOk) ? 'call' : r.emails.some(e => !(e as { marked?: string }).marked) ? 'email' : mailOnly(r) ? 'mail' : 'open';
 
 /** "the appraisal roll and city permits", for a person two or more sources agree on. */
 export const sourceList = (sources: string[]) => {
@@ -141,7 +145,7 @@ export const askingText = (s?: string, since?: string) =>
   s
     ? ({
         roll: 'Reading the appraisal roll',
-        'free-limit': 'Finishing free searches later',
+        'free-limit': 'Finishing up',
         district: 'Checking who owns it today',
         permits: 'Reading city permits',
         linked: 'Checking related owner records',

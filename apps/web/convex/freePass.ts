@@ -21,7 +21,7 @@ import { combineBands, validBirthYear } from "./lib/ownerAge";
 import { oceanAccount, oceanCeiling, oceanKey, oceanLimit, oceanScope, oceanSlot, oceanUnavailable, type OceanStatus } from "./lib/leadOcean";
 import { evidenceLifetime, oceanReviewArgs } from "./lib/oceanEvidence";
 import { officerRecords } from "./lib/officerRecords";
-import { individual, norm, monthAfter, searchIdentity, starterKey, reserveLite } from "./lib/ownerSearch";
+import { individual, norm, monthAfter, searchIdentity, starterKey, ownerSearchKey, reserveLite } from "./lib/ownerSearch";
 import { listsState, onDoNotCall } from "./calls";
 
 type Pass = Doc<"outreachFreePasses">;
@@ -334,6 +334,7 @@ export const step = internalMutation({
         const search = !pending && (needsYear(c,p) || (!searched && ((open.phone && !cached?.phone) || open.email)));
         if (search && !searchIdentity(c)) { p.skipped++; p.cursor++; continue; }
         if (pending || search) {
+          if (ownerSearchKey(process.env)) p.starter = false;
           if (search && p.starter && !await reserveLite(ctx)) {
             await waitForFree(ctx, p, "exhausted");
             return;
@@ -501,12 +502,12 @@ export const expire = internalMutation({
 export const status = query({
   args: { ...org, automatic: v.optional(v.boolean()), companyListId: v.optional(v.id("outreachLists")) },
   handler: async (ctx, { organizationId, automatic, companyListId }) => {
-    const { organization } = await requireMember(ctx, organizationId);
+    const { user, organization } = await requireMember(ctx, organizationId);
     const p = await latest(ctx, organizationId, automatic, companyListId);
     if (!p) return null;
     const done = p.state === "done";
     const freeOnly = p.automatic || p.companyListId;
-    const free = freeOnly ? 0 : Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
+    const free = freeOnly ? 0 : isSuperAdmin(user) ? Infinity : Math.max(0, freeLookupsLeft(organization) - (done ? (await heldLookups(ctx, organizationId)).phones.length : 0));
     const left = p.ids.length - p.cursor + p.deferred.length;
     const lastBatch = await ctx.db.query("outreachIndividualBatches").withIndex("by_pass", q => q.eq("passId", p._id)).order("desc").first();
     const prices = freeOnly ? [] : [...Array(p.missingCompanies).fill(COMPANY_UNLOCK_CENTS), ...Array(p.missing.length - p.missingCompanies).fill(UNLOCK_CENTS)];

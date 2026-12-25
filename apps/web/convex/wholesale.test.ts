@@ -359,6 +359,11 @@ describe("the wholesale lists", () => {
     expect(await co.as.mutation(api.outreach.sendManyToLeads, { organizationId: org, contactIds: [jones.id], listId })).toMatchObject({ sent: 0 });
     await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id], listId })).rejects.toThrow(/Do not contact/);
     // Still shown to staff, with the days left, on a list that has no way to reach anyone.
+    // The platform owner's own lookups skip the wallet, and stop here all the same: nothing is queued.
+    await t.run((ctx) => ctx.db.patch(co.userId, { role: "super_admin" }));
+    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id], fields: ["phone", "email"] })).rejects.toThrow(/posted for a foreclosure sale/);
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", jones.id)).collect()).length)).toBe(0);
+    expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows.find((r) => r.id === jones.id)).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
     const { homes } = await co.as.query(api.foreclosures.upcoming, {});
     expect(homes.map((h) => [h.address, h.daysLeft])).toEqual([["3 Oak St", 12], ["6 Fir St", 12]]);
     // The next rebuild takes them off.

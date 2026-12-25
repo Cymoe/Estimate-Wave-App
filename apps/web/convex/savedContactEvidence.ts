@@ -11,12 +11,12 @@ import { isSampleAddress } from "./lib/emailOutreach";
 import { bundledSources as sources } from "./lib/fieldPlan";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { knownFor, knownOf } from "./outreach";
-import { analyzeReceipt, rejectedSuggestion, reviewedEmpty } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousTrace, labelMarks, withMarks } from "./lib/lookupReceipt";
 import { officerName, personAttemptKey } from "./lib/personAlternatives";
 import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
 import { dedupeEmails, rankPhones, type Field, type Found, type TraceInput, type Vendor } from "./lib/skipTrace";
-import { lifetime } from "./outreachReceipts";
+import { holdFlagged, lifetime, type Held } from "./outreachReceipts";
 import { currentDiscovery } from "./waterfallDiscovery";
 
 const jobArgs = v.object({
@@ -24,7 +24,7 @@ const jobArgs = v.object({
 });
 type Job = Infer<typeof jobArgs>;
 type Receipt = Pick<Doc<"outreachReceipts">, "_id" | "queueId" | "source" | "status" | "file" |
-  "requestId" | "_creationTime" | "credits" | "billed" | "reason"> & { reviewedEmpty: boolean };
+  "requestId" | "_creationTime" | "credits" | "billed" | "reason">;
 type Snapshot = { identity: string; name: string; company?: string; rows: Receipt[] };
 type Results = {
   vendor: Vendor | undefined;
@@ -32,7 +32,8 @@ type Results = {
   review: string[];
   coveredKeys: string[];
   reviewKeys: string[];
-  independentRetry?: boolean;
+  /** A saved reply says not to pursue this person, or the lookup is no longer current. */
+  stop?: boolean;
 };
 
 // Bounded, indexed reads. A missing archive, a still-open prior job or
@@ -57,7 +58,6 @@ export const recent: RegisteredQuery<"internal", ObjectType<typeof scope>, Promi
         const readable = archived.length <= maxPerSource && budget?.organizationId === c.organizationId &&
           budget.listId === listId && !await ctx.db.get(queueId);
         return { _id: r._id, queueId, source, status, requestId, _creationTime, credits, billed, reason,
-          reviewedEmpty: reviewedEmpty(r),
           ...(readable && r.file ? { file: r.file } : {}) };
       }));
     }));
@@ -99,17 +99,16 @@ function subject(input: TraceInput) {
   return JSON.stringify([word(input.name), word(input.company), word(who?.name), word(input.person?.via)]);
 }
 
-type Evidence = { source: string; key?: string; review: boolean; rejected?: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
+type Evidence = { source: string; key?: string; review: boolean; stop?: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
 // The purchase key intentionally ignores ZIP corrections. A conflicting ZIP
 // still invalidates personal evidence, even when a new purchase is blocked.
 function sameZip(row: Evidence, input: TraceInput) {
-  if (row.rejected) return !!row.zip && row.zip === personalRequest("usaskips", input)?.zip;
   return !row.zip || row.zip === personalRequest(row.source, input)?.zip;
 }
 type Archive = { identity: string; rows: Evidence[] };
 /** Keep local to one action. Never store, serialize or log this cache. */
 export type SavedEvidenceCache = Map<string, Promise<Archive | null>>;
-async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): Promise<Evidence> {
+async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput, held?: Held): Promise<Evidence> {
   const { source } = row;
   const hold: Evidence = { source, review: true };
   try {
@@ -124,24 +123,22 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): 
     const prior = await personAttemptKey(source, saved.input);
     if (!prior) return hold;
     hold.key = prior;
-    const answer = await analyzeReceipt(source, saved.body, row.status, saved.input, row.requestId);
+    // The platform's owner reads a marked reply too, with the mark as a label.
+    const labeled = input.atCost && held ? labelMarks(saved.input, saved.body) : undefined;
+    const body = labeled?.body ?? saved.body;
+    for (const [key, label] of labeled?.marks ?? []) held?.marks.set(key, label);
+    const answer = await analyzeReceipt(source, body, row.status, saved.input, row.requestId);
     if (answer.billed !== row.billed || answer.credits !== row.credits ||
         (row.requestId && row.requestId !== answer.requestId)) return hold;
     const owner = subject(saved.input);
     if (!owner) return hold;
-    if (answer.reason || row.reason) {
-      if (row.reviewedEmpty && row.status === 200 && saved.input.company && answer.reason === row.reason &&
-          rejectedSuggestion(source, saved.input, saved.body, answer)) {
-        // Match the new source's stricter officer and ZIP requirements as
-        // well as the original request key, which intentionally omits ZIP.
-        const zip = personalRequest("usaskips", saved.input)?.zip;
-        if (zip) return { ...hold, rejected: true, owner, zip, expires: row._creationTime + lifetime };
-      }
-      return hold;
-    }
+    // A saved doubt stands unless the mark was all of it.
+    const markOnly = labeled && body !== JSON.stringify(JSON.parse(saved.body)) && !(source === "tracerfy" && isAmbiguousTrace(saved.input, body));
+    if (answer.reason || (row.reason && !markOnly)) return { ...hold, stop: doNotPursue(saved.input, body) };
+    const read = withMarks(answer.found, labeled?.marks ?? new Map());
     const found = {
-      phones: answer.found.phones?.map(p => ({ ...p, receiptId: row._id })),
-      emails: answer.found.emails?.map(e => ({ ...e, receiptId: row._id })),
+      phones: read.phones?.map(p => ({ ...p, receiptId: row._id })),
+      emails: read.emails?.map(e => ({ ...e, receiptId: row._id })),
     };
     return { source, key: prior, review: false, found, owner, expires: row._creationTime + lifetime,
       zip: personalRequest(source, saved.input)?.zip };
@@ -152,7 +149,7 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput): 
 }
 
 export async function savedContactEvidence(
-  ctx: ActionCtx, job: Job, input: TraceInput, fields: Field[], cache: SavedEvidenceCache = new Map(),
+  ctx: ActionCtx, job: Job, input: TraceInput, fields: Field[], cache: SavedEvidenceCache = new Map(), held?: Held,
 ): Promise<Results> {
   const empty: Results = { vendor: undefined, covered: [], review: [], coveredKeys: [], reviewKeys: [] };
   const requested = fields.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
@@ -162,30 +159,27 @@ export async function savedContactEvidence(
   async function load(): Promise<Archive | null> {
     const current: Snapshot | null = await ctx.runQuery(internal.savedContactEvidence.recent, args);
     if (!current || current.name !== input.name || current.company !== input.company) return null;
-    const rows = await Promise.all(current.rows.map(row => read(ctx, job, row, input)));
+    const rows = await Promise.all(current.rows.map(row => read(ctx, job, row, input, held)));
     return { identity: current.identity, rows };
   }
   if (!cache.has(scopeKey)) cache.set(scopeKey, load());
   const current = await cache.get(scopeKey);
-  if (!current) return { ...empty, covered: [...sources], review: [...sources] };
+  if (!current) return { ...empty, covered: [...sources], review: [...sources], stop: true };
   if (!current.rows.length) return empty;
   const who = subject(input);
   const keys = new Map(await Promise.all(sources.map(async s => [s, await personAttemptKey(s, input)] as const)));
   const rows = current.rows.map(r => r.key === keys.get(r.source) && (!who || r.owner !== who || !sameZip(r, input) || !r.expires || r.expires <= Date.now())
-    ? { ...r, review: true, rejected: false } : r);
+    ? { ...r, review: true } : r);
   const relevant = rows.filter(r => !r.key || r.key === keys.get(r.source));
   const unique = (values: string[]) => [...new Set(values)];
   const covered = unique(relevant.map(r => r.source));
   const review = unique(relevant.filter(r => r.review).map(r => r.source));
   const coveredKeys = unique(rows.flatMap(r => r.key ? [r.key] : []));
   const reviewKeys = unique(rows.flatMap(r => r.review && r.key ? [r.key] : []));
-  // Retain the original review and duplicate-purchase blocks. This flag
-  // never licenses retrying the rejected source or using its candidate.
-  const independentRetry = review.length > 0 && relevant.every(r =>
-    r.review ? r.rejected : !r.found?.phones?.length && !r.found?.emails?.length);
-  const result = { ...empty, covered, review, coveredKeys, reviewKeys, ...(independentRetry && { independentRetry }) };
+  const result = { ...empty, covered, review, coveredKeys, reviewKeys, ...(relevant.some(r => r.stop) && { stop: true }) };
   const usable = relevant.filter(r => !review.includes(r.source) && r.found);
   if (!usable.some(r => r.found?.phones?.length || r.found?.emails?.length)) return result;
+  if (held) for (const r of usable) if (sameZip(r, input)) holdFlagged(held, r.found!, input);
   const identity = current.identity;
   const officer = input.company && officerName(input.person)?.name;
   const attribution = officer ? { matchedOfficer: officer } : {};
@@ -196,12 +190,15 @@ export async function savedContactEvidence(
       const matched = await Promise.all(usable.map(async row =>
         row.expires && row.expires > Date.now() && sameZip(row, now) && row.key === await personAttemptKey(row.source, now) ? row.found! : {}));
       const phones = requested.includes("phone") ? rankPhones(matched.flatMap(f => f.phones ?? []))
-        .filter(p => !p.dnc && !p.litigator).slice(0, 16) : [];
-      const emails = requested.includes("email") ? dedupeEmails(matched.flatMap(f => f.emails ?? [])).slice(0, 16) : [];
+        .filter(p => !p.dnc && !p.litigator && !p.marked).slice(0, 16) : [];
+      const emails = requested.includes("email") ? dedupeEmails(matched.flatMap(f => f.emails ?? [])).filter(e => !e.marked).slice(0, 16) : [];
       if (!phones.length && !emails.length) return {};
       const { numbers, addresses }: Permission = await ctx.runQuery(internal.savedContactEvidence.allowed, {
         ...args, identity, numbers: phones.map(p => p.number), addresses: emails.map(e => e.email),
       });
+      // Turned away by our own lists: the platform's owner still sees them, labeled.
+      held?.phones.push(...phones.filter((_, i) => !numbers[i]).map(p => ({ ...p, ...attribution })));
+      held?.emails.push(...emails.filter((_, i) => !addresses[i]).map(e => ({ ...e, ...attribution })));
       return {
         ...(phones.length && { phones: phones.filter((_, i) => numbers[i]).map(p => ({ ...p, ...attribution })) }),
         ...(emails.length && { emails: emails.filter((_, i) => addresses[i]).map(e => ({ ...e, ...attribution })) }),

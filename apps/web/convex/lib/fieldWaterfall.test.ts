@@ -3,6 +3,7 @@
 import { expect, test, vi } from "vitest";
 import { contactWaterfall, scopeRetryVendors } from "./contactWaterfall";
 import type { ContactPlan } from "./personPlan";
+import { TURN_MISSED } from "./personalSources";
 import { CREDIT_WAIT, ReceiptUnavailable, type Field, type Found, type TraceInput, type Vendor } from "./skipTrace";
 
 type Options = Parameters<typeof contactWaterfall>[0];
@@ -167,7 +168,7 @@ test("historical results satisfy both gaps without a paid lookup or another disc
 });
 
 test.each(["note", "balance", "402"] as const)(
-  "a credit hold via %s prevents escalation to the next paid provider",
+  "a source out of credit via %s does not hold up the next one",
   async (mode) => {
     const first = vendor("tracerfy"),
       last = vendor("enformion", both);
@@ -179,13 +180,13 @@ test.each(["note", "balance", "402"] as const)(
     };
     const out = await contactWaterfall(setup([last, held]));
     expect(first.trace).toHaveBeenCalledTimes(mode === "402" ? 1 : 0);
-    expect(last.trace).not.toHaveBeenCalled();
+    expect(last.trace).toHaveBeenCalledTimes(1);
     expect(
       out.some((r) =>
         r.tries.some((t) => t.source === "tracerfy" && (t.note === CREDIT_WAIT || t.outcome === "error")),
       ),
     ).toBe(true);
-    expect(out.every((r) => !r.source)).toBe(true);
+    expect(out.every((r) => r.source === "enformion")).toBe(true);
   },
 );
 
@@ -210,7 +211,7 @@ test("a disconnected source can be skipped, but rejected identities never enter 
   expect(result.every((r) => !r.source && !r.found.phones && !r.found.emails)).toBe(true);
 });
 
-test("a result held for identity review preserves the free phone and stops all later purchases", async () => {
+test("a result held for identity review keeps the free phone and moves on to the next source", async () => {
   const first = vendor("skipreach"),
     last = vendor("tracerfy", both);
   first.trace.mockRejectedValue(new ReceiptUnavailable("review"));
@@ -218,11 +219,11 @@ test("a result held for identity review preserves the free phone and stops all l
     ...setup([last, first], { targets: () => [{ input }, { input: alternate }] }),
     linked: async () => ({ phones: [phone] }),
   });
-  expect(first.trace).toHaveBeenCalledTimes(1);
-  expect(last.trace).not.toHaveBeenCalled();
+  // Each officer is a separate request to that source.
+  expect(first.trace).toHaveBeenCalledTimes(2);
+  expect(last.trace).toHaveBeenCalledTimes(1);
   expect(result.find((r) => r.field === "phone")).toMatchObject({ source: "linked", found: { phones: [phone] } });
-  expect(result.find((r) => r.field === "email")?.source).toBeUndefined();
-  expect(result.find((r) => r.field === "email")?.errors.join(" ")).toMatch(/review/i);
+  expect(result.find((r) => r.field === "email")?.source).toBe("tracerfy");
 });
 
 test("a free-search cooldown blocks both paid verification and contact purchases", async () => {
@@ -301,13 +302,25 @@ test("an invalid first mailbox cannot let a later unverified answer trigger more
   expect(result.find((r) => r.field === "email")?.source).toBeUndefined();
 });
 
-test("an ambiguous saved identity holds the unresolved fields before a purchase", async () => {
+test("a saved reply saying not to pursue the person stops every purchase", async () => {
   const later = vendor("tracerfy", both);
-  const options = setup([later], {review: true});
+  const options = setup([later], {stop: true});
   const results = await contactWaterfall(options);
   expect(later.trace).not.toHaveBeenCalled();
   for (const result of results) {
     expect(result.source).toBeUndefined();
     expect(result.errors.join(" ")).toContain("saved reply");
   }
+});
+
+test("a source that fails does not hold up the ones after it, and one still in line does", async () => {
+  const broken = vendor("usaskips"), next = vendor("tracerfy", both);
+  broken.trace.mockRejectedValue(Error("HTTP 504"));
+  const out = await contactWaterfall(setup([broken, next]));
+  expect(broken.trace).toHaveBeenCalledTimes(1);
+  expect(out.every(r => r.source === "tracerfy")).toBe(true);
+  const waiting = vendor("usaskips"), later = vendor("tracerfy", both);
+  waiting.trace.mockRejectedValue(Error(TURN_MISSED));
+  await contactWaterfall(setup([waiting, later]));
+  expect(later.trace).not.toHaveBeenCalled();
 });

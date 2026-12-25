@@ -333,9 +333,10 @@ test("combines overlapping individual lists into a single automatic run",async()
   expect(await t.run(ctx=>ctx.db.query("outreachQueue").first())).toBeNull();
 },240000);
 
-test("keyless Exa and zero-cost verification can complete a match without any Starter credentials", async () => {
+test.each(["no Starter credentials", "the owner's own key set after it began"])("keyless Exa and zero-cost verification can complete a match with %s", async mode => {
   const { run, auto, finish, request } = await autoFixture();
-  vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "");
+  const late = mode !== "no Starter credentials";
+  if (!late) vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "");
   const rpc = (id: number, result: object) => Response.json({ jsonrpc: "2.0", id, result });
   request
     .mockResolvedValueOnce(rpc(1, { protocolVersion: "2025-06-18" }))
@@ -343,6 +344,7 @@ test("keyless Exa and zero-cost verification can complete a match without any St
     .mockResolvedValueOnce(rpc(2, { tools: [{ name: "web_search_exa", inputSchema: { properties: { query: {} } } }] }))
     .mockResolvedValueOnce(rpc(3, { structuredContent: { results: [page()] } }));
   await run();
+  if (late) vi.stubEnv("OUTREACH_EXA_KEY", "owner-key");
   await finish();
   expect(await auto()).toMatchObject({ state: "done", starter: false, searches: 1, screen: 1, emails: 1 });
   expect(request).toHaveBeenCalledTimes(5);

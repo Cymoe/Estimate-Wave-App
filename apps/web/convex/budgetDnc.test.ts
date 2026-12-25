@@ -221,7 +221,9 @@ test("an earlier $19.80 approval admits exactly 990 bulk DNC checks, even with c
   const { t, organizationId, read, fetchMock } = await fixture();
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", undefined);
   const { userId } = (await t.run(ctx => ctx.db.query("memberships").unique()))!;
-  const id = await t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey: "earlier", capCents: 1980 }));
+  const id = await t.run(ctx => openBudget(ctx, organizationId, userId, undefined, { runKey: "earlier" }));
+  // Approved before the default cap was retired. A new approval no longer stores it.
+  await t.run(ctx => ctx.db.patch(id, { capCents: 1980 }));
   const reserve = (units: number) => t.run(ctx => reserveUsage(ctx, id, organizationId, "tracerfy-dnc", units, true));
   expect((await t.query(internal.outreach.readiness, {})).bulkDnc).toMatchObject({
     priced: true, perNumberMicros: 20_000, screening: 0,
@@ -267,4 +269,33 @@ test("a one-cent remainder cannot submit a two-cent check", async () => {
   await submit(await batch());
   expect(fetchMock).not.toHaveBeenCalled();
   expect(await read(id)).toMatchObject({ usedMicros: 19_990_000, blocked: 1, walletCents: 0 });
+});
+
+test("a failed check still gives the platform owner the number, and Find rechecks it without buying it again", async () => {
+  const { t, as, organizationId, approve, stage, batch, submit, settle, uploads, fetchMock } = await fixture();
+  const { userId } = (await t.run(ctx => ctx.db.query("memberships").unique()))!;
+  await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  const read = await stage(await approve("first"), "4325550001");
+  const job = await batch();
+  await submit(job);
+  await t.mutation(internal.outreachDnc.complete, { ...job, error: "Tracerfy is down." });
+  await settle(job);
+  const shown = (await read())!;
+  expect(shown.phones).toMatchObject([{ number: "4325550001", unchecked: true }]);
+  expect(shown.phones![0].dnc).toBeUndefined();
+  expect(shown.enrichment!.phone).toMatchObject({ status: "found", unchecked: true });
+  vi.setSystemTime(Date.now() + 40_000);
+  expect(await as.mutation(api.outreach.enrich, { organizationId, contactIds: [shown._id], fields: ["phone"], providerBudget: { runKey: "second" } })).toMatchObject({ queued: 1, costCents: 0 });
+  await t.run(async ctx => { for (const b of await ctx.db.query("outreachDncBatches").collect()) if (b._id === job.batchId) await ctx.db.delete(b._id); });
+  const again = await batch();
+  await submit(again);
+  await t.mutation(internal.outreachDnc.complete, { ...again, results: [{ number: "4325550001", dnc: false, litigator: false }] });
+  await settle(again);
+  expect(uploads()).toHaveLength(2);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  const cleared = (await read())!;
+  expect(cleared.phones).toMatchObject([{ number: "4325550001", dnc: false }]);
+  expect(cleared.phones![0].unchecked).toBeUndefined();
+  expect(cleared.enrichment!.phone.unchecked).toBeUndefined();
+  expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
 });

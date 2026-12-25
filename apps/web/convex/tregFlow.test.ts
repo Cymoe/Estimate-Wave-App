@@ -1,3 +1,4 @@
+import { FREE_LIMIT } from "./lib/sourceRetries";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { openBudget } from "./outreachCosts";
@@ -62,7 +63,11 @@ async function fixture(valid: boolean, phone = false) {
     return { listId, contactId, queueId };
   });
   const job = { contactId, queueId, listId };
-  const run = () => t.action(internal.skipTrace.trace, { ...job, fields, unified: true, discovery: true });
+  // Free calls take turns a moment apart, so time has to move.
+  const run = async () => {
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.action(internal.skipTrace.trace, { ...job, fields, unified: true, discovery: true }).finally(() => clearInterval(pulse));
+  };
   const read = () => t.run(ctx => ctx.db.get(contactId));
   const sources = async (id = organizationId) =>
     (await as.query(api.outreach.sources, { organizationId: id })).find(row => row.name === "treg")?.tregActivity;
@@ -105,10 +110,9 @@ test.each([true, false])("the Treg breakdown counts each request once regardless
   expect(await t.run(ctx => ctx.db.query("outreachBudgets").unique())).toMatchObject({ usedMicros: 0 });
   for (const table of ["walletTransactions", "outreachDncBatches", "outreachFreePasses"] as const)
     expect(await t.run(ctx => ctx.db.query(table).collect())).toEqual([]);
-  // Exa is at its limit here. Without a mailbox the owner waits for it instead of counting as a miss.
-  const waiting = await t.run(ctx => ctx.db.query("outreachQueue").collect());
-  if (valid) expect(waiting).toEqual([]);
-  else expect(waiting).toMatchObject([{ state: "queued", fields: ["email"], freeWaits: 1 }]);
+  // Exa is at its limit here. Without a mailbox the owner still finishes, and stays open to another try.
+  expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toEqual([]);
+  if (!valid) expect(cell).toMatchObject({ status: "failed", tries: expect.arrayContaining([expect.objectContaining({ source: "exa", note: FREE_LIMIT })]) });
 });
 
 test("stale, mismatched or repeated writes cannot inflate results or overwrite another lookup", async () => {
@@ -150,4 +154,39 @@ test("stale, mismatched or repeated writes cannot inflate results or overwrite a
   expect(after?.phones).toBeUndefined();
   expect(await sources()).toEqual(expected);
   expect(network).not.toHaveBeenCalled();
+});
+
+test.each(["a few seconds", "used up today"])("a free tool that says slow down: %s", async mode => {
+  const { t, network, run, read } = await fixture(true);
+  const answer = network.getMockImplementation()!;
+  const at: number[] = [];
+  network.mockImplementation(async (url, init) => {
+    if (!String(url).includes("treg.people.email.find")) return answer(url, init);
+    at.push(Date.now());
+    if (mode === "used up today") return Response.json({ error: { code: "trial_allowance_reached" }, detail: "42 MAIN ST" }, { status: 429, headers: { "Retry-After": "7200" } });
+    return at.length === 1 ? Response.json({ error: { code: "share_busy", retry_after_s: 9 } }, { status: 429 }) : answer(url, init);
+  });
+  const started = Date.now();
+  await run();
+  const contact = await read();
+  const paces = await t.run(ctx => ctx.db.query("sourcePace").collect());
+  const paused = paces.filter(p => p.source.startsWith("treg:"));
+  if (mode === "a few seconds") {
+    expect(at.length).toBe(2);
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(9_000);
+    expect(contact?.emails?.[0]?.email).toBe(email);
+    expect(paused).toEqual([]);
+  } else {
+    // Asked once. The other tools still had their turn, and the owner stays open to another try.
+    expect(at.length).toBe(1);
+    expect(network.mock.calls.some(([url]) => String(url).includes("treg.companies.search"))).toBe(true);
+    expect(paused).toMatchObject([{ source: "treg:treg.people.email.find", reason: "trial_allowance_reached" }]);
+    expect(paused[0].nextAt).toBeGreaterThan(started + 7_000_000);
+    expect(JSON.stringify(paused)).not.toContain("MAIN");
+    expect(contact?.enrichment?.email).toMatchObject({ status: "failed", tries: expect.arrayContaining([expect.objectContaining({ note: FREE_LIMIT })]) });
+  }
+  for (const [url, init] of network.mock.calls) {
+    expect(String(url)).toContain(":free");
+    expect(new Headers(init?.headers).get("X-Treg-Route-Max-Cost")).toBe("0");
+  }
 });

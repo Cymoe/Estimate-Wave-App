@@ -67,7 +67,7 @@ const startOfNextDay = (ms: number) => {
 
 // ---- Who can be emailed ----
 
-export type EmailLike = { email: string; matchedOfficer?: string; verified?: boolean; nameMatch?: boolean; grade?: string };
+export type EmailLike = { email: string; matchedOfficer?: string; verified?: boolean; nameMatch?: boolean; grade?: string; marked?: string };
 /** A made-up address from a sample run: example.com and the like are never sent to for real. */
 export const isSampleAddress = (email: string) => /@(example\.(com|org|net)|sample\.|test\.)/i.test(email);
 
@@ -97,7 +97,7 @@ export function primaryChannels<T extends Channel>(channels: T[] | undefined, pr
 }
 
 export function addressFor(emails: EmailLike[] | undefined, primary?: string): string | undefined {
-  const ok = primaryChannels(emails, primary).filter(e => e.nameMatch !== false && e.verified !== false && e.grade !== "F");
+  const ok = primaryChannels(emails, primary).filter(e => e.nameMatch !== false && e.verified !== false && e.grade !== "F" && !e.marked);
   return (ok.find(e => e.verified) ?? ok[0])?.email.trim().toLowerCase();
 }
 

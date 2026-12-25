@@ -146,28 +146,27 @@ function sameIdentity({ who, address }: Identity, result: Row) {
 // Keep returned channels as candidates. The normal email verification and
 // phone screening rules still apply, even if a supplier marked a line clean.
 function candidates(source: string, wanted: Wanted, numbers: unknown[], addresses: unknown[]): Found {
+  // Not this person's to use, or not a working phone.
+  const unusable = new Set<string>();
   const phones = rankPhones(
     (wanted.phone ? numbers : []).flatMap((p) => {
       const number = validPhone(text(row(p) ? p.number : p));
       if (!number) return [];
+      if (row(p) && (p.deceased || p.opted_out || p.suppressed || p.disconnected || p.isConnected === false ||
+          p.verified === false || /fax/i.test(text(p.type)))) unusable.add(number);
       return [
         {
           number,
           source,
           line: "personal" as const,
           type: phoneType(row(p) ? p.type : undefined),
-          ...(row(p) &&
-          (excluded(p) ||
-            p.disconnected ||
-            p.isConnected === false ||
-            p.verified === false ||
-            /fax/i.test(text(p.type)))
-            ? { dnc: true }
-            : {}),
+          ...(row(p) && excluded(p) ? { dnc: true } : {}),
+          ...(row(p) && (p.litigator || p.tcpa) ? { litigator: true } : {}),
+          ...(row(p) && text(p.marked) ? { marked: text(p.marked) } : {}),
         },
       ];
     }),
-  ).filter((p) => !p.dnc);
+  ).filter((p) => !unusable.has(p.number));
   const blocked = new Set<string>();
   const emails = dedupeEmails(
     (wanted.email ? addresses : []).flatMap((e) => {
@@ -175,10 +174,18 @@ function candidates(source: string, wanted: Wanted, numbers: unknown[], addresse
       if (!email) return [];
       if (row(e) && (excluded(e) || e.verified === false || /invalid|bounce|risky|spam/i.test(text(e.status))))
         blocked.add(email);
-      return [{ email, source }];
+      return [{ email, source, ...(row(e) && text(e.marked) ? { marked: text(e.marked) } : {}) }];
     }),
   ).filter((e) => !blocked.has(e.email));
   return { ...(phones.length ? { phones } : {}), ...(emails.length ? { emails } : {}) };
+}
+
+// A live answer offers only numbers that may be OK to call, so the search goes on
+// past a Do Not Call number. The receipt keeps the flagged ones (parseAddressLookup).
+function withoutFlagged(found: Found): Found {
+  const phones = found.phones?.filter(p => !p.dnc && !p.litigator && !p.marked);
+  const emails = found.emails?.filter(e => !e.marked);
+  return { ...(phones?.length && { phones }), ...(emails?.length && { emails }) };
 }
 
 async function read(res: Response): Promise<Row> {
@@ -196,7 +203,7 @@ function source<T>(
   paid: Paid | undefined,
   identify: (input: TraceInput) => T | undefined,
   reason: string,
-  lookup: (who: T, wanted: Wanted, send: typeof fetch) => Promise<Found>,
+  lookup: (who: T, wanted: Wanted, send: typeof fetch, input: TraceInput) => Promise<Found>,
 ): Vendor {
   return {
     name,
@@ -211,7 +218,7 @@ function source<T>(
       if (field && ((field !== "phone" && field !== "email") || !wanted[field])) return {};
       const who = identify(input);
       if (!who) return {};
-      return lookup(who, wanted, paid(name, field === "phone" || (!field && wanted.phone), input));
+      return lookup(who, wanted, paid(name, field === "phone" || (!field && wanted.phone), input), input);
     },
   };
 }
@@ -225,7 +232,7 @@ function millionPhones(env: Env, paid?: Paid) {
     paid,
     officer,
     "Needs a named officer of this company",
-    async ({ who, company }, wanted, send) => {
+    async ({ who, company }, wanted, send, input) => {
       const url = new URL("https://treg.to/call/" + route);
       url.search = new URLSearchParams({
         first_name: who.first,
@@ -276,12 +283,14 @@ function millionPhones(env: Env, paid?: Paid) {
         !qualifiedOfficer({ name: who.name, source: "millionphones", title: text(p.title) })
       )
         return {};
-      return candidates(
+      // Its receipt holds no candidates, so the plan sorts the flagged ones for the platform's owner.
+      const keep = input.atCost ? (found: Found) => found : withoutFlagged;
+      return keep(candidates(
         "millionphones",
         wanted,
         Array.isArray(data.phones) ? data.phones : list(data.phone_numbers),
         data.email_status === "verified" ? [data.email] : [],
-      );
+      ));
     },
   );
 }
@@ -317,7 +326,7 @@ function addressReply(name: Bundled, id: Identity, body: Row, wanted: Wanted): F
   if (body.found === false) return phones.length || emails.length ? undefined : {};
   if ((!phones.length && !emails.length) || excluded(body) || !sameIdentity(id, body)) return;
   const numbers = phones.map(p => row(p) && p.line_type
-    ? { ...p, type: p.line_type, dnc: p.dnc || /fax/i.test(text(p.type)) } : p);
+    ? { ...p, type: p.line_type, suppressed: p.suppressed || /fax/i.test(text(p.type)) } : p);
   const found = candidates(name, both, numbers, emails);
   if (!found.phones?.length && !found.emails?.length) return;
   return {
@@ -364,7 +373,7 @@ function usaSkips(env: Env, submitted: Set<string>, paid?: Paid) {
       const body = response.status === 200 ? await read(response).catch(() => undefined) : undefined;
       const answer = body && addressReply("usaskips", id, body, wanted);
       if (!answer) throw new ReceiptUnavailable("review");
-      return answer;
+      return withoutFlagged(answer);
     },
   );
 }
@@ -487,7 +496,7 @@ function addressSource(name: "skipreach" | "fastappend", env: Env, paid?: Paid) 
       // A name and city are only candidate evidence, never authority to
       // attribute a phone or email. Stop here for review of the receipt.
       if (!("who" in id)) throw new ReceiptUnavailable("review");
-      return addressReply(name, id, body, wanted) ?? {};
+      return withoutFlagged(addressReply(name, id, body, wanted) ?? {});
     },
   );
 }

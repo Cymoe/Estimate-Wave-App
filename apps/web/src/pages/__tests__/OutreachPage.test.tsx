@@ -2313,6 +2313,45 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="fresh-note"]')!.textContent).toContain("$2 for a company's decision maker, only when one is found. Connected");
   });
 
+  it('a number whose Do Not Call check failed is shown with a label, not as ready to call, and Find rechecks it', async () => {
+    lists = [list];
+    const two = twoContacts();
+    const phone = { number: '4325550188', type: 'mobile', source: 'tracerfy', unchecked: true };
+    contacts = { ...two, ...money, atCost: true, rows: [{ ...two.rows[0], phones: [phone], enrichment: { ...two.rows[0].enrichment, phone: { status: 'found', unchecked: true }, email: { status: 'found' }, person: { status: 'found' } } }] };
+    await render('/outreach/l1');
+    expect(document.body.textContent).toContain('(432) 555-0188');
+    expect(document.body.textContent).toContain('DNC not checked');
+    expect(document.body.querySelector('a[href^="tel:"]')).toBeNull();
+    expect(button('Find phones & emails (1)')).toBeTruthy();
+  });
+
+  it('a person a search company marked is shown with the label, not as ready to call', async () => {
+    lists = [list];
+    const two = twoContacts();
+    contacts = { ...two, ...money, atCost: true, rows: [{ ...two.rows[0], phones: [{ number: '4325550188', type: 'mobile', source: 'usaskips', marked: 'opted out' }], emails: [], enrichment: { ...two.rows[0].enrichment, phone: { status: 'found' }, email: { status: 'none' }, person: { status: 'found' } } }] };
+    await render('/outreach/l1');
+    expect(document.body.textContent).toContain('(432) 555-0188');
+    expect(document.body.textContent).toContain('opted out');
+    expect(document.body.querySelector('a[href^="tel:"]')).toBeNull();
+  });
+
+  it('the platform owner sees no wallet or prices, and an empty balance never blocks a search', async () => {
+    lists = [list];
+    contacts = { ...twoContacts(), ...money, balanceCents: 0, freeLookups: 0, atCost: true };
+    await render('/outreach/l1');
+    expect(document.body.querySelector('[data-testid="fresh-note"]')).toBeNull();
+    await act(async () => button('Find phones & emails (2)').click());
+    await flush();
+    expect(document.body.textContent).toContain('Free sources go first, then your credits with the search companies.');
+    expect(document.body.textContent).not.toMatch(/wallet|Add funds/i);
+    clearPage();
+    await render('/outreach/l1');
+    await act(async () => (document.body.querySelectorAll('[data-testid="contact-row"]')[0] as HTMLElement).click());
+    await flush();
+    expect(document.body.textContent).toContain('Uses your credits with the search companies.');
+    expect(document.body.textContent).not.toMatch(/wallet|Add funds|Balance/i);
+  });
+
   it("a company's phone is $2 and a person's $1: the estimate adds each owner's price, the free ones go to the cheapest, and the sheet shows the owner's own", async () => {
     lists = [list];
     const two = twoContacts();

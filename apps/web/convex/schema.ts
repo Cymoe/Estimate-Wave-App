@@ -664,6 +664,8 @@ export const outreachPhone = v.object({
   /** Whose line: the person's own, or the business's. From the source, then the carrier's word. */
   line: v.optional(v.union(v.literal("personal"), v.literal("work"))),
   dnc: v.optional(v.boolean()),
+  /** The Do Not Call check did not go through. Shown to the platform's owner, never treated as OK to call. */
+  unchecked: v.optional(v.boolean()),
   verified: v.optional(v.boolean()),
   score: v.optional(v.number()),
   source: v.string(),
@@ -673,8 +675,12 @@ export const outreachPhone = v.object({
   litigator: v.optional(v.boolean()),
   /** The checker's A to F grade for reaching someone on this line. */
   grade: v.optional(v.string()),
+  /** What a search company said about this person or number ("opted out"). Shown to the platform's owner, never treated as OK to call. */
+  marked: v.optional(v.string()),
 });
 export const outreachEmail = v.object({
+  /** The same, for an address: shown, never emailed on its own. */
+  marked: v.optional(v.string()),
   receiptId: v.optional(v.id("outreachReceipts")),
   matchedOfficer: v.optional(v.string()),
   email: v.string(),
@@ -738,6 +744,8 @@ export const outreachCell = v.object({
   asking: v.optional(v.string()),
   /** Made up by the simulated chain, run while no phone source is connected: never charged, cleared with the sample data. */
   simulated: v.optional(v.boolean()),
+  /** A number here still needs its Do Not Call check. */
+  unchecked: v.optional(v.boolean()),
 });
 export const outreachEnrichment = v.object({ phone: outreachCell, email: outreachCell, person: outreachCell, research: v.optional(outreachCell) });
 /** What the AI found on the web about an owner, with where it read it. */
@@ -2135,6 +2143,11 @@ export default defineSchema({
     month: v.string(), reserved: v.number(),
   }).index("by_month", ["month"]),
 
+  // Pages the platform owner already paid Exa for, so a repeat within 30 days costs nothing.
+  outreachExaPages: defineTable({
+    query: v.string(), pages: v.string(),
+  }).index("by_query", ["query"]),
+
   // One row per verifier across all organizations sharing the server account.
   outreachFreeVerifierUsage: defineTable({
     provider: v.string(), period: v.string(), used: v.number(), instant: v.number(),
@@ -2241,6 +2254,8 @@ export default defineSchema({
     walletCents: v.number(),
     providers: v.array(v.object({
       source: v.string(), units: v.number(), usedMicros: v.number(), blocked: v.number(),
+      // Reserved for requests the source then confirmed were free.
+      freeMicros: v.optional(v.number()),
     })),
   })
     .index("by_org_run", ["organizationId", "runKey"])
@@ -2360,6 +2375,8 @@ export default defineSchema({
   sourcePace: defineTable({
     source: v.string(),
     nextAt: v.number(),
+    // Why a free Treg tool is paused: one of its published limit names, never its reply.
+    reason: v.optional(v.string()),
   }).index("by_source", ["source"]),
 
   // Counts only, never queries, contact data or provider responses.

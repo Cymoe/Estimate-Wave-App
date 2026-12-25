@@ -1,6 +1,5 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
-import type { Doc } from "../_generated/dataModel";
 import { parseAddressLookup } from "./personalSources";
 import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
@@ -76,51 +75,101 @@ export function isAmbiguousEnformion(input: TraceInput, body: unknown): boolean 
   }
 }
 
-// Metadata alone may qualify a source for a preview. The worker must
-// open the exact archive and repeat the analysis before any purchase.
-export function reviewedEmpty(r: Doc<"outreachReceipts">): boolean {
-  return r.status === 200 && !!r.file && r.review && !r.saved && r.recoveredBox === undefined &&
-    r.candidatePhones === 0 && r.candidateEmails === 0 && r.reviewedAt !== undefined &&
-    r.reviewedAt >= Math.floor(r._creationTime) && r.reviewedAt <= Date.now() &&
-    ((r.source === "enformion" && r.reason === identity && r.billed === "unknown" && r.credits === undefined) ||
-     (r.source === "tracerfy" && r.reason === missing && r.billed === "hit" && (r.credits ?? 0) > 0));
+// A reply saying this person has died or must not be contacted ends the
+// lookup everywhere. The mark must be on the person asked for, or on a reply
+// that names nobody else. One on a relative, a neighbor or a single number
+// does not count. Any other doubtful reply only rules out its own source.
+const marked = (r: RecordValue) => Object.entries(r).some(([key, v]) =>
+  !!v && /^(?:is)?(?:deceased|suppressed|optedout|optout|litigator|tcpa|donotcontact)$/i.test(key.replace(/[_-]/g, "")));
+function records(value: unknown): RecordValue[] {
+  if (Array.isArray(value)) return value.flatMap(records);
+  return object(value) ? [value, ...Object.entries(value).filter(([key]) => key !== "name").flatMap(([, v]) => records(v))] : [];
 }
-
-// A failed attribution can discard one source's suggestion without
-// establishing anything about the officer. Never use the error string
-// alone. The same reason also covers unreadable or suppressed replies.
-function restricted(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(restricted);
-  if (!object(value)) return false;
-  return Object.entries(value).some(([key, v]) =>
-    (!!v && /^(?:is)?(?:deceased|suppressed|optedout|optout|dnc|donotcall|litigator|tcpa|donotcontact)$/i.test(key.replace(/[_-]/g, ""))) ||
-    restricted(v));
+function whose(input: TraceInput) {
+  const who = target(input);
+  const first = word(who.first), last = word(who.last);
+  const named = (r: RecordValue) => typeof r.name === "string" && r.name.trim() !== "" || nameFields(r, "first").length > 0 || nameFields(r, "last").length > 0;
+  const asked = (r: RecordValue) => {
+    if (!first || !last) return false;
+    if (nameFields(r, "first").includes(first) && nameFields(r, "last").includes(last)) return true;
+    const full = splitName(typeof r.name === "string" ? r.name : "", "person");
+    return word(full.first) === first && word(full.last) === last;
+  };
+  return { asked, named };
 }
-
-export function rejectedSuggestion(source: string, input: TraceInput, body: string, answer: ReceiptAnalysis) {
-  if (answer.found.person || answer.found.phones?.length || answer.found.emails?.length) return false;
-  let raw: unknown;
+export function doNotPursue(input: TraceInput, body: string): boolean {
   try {
-    raw = JSON.parse(body);
+    const all = records(JSON.parse(body));
+    if (!all.length) return false;
+    const { asked, named } = whose(input);
+    if (all.some(r => marked(r) && asked(r))) return true;
+    return marked(all[0]) && !all.some(r => named(r) && !asked(r));
   } catch {
     return false;
   }
-  if (!object(raw) || raw.isError || raw.success === false || raw.results != null || raw.candidates != null ||
-      (Array.isArray(raw.errors) ? raw.errors.length : raw.errors) || restricted(raw)) return false;
-  if (raw.error && (!object(raw.error) || Object.values(raw.error).some(v => Array.isArray(v) ? v.length : !!v)))
-    return false;
-  if (source === "tracerfy")
-    return answer.reason === missing && answer.billed === "hit" && Array.isArray(raw.persons) && raw.persons.length === 1;
-  if (source !== "enformion" || answer.reason !== identity || raw.persons != null) return false;
-  if (raw.person === undefined) return raw.isError === false;
-  if (!object(raw.person)) return false;
-  const first = nameFields(raw.person, "first"), last = nameFields(raw.person, "last");
-  // Conflicting aliases, a middle name conflict or a generation mismatch
-  // leave the identity unresolved. A nameless suggestion or a clearly
-  // different person can be discarded entirely.
-  if ([first, last].some(names => names.includes("") || new Set(names).size > 1)) return false;
-  const requested = target(input);
-  return !first.length || !last.length || first[0] !== word(requested.first) || last[0] !== word(requested.last);
+}
+
+// The platform's owner sees everything found for the person asked for. A mark
+// on that person moves onto each of their numbers and addresses as a label,
+// so the reply can still be read. Someone else's records are left alone.
+const MARKS: Record<string, string> = { deceased: "reported deceased", suppressed: "suppressed", optedout: "opted out", optout: "opted out", donotcontact: "do not contact" };
+const plain = (key: string) => key.replace(/[_-]/g, "").toLowerCase().replace(/^is(?=deceased|suppressed|optedout|optout|litigator|tcpa|donotcontact|dnc)/, "");
+type Said = { marked?: string; dnc?: boolean; litigator?: boolean };
+/** Takes the marks off a record and says what they were. */
+function lift(r: RecordValue): Said {
+  const said: Said = {};
+  for (const [key, v] of Object.entries(r)) {
+    const name = plain(key);
+    if (!v) continue;
+    if (MARKS[name]) said.marked ??= MARKS[name];
+    else if (name === "litigator" || name === "tcpa") said.litigator = true;
+    else if (name === "dnc" || name === "donotcall") said.dnc = true;
+    else continue;
+    delete r[key];
+  }
+  return said;
+}
+export function labelMarks(input: TraceInput, body: string): { body: string; marks: Map<string, string> } {
+  const marks = new Map<string, string>();
+  try {
+    const root: unknown = JSON.parse(body);
+    const all = records(root);
+    if (!all.length) return { body, marks };
+    const { asked, named } = whose(input);
+    const others = all.some(r => named(r) && !asked(r));
+    const people = all.filter(r => asked(r) || (r === all[0] && (!others || object(r.person) && asked(r.person) || rows(r.persons).some(asked))));
+    if (!people.length) return { body, marks };
+    const person: Said = Object.assign({}, ...people.map(lift));
+    const note = (value: unknown, label?: string) => {
+      if (!label || typeof value !== "string") return;
+      const key = validPhone(value) ?? validEmail(value);
+      if (key) marks.set(key, label);
+    };
+    for (const r of people) {
+      for (const list of ["phones", "phoneNumbers", "phone_numbers", "emails"]) {
+        if (!Array.isArray(r[list])) continue;
+        r[list] = r[list].map(value => {
+          const own = object(value) ? lift(value) : {};
+          const { marked, dnc, litigator } = { ...person, ...own };
+          note(object(value) ? value.number ?? value.phone ?? value.email ?? value.address : value, marked);
+          const line = list !== "emails";
+          if (!marked && !(line && (dnc || litigator))) return value;
+          return { ...(object(value) ? value : line ? { number: value } : { email: value }),
+            ...(marked && { marked }), ...(line && dnc && { dnc }), ...(line && litigator && { litigator }) };
+        });
+      }
+      for (const key of ["email", "phone", "mobile_number"]) note(r[key], person.marked);
+    }
+    return { body: JSON.stringify(root), marks };
+  } catch {
+    return { body, marks };
+  }
+}
+/** Puts the labels back on what an adapter kept. */
+export function withMarks(found: Found, marks: Map<string, string>): Found {
+  return { ...found,
+    ...(found.phones && { phones: found.phones.map(p => marks.has(p.number) ? { ...p, marked: marks.get(p.number) } : p) }),
+    ...(found.emails && { emails: found.emails.map(e => marks.has(e.email) ? { ...e, marked: marks.get(e.email) } : e) }) };
 }
 
 // The live adapter takes everyone with the requested surname, falling back

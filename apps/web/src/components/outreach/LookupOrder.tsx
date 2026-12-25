@@ -15,11 +15,11 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
       <div className="space-y-3 border-t border-[#333333] p-3">
         <p>
           <strong className="text-white">Free sources first.</strong>{' '}
-          For investors, Outreach checks the officers on file, saved replies, public records and free searches for each missing field. If a free search reaches its limit, the paid searches you approved carry on, and the free ones finish by themselves later.
+          For investors, Outreach checks the officers on file, saved replies, public records and free searches for each missing field. If a free search reaches its limit, the paid searches you approved carry on and the owner finishes without it. Find tries that free search again next time.
         </p>
         <p>
           <strong className="text-white">Paid sources in order.</strong>{' '}
-          Only approved lookups can use your credits with these providers. Your Outreach wallet is charged only for phones found. Only missing fields continue to the next eligible source.
+          Only approved lookups can use your credits with these providers. Only missing fields continue to the next eligible source.
         </p>
         <p>
           <strong className="text-white">Recent misses.</strong>{' '}
@@ -42,7 +42,7 @@ export function LookupOrder({ sources }: { sources: Connection[] }) {
         </dl>
         <p>
           <strong className="text-white">Check before outreach.</strong>{' '}
-          Verify email addresses and honor opt-outs. Screen phone numbers against Do Not Call (DNC) lists before use. Unscreened numbers stay private. Hold uncertain matches for review and leave missing fields blank. A lookup sends no messages.
+          Verify email addresses and honor opt-outs. Screen phone numbers against Do Not Call (DNC) lists before use. Unscreened numbers stay private. A reply that may be the wrong person stays hidden, and the lookup moves on to the next source. A lookup sends no messages.
         </p>
       </div>
     </details>

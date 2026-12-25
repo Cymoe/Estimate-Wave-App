@@ -2,7 +2,7 @@ import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query, type ActionCtx, type MutationCtx } from "./_generated/server";
-import { fail, requireMemberOrStaff } from "./lib/access";
+import { fail, isSuperAdmin, requireMemberOrStaff } from "./lib/access";
 import { hasReceiptReview } from "./outreachReceipts";
 import { normalizePhone } from "./lib/intake";
 import { sha256 } from "./lib/oauth";
@@ -15,6 +15,7 @@ type BudgetId = Id<"outreachBudgets">;
 type Reservation = { ok: true; units: number } | { ok: false; error: string };
 const MICROS_PER_CENT = 10_000;
 // Without a cap the wallet and each provider's prepaid credits are the limits.
+const RETIRED_CAP_CENTS = 1980;
 export const providerBudget = v.object({ runKey: v.string(), capCents: v.optional(v.number()) });
 
 /** The shared Midland limit is gone. Pages opened before that still ask, and hear there is none. */
@@ -31,8 +32,10 @@ export const campaign = query({
 export async function openBudget(
   ctx: MutationCtx, organizationId: Id<"organizations">, requestedBy: Id<"users">,
   listId: Id<"outreachLists"> | undefined,
-  { runKey, capCents }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID() },
+  { runKey, capCents: requested }: Infer<typeof providerBudget> = { runKey: crypto.randomUUID() },
 ): Promise<BudgetId> {
+  // The retired default. Only a page opened before it was removed still sends it.
+  const capCents = requested === RETIRED_CAP_CENTS ? undefined : requested;
   if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(runKey) || (capCents !== undefined && (!Number.isSafeInteger(capCents) || capCents < 0 || capCents > 1_000_000)))
     fail("INVALID", "Use a valid lookup key and a spending cap between $0 and $10,000.");
   const prior = await ctx.db.query("outreachBudgets").withIndex("by_org_run", q =>
@@ -172,7 +175,7 @@ type Contact = Doc<"outreachContacts">;
 type Phone = NonNullable<Contact["phones"]>[number];
 type Email = NonNullable<Contact["emails"]>[number];
 const verified = (e: Email) => e.verified === true ? e.email.trim().toLowerCase() : undefined;
-const callable = (p: Phone) => p.dnc === false && !p.litigator ? normalizePhone(p.number) : undefined;
+const callable = (p: Phone) => p.dnc === false && !p.litigator && !p.marked ? normalizePhone(p.number) : undefined;
 
 // Runs in the same transaction that actually publishes the result and charges
 // the wallet. Failed, unpaid, simulated and shared lookups do not add yield.
@@ -213,6 +216,7 @@ export const latest = query({
     const active = !!await ctx.db.query("outreachQueue").withIndex("by_budget", q => q.eq("budgetId", b._id)).first();
     const { runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers } = b;
     return {
+      costMicros: usedMicros - providers.reduce((sum, p) => sum + (p.freeMicros ?? 0), 0), atCost: isSuperAdmin(user),
       runKey, capCents, usedMicros, blocked, verifiedEmails, callablePhones, walletCents, providers, active, created: b._creationTime,
       ...(b.receipts && { receipts: b.receipts }),
       ...(await hasReceiptReview(ctx, user, organizationId, listId) && { hasReceiptReview: true }),

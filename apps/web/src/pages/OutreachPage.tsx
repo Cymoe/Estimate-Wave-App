@@ -1041,6 +1041,7 @@ const OutreachLists: React.FC = () => {
   // What a lookup would run: never asked, failed, or a "none found" a month old (the sources refresh monthly).
   const needsPhone = (r: OutreachContact) => openToLook(r.enrichment.phone);
   const hasLock = (r: OutreachContact) => lookupFields(r).length > 0;
+  const atCost = Boolean(data?.atCost);
   const unlockCents = data?.unlockCents ?? 100;
   const companyUnlockCents = data?.companyUnlockCents ?? 200;
   /** What a phone costs, in words: "$1 a phone for a person, $2 for a company's decision maker". */
@@ -1048,7 +1049,7 @@ const OutreachLists: React.FC = () => {
     companyUnlockCents === unlockCents ? `${dollars(unlockCents)} a phone` : `${dollars(unlockCents)} a phone for a person, ${dollars(companyUnlockCents)} for a company's decision maker`;
   const balanceCents = data?.balanceCents ?? 0;
   const hitRate = data?.phoneHitRate;
-  const researchCents = data?.researchCents ?? 25;
+  const researchCents = atCost ? 0 : (data?.researchCents ?? 25);
   const needsResearch = (r: OutreachContact) => r.enrichment.research?.status !== 'found' && r.enrichment.research?.status !== 'running';
   /** "up to $200; about $136 at your 68% hit rate so far", for the most these phones could cost. */
   const estimate = (most: number) => {
@@ -1069,9 +1070,9 @@ const OutreachLists: React.FC = () => {
   const untouched = (data?.rows ?? []).every((r) => (['phone', 'email', 'person', 'research'] as const).every((f) => (r.enrichment[f]?.status ?? 'locked') === 'locked'));
   const researchCost = listResearch.length * researchCents;
   // The company's first phones found are free: they come off what a lookup needs, and with no balance they can still be tried.
-  const freeLeft = data?.freeLookups ?? 0;
+  const freeLeft = atCost ? 0 : (data?.freeLookups ?? 0);
   /** The most these owners' phones could cost: each its own price ($2 a company, $1 a person), the free ones on the cheapest first, as the server counts. */
-  const paidCents = (owners: OutreachContact[]) =>
+  const paidCents = (owners: OutreachContact[]) => atCost ? 0 :
     owners
       .map((r) => r.phoneCents ?? unlockCents)
       .sort((a, b) => a - b)
@@ -1081,7 +1082,7 @@ const OutreachLists: React.FC = () => {
   const freeTry = short && freeLeft > 0 ? Math.min(freeLeft, listPhones) : 0;
   /** What finding these phones costs, in words: free while the free ones cover them. */
   const costOf = (owners: OutreachContact[]) =>
-    owners.length === 0 ? 'No Outreach wallet charge' : paidCents(owners) === 0
+    atCost ? 'Uses your credits with the search companies' : owners.length === 0 ? 'No Outreach wallet charge' : paidCents(owners) === 0
       ? `free (${owners.length === 1 ? 'one' : owners.length} of your ${freeLeft} free ${freeLeft === 1 ? 'lookup' : 'lookups'})`
       : `${estimate(paidCents(owners))}${freeLeft > 0 ? `, after your ${freeLeft} free ${freeLeft === 1 ? 'one' : 'ones'}` : ''}`;
 
@@ -1157,7 +1158,7 @@ const OutreachLists: React.FC = () => {
         if (!fields.includes(field)) continue;
         const offered = newSourcesOnly(cell);
         if (offered.length) retry[field] = offered;
-        else if (plan.size === 1 && cell.status === 'none' && !dueAgain(cell)) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
+        else if (plan.size === 1 && cell.status === 'none' && !dueAgain(cell) && !newSourcesOnly(row.enrichment.person).length) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
       }
       return retry.phone || retry.email || retry.repeatRecent ? [retry] : [];
     };
@@ -1261,7 +1262,7 @@ const OutreachLists: React.FC = () => {
     return data?.bulkDnc && owners > 1 ? ' We automatically check up to 3 numbers per owner against Do Not Call lists before showing them.' : '';
   };
 
-  const providerNote = 'We check saved records and available free sources first. Connected providers may use credits for missing details and verification.';
+  const providerNote = atCost ? 'Free sources go first, then your credits with the search companies. The cost shows here on the page.' : 'We check saved records and available free sources first. Connected providers may use credits for missing details and verification.';
 
   // Review the same provider terms for a single owner, including a retry from a table cell.
   const lookupOne = async (row: OutreachContact, fields: OutreachField[], question?: string) => {
@@ -1277,7 +1278,7 @@ const OutreachLists: React.FC = () => {
       : repeat ? ' Trying again within 30 days may use credits for the same searches.' : '';
     const approved = await confirmLookup({
       title: `Look up ${row.name}?`,
-      message: `${phone ? 'Outreach wallet for a phone found · ' + costOf([row]) : 'No Outreach wallet charge'}. ${providerNote}${retryNote}${phone ? screeningNote(1) : ''}`,
+      message: `${atCost ? '' : phone ? 'Outreach wallet for a phone found · ' + costOf([row]) + '. ' : 'No Outreach wallet charge. '}${providerNote}${retryNote}${phone ? screeningNote(1) : ''}`,
       confirmLabel: 'Find them',
       tone: 'default',
     });
@@ -1323,14 +1324,14 @@ const OutreachLists: React.FC = () => {
     // With a filter on: who is left out, so nobody thinks the whole list was covered.
     const total = data?.rows.length ?? 0;
     const narrowed = filterOn ? `Only the owners the page is showing now (${rows.length.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}${list ? ' on this list' : ''}). ` : '';
-    const wallet = phones
-      ? `${phones} ${phones === 1 ? 'phone' : 'phones'} to find · ${costOf(needing)}. Your Outreach wallet is charged only for phones found.`
-      : 'No Outreach wallet charge.';
+    const wallet = atCost ? '' : phones
+      ? `${phones} ${phones === 1 ? 'phone' : 'phones'} to find · ${costOf(needing)}. Your Outreach wallet is charged only for phones found. `
+      : 'No Outreach wallet charge. ';
     const retryCount = open.filter(r => plan.get(r.id)?.some(f => newSourcesOnly(r.enrichment[f]).length)).length;
     const retryNote = retryCount ? ` For ${retryCount} ${retryCount === 1 ? 'owner' : 'owners'}, only new sources will retry the affected fields.` : '';
     const budget = await confirmLookup({
       title: `Find phones & emails for ${who}?`,
-      message: `${narrowed}${wallet} ${providerNote}${retryNote}${
+      message: `${narrowed}${wallet}${providerNote}${retryNote}${
         known ? ` ${known} you already have as ${known === 1 ? 'a client or lead is' : 'clients or leads are'} left out.` : ''
       }${phones ? screeningNote(open.length) : ''}`,
       confirmLabel: 'Find them',
@@ -1361,7 +1362,7 @@ const OutreachLists: React.FC = () => {
     if (listResearch.length === 0) return;
     const ok = await confirm({
       title: `Research ${filterOn ? 'the ' : ''}${listResearch.length} ${listResearch.length === 1 ? 'owner' : 'owners'}${filterOn ? ' showing' : ''} with AI?`,
-      message: `${filterOn ? `Only the owners the page is showing now (${rows.length.toLocaleString('en-US')} of ${(data?.rows.length ?? 0).toLocaleString('en-US')}${list ? ' on this list' : ''}). ` : ''}AI reads the web for what each owner does and any sign of plans to build, renovate, expand or sell. ${dollars(researchCents)} an answer, ${dollars(researchCost)} at most, charged only when it finds something to say.`,
+      message: `${filterOn ? `Only the owners the page is showing now (${rows.length.toLocaleString('en-US')} of ${(data?.rows.length ?? 0).toLocaleString('en-US')}${list ? ' on this list' : ''}). ` : ''}AI reads the web for what each owner does and any sign of plans to build, renovate, expand or sell.${atCost ? '' : ` ${dollars(researchCents)} an answer, ${dollars(researchCost)} at most, charged only when it finds something to say.`}`,
       confirmLabel: 'Research them',
       // Going ahead, not removing anything: the blue button, not the red one.
       tone: 'default',
@@ -1372,14 +1373,14 @@ const OutreachLists: React.FC = () => {
 
   /** The owners showing (this list, filter and search) not yet in Leads or skipped; 500 at a time. */
   // Only owners you can reach go in bulk: a number that's OK to call, an email, or a client you already have. The rest wait for a lookup.
-  const reachable = (r: OutreachContact) => r.phones.some(callOk) || r.emails.length > 0 || r.known?.kind === 'client';
+  const reachable = (r: OutreachContact) => r.phones.some(callOk) || r.emails.some((e) => !e.marked) || r.known?.kind === 'client';
   // One that matches a lead you already have is in Leads already: nothing to send (its card says so, and can still link it).
   const waiting = rows.filter((r) => !r.leadId && r.status !== 'skip' && r.known?.kind !== 'lead');
   const toSend = waiting.filter(reachable).slice(0, 500);
   // What that number is made of, said on the button: it's neither the list's size nor "Ready to call", since an owner
   // with only an email goes too, and ones already in Leads or skipped don't.
   const sendCall = toSend.filter((r) => r.phones.some(callOk)).length;
-  const sendEmail = toSend.filter((r) => !r.phones.some(callOk) && r.emails.length > 0).length;
+  const sendEmail = toSend.filter((r) => !r.phones.some(callOk) && r.emails.some((e) => !e.marked)).length;
   const sendClient = toSend.length - sendCall - sendEmail;
   // How many leads they make: companies one person runs share a lead.
   const sendLeads = new Set(toSend.map((r) => sureOperators.get(r.id)?.key ?? r.id)).size;
@@ -1388,7 +1389,7 @@ const OutreachLists: React.FC = () => {
   const unreachable = waiting.length - waiting.filter(reachable).length;
   // Under the button, counted the way the tabs count: everyone going who can be called, everyone going who has an email
   // (most are in both), then who goes only as a client, and who is left out for having no way to be reached yet.
-  const sendHasEmail = toSend.filter((r) => r.emails.length > 0).length;
+  const sendHasEmail = toSend.filter((r) => r.emails.some((e) => !e.marked)).length;
   const sendBasis = [
     sendCall ? `${sendCall} can be called` : '',
     sendHasEmail ? `${sendHasEmail} ${sendHasEmail === 1 ? 'has' : 'have'} an email` : '',
@@ -1609,6 +1610,7 @@ const OutreachLists: React.FC = () => {
       onStatus={setContactStatus}
       onEnrich={lookupOne}
       freeLookups={freeLeft}
+      atCost={atCost}
       onAddFunds={addFunds}
       onLead={(row) => void toLeads(row)}
       organizationId={organizationId}
@@ -1710,7 +1712,7 @@ const OutreachLists: React.FC = () => {
                 onClick={() => void researchAll()}
                 disabled={busy || researchCost > balanceCents}
                 className={`${action} ${wrapOnPhone} border border-violet-400/60 bg-violet-500/10 text-violet-100 hover:bg-violet-500/20`}
-                title={`AI reads the web for what each owner does and any plans to build or sell · ${dollars(researchCents)} an answer, charged only when it finds something`}
+                title={`AI reads the web for what each owner does and any plans to build or sell${atCost ? '' : ` · ${dollars(researchCents)} an answer, charged only when it finds something`}`}
               >
                 Research with AI ({listResearch.length.toLocaleString('en-US')}
                 {filterOn ? ' showing' : ''})
@@ -1894,7 +1896,7 @@ const OutreachLists: React.FC = () => {
         </p>
       )}
       {/* A list nobody has looked anyone up on yet: what's already here, and what a phone costs, so the padlocks don't read as an empty list. */}
-      {list && data && data.rows.length > 0 && untouched && (
+      {list && data && data.rows.length > 0 && untouched && !atCost && (
         <p className="border border-[#333333] bg-[#161616] px-3 py-2 text-sm text-gray-300" data-testid="fresh-note">
           Your Outreach wallet covers {priceWords}, only when one is found
           {freeLeft === FREE_LOOKUPS ? `, and your first ${FREE_LOOKUPS} are free` : freeLeft > 0 ? `, and you have ${freeLeft} free ${freeLeft === 1 ? 'one' : 'ones'} left` : ''}. Connected providers may use credits for searches and verification.

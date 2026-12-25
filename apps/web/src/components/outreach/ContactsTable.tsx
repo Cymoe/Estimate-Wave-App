@@ -107,7 +107,7 @@ const MatchedOfficer = ({ detail, row, field }: {
 
 const primaryEmail = (row: OutreachContact) => {
   const addresses = primaryChannels(row.emails, row.person?.name);
-  return addresses.find(e => e.nameMatch !== false) ?? addresses[0];
+  return addresses.find(e => e.nameMatch !== false && !e.marked) ?? addresses[0];
 };
 
 /** A phone's small print: its type, personal or work, whether the checker confirmed it, and the Do Not Call and litigator flags. */
@@ -118,6 +118,8 @@ export const PhoneBadges: React.FC<{ p: OutreachPhone }> = ({ p }) => {
       {kind}
       {p.verified ? (kind ? ' · ' : '') + 'verified' : ''}
       {p.dnc ? <span className="text-red-400">{kind || p.verified ? ' · ' : ''}DNC</span> : null}
+      {p.unchecked ? <span className="text-amber-300">{kind || p.verified ? ' · ' : ''}DNC not checked</span> : null}
+      {p.marked ? <span className="text-red-400">{kind || p.verified || p.dnc || p.unchecked ? ' · ' : ''}{p.marked}</span> : null}
       {p.litigator ? <span className="text-red-400">{kind || p.verified || p.dnc ? ' · ' : ''}litigator</span> : null}
     </span>
   );
@@ -599,6 +601,7 @@ export const ContactsTable: React.FC<{
               <span className="text-white">{email.email}</span>
               <MatchedOfficer row={r} detail={email} />
               {email.verified ? <span className="block text-[11px] text-gray-500">verified</span> : null}
+              {email.marked ? <span className="block text-[11px] text-red-400">{email.marked}</span> : null}
             </>
           ) : (
             <Empty cell={r.enrichment.email} onRetry={() => onRetry(r, 'email')} />
@@ -1198,6 +1201,8 @@ export const ContactSheet: React.FC<{
   researchCents: number;
   researchQuestion: string;
   balanceCents: number;
+  /** The viewer pays the sources directly: no wallet, no prices. */
+  atCost?: boolean;
   /** Phones the company can still find free; while there are any, a lookup needs no balance. */
   freeLookups?: number;
   onClose: () => void;
@@ -1216,7 +1221,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1282,7 +1287,7 @@ export const ContactSheet: React.FC<{
   const phoneSources = newSourcesOnly(phone);
   const emailSources = newSourcesOnly(email);
   const contactLabel = findPhone ? (findEmail ? 'Find phones & emails' : 'Find phone') : 'Find email';
-  const free = freeLookups > 0;
+  const free = atCost || freeLookups > 0;
   // This owner's price: $2 for a company's decision maker, $1 for a person.
   const price = row.phoneCents ?? unlockCents;
   const perPhone = price > unlockCents ? `${dollars(price)} a phone for a company` : `${dollars(price)} a phone`;
@@ -1412,7 +1417,9 @@ export const ContactSheet: React.FC<{
                       <MatchedOfficer row={row} detail={p} />
                       {p.name && <span className="text-xs text-gray-500">line in the name of {p.name}</span>}
                       {p.dnc && <span className="text-xs text-red-400">on the Do Not Call list</span>}
+                      {p.unchecked && <span className="text-xs text-amber-300">not checked against Do Not Call. Check before calling.</span>}
                       {p.litigator && <span className="text-xs text-red-400">known TCPA litigator</span>}
+                      {p.marked && <span className="text-xs text-red-400">a search company says so, with no details</span>}
                     </span>
                   </li>
                 ))}
@@ -1423,6 +1430,7 @@ export const ContactSheet: React.FC<{
                       {e.email}
                     </a>
                     {e.verified && <span className="text-[11px] text-gray-500"> verified</span>}
+                    {e.marked && <span className="text-[11px] text-red-400"> · {e.marked}</span>}
                     <MatchedOfficer row={row} detail={e} />
                     {forOfficer(e, row.person?.name) && e.nameMatch === true && <span className="text-[11px] text-gray-500"> · in the owner's name</span>}
                     {forOfficer(e, row.person?.name) && e.nameMatch === false && <span className="text-[11px] text-amber-300"> · not in the owner's name</span>}
@@ -1478,7 +1486,7 @@ export const ContactSheet: React.FC<{
                   {findPhone && !free ? ' · ' + dollars(price) : ''}
                 </button>
                 {findPhone && <p className="text-xs text-gray-500" data-testid="unlock-terms">
-                  {free
+                  {atCost ? 'Uses your credits with the search companies.' : free
                     ? freeLookups === 1
                       ? `Your last free lookup, used only if a phone is found. After it, ${perPhone}.`
                       : `One of your ${freeLookups} free lookups, used only if a phone is found. After those, ${perPhone}.`
@@ -1491,7 +1499,7 @@ export const ContactSheet: React.FC<{
                 <TryAgain cell={phone.status === 'none' ? phone : email}
                   onClick={() => enrich((['phone', 'email'] as const).filter(f => row.enrichment[f].status === 'none'))}
                   disabled={busy || (phone.status === 'none' && !canPay)}
-                  note={phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
+                  note={atCost ? 'Uses your search credits' : phone.status !== 'none' || free ? 'No wallet charge' : `${dollars(price)} only if a phone is found`} className={quiet} />
               </div>
             ) : null}
           </div>
@@ -1532,9 +1540,9 @@ export const ContactSheet: React.FC<{
                   className="w-full bg-[#1A1A1A] border border-[#333333] px-3 py-2 text-white text-base md:text-sm resize-none focus:outline-none focus:border-[#336699]"
                 />
                 <button type="button" onClick={() => (canResearch ? enrich(['research'], question) : onAddFunds())} disabled={busy} className={primary}>
-                  {canResearch ? 'Research' : 'Add funds to research'} · {dollars(researchCents)}
+                  {canResearch ? 'Research' : 'Add funds to research'}{!atCost && ` · ${dollars(researchCents)}`}
                 </button>
-                <p className="text-xs text-gray-500">Charged only when the web has something to say. Balance {dollars(balanceCents)}.</p>
+                {!atCost && <p className="text-xs text-gray-500">Charged only when the web has something to say. Balance {dollars(balanceCents)}.</p>}
               </div>
             )}
           </div>

@@ -12,8 +12,8 @@ import { internal } from "./_generated/api";
 import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
-import { answered, FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
-import { paced, timedFetch, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
+import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
 import { gateUsaTrace } from "./usaTraceGate";
@@ -21,7 +21,7 @@ import { extraSource, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
-import { receiptFetch } from "./outreachReceipts";
+import { type Held, receiptFetch } from "./outreachReceipts";
 import { discoverContacts } from "./waterfallDiscovery";
 import { waterfallOcean } from "./waterfallOcean";
 import { trackTreg, type TregObservation } from "./lib/tregTracking";
@@ -32,9 +32,11 @@ import { note, type Portfolio, type Report } from "./lib/investorDiscovery";
 import { recheckEvidence, oceanGroup, oceanKey, oceanSlot, oceanUnavailable } from "./lib/leadOcean";
 import { officerPlan, officerEvidence } from "./lib/officerSearch";
 import { freeCompany } from "./lib/freeCompany";
-import { starterKey, ownerMatch } from "./lib/ownerSearch";
+import { ownerSearchKey, starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
-import { liteSearch, exaSearch } from "./lib/exa";
+import { liteSearch, keyedSearch, LITE_MICROS, exaSearch } from "./lib/exa";
+import { callClaude } from "./lib/claude";
+import { tregTurns } from "./lib/tregLimits";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
@@ -61,18 +63,21 @@ const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
       : o.errors.join("; ");
 
 /** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
-function webPerson(spend?: (source: string) => Promise<void>): Vendor {
+function webPerson(record?: (micros: number) => Promise<unknown>): Vendor {
+  const ask: typeof callClaude = async body => {
+    const reply = await callClaude(body);
+    if (reply.micros) await record?.(reply.micros);
+    return reply;
+  };
   return {
     name: "claude",
     fields: ["person"],
     connected: true,
     applies: (input) => (input.company ? undefined : "Not a company"),
     trace: async (input) => {
-      await spend?.("claude");
-      const r = await researchOwner(input, WHO_RUNS_IT);
+      const r = await researchOwner(input, WHO_RUNS_IT, ask);
       if (!r.found) return {};
-      await spend?.("claude");
-      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources);
+      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources, ask);
       return person ? { person: { ...person, source: "claude" } } : {};
     },
   };
@@ -154,17 +159,13 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
-  const reviewedRetry = !!(explicit && input.investor && input.company && input.reviewRetry && wanted.every(field => {
-    if (field !== "phone" && field !== "email") return false;
-    const sources = retrySources?.[field];
-    return sources?.length === 1 && sources[0] === "usaskips";
-  }));
+  const setAside: Held = { phones: [], emails: [], marks: new Map() };
   const plan = explicit && direct && input.investor
-    ? buildPersonPlan(ctx, direct, wanted, reviewedRetry) : undefined;
+    ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
   let hold: string | undefined;
   // Record each actual response, including retries, before an adapter can
   // discard a field. Keep the input the vendor saw after officer discovery.
-  const storageState = { failed: false, review: false };
+  const storageState = { failed: false, review: false, held: plan ? setAside : undefined };
   const work = input.investor ? workLookup(async (identity, address) => !!job &&
     ctx.runQuery(internal.waterfallDiscovery.allowed, { job, identity, fields: ["email"], address })) : undefined;
   const paid = spend && queueId ? (source: string, phone = false, who: TraceInput = input) => {
@@ -246,22 +247,30 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
   // A free source's limit stops requests to that source only. The lookup
   // carries on to the sources in its approval, within the same cap.
-  let exaPaused = false, tregPaused = false;
+  let exaPaused = false;
   const lookup = lookupSearch(ctx, direct, () => {
     exaPaused = !!plan;
-  });
+  }, input.atCost ? ownerSearchKey(process.env) : undefined);
   const search: typeof lookup = query => exaPaused ? Promise.resolve([]) : lookup(query);
   const { calls, observed } = observeTreg();
-  const send = memoTreg(current, async (url, init) => {
-    if (tregPaused) return new Response(null, { status: 429 });
-    const response = await observed(url, init);
-    if (response.status === 429) tregPaused = !!plan;
-    return response;
+  // Treg's "ask again in a few seconds" is waited out. Only a tool that is used up is skipped, and the others go on.
+  const treg = tregTurns(observed, {
+    startedAt,
+    turn: () => reserveSlot(ctx)("treg", 100),
+    paused: () => ctx.runQuery(internal.outreach.tregPauses, {}),
+    pause: (source, reason, until) => ctx.runMutation(internal.outreach.pauseTreg, { source, reason, until }),
   });
+  const send = memoTreg(current, treg.send);
+  // Claude is the last to be asked who runs a company. In an approved lookup only the platform
+  // owner's asks it, since its price is known only once it has answered.
+  const ownerClaude = spend && queueId && input.atCost && !retrySources
+    ? (micros: number) => ctx.runMutation(internal.outreach.recordClaude, { queueId, micros }) : undefined;
+  const claude = process.env.ANTHROPIC_API_KEY && (!spend || ownerClaude)
+    ? [{ ...webPerson(ownerClaude), ...(asked?.includes("claude") && { skipNote: MISSED_BEFORE }) }] : [];
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY && !asked?.includes("claude") ? [webPerson(spend)] : [])]
+  const stack = [...own, ...withDiscovery(external, free), ...claude]
     .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
       ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -288,12 +297,12 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const bulkDnc = Boolean((bulk || spend) && queueId && wanted.includes("phone"));
   const requested = wanted.filter((f) => f !== "research");
   const freeCheck = (address: string) => verifyFree(ctx, address, current, send);
-  const checker = verifier(reviewedRetry ? {} : process.env, undefined, paid);
+  const checker = verifier(process.env, undefined, paid);
   const checks = mailboxChecks(freeCheck, checker, current);
   const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
     ? work?.record : undefined;
   const execute = () => direct ? contactWaterfall({
-    prepare: plan?.prepare, hold: () => hold,
+    prepare: plan?.prepare, findPerson: !!input.atCost, hold: () => hold ?? (storageState.review ? IDENTITY_REVIEW : undefined),
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
     linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send, resolveBusiness),
     ocean: listId && oceanKey(listId)
@@ -307,7 +316,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   });
   if (direct && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   // A free search cut short by its limit is not a miss.
-  const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregPaused ? ["treg"] : []), ...(exaPaused || tregPaused ? ["linked"] : [])]);
+  const tregLimited = !!plan && treg.limited();
+  const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregLimited ? ["treg"] : []), ...(exaPaused || tregLimited ? ["linked"] : [])]);
   for (const o of outcomes) o.tries = o.tries.map(t => t.outcome === "miss" && cutShort.has(t.source)
     ? { ...t, outcome: "skipped", note: FREE_LIMIT } : t);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
@@ -331,25 +341,35 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     deliverability = checked.try;
   }
   // The phone step runs before the email step: the contact check's word on the first live email rides on the first phone call.
-  const checkers = phoneCheckers(reviewedRetry ? {} : process.env, undefined, paid);
+  const checkers = phoneCheckers(process.env, undefined, paid);
   const firstEmail = emailsKept[0]?.email;
   let emailCheck: (EmailCheck & { source: string }) | undefined;
   let phonesChecked = false;
   const order: Field[] = ["person", "phone", "email"];
   const retrying = new Set<Field>();
-  // The paid sources had their turn without waiting. A field they left empty
-  // goes back for the free searches once their limit clears.
-  if (plan && queueId && !retrySources && !reviewedRetry && !hold && cutShort.size) {
-    const open = outcomes.filter(o => !o.source && !o.errors.length && o.tries.some(t => t.note === FREE_LIMIT));
-    const waiting: Field[] = open.length ? await ctx.runMutation(internal.outreach.waitForFree, {
-      queueId, fields: open.map(o => ({ field: o.field, tries: o.tries })), asked: answered(outcomes.flatMap(o => o.tries)),
-    }) : [];
-    for (const o of open) if (waiting.includes(o.field)) retrying.add(o.field);
-      else o.errors.push(FREE_LIMIT_ERROR);
+  // A free search at its limit never holds an owner up. The field ends here,
+  // and the next Find asks only what was cut short.
+  if (plan && !retrySources && !hold && cutShort.size) for (const o of outcomes) {
+    if (!o.source && o.errors.every(e => e.endsWith(IDENTITY_REVIEW)) && o.tries.some(t => t.note === FREE_LIMIT)) o.errors.push(FREE_LIMIT_ERROR);
   }
+  // Read before the phone goes to its Do Not Call check, which closes this lookup.
+  const labeled: Found = input.atCost && plan && outcomes.some(o => !o.source && (o.field === "phone" || o.field === "email"))
+    ? await plan.labeled() : {};
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
+    // Nothing better came back: the platform's owner sees what was marked, with its label.
+    const showLabeled = () => {
+      if (o.source) return;
+      const { phones = [], emails = [] } = labeled;
+      if (field === "phone" && phones.length) Object.assign(o, { source: phones[0].source, found: { phones } });
+      if (field === "email" && emails.length) {
+        Object.assign(o, { source: emails[0].source, found: { emails } });
+        emailsKept = emails;
+      }
+    };
+    // One still in line for USASkips gets that turn first.
+    if (!o.tries.some(t => t.source === "usaskips" && t.note === TURN_MISSED)) showLabeled();
     // Credit holds are distinct from misses and transient provider failures.
     const waitsOn = o.source ? undefined : waitingOnCredit(o.tries);
     if (waitsOn) {
@@ -364,6 +384,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
       const again: Field[] = await ctx.runMutation(internal.outreach.backInLine, { queueId, fields: both ? ["phone", "email"] : [field] });
       for (const f of again) retrying.add(f);
       if (again.length) continue;
+      showLabeled();
     }
     // Turned away for now ("slow down"): asked again in a few minutes instead of failed.
     // A throttled or interrupted work search may already have been
@@ -744,8 +765,8 @@ export const tryPerson = internalAction({
   },
 });
 
-async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void, strict=false) {
-  const wait = await ctx.runMutation(internal.outreach.exaSlot, {});
+async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void, strict=false, patience?: number) {
+  const wait = await ctx.runMutation(internal.outreach.exaSlot, patience === undefined ? {} : { patience });
   if (wait < 0) { limited?.(); return []; }
   if (wait > 0) {
     await new Promise(resolve => setTimeout(resolve, wait));
@@ -759,13 +780,43 @@ async function publicSearch(ctx: ActionCtx, query: string, limited?: () => void,
   return result.pages;
 }
 
+// The owner's account answers what the free search would not. Exa allows ten a
+// second, so calls share one line. Undefined when the account cannot help.
+async function accountSearch(ctx: ActionCtx, queueId: TraceArgs["queueId"] & string, query: string, key: string) {
+  for (const last of [false, true]) {
+    const wait = await reserveSlot(ctx)("exa-account", 150);
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    const answer = await keyedSearch(query, key).catch(() => undefined);
+    if (answer === "limited" && !last) {
+      await new Promise(resolve => setTimeout(resolve, 1_500));
+      continue;
+    }
+    if (typeof answer === "string") {
+      console.warn("Exa account search unavailable: " + answer);
+      return;
+    }
+    // A lost reply may still be charged.
+    await ctx.runMutation(internal.outreach.recordOwnerSearch, { queueId, query,
+      micros: answer?.micros ?? LITE_MICROS, ...(answer && { pages: JSON.stringify(answer.pages) }) });
+    return answer?.pages;
+  }
+}
+
 // Cache only for the lifetime of one contact. Distinct queries still use the
 // same deployment-wide pacing, Starter cap and verifier leases as older runs.
-function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">, cooldown?: () => void) {
+function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" | "contactId">> & Pick<TraceArgs,"listId">, cooldown?: () => void, account?: string) {
   const requests = new Map<string, ReturnType<typeof publicSearch>>();
   async function search(query: string) {
     let limited = false;
-    const results = await publicSearch(ctx, query, () => { limited = true; });
+    // Another try reads what the account already answered instead of buying it again.
+    const saved = account && await ctx.runQuery(internal.outreach.ownerSearchPages, { query });
+    if (saved) return JSON.parse(saved) as Awaited<ReturnType<typeof publicSearch>>;
+    const results = await publicSearch(ctx, query, () => { limited = true; }, false, account ? 3_000 : undefined);
+    if (limited && job && account) {
+      const pages = await accountSearch(ctx, job.queueId, query, account);
+      if (!pages) cooldown?.();
+      return pages ?? results;
+    }
     const key = job && limited && starterKey(process.env);
     if (!key || !job || !await ctx.runMutation(internal.outreach.reserveLookupLite, job)) {
       if (limited) cooldown?.();
@@ -951,7 +1002,8 @@ export const searchOwner = internalAction({
     try {
       if (lookup && !pending && (input.phone || input.email || input.age)) {
         let pages;
-        if (starter) {
+        // A pass begun on the older key goes on without it once the owner has their own.
+        if (starter && !ownerSearchKey(process.env)) {
           const key = starterKey(process.env);
           if (!key) return save({wait:"configuration"});
           const result = await liteSearch(lookup.query, key);

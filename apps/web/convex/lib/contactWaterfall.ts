@@ -1,8 +1,8 @@
 // One explicit queue item. Reuse the original field waterfall in stages so a
 // bundled paid trace cannot race a still-unchecked free phone or mailbox.
+import { TURN_MISSED } from "./personalSources";
 import {
   CHECK_AT_MOST,
-  CREDIT_WAIT,
   ReceiptUnavailable,
   dedupeEmails,
   waterfall,
@@ -48,6 +48,8 @@ type Options = {
   vendors: Vendor[];
   prepare?: (who: TraceInput, roster: Person[]) => Promise<ContactPlan>;
   hold?: () => string | undefined;
+  /** Also ask the paid sources that name a company's decision maker when phone or email is wanted too. */
+  findPerson?: boolean;
   reuse?: Reuse;
   progress?: Progress;
   bulkDnc: boolean;
@@ -136,8 +138,7 @@ export async function contactWaterfall(
   let who = options.input;
   let plan: ContactPlan | undefined;
   let roster: Person[] = [];
-  const hold = (source?: string) => options.hold?.() ??
-    (plan?.review && (!source || source !== plan.independentSource) ? SAVED_REPLY_HOLD : undefined);
+  const hold = () => options.hold?.() ?? (plan?.stop ? SAVED_REPLY_HOLD : undefined);
   const held = new Set<Field>();
   const outcomes = new Map<Field, Outcome>();
   const need = (f: Field) => fields.includes(f) && !held.has(f) && !outcomes.get(f)?.source;
@@ -240,9 +241,9 @@ export async function contactWaterfall(
   const initialPerson = who.person;
   // When we know the officer, try the person directly before domain-based fallbacks.
   const personFirst = Boolean(who.person || !who.company);
-  if (personFirst && !plan?.review) await extend("linked", options.linked);
-  if (who.company && !plan?.review) await stage(publicSources, fields);
-  if (!personFirst && !plan?.review) await extend("linked", options.linked);
+  if (personFirst && !plan?.stop) await extend("linked", options.linked);
+  if (who.company && !plan?.stop) await stage(publicSources, fields);
+  if (!personFirst && !plan?.stop) await extend("linked", options.linked);
   // A manager first found by the extended search can also unlock shared records.
   if (!personFirst && who.person && (need("phone") || need("email"))) await stage([], ["email", "phone"]);
   const officer = who.person;
@@ -250,7 +251,7 @@ export async function contactWaterfall(
 
   // A registry can identify a previously unknown officer. That creates a
   // fresh opportunity for shared records and person searches before paid tracing.
-  if (!plan && !hold()) await stage(paid, ["person"]);
+  if ((!plan || (options.findPerson && !who.person)) && !hold()) await stage(paid, ["person"]);
   if (plan && who.person !== initialPerson) await replay();
   if (!officer && who.person && (need("phone") || need("email"))) {
     await stage([], ["email", "phone"]);
@@ -279,17 +280,16 @@ export async function contactWaterfall(
     let stop: string | undefined;
     for (const vendor of orderedContacts(paid)) {
       const open = () => (["email","phone"] as const).filter(f => need(f) && vendor.fields.includes(f));
-      if (!open().length || hold(vendor.name) || stop) continue;
+      if (!open().length || hold() || stop) continue;
       const choices = active.targets(vendor);
       if (!vendor.connected || vendor.skipNote || !choices.length) {
         await stage([!choices.length && vendor.connected && !vendor.skipNote
           ? { ...vendor, skipNote: "No eligible identity for this source" } : vendor], open(), who);
-        if (vendor.skipNote === CREDIT_WAIT) stop = CREDIT_WAIT;
         continue;
       }
       for (const target of choices) {
         const missing = open();
-        if (!missing.length || hold(vendor.name) || stop) break;
+        if (!missing.length || hold() || stop) break;
         const input = {...target.input, requestedFields: missing};
         const step: Vendor = { ...vendor, skipNote: target.note, trace: async (query, field) => {
           const reply = await vendor.trace(query, field);
@@ -297,18 +297,16 @@ export async function contactWaterfall(
         }};
         await stage([step], missing, input);
         for (const field of missing) {
-          const last = outcomes.get(field)?.tries.at(-1);
-          if (last?.outcome === "error" || last?.note === CREDIT_WAIT) {
-            stop = last.note ?? "Review this lookup before continuing.";
-          }
+          // A source that fails, runs out of credit or answers about someone else never holds up the
+          // ones after it. Only a missed turn waits: the owner goes back in line and nothing was sent.
+          if (outcomes.get(field)?.tries.at(-1)?.note === TURN_MISSED) stop = TURN_MISSED;
         }
       }
     }
     for (const f of ["email","phone"] as const) {
       const outcome = outcomes.get(f);
-      const checked = outcome?.tries.some(t => t.source === active.independentSource && t.outcome !== "skipped");
       const reason = held.has(f) ? (outcome?.errors[0] ?? "Check the saved mailbox before continuing.")
-        : (hold(checked ? active.independentSource : undefined) ?? stop);
+        : (hold() ?? stop);
       if (outcome && !outcome.source && reason && !outcome.errors.length) {
         outcome.errors.push(reason);
         outcome.tries.push({source:"lookup", outcome:"skipped", note:reason});
