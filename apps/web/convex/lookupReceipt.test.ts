@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { analyzeReceipt, doNotPursue, labelMarks, withMarks, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, doubt, labelMarks, mismatched, withMarks, isAmbiguousEnformion, isAmbiguousTrace } from "./lib/lookupReceipt";
 import type { TraceInput } from "./lib/skipTrace";
 
 const input: TraceInput = {
@@ -257,4 +257,47 @@ it("turns a mark on the person into a label and leaves everyone else's records a
   // A reply about someone else is never opened up.
   const wrong = JSON.stringify({ name: "Pat Stone", opted_out: true, phones: ["4325550199"] });
   expect(labelMarks(input, wrong).body).toBe(wrong);
+});
+
+describe("replies that don't clearly match", () => {
+  const maybe = "may be someone else";
+  const elsewhere = "address doesn't match, " + maybe, other = "listed under another name, " + maybe;
+  const asked: TraceInput = { ...input, person: { ...input.person!, address: "10 Test St, Midland, TX 79701" } };
+  const reach = { phones: [{ number: "4325550100", type: "Mobile" }], emails: ["dana@example.test"] };
+  const dana = { first_name: "Dana", last_name: "Reyes", ...reach }, pat = { first_name: "Pat", last_name: "Stone", phones: [{ number: "4325550199" }], emails: [] };
+  const read = (source: string, body: unknown) => mismatched(source, asked, JSON.stringify(body));
+
+  it.each([
+    ["usaskips", { found: true, name: "Dana Reyes", current_address: "99 Other Ave, Austin, TX 78701", ...reach }, elsewhere],
+    ["usaskips", { found: true, name: "Pat Stone", current_address: "10 Test St, Midland, TX 79701", ...reach }, other],
+    ["usaskips", { found: true, name: "Dana Reyes", ...reach }, maybe],
+    ["tracerfy", { hit: true, persons: [{ ...dana, first_name: "Pat" }] }, other],
+    ["enformion", { isError: false, person: { name: { firstName: "Pat", lastName: "Stone" }, phones: reach.phones, emails: [{ email: "dana@example.test" }] } }, other],
+  ])("labels what %s sent back", (source, body, marked) => {
+    const found = read(source, body);
+    expect(found.phones).toMatchObject([{ number: "4325550100", source, marked }]);
+    expect(found.emails).toMatchObject([{ email: "dana@example.test", source, marked }]);
+  });
+
+  it("puts the right name first when several people came back", () => {
+    const found = read("tracerfy", { hit: true, persons: [pat, dana, { ...dana, phones: [{ number: "4325550101" }] }] });
+    expect(found.phones?.map(p => [p.number, p.marked])).toEqual([["4325550100", maybe], ["4325550101", maybe], ["4325550199", other]]);
+    expect([undefined, "opted out", maybe, elsewhere, other].map(doubt)).toEqual([0, 0, 1, 1, 2]);
+  });
+
+  it("keeps the stronger label, and never a dead line", () => {
+    expect(read("tracerfy", { hit: true, persons: [{ ...pat, deceased: true }] }).phones?.[0].marked).toMatch(/deceased/i);
+    // The same through the live path, which moves the mark off the person first.
+    const gone = JSON.stringify({ hit: true, persons: [{ ...dana, deceased: true }, pat] });
+    expect(mismatched("tracerfy", asked, labelMarks(asked, gone).body).phones?.map(p => p.marked)).toEqual([expect.stringMatching(/deceased/i), other]);
+    const [flagged, ...rest] = read("tracerfy", { hit: true, persons: [{ ...pat, phones: [{ number: "4325550199", dnc: true, litigator: true }, { number: "4325550198", disconnected: true }] }] }).phones!;
+    expect(flagged).toMatchObject({ dnc: true, litigator: true });
+    expect(rest).toEqual([]);
+  });
+
+  it("returns nothing from an unreadable reply, a miss, or another source", () => {
+    expect(mismatched("tracerfy", asked, "<html>")).toEqual({});
+    expect(read("tracerfy", { hit: false, persons: [pat] })).toEqual({});
+    expect(read("batchdata", { persons: [pat] })).toEqual({ phones: [], emails: [] });
+  });
 });

@@ -1,9 +1,10 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
 import { parseAddressLookup } from "./personalSources";
+import { street } from "./ownerSearch";
 import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
-import { dedupeEmails, rankPhones, sameCompany, splitName, vendors, type Found, type TraceInput } from "./skipTrace";
+import { dedupeEmails, phoneType, rankPhones, sameCompany, splitName, streetAddress, vendors, type Found, type TraceInput } from "./skipTrace";
 
 export type ReceiptAnalysis = {
   billed: "hit" | "miss" | "unknown";
@@ -170,6 +171,54 @@ export function withMarks(found: Found, marks: Map<string, string>): Found {
   return { ...found,
     ...(found.phones && { phones: found.phones.map(p => marks.has(p.number) ? { ...p, marked: marks.get(p.number) } : p) }),
     ...(found.emails && { emails: found.emails.map(e => marks.has(e.email) ? { ...e, marked: marks.get(e.email) } : e) }) };
+}
+
+const DOUBT = "may be someone else";
+const ELSEWHERE = "address doesn't match, " + DOUBT;
+const OTHER_NAME = "listed under another name, " + DOUBT;
+/** How sure we are that a labeled phone or email is this person's: 0 is theirs, 2 is the least sure. */
+export const doubt = (marked?: string) => marked === OTHER_NAME ? 2 : marked?.endsWith(DOUBT) ? 1 : 0;
+
+/** What a reply held in the identity check contains, each with the reason in its label. Only for the platform's owner. */
+export function mismatched(source: string, input: TraceInput, body: string): Found {
+  try {
+    const root: unknown = JSON.parse(body);
+    if (!object(root) || root.error || root.isError || root.found === false || root.hit === false) return {};
+    const people = source === "usaskips" ? rows([root]) : source === "tracerfy" ? rows(root.persons) :
+      source === "enformion" ? rows([root.person]) : [];
+    const { asked, named } = whose(input);
+    const from = streetAddress(input.person?.address) ?? input.mailing;
+    const label = (p: RecordValue) => {
+      if (!asked(p)) return named(p) ? OTHER_NAME : DOUBT;
+      const at = source === "usaskips" && typeof p.current_address === "string" && p.current_address;
+      return at && street(at) !== street([from.address, from.city, from.state, from.zip].filter(Boolean).join(" ")) ? ELSEWHERE : DOUBT;
+    };
+    // labelMarks has already moved "deceased" and the like onto the phones and emails.
+    const already = (r: RecordValue) => typeof r.marked === "string" && r.marked ? r.marked : undefined;
+    const found = people.map(p => {
+      const reason = label(p);
+      const { marked = reason, dnc, litigator } = lift(p);
+      const phones = (Array.isArray(p.phones) ? p.phones : []).flatMap((value: unknown) => {
+        const own = object(value) ? value : { number: value };
+        const said = lift(own);
+        const number = validPhone(String(own.number ?? own.phone ?? ""));
+        if (!number || own.disconnected || own.isConnected === false || own.verified === false || /fax/i.test(String(own.type ?? ""))) return [];
+        return [{ number, source, type: phoneType(own.line_type ?? own.type), marked: said.marked ?? already(own) ?? marked,
+          ...((dnc || said.dnc) && { dnc: true }), ...((litigator || said.litigator) && { litigator: true }) }];
+      });
+      const emails = (Array.isArray(p.emails) ? p.emails : []).flatMap((value: unknown) => {
+        const own = object(value) ? value : { email: value };
+        const said = lift(own);
+        const email = validEmail(String(own.email ?? own.address ?? ""));
+        if (!email || own.invalid || own.verified === false || /invalid|bounce|risky|spam/i.test(String(own.status ?? ""))) return [];
+        return [{ email, source, marked: said.marked ?? already(own) ?? marked }];
+      });
+      return { phones, emails, order: doubt(reason) };
+    }).sort((a, b) => a.order - b.order);
+    return { phones: found.flatMap(f => f.phones), emails: found.flatMap(f => f.emails) };
+  } catch {
+    return {};
+  }
 }
 
 // The live adapter takes everyone with the requested surname, falling back

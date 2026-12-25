@@ -91,11 +91,8 @@ export const openToLook = (c: LookupCell, now = Date.now()) =>
 export function lookupFields(row: OutreachContact): OutreachField[] {
   const fields: OutreachField[] = [];
   if (row.company && openToLook(row.enrichment.person)) fields.push('person');
-  // A new source for the person behind the company also reopens what nobody could find without a name.
-  const newName = !!row.company && newSourcesOnly(row.enrichment.person).length > 0;
-  const open = (c: LookupCell) => openToLook(c) || (newName && c.status === 'none');
-  if (open(row.enrichment.phone)) fields.push('phone');
-  if (open(row.enrichment.email)) fields.push('email');
+  if (openToLook(row.enrichment.phone)) fields.push('phone');
+  if (openToLook(row.enrichment.email)) fields.push('email');
   return fields;
 }
 /** Nobody to call: no phone found, or every number found is Do Not Call or a litigator. The mailing address is always there. */

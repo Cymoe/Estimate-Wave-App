@@ -11,7 +11,7 @@ import { isSampleAddress } from "./lib/emailOutreach";
 import { bundledSources as sources } from "./lib/fieldPlan";
 import { validEmail, validPhone } from "./lib/individualProviders";
 import { knownFor, knownOf } from "./outreach";
-import { analyzeReceipt, doNotPursue, isAmbiguousTrace, labelMarks, withMarks } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousTrace, labelMarks, mismatched, withMarks } from "./lib/lookupReceipt";
 import { officerName, personAttemptKey } from "./lib/personAlternatives";
 import { personalRequest } from "./lib/personalSources";
 import { open } from "./lib/secretBox";
@@ -99,7 +99,7 @@ function subject(input: TraceInput) {
   return JSON.stringify([word(input.name), word(input.company), word(who?.name), word(input.person?.via)]);
 }
 
-type Evidence = { source: string; key?: string; review: boolean; stop?: boolean; found?: Found; owner?: string; expires?: number; zip?: string };
+type Evidence = { source: string; key?: string; review: boolean; stop?: boolean; found?: Found; doubtful?: Found; owner?: string; expires?: number; zip?: string };
 // The purchase key intentionally ignores ZIP corrections. A conflicting ZIP
 // still invalidates personal evidence, even when a new purchase is blocked.
 function sameZip(row: Evidence, input: TraceInput) {
@@ -134,7 +134,8 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput, h
     if (!owner) return hold;
     // A saved doubt stands unless the mark was all of it.
     const markOnly = labeled && body !== JSON.stringify(JSON.parse(saved.body)) && !(source === "tracerfy" && isAmbiguousTrace(saved.input, body));
-    if (answer.reason || (row.reason && !markOnly)) return { ...hold, stop: doNotPursue(saved.input, body) };
+    if (answer.reason || (row.reason && !markOnly)) return { ...hold, stop: doNotPursue(saved.input, body),
+      ...(labeled && { owner, doubtful: mismatched(source, saved.input, body), zip: personalRequest(source, saved.input)?.zip }) };
     const read = withMarks(answer.found, labeled?.marks ?? new Map());
     const found = {
       phones: read.phones?.map(p => ({ ...p, receiptId: row._id })),
@@ -177,6 +178,8 @@ export async function savedContactEvidence(
   const coveredKeys = unique(rows.flatMap(r => r.key ? [r.key] : []));
   const reviewKeys = unique(rows.flatMap(r => r.review && r.key ? [r.key] : []));
   const result = { ...empty, covered, review, coveredKeys, reviewKeys, ...(relevant.some(r => r.stop) && { stop: true }) };
+  // Already paid for, but not clearly this person: shown with its label if nothing better turns up.
+  if (held && who) for (const r of relevant) if (r.doubtful && r.key && r.owner === who && sameZip(r, input)) holdFlagged(held, r.doubtful, input);
   const usable = relevant.filter(r => !review.includes(r.source) && r.found);
   if (!usable.some(r => r.found?.phones?.length || r.found?.emails?.length)) return result;
   if (held) for (const r of usable) if (sameZip(r, input)) holdFlagged(held, r.found!, input);
