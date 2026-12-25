@@ -128,11 +128,13 @@ A mark on a relative, someone else or a single number does not.
 That stop applies to other accounts. For the platform's owner a mark only adds a
 label ("opted out", "reported deceased"): the search goes on and every phone and
 email found for the right person is shown, marked ones once no source had a
-better one. Our own do-not-contact lists work the same way. A labeled phone or
+better one. A reply that doesn't clearly match the person asked for is shown the
+same way, labeled "address doesn't match, may be someone else" or "listed under
+another name, may be someone else". A saved one appears on the next Find without
+being bought again. Our own do-not-contact lists work the same way. A labeled phone or
 email never counts as ready to call and is never emailed, texted or sent to
 Leads on its own. A number whose check failed says "DNC not checked", and the
-next Find checks it again without buying it. A reply about someone else is still
-held. Other accounts still see only checked numbers.
+next Find checks it again without buying it. Other accounts still see only checked numbers.
 
 When a free search reaches its limit, nobody waits for it. The approved paid
 sources continue and the owner finishes with what was found. An owner still
@@ -194,11 +196,8 @@ again when the plan changes.
   For example, if a $20 approval has $19.90 reserved for tracing, only
   five more two-cent checks fit.
 - Missing or invalid rates block that provider. Invalid JSON blocks all paid
-  requests. Variable-price Claude research is skipped in contact
-  lookups, except the platform owner's. There it is asked last, only about a
-  company nobody else could name a person for, and its actual price is added
-  to the lookup's cost. OpenSOSData is asked first. Neither is asked again
-  within 30 days of a miss.
+  requests. Contact lookups never ask Claude. OpenSOSData is not asked
+  again within 30 days of a miss.
   No rates are supplied by the browser.
 
 ### Provider settings

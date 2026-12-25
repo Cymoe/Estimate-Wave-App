@@ -1,4 +1,4 @@
-import { askingText, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, sourceName } from '../format';
+import { askingText, callOk, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, reachOf, sourceName } from '../format';
 
 it('limits recent misses to untried sources until the exact monthly refresh boundary', () => {
   const miss = { status: 'none', at: '2026-01-01T00:00:00Z' };
@@ -57,9 +57,8 @@ it('opens an owner again at once when the free searches were cut short', () => {
   expect(askingText('free-limit')).toBe('Finishing up');
 });
 
-test('a new source for the person behind a company also reopens a recent miss on phone and email', () => {
-  const none = { status: 'none', at: new Date().toISOString() };
-  const row = (person: object) => ({ company: 'Mesa LLC', enrichment: { person, phone: none, email: { status: 'found' } } }) as unknown as Parameters<typeof lookupFields>[0];
-  expect(lookupFields(row(none))).toEqual([]);
-  expect(lookupFields(row({ ...none, retrySources: ['claude'] }))).toEqual(['person', 'phone']);
+test('a phone or email that may be someone else never counts as ready to use', () => {
+  const marked = 'listed under another name, may be someone else';
+  expect(callOk({ marked })).toBe(false);
+  expect(reachOf({ phones: [{ marked }], emails: [{ marked }], enrichment: { phone: { status: 'found' } } })).toBe('mail');
 });

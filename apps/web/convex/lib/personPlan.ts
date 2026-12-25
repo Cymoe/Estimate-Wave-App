@@ -8,6 +8,7 @@ import { savedContactEvidence, type SavedEvidenceCache } from "../savedContactEv
 import { validEmail, validPhone } from "./individualProviders";
 import { companyAlternatives, officerName, personAlternatives, personAttemptKey } from "./personAlternatives";
 import { personalSource } from "./fieldPlan";
+import { doubt } from "./lookupReceipt";
 import { dedupeEmails, rankPhones, type TraceInput, type Field, type Found, type Person, type Vendor } from "./skipTrace";
 
 type Job = { contactId: Id<"outreachContacts">; queueId: Id<"outreachQueue">; listId?: Id<"outreachLists"> };
@@ -132,10 +133,15 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], he
   async function labeled(): Promise<Found> {
     const phones: Held["phones"] = [], emails: Held["emails"] = [];
     if (stopped) return {};
-    for (const p of rankPhones(held.phones)) {
+    // Surest first. A doubtful copy never puts its label on something known to be this person's.
+    const bySure = <T extends { marked?: string }>(items: T[], tidy: (items: T[]) => T[]) =>
+      [0, 1, 2].flatMap(n => tidy(items.filter(i => doubt(i.marked) === n).map(i => ({ ...i }))));
+    for (const p of bySure(held.phones, rankPhones)) {
+      if (phones.some(x => x.number === p.number)) continue;
       if (phones.length < 3 && await permitted({ number: p.number, labeled: true })) phones.push({ ...p, ...mark(p, p.number) });
     }
-    for (const e of dedupeEmails(held.emails)) {
+    for (const e of bySure(held.emails, dedupeEmails)) {
+      if (emails.some(x => x.email === e.email)) continue;
       if (emails.length >= 3 || !await permitted({ address: e.email, labeled: true })) continue;
       const { marked = await permitted({ address: e.email }) ? undefined : "asked not to be emailed" } = { ...e, ...mark(e, e.email) };
       emails.push({ ...e, ...(marked && { marked }) });

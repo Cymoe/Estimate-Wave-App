@@ -7,7 +7,7 @@ import { action, internalMutation, internalQuery, query, type ActionCtx, type Mu
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
 import { forOfficer } from "./lib/emailOutreach";
 import { bundledSources } from "./lib/fieldPlan";
-import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace, labelMarks, withMarks } from "./lib/lookupReceipt";
+import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace, labelMarks, mismatched, withMarks } from "./lib/lookupReceipt";
 import { open, seal } from "./lib/secretBox";
 import { ReceiptUnavailable, type Found, type TraceInput } from "./lib/skipTrace";
 
@@ -112,6 +112,8 @@ export function receiptFetch(ctx: ActionCtx, queueId: Job["queueId"], contactId:
       }
       closed = (ambiguous || !!reason) && doNotPursue(input, body);
       if (!ambiguous && !reason && storageState.held) holdFlagged(storageState.held, found, input);
+      // Not clearly this person: the search goes on, and the platform's owner sees it labeled if nothing better turns up.
+      else if (labeled && storageState.held) holdFlagged(storageState.held, mismatched(source, input, body), input);
       const candidatePhones = found.phones?.length ?? 0;
       const candidateEmails = found.emails?.length ?? 0;
       let needsCheck = (source === "usaskips" && billed !== "miss") || source === "millionphones";

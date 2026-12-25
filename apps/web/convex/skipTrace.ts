@@ -35,9 +35,8 @@ import { freeCompany } from "./lib/freeCompany";
 import { ownerSearchKey, starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
 import { liteSearch, keyedSearch, LITE_MICROS, exaSearch } from "./lib/exa";
-import { callClaude } from "./lib/claude";
 import { tregTurns } from "./lib/tregLimits";
-import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
+import { researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
 import { sampleFor, sampleIndex, sampleStack } from "./lib/outreachSample";
@@ -61,27 +60,6 @@ const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
     : field !== "research" && isBusy(o.errors)
       ? `Still turned away after ${BUSY_RETRY_MS.length} more tries a few minutes apart (no answer in time, too many searches at once, or the month's allowance used up). Try again later. (${o.errors.join("; ")})`
       : o.errors.join("; ");
-
-/** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
-function webPerson(record?: (micros: number) => Promise<unknown>): Vendor {
-  const ask: typeof callClaude = async body => {
-    const reply = await callClaude(body);
-    if (reply.micros) await record?.(reply.micros);
-    return reply;
-  };
-  return {
-    name: "claude",
-    fields: ["person"],
-    connected: true,
-    applies: (input) => (input.company ? undefined : "Not a company"),
-    trace: async (input) => {
-      const r = await researchOwner(input, WHO_RUNS_IT, ask);
-      if (!r.found) return {};
-      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources, ask);
-      return person ? { person: { ...person, source: "claude" } } : {};
-    },
-  };
-}
 
 /**
  * What this lookup learned about the sources' credit: one that said it's out is held (its lookups wait); one that was
@@ -267,16 +245,10 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     pause: (source, reason, until) => ctx.runMutation(internal.outreach.pauseTreg, { source, reason, until }),
   });
   const send = memoTreg(current, treg.send);
-  // Claude is the last to be asked who runs a company. In an approved lookup only the platform
-  // owner's asks it, since its price is known only once it has answered.
-  const ownerClaude = spend && queueId && input.atCost && !retrySources
-    ? (micros: number) => ctx.runMutation(internal.outreach.recordClaude, { queueId, micros }) : undefined;
-  const claude = process.env.ANTHROPIC_API_KEY && (!spend || ownerClaude)
-    ? [{ ...webPerson(ownerClaude), ...(asked?.includes("claude") && { skipNote: MISSED_BEFORE }) }] : [];
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...claude]
+  const stack = [...own, ...withDiscovery(external, free)]
     .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
       ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
   // Our own records always get their turn; "not connected" is about the outside sources.

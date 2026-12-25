@@ -903,48 +903,118 @@ test.each(["live", "saved"])("the platform owner gets a person marked opted out,
   expect(addressFor(c.emails, c.person?.name)).toBeUndefined();
 });
 
-test.each(["owner", "client", "named"])("Claude is the last to name who runs a company, on the platform owner's lists only (%s)", async who => {
+test.each(["owner", "client"])("a lookup never asks Claude who runs a company, %s", async who => {
   const { t, as, organizationId, target, responses, userId } = await fixture();
   responses.pages = [];
   vi.stubEnv("ANTHROPIC_API_KEY", "fixture-only");
   vi.stubEnv("LEADMAGIC_API_KEY", "");
-  if (who !== "client") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  if (who === "owner") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  vi.stubEnv("TX_COMPTROLLER_API_KEY", "fixture-only");
   const at = new Date().toISOString();
-  const none = { status: "none" as const, at, tries: [{ source: "opensosdata", outcome: "miss" as const }] };
-  await t.run(ctx => ctx.db.patch(target.contactId, { person: undefined, enrichment: { person: none, phone: { status: "locked" }, email: none } }));
+  // As the rejected key left it: the next Find settles it instead of offering Try again for good.
+  const failed = { status: "failed" as const, at, error: "claude: invalid x-api-key", tries: [{ source: "claude", outcome: "error" as const, note: "invalid x-api-key" }] };
+  await t.run(ctx => ctx.db.patch(target.contactId, { person: undefined, enrichment: { person: failed, phone: { status: "locked" }, email: { status: "locked" } } }));
   const original = fetch;
-  let asked = 0;
+  const asked: string[] = [];
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
-    if (String(url) !== "https://api.anthropic.com/v1/messages") return original(url, init);
-    asked++;
-    if (who === "named") return Response.json({ stop_reason: "end_turn", usage: { input_tokens: 1_000, output_tokens: 100 }, content: [{ type: "text",
-      text: JSON.parse(String(init?.body)).tools ? "The Texas filing lists Dana Reyes as managing member.\nSources: https://sos.example/mesa" : JSON.stringify({ found: true, name: "Dana Reyes", title: "Managing member" }) }] });
-    return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: "NOTHING FOUND. Checked the filings." }],
-      usage: { input_tokens: 10_000, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 5_000, output_tokens: 500, server_tool_use: { web_search_requests: 3 } } });
+    asked.push(String(url));
+    return /comptroller|data\.texas\.gov/.test(String(url)) ? Response.json({ data: [] }) : original(url, init);
   }));
-  const offer = async () => (await as.query(api.outreach.contacts, { organizationId })).rows[0].enrichment.person;
-  const go = async (runKey: string) => {
-    await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], fields: ["person", "email"], providerBudget: { runKey, capCents: 5 } });
+  await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], fields: ["person", "email"], providerBudget: { runKey: "find", capCents: 5 } });
+  const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+  await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+  expect(asked.filter(u => u.includes("anthropic"))).toEqual([]);
+  const { person } = (await as.query(api.outreach.contacts, { organizationId })).rows[0].enrichment;
+  expect(person.status).toBe("none");
+  expect(person.tries?.some(x => x.source === "claude")).toBe(false);
+  expect(person).not.toHaveProperty("retrySources");
+});
+
+const maybe = "may be someone else";
+test.each([
+  ["address", { found: true, credits_charged: 1, name: "Dana Reyes", current_address: "99 Other Ave, Austin, TX 78701" }, "address doesn't match, " + maybe],
+  ["name", { found: true, credits_charged: 1, name: "Pat Stone", current_address: "10 Test Street, Midland, TX 79701" }, "listed under another name, " + maybe],
+  ["client", { found: true, credits_charged: 1, name: "Pat Stone", current_address: "10 Test Street, Midland, TX 79701" }, undefined],
+  ["saved", { found: true, credits_charged: 1, name: "Pat Stone", current_address: "10 Test Street, Midland, TX 79701" }, "listed under another name, " + maybe],
+] as const)("a paid reply that doesn't clearly match is shown with its label, never bought twice, %s", async (mode, reply, label) => {
+  const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
+  const { t, as, organizationId, target, responses, userId } = await fixture(person);
+  responses.pages = [];
+  enableSearch();
+  const role = () => t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  if (mode === "address" || mode === "name") await role();
+  const original = fetch;
+  let bought = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (url !== usaTrace) return original(url, init);
+    bought++;
+    return Response.json({ ...reply, phones: [], emails: ["found@fixture.example"] });
+  }));
+  const find = async (runKey: string) => {
+    await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], bulk: true, fields: ["email"], providerBudget: { runKey, capCents: 24 } });
     const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
     await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+    return (await t.run(ctx => ctx.db.get(target.contactId)))!;
   };
-  if (who !== "client") expect(await offer()).toMatchObject({ retrySources: ["claude"] });
-  else expect(await offer()).not.toHaveProperty("retrySources");
-  await go("first");
-  if (who === "named") {
-    const c = await t.run(ctx => ctx.db.get(target.contactId));
-    expect(c?.person).toMatchObject({ name: "Dana Reyes", source: "claude" });
-    expect(await t.run(async ctx => (await ctx.db.query("outreachBudgets").collect())[0].providers.find(p => p.source === "claude"))).toMatchObject({ units: 2, usedMicros: 12_000 });
+  let c = await find("first");
+  if (mode === "saved") {
+    // Set aside before this change, then found again on the next Find.
+    expect(c.emails).toBeUndefined();
+    await role();
+    vi.setSystemTime(Date.now() + 5_000);
+    c = await find("second");
+  }
+  expect(bought).toBe(1);
+  if (!label) return void expect(c.emails).toBeUndefined();
+  expect(c.enrichment?.email.status).toBe("found");
+  expect(c.emails).toMatchObject([{ email: "found@fixture.example", source: "usaskips", marked: label }]);
+  expect(addressFor(c.emails)).toBeUndefined();
+});
+
+test.each(["enformion", "tracerfy", "better"])("a reply about another name shows from any source, now or from an earlier Find, unless a better one arrives, %s", async mode => {
+  const { t, as, organizationId, target, responses, userId } = await fixture({ ...officer, address: "10 Test Street, Midland, TX 79701" });
+  responses.pages = [];
+  enableSearch();
+  if (mode !== "better") vi.stubEnv("USASKIPS_API_KEY", "");
+  else vi.stubEnv("ZEROBOUNCE_API_KEY", "mock-key");
+  if (mode === "enformion") { vi.stubEnv("ENFORMION_AP_NAME", "mock-name"); vi.stubEnv("ENFORMION_AP_PASSWORD", "mock-key"); }
+  else vi.stubEnv("TRACERFY_API_KEY", "mock-key");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, tracerfy: 100_000, enformion: 250_000, zerobounce: 10_000 }));
+  const role = (role: "super_admin" | "user") => t.run(ctx => ctx.db.patch(userId, { role }));
+  const original = fetch;
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) === exa) return original(url, init);
+    if (String(url).includes("zerobounce")) return Response.json({ status: "valid" });
+    asked.push(String(url));
+    if (url === usaTrace) return Response.json({ found: true, credits_charged: 1, name: "Pat Stone", current_address: "10 Test Street, Midland, TX 79701", phones: [], emails: ["other@fixture.example"] });
+    if (mode === "enformion") return Response.json({ isError: false, person: { name: { firstName: "Pat", lastName: "Stone" }, phones: [], emails: [{ email: "other@fixture.example" }] } });
+    const right = mode === "better";
+    return Response.json({ hit: true, credits_deducted: 5, persons: [{ first_name: right ? "Dana" : "Pat", last_name: right ? "Reyes" : "Stone", phones: [], emails: [right ? "right@fixture.example" : "other@fixture.example"] }] });
+  }));
+  const find = async (runKey: string) => {
+    await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], bulk: true, fields: ["email"], providerBudget: { runKey, capCents: 60 } });
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+    return (await t.run(ctx => ctx.db.get(target.contactId)))!;
+  };
+  if (mode === "better") {
+    await role("super_admin");
+    const c = await find("first");
+    expect(c.emails?.map(e => [e.email, e.marked])).toEqual([["right@fixture.example", undefined]]);
     return;
   }
-  expect(asked).toBe(who === "owner" ? 1 : 0);
-  const budgets = () => t.run(ctx => ctx.db.query("outreachBudgets").collect());
-  const cost = (await budgets())[0].providers.find(p => p.source === "claude");
-  // 40,000 in, 5,000 cache writes, 1,000 cache reads, 10,000 out and 30,000 for three searches.
-  if (who === "owner") expect(cost).toMatchObject({ units: 1, usedMicros: 86_000 });
-  else expect(cost).toBeUndefined();
-  // Another try inside the month does not pay for the same answer again.
-  await go("second");
-  expect(asked).toBe(who === "owner" ? 1 : 0);
-  expect(await offer()).not.toHaveProperty("retrySources");
+  // A client's lookup holds it back; the platform's owner finds the saved reply without another purchase.
+  expect((await find("first")).emails).toBeUndefined();
+  expect(asked).toHaveLength(1);
+  await role("super_admin");
+  vi.setSystemTime(Date.now() + 5_000);
+  const c = await find("second");
+  expect(asked).toHaveLength(1);
+  expect(c.emails).toMatchObject([{ email: "other@fixture.example", source: mode, marked: "listed under another name, " + maybe }]);
+  // Sending the owner to Leads leaves the doubtful email out.
+  await as.mutation(api.outreach.sendToLeads, { organizationId, contactId: target.contactId });
+  const leads = await t.run(ctx => ctx.db.query("leads").collect());
+  expect(leads).toHaveLength(1);
+  expect(JSON.stringify(leads)).not.toContain("other@");
 });
