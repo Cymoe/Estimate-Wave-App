@@ -150,7 +150,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     return fields.includes("research") ? await run(ctx, { contactId, fields: ["research"], queueId, bulk, listId, unified }) : undefined;
   }
   const setAside: Held = { phones: [], emails: [], marks: new Map() };
-  const plan = explicit && direct && input.investor
+  const plan = explicit && direct && input.fullPlan
     ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
   // Someone sent on a list last turn: use that answer before asking anyone else.
   if (plan && queueId && !await listFinished(ctx, contactId, startedAt)) {
