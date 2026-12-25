@@ -1068,7 +1068,7 @@ export const fillList = internalMutation({
   handler: async (ctx, { listId, offset, target }) => {
     const list = await ctx.db.get(listId);
     // Deleted while it was still filling: nothing more to add.
-    if (!list || list.research || list.removing) return null;
+    if (!list || list.research || list.prospectTrade || list.removing) return null;
     const built = await buildRows(ctx, list.definition, offset, Math.min(FILL_ROWS, target - offset));
     await addRows(ctx, list.organizationId, listId, list.definition.who, built.rows, nowIso());
     const next = built.next;
@@ -1235,6 +1235,7 @@ export const extend = mutation({
     const list = await ctx.db.get(listId);
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
+    if (list.prospectTrade) fail("INVALID", "Add businesses to this list in Prospects.");
     if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
     // The background fill is still adding this list's first owners: the next page would run into it.
     if (list.filling) fail("INVALID", "Still adding owners to this list; load more once it's done");
@@ -1276,7 +1277,7 @@ export const refreshLists = internalMutation({
     const onPlan = new Map<Id<"organizations">, boolean>();
     let due = 0;
     for (const l of page.page) {
-      if (l.research || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land" && l.definition.who !== "wholesale")) continue;
+      if (l.research || l.prospectTrade || l.archivedAt || l.filling || l.removing || (landOnly && l.definition.who !== "land" && l.definition.who !== "wholesale")) continue;
       const since = l.refreshedAt ?? l.createdAt;
       const changed = [await stampOf(ownersSource(l.definition.county)), DAILY_KINDS.has(l.definition.who) && l.definition.county === COUNTY ? await stampOf(REFRESH_SOURCE) : undefined];
       if (!changed.some((at) => at !== undefined && at > since)) continue;
@@ -1310,7 +1311,7 @@ export const refreshList = internalMutation({
   },
   handler: async (ctx, a) => {
     const list = await ctx.db.get(a.listId);
-    if (!list || list.research || list.archivedAt || list.filling || list.removing) return null;
+    if (!list || list.research || list.prospectTrade || list.archivedAt || list.filling || list.removing) return null;
     const startedAt = a.startedAt ?? nowIso();
     const offset = a.offset ?? 0;
     const limit = Math.min(MAX_ROWS, Math.max(1, list.definition.limit ?? DEFAULT_ROWS));
@@ -3028,7 +3029,7 @@ const alwaysStays = (c: Doc<"outreachContacts">, leadGone: boolean) => Boolean(c
  * lists it's on (none: "Not on a list"), its company family (sister entities) and its mailing address (the same
  * people behind two owners). Written wherever listIds is, and by backfillFiling for owners saved before.
  */
-function filing(c: Pick<Doc<"outreachContacts">, "name" | "company" | "mailing" | "listIds" | "person">) {
+export function filing(c: Pick<Doc<"outreachContacts">, "name" | "company" | "mailing" | "listIds" | "person">) {
   return { onLists: c.listIds.length, family: c.company ? familyKey(c.name) : undefined, mail: mailKey(c.mailing), home: homeKey(c.person) };
 }
 /** A decision maker's own address as a key, to find the same person behind another owner. */
@@ -3105,7 +3106,7 @@ export const backfillFiling = internalMutation({
   },
 });
 
-async function dropOwner(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
+export async function dropOwner(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
   await clearProgress(ctx, contactId, ["phone", "email", "person", "research"]);
   await leaveLists(ctx, contactId);
   const candidate = await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", q => q.eq("contactId", contactId)).first();
@@ -4480,7 +4481,7 @@ export const lookUpList = internalMutation({
     const now = nowIso();
     const asked: string[] = [];
     for (const org of await ctx.db.query("organizations").take(50)) {
-      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => !l.research && l.definition.who === who);
+      const lists = (await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", org._id)).collect()).filter((l) => !l.research && !l.prospectTrade && l.definition.who === who);
       if (!lists.length) continue;
       const ids = new Set(lists.map((l) => l._id as string));
       const contacts = (await contactsOf(ctx, org._id)).filter((c) => c.listIds.some((id) => ids.has(id)));
@@ -4753,6 +4754,7 @@ export const contactForTrace = internalQuery({
       person: madeUp ? undefined : c.person,
       ...(c.property ? { property: { address: c.property.address, city: cityOf(await countyOfOwner(ctx, c)), state: "TX", zip: undefined as string | undefined } } : {}),
       mailing: c.mailing,
+      ...(c.website ? { website: c.website } : {}),
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),

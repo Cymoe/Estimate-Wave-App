@@ -135,6 +135,78 @@ test("a tab opens with 100 companies and gives more when asked", async () => {
   expect(await s.list("call", { search: "Roofer", limit: 200 })).toHaveLength(130);
 });
 
+describe("the same companies in Outreach", () => {
+  const contacts = (s: Awaited<ReturnType<typeof start>>) => s.t.run((ctx) => ctx.db.query("outreachContacts").collect());
+  const lists = (s: Awaited<ReturnType<typeof start>>) => s.t.run((ctx) => ctx.db.query("outreachLists").collect());
+
+  test("a list a trade, with the phone, email, site and place the file came with", async () => {
+    const s = await start([
+      row(1, { company: "Bondoc Roofing: San Antonio Roofing Company", email: "office@bondoc.example", website: "https://www.bondoc.example/?utm=1", address: "12 Main St, San Antonio, TX 78201", city: "San Antonio", rating: 4.9 }),
+      row(2),
+      row(3, { trade: "solar" }),
+    ]);
+    expect((await lists(s)).map((l) => [l.title, l.rowCount]).sort()).toEqual([["Roofing companies", 2], ["Solar companies", 1]]);
+    const [c] = await contacts(s);
+    expect(c).toMatchObject({ name: "Bondoc Roofing", company: "Bondoc Roofing", website: "bondoc.example", mailing: { address: "12 Main St", city: "San Antonio", state: "TX", zip: "78201" }, onLists: 1 });
+    expect([c.phones?.[0].number, c.emails?.[0].email, c.enrichment?.email?.status]).toEqual(["4325550101", "office@bondoc.example", "found"]);
+    expect((await contacts(s))[1].enrichment?.email?.status).toBe("locked");
+  });
+
+  test("companies loaded before are filed on the next load, once, with the better email", async () => {
+    const s = await start([row(1, { email: "old@peak.example" })]);
+    await s.as.mutation(api.organizations.update, { id: s.organizationId, data: { name: "Webb Leads" } });
+    await s.t.run(async (ctx) => {
+      for (const t of ["outreachContacts", "outreachMembers", "outreachLists"] as const) for (const d of await ctx.db.query(t).collect()) await ctx.db.delete(d._id);
+      for (const p of await ctx.db.query("prospects").collect()) await ctx.db.patch(p._id, { contactId: undefined });
+    });
+    const load = { company: "Webb Leads", importId: "owner-0002", csv: "Company,Phone,Vertical,Email\nRoofer 1,4325550101,roofing,info@peak.example\n" };
+    expect((await s.t.query(internal.prospects.verifyList, load)).here).toBe(0);
+    for (let i = 0; i < 2; i++) await s.t.mutation(internal.prospects.loadList, load);
+    expect(await s.t.query(internal.prospects.verifyList, load)).toEqual({ rows: 1, here: 1 });
+    expect((await contacts(s)).map((c) => c.emails?.[0].email)).toEqual(["info@peak.example"]);
+    expect((await s.list("call"))[0].email).toBe("info@peak.example");
+    expect((await s.t.run((ctx) => ctx.db.get(s.organizationId)))?.toolsUnlockedAt).toBeTruthy();
+  });
+
+  test("what a lookup finds shows on the call, and an email learned on a call goes to Outreach", async () => {
+    const s = await start([row(1)]);
+    const [c] = await contacts(s);
+    await s.t.run((ctx) => ctx.db.patch(c._id, { emails: [{ email: "found@peak.example", source: "exa", verified: true }], person: { name: "Ana Diaz", source: "tx-comptroller" } }));
+    const [p] = await s.list("call");
+    expect([p.email, p.contactName]).toEqual(["found@peak.example", "Ana Diaz"]);
+    await s.as.mutation(api.prospects.update, { organizationId: s.organizationId, id: p._id, contactName: "Ana", email: "ana@peak.example" });
+    expect((await contacts(s))[0].emails?.map((e) => e.email)).toEqual(["ana@peak.example", "found@peak.example"]);
+  });
+
+  test("the list opens in Outreach and its missing emails can be looked up there", async () => {
+    const s = await start([row(1, { website: "https://peak.example", city: "Midland" }), row(2, { email: "info@mesa.example" })]);
+    await s.t.run((ctx) => ctx.db.patch(s.organizationId, { toolsUnlockedAt: "2026-12-01T00:00:00.000Z" }));
+    const [c] = await contacts(s);
+    const [list] = await s.as.query(api.outreach.lists, { organizationId: s.organizationId });
+    expect(list).toMatchObject({ title: "Roofing companies", rowCount: 2 });
+    await s.as.mutation(api.outreach.enrich, { organizationId: s.organizationId, contactIds: [c._id], fields: ["person", "email"] });
+    const asked = await s.t.query(internal.outreach.contactForTrace, { contactId: c._id });
+    expect(asked).toMatchObject({ company: "Roofer 1", website: "peak.example", mailing: { city: "Midland", state: "TX" }, fields: ["person", "email"] });
+  });
+
+  test("someone who says no on a call isn't emailed after", async () => {
+    const s = await start([row(1, { email: "info@peak.example" })]);
+    const [p] = await s.list("call");
+    await s.log(p._id, "not_interested");
+    expect((await contacts(s))[0].status).toBe("not_interested");
+    expect((await s.t.run((ctx) => ctx.db.query("emailOptOuts").collect())).map((o) => o.email)).toEqual(["info@peak.example"]);
+  });
+
+  test("undoing an import takes them off, except one already worked in Outreach", async () => {
+    const s = await start([row(1), row(2)]);
+    const [c] = await contacts(s);
+    await s.t.run((ctx) => ctx.db.patch(c._id, { note: "Met at the expo" }));
+    await s.as.mutation(api.prospects.undoImport, { organizationId: s.organizationId, importId: IMPORT });
+    expect((await contacts(s)).map((x) => x._id)).toEqual([c._id]);
+    expect((await lists(s))[0].rowCount).toBe(1);
+  });
+});
+
 describe("calls", () => {
   test("nobody picks up: back the next day after the new ones, and left alone after three", async () => {
     const s = await start([row(1), row(2)]);

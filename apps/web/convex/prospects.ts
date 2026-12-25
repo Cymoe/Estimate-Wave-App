@@ -10,7 +10,10 @@ import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso, requireMember, requireStaff } from "./lib/access";
 import { CALL_WINDOW_DAYS, MAX_TRIES, callingHours, centralMidnight } from "./lib/calls";
 import { createOrganizationWithOwner } from "./lib/organizations";
-import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, readProspects, type ProspectStatus } from "./lib/prospects";
+import { optOutAddress } from "./emailOutreach";
+import { dropOwner, filing, roomFor } from "./outreach";
+import { toolsUnlocked } from "./lib/tools";
+import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
 import { prospectOutcome } from "./schema";
 
@@ -54,6 +57,94 @@ async function move(ctx: MutationCtx, p: Doc<"prospects">, status: ProspectStatu
   }
 }
 
+// ---- The same business in Outreach ----
+// Every prospect is also a contact on an ordinary Outreach list, one list a
+// trade, so its email and owner are found and it's emailed the way every other
+// list is. Prospects is the calling side: what a call says is told to the
+// contact, and what a lookup finds shows on the call.
+
+async function outreachList(ctx: MutationCtx, organizationId: Id<"organizations">, trade: string, createdBy: Id<"users">) {
+  const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
+  const here = lists.find((l) => l.prospectTrade === trade && !l.removing);
+  if (here) return here._id;
+  return await ctx.db.insert("outreachLists", {
+    organizationId,
+    prospectTrade: trade,
+    title: listTitle(trade),
+    definition: { county: "Texas", who: "custom" },
+    rowCount: 0,
+    total: 0,
+    done: 0,
+    truncated: false,
+    createdBy,
+    createdAt: nowIso(),
+  });
+}
+
+/** Puts a prospect on its trade's list, with the phone and email the file came with as already found. */
+async function file(ctx: MutationCtx, listId: Id<"outreachLists">, organizationId: Id<"organizations">, row: ProspectRow): Promise<Id<"outreachContacts">> {
+  const now = nowIso();
+  const key = `business:${row.phone}`;
+  const name = searchable(row.company);
+  const found = { status: "found" as const, at: now, source: "csv", tries: [{ source: "csv", outcome: "hit" as const }] };
+  const existing = await ctx.db.query("outreachContacts").withIndex("by_organization_and_key", (q) => q.eq("organizationId", organizationId).eq("key", key)).unique();
+  if (existing) {
+    if (existing.listIds.includes(listId)) return existing._id;
+    const listIds = [...existing.listIds, listId];
+    await ctx.db.patch(existing._id, { listIds, ...filing({ ...existing, listIds }), afterLookup: undefined, updatedAt: now });
+    await ctx.db.insert("outreachMembers", { organizationId, listId, contactId: existing._id });
+  } else {
+    const contact = { name, company: name, mailing: mailingOf(row), listIds: [listId] };
+    const contactId = await ctx.db.insert("outreachContacts", {
+      organizationId,
+      key,
+      ...contact,
+      ...filing(contact),
+      website: siteOf(row.website),
+      properties: 0,
+      totalValueCents: 0,
+      why: whyCall(row),
+      kinds: ["custom"],
+      status: "new",
+      phones: [{ number: row.phone, type: "unknown", line: "work", source: "csv" }],
+      ...(row.email ? { emails: [{ email: row.email, source: "csv" }] } : {}),
+      enrichment: { person: { status: "locked" }, phone: { ...found, chargedCents: 0 }, email: row.email ? found : { status: "locked" }, research: { status: "locked" } },
+      createdAt: now,
+      updatedAt: now,
+    });
+    await ctx.db.insert("outreachMembers", { organizationId, listId, contactId });
+    const list = (await ctx.db.get(listId))!;
+    await ctx.db.patch(listId, { rowCount: list.rowCount + 1, total: list.rowCount + 1 });
+    return contactId;
+  }
+  const list = (await ctx.db.get(listId))!;
+  await ctx.db.patch(listId, { rowCount: list.rowCount + 1, total: list.rowCount + 1 });
+  return existing._id;
+}
+
+/** A better email for a business: first in line on its contact, unless an email to it is already written. */
+async function setEmail(ctx: MutationCtx, contactId: Id<"outreachContacts"> | undefined, email: string) {
+  const c = contactId && (await ctx.db.get(contactId));
+  if (!c || c.email || c.enrichment?.email?.status === "running" || c.emails?.[0]?.email === email) return;
+  const known = c.emails?.find((e) => e.email === email);
+  await ctx.db.patch(c._id, {
+    emails: [known ?? { email, source: "csv" }, ...(c.emails ?? []).filter((e) => e.email !== email)],
+    enrichment: {
+      person: { status: "locked" }, phone: { status: "locked" }, research: { status: "locked" },
+      ...c.enrichment,
+      email: { status: "found", at: nowIso(), source: "csv", tries: [{ source: "csv", outcome: "hit" }] },
+    },
+    updatedAt: nowIso(),
+  });
+}
+
+/** The prospect as the page shows it, with what Outreach has since found: an email, and who runs the place. */
+async function shown(ctx: Ctx, p: Doc<"prospects">) {
+  const c = p.contactId && (!p.email || !p.contactName) ? await ctx.db.get(p.contactId) : null;
+  const email = p.email ?? c?.emails?.find((e) => e.verified !== false && e.nameMatch !== false && !e.marked)?.email;
+  return { ...p, email, contactName: p.contactName ?? c?.person?.name };
+}
+
 // ---- Bringing a list in ----
 
 /** One part of a file. Companies already here (by phone) and numbers that asked not to be called are left out. */
@@ -65,13 +156,19 @@ export const importRows = mutation({
   },
 });
 
-async function addRows(ctx: MutationCtx, createdBy: Id<"users">, organizationId: Id<"organizations">, importId: string, rows: unknown[]) {
+async function addRows(ctx: MutationCtx, createdBy: Id<"users">, organizationId: Id<"organizations">, importId: string, rows: unknown[], replaceEmail = false) {
   if (rows.length > IMPORT_CHUNK) fail("INVALID", `Send at most ${IMPORT_CHUNK} companies at a time`);
   if (!/^[\w-]{8,64}$/.test(importId)) fail("INVALID", "That import can't be read. Choose the file again.");
   const now = nowIso();
   const result = { added: 0, already: 0, blocked: 0, unreadable: 0 };
   const added = new Map<string, number>();
   const lists = await listsState(ctx);
+  await roomFor(ctx, organizationId, rows.length);
+  const outreach = new Map<string, Id<"outreachLists">>();
+  const listFor = async (trade: string) => {
+    if (!outreach.has(trade)) outreach.set(trade, await outreachList(ctx, organizationId, trade, createdBy));
+    return outreach.get(trade)!;
+  };
   for (const raw of rows) {
     const row = raw && typeof raw === "object" ? cleanProspect(raw as Record<string, unknown>) : undefined;
     if (!row) {
@@ -83,6 +180,12 @@ async function addRows(ctx: MutationCtx, createdBy: Id<"users">, organizationId:
       .withIndex("by_phone", (q) => q.eq("organizationId", organizationId).eq("phone", row.phone))
       .first();
     if (here) {
+      // Here from before, or taken off its list since: filed again, and given an email it was missing.
+      const email = row.email && (replaceEmail || !here.email) ? row.email : here.email;
+      const filed = here.contactId && (await ctx.db.get(here.contactId));
+      const contactId = filed && filed.listIds.length ? filed._id : here.status === "do_not_call" ? undefined : await file(ctx, await listFor(here.trade), organizationId, { ...row, trade: here.trade, email });
+      if (email && email !== here.email) await setEmail(ctx, contactId, email);
+      if (email !== here.email || contactId !== here.contactId) await ctx.db.patch(here._id, { email, contactId, updatedAt: now });
       result.already++;
       continue;
     }
@@ -90,7 +193,8 @@ async function addRows(ctx: MutationCtx, createdBy: Id<"users">, organizationId:
       result.blocked++;
       continue;
     }
-    await ctx.db.insert("prospects", { ...row, organizationId, importId, status: "to_call", place: freshPlace(row), createdBy, createdAt: now, updatedAt: now });
+    const contactId = await file(ctx, await listFor(row.trade), organizationId, row);
+    await ctx.db.insert("prospects", { ...row, contactId, organizationId, importId, status: "to_call", place: freshPlace(row), createdBy, createdAt: now, updatedAt: now });
     added.set(row.trade, (added.get(row.trade) ?? 0) + 1);
     result.added++;
   }
@@ -122,7 +226,9 @@ export const loadList = internalMutation({
     if (!owner) fail("INVALID", "The platform owner's account wasn't found");
     if (!company.trim()) fail("INVALID", "Company name is required");
     const organizationId = (await namedCompany(ctx, company))?._id ?? (await createOrganizationWithOwner(ctx, owner._id, { name: company.trim() }));
-    const { added } = await addRows(ctx, owner._id, organizationId, importId, rows);
+    // The list opens in Outreach, which comes with the tools: on for the owner's own company.
+    if (!toolsUnlocked(await ctx.db.get(organizationId))) await ctx.db.patch(organizationId, { toolsUnlockedAt: nowIso(), toolsUnlockedBy: "owner" });
+    const { added } = await addRows(ctx, owner._id, organizationId, importId, rows, true);
     return { state: added > 0 ? "created" : "existing" };
   },
 });
@@ -140,11 +246,23 @@ export const verifyList = internalQuery({
         .query("prospects")
         .withIndex("by_phone", (q) => q.eq("organizationId", org._id).eq("phone", row.phone))
         .first();
-      if (saved) here++;
+      if (saved && (saved.status === "do_not_call" || (saved.contactId && (await ctx.db.get(saved.contactId))))) here++;
     }
     return { rows: rows.length, here };
   },
 });
+
+/** Off its Outreach list with the import, unless it's been looked up, emailed or worked there. */
+async function unfile(ctx: MutationCtx, p: Doc<"prospects">) {
+  const c = p.contactId && (await ctx.db.get(p.contactId));
+  if (!c || c.status !== "new" || c.email || c.note || c.leadId || c.research || c.listIds.length !== 1) return;
+  if (Object.values(c.enrichment ?? {}).some((cell) => cell && cell.status !== "locked" && cell.source !== "csv")) return;
+  const list = await ctx.db.get(c.listIds[0]);
+  if (!list?.prospectTrade) return;
+  await dropOwner(ctx, c._id);
+  if (list.rowCount > 1) await ctx.db.patch(list._id, { rowCount: list.rowCount - 1, total: list.rowCount - 1 });
+  else await ctx.db.delete(list._id);
+}
 
 /** Takes back an import, a page at a time. A company somebody has called stays, with its calls. */
 export const undoImport = mutation({
@@ -158,6 +276,7 @@ export const undoImport = mutation({
     const gone = new Map<string, { trade: string; status: ProspectStatus; by: number }>();
     for (const p of rows) {
       await ctx.db.delete(p._id);
+      await unfile(ctx, p);
       const key = `${p.trade}|${p.status}`;
       gone.set(key, { trade: p.trade, status: p.status, by: (gone.get(key)?.by ?? 0) + 1 });
     }
@@ -212,12 +331,13 @@ export const list = query({
   handler: async (ctx, { organizationId, tab, trade, search, limit }) => {
     await requireSeller(ctx, organizationId);
     const size = Math.min(MOST, Math.max(1, Math.floor(limit || PAGE)));
+    const show = (rows: Doc<"prospects">[]) => Promise.all(rows.map((p) => shown(ctx, p)));
     const words = search?.trim().slice(0, 100);
     if (words) {
-      return await ctx.db
+      return await show(await ctx.db
         .query("prospects")
         .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId))
-        .take(size);
+        .take(size));
     }
     const read = (status: ProspectStatus, order: "asc" | "desc", until = Number.MAX_SAFE_INTEGER) =>
       (trade
@@ -230,11 +350,11 @@ export const list = query({
       )
         .order(order)
         .take(size);
-    if (tab === "call") return await read("to_call", "asc", Date.now());
-    if (tab === "callback") return await read("callback", "asc");
-    if (tab === "interested") return await read("interested", "desc");
+    if (tab === "call") return await show(await read("to_call", "asc", Date.now()));
+    if (tab === "callback") return await show(await read("callback", "asc"));
+    if (tab === "interested") return await show(await read("interested", "desc"));
     const done = await Promise.all((["not_interested", "wrong_number", "do_not_call"] as const).map((s) => read(s, "desc")));
-    return done.flat().sort((a, b) => b.place - a.place).slice(0, size);
+    return await show(done.flat().sort((a, b) => b.place - a.place).slice(0, size));
   },
 });
 
@@ -268,7 +388,7 @@ export const open = query({
       blocked = `Called ${MAX_TRIES} times in the last ${CALL_WINDOW_DAYS} days without an answer. Leave it for now.`;
     if (!blocked && !hours.open) blocked = hours.reason;
     return {
-      prospect,
+      prospect: await shown(ctx, prospect),
       calls: await Promise.all(
         calls.map(async (c) => {
           const by = await ctx.db.get(c.callerId);
@@ -310,6 +430,12 @@ export const log = mutation({
     }
     await move(ctx, prospect, outcome as ProspectStatus, { ...called, place: outcome === "callback" ? due : now });
     if (outcome === "do_not_call") await addAsked(ctx, prospect.phone, user._id, "Asked on a sales call");
+    const contact = prospect.contactId && (await ctx.db.get(prospect.contactId));
+    if (contact && contact.status !== "lead" && contact.status !== "client" && (outcome === "interested" || outcome === "not_interested" || outcome === "do_not_call"))
+      await ctx.db.patch(contact._id, { status: outcome === "interested" ? "interested" : "not_interested", updatedAt: at });
+    // Someone who doesn't want to hear from us isn't emailed instead.
+    if (contact && (outcome === "not_interested" || outcome === "do_not_call"))
+      for (const e of contact.emails ?? []) await optOutAddress(ctx, organizationId, e.email, "reply");
     return null;
   },
 });
@@ -318,10 +444,11 @@ export const log = mutation({
 export const update = mutation({
   args: { organizationId: v.id("organizations"), id: v.id("prospects"), contactName: v.string(), email: v.string() },
   handler: async (ctx, { organizationId, id, contactName, email }) => {
-    await owned(ctx, organizationId, id);
+    const { prospect } = await owned(ctx, organizationId, id);
     const address = email.trim().toLowerCase().slice(0, 254);
     if (address && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)) fail("INVALID", "That email doesn't look right");
     await ctx.db.patch(id, { contactName: contactName.trim().slice(0, 120) || undefined, email: address || undefined, updatedAt: nowIso() });
+    if (address) await setEmail(ctx, prospect.contactId, address);
     return null;
   },
 });
