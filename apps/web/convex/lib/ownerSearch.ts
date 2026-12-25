@@ -18,6 +18,25 @@ export function individual(c: { name: string; company?: string; kinds: string[] 
   );
 }
 
+const FORMAL = /\b(?:REVOCABLE|IRREVOCABLE|REVO|REV|IRREV|LIVING|FAMILY|TESTAMENTARY|MARITAL|BYPASS|RESIDENCE|TRUST|TRUSTEES?|ESTATE|DECEASED|DECD|THE|OF)\b\.?/gi;
+/** Whose estate it is: the person named may have died, so what is found carries a label. */
+export const isEstate = (name: string) => /\b(?:ESTATE|DECEASED|DECD)\b/i.test(name) && !/\bREAL ESTATE\b/i.test(name);
+/** The person a trust or estate is named for, surname first as on the roll. "Kung Family Trust" names nobody to search. */
+export function trustPerson(c: { name: string; company?: string }) {
+  if (c.company !== undefined || !/\bTRUST\b/i.test(c.name) && !isEstate(c.name)) return;
+  const words = c.name.replace(FORMAL, " ").replace(/,/g, " ").trim().split(/\s+/).filter(Boolean);
+  const suffix = /^(?:JR|SR|II|III|IV)\.?$/i.test(words.at(-1) ?? "") ? words.pop() : undefined;
+  if (words.length < 2 || words.length > 3 || words.some(w => !/^[\p{L}'’.-]+$/u.test(w) || /^(?:AND|DE|LA|DEL|VAN|VON|BANK|CHURCH|HEIRS?|FOUNDATION|ASSOCIATION|LAND)$/i.test(w))) return;
+  const initial = words.map(w => w.replace(/\./g, "").length === 1);
+  if (initial.filter(x => !x).length < 2 || isCompanyName(words.join(" "))) return;
+  // "Matson Ginger T" is surname first. "Martin C Meissner" is not, nor is the formal name of a living trust.
+  const spoken = !initial.at(-1) && (words.length === 3 && initial[1] || /\bLIVING\b/i.test(c.name));
+  const ordered = spoken ? [words.at(-1)!, ...words.slice(0, -1)] : words;
+  return [...ordered, ...(suffix ? [suffix] : [])].join(" ");
+}
+/** The name the sources are asked for. */
+export const searchName = (c: { name: string; company?: string }) => trustPerson(c) ?? c.name;
+
 type Owner = { name: string; kinds?: string[]; mailing: { city?: string; state?: string; address?: string; zip?: string } };
 export const norm = (s: string) =>
   s

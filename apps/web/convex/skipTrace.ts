@@ -13,7 +13,7 @@ import { action, internalAction, type ActionCtx } from "./_generated/server";
 import { outreachField, outreachPerson, outreachEmail } from "./schema";
 import { isWorkFinder, workLookup } from "./lib/workLookup";
 import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
-import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
+import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, NOT_VERIFIED, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
 import { listFinished, usaLookup } from "./usaLists";
@@ -120,7 +120,7 @@ export const trace = internalAction({
   },
 });
 
-async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked, queueId, bulk, discovery, unified, listId }: TraceArgs) {
+async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked, queueId, bulk, discovery, unified, listId }: TraceArgs): Promise<void> {
   const startedAt = Date.now();
   const job = queueId && { contactId, queueId, listId };
   const current = async (): Promise<boolean> => !!job && ctx.runQuery(internal.outreach.lookupCurrent, job);
@@ -137,6 +137,13 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const direct = unified && job && discovery && !attempt && process.env.OUTREACH_FREE_DISCOVERY !== "off" ? job : undefined;
   const wanted = fields.filter((f): f is Field => input.fields.includes(f));
   const explicit = direct && approval?.fieldPlan && wanted.some(f => f === "phone" || f === "email");
+  // A trust or group that names no person has nobody to search for. That is an answer, not a failure.
+  if (input.nobody && explicit && input.investor) {
+    for (const field of wanted) await ctx.runMutation(internal.outreach.recordEnrichment, {
+      contactId, field, queueId, tries: [{ source: "lookup", outcome: "skipped", note: "This owner's name doesn't name a person to search for" }],
+    });
+    return fields.includes("research") ? await run(ctx, { contactId, fields: ["research"], queueId, bulk, listId, unified }) : undefined;
+  }
   const setAside: Held = { phones: [], emails: [], marks: new Map() };
   const plan = explicit && direct && input.investor
     ? buildPersonPlan(ctx, direct, wanted, setAside) : undefined;
@@ -227,8 +234,6 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
         ? canTraceAfterHold() : ctx.runMutation(internal.outreach.claimCreditProbe, { source: s.name })) });
     } else external.push(s);
   }
-  // The last decision-maker step: when the state records named nobody, Claude reads the web for who runs the company,
-  // and the person it names on a record or the company's own site goes on to the phone and email searches below.
   // A free source's limit stops requests to that source only. The lookup
   // carries on to the sources in its approval, within the same cap.
   let exaPaused = false;
@@ -248,6 +253,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
+  // Found by an earlier Find that had no mailbox check left: check it before anyone new is asked.
+  if (plan && input.unverified.length && wanted.includes("email")) own.push({
+    name: "saved-contact", fields: ["email"], connected: true, free: true,
+    trace: async () => ({ emails: input.unverified.map(e => ({ ...e, marked: undefined })) }),
+  });
   const stack = [...own, ...withDiscovery(external, free)]
     .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
       ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
@@ -299,6 +309,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   for (const o of outcomes) o.tries = o.tries.map(t => t.outcome === "miss" && cutShort.has(t.source)
     ? { ...t, outcome: "skipped", note: FREE_LIMIT } : t);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);
+  const labelEstate = <T extends { marked?: string }>(items: T[] = []) => items.map(i => ({ ...i, marked: i.marked ?? "from an estate, may have died" }));
+  if (input.estate) for (const o of outcomes) {
+    if (o.found.phones) o.found.phones = labelEstate(o.found.phones);
+    if (o.found.emails) o.found.emails = labelEstate(o.found.emails);
+  }
   const isShared = (field: Field) => outcomes.find((x) => x.field === field)?.source === "shared";
   // Deliverability first, so the one name check rides on a live address, not one about to be dropped.
   const emailOutcome = outcomes.find((x) => x.field === "email");
@@ -333,6 +348,11 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   // Read before the phone goes to its Do Not Call check, which closes this lookup.
   const labeled: Found = input.atCost && plan && outcomes.some(o => !o.source && (o.field === "phone" || o.field === "email"))
     ? await plan.labeled() : {};
+  // Theirs, but no mailbox check was left to confirm it. Better than one that may be someone else's.
+  if (input.atCost && plan && checks.deferred.size) {
+    const own = [...checks.deferred.values()].map(e => ({ ...e, marked: e.marked ?? NOT_VERIFIED }));
+    labeled.emails = [...own, ...(labeled.emails ?? []).filter(e => !checks.deferred.has(e.email))].slice(0, 3);
+  }
   for (const field of [...wanted].sort((a, b) => order.indexOf(a) - order.indexOf(b))) {
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
