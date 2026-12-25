@@ -75,6 +75,15 @@ jobs:
             put(`${l} NO NAME kind: ${/\b(TRUST|ESTATE)\b/i.test(p.company) ? "trust/estate" : /\b(LP|LTD|L P)\b/i.test(p.company) ? "LP" : /\bLLC|L L C\b/i.test(p.company) ? "LLC" : /\bINC|CORP/i.test(p.company) ? "corp" : "other"} mailed ${p.mailing?.state === "TX" ? "in Texas" : "outside Texas"}`);
           }
           out.cross = cross;
+          const newest = table("outreachBudgets", 1)[0]?.listId; const held = {}; const add2 = x => { held[x] = (held[x] ?? 0) + 1; };
+          const mids = Object.keys(lists).filter(i => /^Company inv/.test(lists[i] ?? ""));
+          for (const p of table("outreachContacts", 8000)) for (const [n, ids] of [["landlords", [newest]], ["investors", mids]]) {
+            if (!(p.listIds ?? []).some(i => ids.includes(i))) continue;
+            const who = new Set(["phone", "email"].flatMap(f => (p.enrichment?.[f]?.tries ?? []).filter(t => /identity (needs )?review/.test(t.note ?? "")).map(t => t.source)));
+            const reach = p.phones?.length || p.emails?.length ? "reached" : "nothing yet";
+            if (who.size) { add2(`${n} ${reach}: some answer held`); for (const w of who) add2(`${n} ${reach}: held ${w}`); } else add2(`${n} ${reach}: none held`);
+          }
+          out.held = held;
           out.usa = { mode: table("sourcePace", 200).filter(p => p.source.startsWith("usaskips")).map(p => [p.source, p.reason, p.nextAt]),
             lists: seen("usaskipsLists").map(l => ({ at: l._creationTime, accepted: !!l.remote, tries: l.tries })),
             rows: seen("usaskipsRows").map(r => [r.state, r.status, r.left, r._creationTime]),
