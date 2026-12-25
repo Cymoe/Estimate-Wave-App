@@ -2242,6 +2242,8 @@ export default defineSchema({
   sourcePace: defineTable({
     source: v.string(),
     nextAt: v.number(),
+    // Why a free Treg tool is paused: one of its published limit names, never its reply.
+    reason: v.optional(v.string()),
   }).index("by_source", ["source"]),
 
   // Counts only, never queries, contact data or provider responses.

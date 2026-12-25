@@ -48,6 +48,8 @@ type Options = {
   vendors: Vendor[];
   prepare?: (who: TraceInput, roster: Person[]) => Promise<ContactPlan>;
   hold?: () => string | undefined;
+  /** Also ask the paid sources that name a company's decision maker when phone or email is wanted too. */
+  findPerson?: boolean;
   reuse?: Reuse;
   progress?: Progress;
   bulkDnc: boolean;
@@ -249,7 +251,7 @@ export async function contactWaterfall(
 
   // A registry can identify a previously unknown officer. That creates a
   // fresh opportunity for shared records and person searches before paid tracing.
-  if (!plan && !hold()) await stage(paid, ["person"]);
+  if ((!plan || (options.findPerson && !who.person)) && !hold()) await stage(paid, ["person"]);
   if (plan && who.person !== initialPerson) await replay();
   if (!officer && who.person && (need("phone") || need("email"))) {
     await stage([], ["email", "phone"]);

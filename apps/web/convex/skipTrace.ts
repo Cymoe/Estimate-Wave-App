@@ -35,6 +35,8 @@ import { freeCompany } from "./lib/freeCompany";
 import { ownerSearchKey, starterKey, ownerMatch } from "./lib/ownerSearch";
 import type { Email, Phone } from "./lib/skipTrace";
 import { liteSearch, keyedSearch, LITE_MICROS, exaSearch } from "./lib/exa";
+import { callClaude } from "./lib/claude";
+import { tregTurns } from "./lib/tregLimits";
 import { WHO_RUNS_IT, personFromResearch, researchOwner } from "./lib/research";
 import { districtOwnerNow, sameOwnerName } from "./lib/district";
 import { displayName } from "./lib/outreach";
@@ -61,18 +63,21 @@ const errorOf = (o: { source?: string; errors: string[] }, field: Field) =>
       : o.errors.join("; ");
 
 /** Claude as a decision-maker source: web research on who runs the company, and the person it names, if any. */
-function webPerson(spend?: (source: string) => Promise<void>): Vendor {
+function webPerson(record?: (micros: number) => Promise<unknown>): Vendor {
+  const ask: typeof callClaude = async body => {
+    const reply = await callClaude(body);
+    if (reply.micros) await record?.(reply.micros);
+    return reply;
+  };
   return {
     name: "claude",
     fields: ["person"],
     connected: true,
     applies: (input) => (input.company ? undefined : "Not a company"),
     trace: async (input) => {
-      await spend?.("claude");
-      const r = await researchOwner(input, WHO_RUNS_IT);
+      const r = await researchOwner(input, WHO_RUNS_IT, ask);
       if (!r.found) return {};
-      await spend?.("claude");
-      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources);
+      const person = await personFromResearch(input.company ?? input.name, r.answer, r.sources, ask);
       return person ? { person: { ...person, source: "claude" } } : {};
     },
   };
@@ -242,22 +247,30 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   // and the person it names on a record or the company's own site goes on to the phone and email searches below.
   // A free source's limit stops requests to that source only. The lookup
   // carries on to the sources in its approval, within the same cap.
-  let exaPaused = false, tregPaused = false;
+  let exaPaused = false;
   const lookup = lookupSearch(ctx, direct, () => {
     exaPaused = !!plan;
   }, input.atCost ? ownerSearchKey(process.env) : undefined);
   const search: typeof lookup = query => exaPaused ? Promise.resolve([]) : lookup(query);
   const { calls, observed } = observeTreg();
-  const send = memoTreg(current, async (url, init) => {
-    if (tregPaused) return new Response(null, { status: 429 });
-    const response = await observed(url, init);
-    if (response.status === 429) tregPaused = !!plan;
-    return response;
+  // Treg's "ask again in a few seconds" is waited out. Only a tool that is used up is skipped, and the others go on.
+  const treg = tregTurns(observed, {
+    startedAt,
+    turn: () => reserveSlot(ctx)("treg", 100),
+    paused: () => ctx.runQuery(internal.outreach.tregPauses, {}),
+    pause: (source, reason, until) => ctx.runMutation(internal.outreach.pauseTreg, { source, reason, until }),
   });
+  const send = memoTreg(current, treg.send);
+  // Claude is the last to be asked who runs a company. In an approved lookup only the platform
+  // owner's asks it, since its price is known only once it has answered.
+  const ownerClaude = spend && queueId && input.atCost && !retrySources
+    ? (micros: number) => ctx.runMutation(internal.outreach.recordClaude, { queueId, micros }) : undefined;
+  const claude = process.env.ANTHROPIC_API_KEY && (!spend || ownerClaude)
+    ? [{ ...webPerson(ownerClaude), ...(asked?.includes("claude") && { skipNote: MISSED_BEFORE }) }] : [];
   const free = discovery && queueId && input.company && !attempt
     ? discoveryVendors(process.env, search, direct ? send : observed)
     : [];
-  const stack = [...own, ...withDiscovery(external, free), ...(process.env.ANTHROPIC_API_KEY && !asked?.includes("claude") ? [webPerson(spend)] : [])]
+  const stack = [...own, ...withDiscovery(external, free), ...claude]
     .map((vendor): Vendor => plan && vendor.free && vendor.fields.some(f => f === "phone" || f === "email")
       ? { ...vendor, trace: async (who, field) => plan.guard(await vendor.trace(who, field)) } : vendor);
   // Our own records always get their turn; "not connected" is about the outside sources.
@@ -289,7 +302,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   const resolveBusiness = spend && wanted.includes("email") && external.some(s => isWorkFinder(s.name) && s.connected && !s.skipNote)
     ? work?.record : undefined;
   const execute = () => direct ? contactWaterfall({
-    prepare: plan?.prepare, hold: () => hold ?? (storageState.review ? IDENTITY_REVIEW : undefined),
+    prepare: plan?.prepare, findPerson: !!input.atCost, hold: () => hold ?? (storageState.review ? IDENTITY_REVIEW : undefined),
     input, vendors: stack, fields: requested, reuse, progress, bulkDnc, current, freeCheck, verifier: checker,
     linked: (who, needs) => discoverContacts(ctx, direct, who, needs, search, checks.verify, send, resolveBusiness),
     ocean: listId && oceanKey(listId)
@@ -303,7 +316,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
   });
   if (direct && !await current()) throw new Error("Contact or list changed. Refresh Outreach.");
   // A free search cut short by its limit is not a miss.
-  const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregPaused ? ["treg"] : []), ...(exaPaused || tregPaused ? ["linked"] : [])]);
+  const tregLimited = !!plan && treg.limited();
+  const cutShort = new Set([...(exaPaused ? ["exa"] : []), ...(tregLimited ? ["treg"] : []), ...(exaPaused || tregLimited ? ["linked"] : [])]);
   for (const o of outcomes) o.tries = o.tries.map(t => t.outcome === "miss" && cutShort.has(t.source)
     ? { ...t, outcome: "skipped", note: FREE_LIMIT } : t);
   await creditNews(ctx, outcomes.flatMap((o) => o.tries), held);

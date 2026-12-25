@@ -1158,7 +1158,7 @@ const OutreachLists: React.FC = () => {
         if (!fields.includes(field)) continue;
         const offered = newSourcesOnly(cell);
         if (offered.length) retry[field] = offered;
-        else if (plan.size === 1 && cell.status === 'none' && !dueAgain(cell)) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
+        else if (plan.size === 1 && cell.status === 'none' && !dueAgain(cell) && !newSourcesOnly(row.enrichment.person).length) retry.repeatRecent = true; // Explicit Try again on the owner sheet.
       }
       return retry.phone || retry.email || retry.repeatRecent ? [retry] : [];
     };

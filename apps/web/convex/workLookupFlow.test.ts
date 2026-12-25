@@ -847,3 +847,49 @@ test.each(["live", "saved"])("the platform owner gets a person marked opted out,
   expect(c.emails).toMatchObject([{ email: "dana@fixture.example", marked: "opted out" }]);
   expect(addressFor(c.emails, c.person?.name)).toBeUndefined();
 });
+
+test.each(["owner", "client", "named"])("Claude is the last to name who runs a company, on the platform owner's lists only (%s)", async who => {
+  const { t, as, organizationId, target, responses, userId } = await fixture();
+  responses.pages = [];
+  vi.stubEnv("ANTHROPIC_API_KEY", "fixture-only");
+  vi.stubEnv("LEADMAGIC_API_KEY", "");
+  if (who !== "client") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  const at = new Date().toISOString();
+  const none = { status: "none" as const, at, tries: [{ source: "opensosdata", outcome: "miss" as const }] };
+  await t.run(ctx => ctx.db.patch(target.contactId, { person: undefined, enrichment: { person: none, phone: { status: "locked" }, email: none } }));
+  const original = fetch;
+  let asked = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+    if (String(url) !== "https://api.anthropic.com/v1/messages") return original(url, init);
+    asked++;
+    if (who === "named") return Response.json({ stop_reason: "end_turn", usage: { input_tokens: 1_000, output_tokens: 100 }, content: [{ type: "text",
+      text: JSON.parse(String(init?.body)).tools ? "The Texas filing lists Dana Reyes as managing member.\nSources: https://sos.example/mesa" : JSON.stringify({ found: true, name: "Dana Reyes", title: "Managing member" }) }] });
+    return Response.json({ stop_reason: "end_turn", content: [{ type: "text", text: "NOTHING FOUND. Checked the filings." }],
+      usage: { input_tokens: 10_000, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 5_000, output_tokens: 500, server_tool_use: { web_search_requests: 3 } } });
+  }));
+  const offer = async () => (await as.query(api.outreach.contacts, { organizationId })).rows[0].enrichment.person;
+  const go = async (runKey: string) => {
+    await as.mutation(api.outreach.enrich, { organizationId, listId: target.listId, contactIds: [target.contactId], fields: ["person", "email"], providerBudget: { runKey, capCents: 5 } });
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+  };
+  if (who !== "client") expect(await offer()).toMatchObject({ retrySources: ["claude"] });
+  else expect(await offer()).not.toHaveProperty("retrySources");
+  await go("first");
+  if (who === "named") {
+    const c = await t.run(ctx => ctx.db.get(target.contactId));
+    expect(c?.person).toMatchObject({ name: "Dana Reyes", source: "claude" });
+    expect(await t.run(async ctx => (await ctx.db.query("outreachBudgets").collect())[0].providers.find(p => p.source === "claude"))).toMatchObject({ units: 2, usedMicros: 12_000 });
+    return;
+  }
+  expect(asked).toBe(who === "owner" ? 1 : 0);
+  const budgets = () => t.run(ctx => ctx.db.query("outreachBudgets").collect());
+  const cost = (await budgets())[0].providers.find(p => p.source === "claude");
+  // 40,000 in, 5,000 cache writes, 1,000 cache reads, 10,000 out and 30,000 for three searches.
+  if (who === "owner") expect(cost).toMatchObject({ units: 1, usedMicros: 86_000 });
+  else expect(cost).toBeUndefined();
+  // Another try inside the month does not pay for the same answer again.
+  await go("second");
+  expect(asked).toBe(who === "owner" ? 1 : 0);
+  expect(await offer()).not.toHaveProperty("retrySources");
+});
