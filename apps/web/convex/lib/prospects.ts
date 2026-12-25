@@ -148,3 +148,25 @@ If it's a problem worth fixing: could I show you how it works? It takes 15 minut
 /** The script with this call's names in it. */
 export const fillScript = (script: string, names: { caller: string; us: string; company: string; trade: string; city?: string }) =>
   script.replace(/\{(caller|us|company|trade|city)\}/g, (_, key: keyof typeof names) => names[key] || (key === "city" ? "your area" : ""));
+
+// ---- The same business in Outreach ----
+
+/** "roofing" is the list "Roofing companies". */
+export const listTitle = (trade: string) => (trade === "other" ? "Other companies" : `${trade[0].toUpperCase()}${trade.slice(1)} companies`);
+
+/** The company's name without what a map listing adds for searches: "Bondoc Roofing: San Antonio Roofing Company" is Bondoc Roofing. */
+export const searchable = (company: string) => company.split(/\s*[|:]\s*|\s+[-\u2013\u2014]\s+/)[0].trim() || company;
+
+/** Its site's address alone: "https://www.peak.example/?utm=1" is peak.example. */
+export const siteOf = (website?: string) =>
+  website?.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split(/[/?#]/)[0] || undefined;
+
+/** Why it's on the list, in a line. */
+export const whyCall = (p: Pick<ProspectRow, "trade" | "city" | "rating" | "reviews">) =>
+  `${p.trade === "other" ? "Company" : `${p.trade[0].toUpperCase()}${p.trade.slice(1)} company`}${p.city ? ` in ${p.city}` : ""}${p.reviews ? `, ${p.reviews.toLocaleString("en-US")} Google reviews` : ""}${p.reviews && p.rating ? ` at ${p.rating} stars` : ""}`;
+
+/** Where it is, from the one-line address a map listing gives: "12 Main St, Dallas, TX 75201". */
+export function mailingOf({ address, city }: Pick<ProspectRow, "address" | "city">) {
+  const m = address?.match(/^(.+?),\s*([^,]+),\s*([A-Z]{2})\b\s*(\d{5})?/);
+  return m ? { address: m[1], city: m[2].trim(), state: m[3], ...(m[4] ? { zip: m[4] } : {}) } : { ...(address ? { address } : {}), ...(city ? { city } : {}), state: "TX" };
+}
