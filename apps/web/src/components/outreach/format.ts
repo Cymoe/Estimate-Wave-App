@@ -1,3 +1,4 @@
+import { callOk } from '../../../convex/lib/ownerText';
 import type { OutreachContact, OutreachField } from '../../lib/api';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { acresText } from '../../../convex/lib/outreach';
@@ -69,8 +70,7 @@ export const sourceName = (s: string) =>
     'officer-records': 'Related officer records',
   })[s] ?? s;
 
-/** A number worth calling: checked, not on the Do Not Call list and not a known litigator. */
-export const callOk = (p: { dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string }) => !p.dnc && !p.litigator && !p.unchecked && !p.marked;
+export { callOk };
 
 /** The sources refresh about monthly, so a "none found" is worth another try after this long. */
 export const TRY_AGAIN_DAYS = 30;
@@ -207,6 +207,9 @@ export const LEAD_STAGE: Record<string, string> = {
 
 /** True when any of an owner's answers came from the stand-in, not a real source. */
 export const isSimulated = (r: { enrichment: Record<string, { simulated?: boolean } | undefined> }) => Object.values(r.enrichment).some((c) => c?.simulated);
+
+/** "Texted Dec 25", under the name of someone texted by hand. */
+export const textedText = (at: string) => `Texted ${new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
 
 /** Where email outreach stands with an owner, in a few words for under their name: "Emailed Nov 12", "Replied Nov 13". */
 export function emailStateText(e?: { state: string; at: string }): string | undefined {

@@ -1646,6 +1646,7 @@ const contactView = (
   ...(known && !c.leadId ? { known } : {}),
   /** Where email outreach stands with them (emailOutreach.ts). */
   ...(c.email ? { email: { state: c.email.state, at: c.email.at } } : {}),
+  ...(c.texted ? { texted: c.texted } : {}),
   ...(joinedAt ? { joinedAt } : {}),
   createdAt: c.createdAt,
 });
@@ -2008,12 +2009,15 @@ export const textBlocked = query({
     if (phones.length > TEXT_CHECK_MAX) fail("INVALID", "Too many numbers at once");
     const lists = await listsState(ctx);
     const blocked: string[] = [];
+    const texted: string[] = [];
     for (const phone of phones) {
       const normalized = normalizePhone(phone);
       // A number that can't be read as one isn't texted either.
       if (!normalized || (await onDoNotCall(ctx, normalized, lists))) blocked.push(phone);
+      // Already texted from someone's own phone (ownerTexts.ts).
+      else if (await ctx.db.query("ownerTexts").withIndex("by_organization_and_phone", (q) => q.eq("organizationId", organizationId).eq("phone", normalized)).first()) texted.push(phone);
     }
-    return { blocked };
+    return { blocked, texted };
   },
 });
 
@@ -3195,7 +3199,7 @@ function worthKeeping(c: Doc<"outreachContacts">, leadGone = false) {
   if (isSampleRun(c)) return false;
   // A research answer counts only when it's real: the simulated chain writes a made-up one too.
   const research = Boolean(c.research) && !cellsOf(c).research?.simulated;
-  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || (c.touches?.length ?? 0) > 0) return true;
+  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || c.texted || (c.touches?.length ?? 0) > 0) return true;
   // A lookup someone asked for or paid for; a name or number the permits or a license gave for free at build doesn't count (the next list has it again).
   return Object.values(cellsOf(c)).some((cell) => cell?.status === "found" && !cell.simulated && (cell.requestedBy !== undefined || (cell.chargedCents ?? 0) > 0));
 }

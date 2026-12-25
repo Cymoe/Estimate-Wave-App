@@ -1,5 +1,6 @@
 import type { OutreachContact } from '../../../lib/api';
-import { outreachCsv, textingCsv, textingSummary, textNumber, textNumbers } from '../outreachCsv';
+import { outreachCsv, textingCsv, textingSummary, textNumbers } from '../outreachCsv';
+import { textNumber } from '../../../../convex/lib/ownerText';
 
 const scrubbed = { status: 'found', tries: [{ source: 'batchdata', outcome: 'hit' }, { source: 'tracerfy-dnc', outcome: 'hit', note: '1 of 1 clear' }] };
 const owner = (id: string, over: Record<string, unknown> = {}) =>

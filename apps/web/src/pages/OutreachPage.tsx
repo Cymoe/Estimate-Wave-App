@@ -23,6 +23,7 @@ import { LookupOrder } from '../components/outreach/LookupOrder';
 import { CampaignImport } from '../components/outreach/CampaignImport';
 import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
+import { TextSheet } from '../components/outreach/TextSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -930,14 +931,16 @@ const OutreachLists: React.FC = () => {
 
   // Email these: the owners on the page now go to the drawer, which leaves out the ones that can't be emailed.
   const [emailIds, setEmailIds] = useState<string[] | null>(null);
+  // Text these: the same owners, one at a time from this person's own phone.
+  const [textIds, setTextIds] = useState<string[] | null>(null);
   const [emailNote, setEmailNote] = useState<{ text: string; good: boolean } | null>(null);
   // Export for texting: one mobile an owner, nobody flagged or on a Do Not Call list; the note says who was left out and why.
   const exportForTexting = async () => {
     if (!organizationId) return;
     setEmailNote(null);
     try {
-      const blocked = await outreachAPI.textBlocked(organizationId, textNumbers(rows));
-      const made = textingCsv(rows, blocked, list?.title ?? '');
+      const { blocked, texted } = await outreachAPI.textBlocked(organizationId, textNumbers(rows));
+      const made = textingCsv(rows, blocked, list?.title ?? '', texted);
       if (made.kept > 0) download(csvName(`${list?.title ?? 'contacts'} texting`), made.csv);
       setEmailNote({ text: textingSummary(made.kept, made.leftOut), good: true });
     } catch (e) {
@@ -1737,6 +1740,15 @@ const OutreachLists: React.FC = () => {
                       <Mail className="w-4 h-4" /> {emailable > 0 ? `Email ${emailable === rows.length ? 'these' : emailable} ${emailable === 1 ? 'owner' : 'owners'}` : 'Email these owners'}
                     </button>
                   )}
+                  {rows.length > 0 && organizationId && (
+                    <button type="button" role="menuitem" className={menuItem} onClick={() => (close(), setEmailNote(null), setTextIds(rows.map((r) => r.id)))} data-testid="text-these">
+                      <MessageSquare className="w-4 h-4 shrink-0" />
+                      <span className="text-left leading-tight">
+                        Text these owners
+                        <span className="block text-xs text-gray-500">One by one, from your phone</span>
+                      </span>
+                    </button>
+                  )}
                   {rows.length > 0 && (
                     <button type="button" role="menuitem" className={menuItem} disabled={busy || extending || data.partial || list?.filling}
                       onClick={() => (close(), setShowAges(true))}>
@@ -2085,6 +2097,9 @@ const OutreachLists: React.FC = () => {
           onClose={() => setEmailIds(null)}
           onScheduled={(text) => setEmailNote({ text, good: true })}
         />
+      )}
+      {organizationId && textIds && (
+        <TextSheet key={`text:${organizationId}`} open organizationId={organizationId} listId={savedListId} contactIds={textIds} onClose={() => setTextIds(null)} />
       )}
       <AskListSheet
         open={asking || Boolean(savedLand)}
