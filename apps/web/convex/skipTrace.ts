@@ -984,7 +984,8 @@ export const searchOwner = internalAction({
     try {
       if (lookup && !pending && (input.phone || input.email || input.age)) {
         let pages;
-        if (starter) {
+        // A pass begun on the older key goes on without it once the owner has their own.
+        if (starter && !ownerSearchKey(process.env)) {
           const key = starterKey(process.env);
           if (!key) return save({wait:"configuration"});
           const result = await liteSearch(lookup.query, key);

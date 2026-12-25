@@ -649,25 +649,33 @@ test.each(["reached", "never reached"])("an owner USASkips cannot get to goes ba
   });
 }, 20_000);
 
-test.each(["no key", "account", "key refused", "client"])("a free search at its limit never holds an owner up, %s", async mode => {
+test.each(["no key", "account", "key refused", "client", "older key only"])("a free search at its limit never holds an owner up, %s", async mode => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
   const { t, target, enqueue, responses, requests, userId } = await fixture(person);
   responses.answer = hit;
   enableSearch();
   vi.stubEnv("LEADMAGIC_API_KEY", "fixture-only");
   vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, leadmagic: 20_000 }));
-  if (mode !== "no key") vi.stubEnv("OUTREACH_EXA_KEY", "owner-key");
-  if (mode !== "client") await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
-  // Only the last search still falls inside the month's credit.
-  const month = "owner-" + new Date().toISOString().slice(0, 7);
-  await t.run(ctx => ctx.db.insert("outreachLiteUsage", { month, reserved: 9_996_000 }));
+  const olderOnly = mode === "older key only";
+  if (mode !== "no key") {
+    vi.stubEnv("OUTREACH_EXA_STARTER_ONLY", "true");
+    vi.stubEnv("OUTREACH_EXA_STARTER_KEY", "older-key");
+    if (!olderOnly) vi.stubEnv("OUTREACH_EXA_KEY", "owner-key");
+  }
+  if (mode !== "client" && !olderOnly) await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  // Counting the older key's 100 searches, only one more falls inside the month's credit.
+  const month = new Date().toISOString().slice(0, 7);
+  await t.run(async ctx => {
+    await ctx.db.insert("outreachLiteUsage", { month, reserved: 100 });
+    await ctx.db.insert("outreachLiteUsage", { month: "owner-" + month, reserved: 9_596_000 });
+  });
   const original = fetch;
   let asked = 0, account = 0;
   vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
     if (String(url) === exa) return new Response("limited", { status: 429 });
     if (String(url) === "https://api.exa.ai/search") {
       account++;
-      expect(new Headers(init?.headers).get("x-api-key")).toBe("owner-key");
+      expect(new Headers(init?.headers).get("x-api-key")).toBe(olderOnly ? "older-key" : "owner-key");
       if (mode === "key refused") return new Response("", { status: 401 });
       return Response.json({ results: responses.pages.map(p => ({ ...p, highlights: [p.text] })), costDollars: { total: 0.004 } });
     }
@@ -683,13 +691,14 @@ test.each(["no key", "account", "key refused", "client"])("a free search at its 
   const [budget] = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
   const exaCost = budget.providers.find(p => p.source === "exa-account");
   // With the website found, the email comes before USASkips has to be paid.
-  expect(asked).toBe(mode === "account" ? 0 : 1);
-  if (mode === "account") {
+  expect(asked).toBe(mode === "account" || olderOnly ? 0 : 1);
+  if (mode === "account" || olderOnly) {
     // The company website the account found is what lets LeadMagic be asked.
     expect(requests).toHaveLength(1);
     expect(cell).toMatchObject({ status: "found", source: "leadmagic" });
     expect(account).toBeGreaterThan(1);
-    expect(exaCost).toMatchObject({ units: account, usedMicros: account * 4_000, freeMicros: 4_000 });
+    if (olderOnly) expect(exaCost).toBeUndefined();
+    else expect(exaCost).toMatchObject({ units: account, usedMicros: account * 4_000, freeMicros: 4_000 });
   } else {
     expect(account).toBe(mode === "key refused" ? 1 : 0);
     expect(exaCost).toBeUndefined();

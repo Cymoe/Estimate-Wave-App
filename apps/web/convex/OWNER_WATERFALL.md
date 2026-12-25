@@ -140,7 +140,8 @@ missing something shows **Try again**, never "none found" for 30 days, and the
 next Find asks only what was cut short. Paid sources that already answered are
 not asked again. The platform owner's lookups use their own Exa account instead,
 set as `OUTREACH_EXA_KEY` in Convex. Its searches appear in the lookup's cost
-after the $10 monthly credit. Other accounts never use that key. USASkips
+after the $10 monthly credit. Other accounts never use that key,
+and setting it turns the older Starter key below off for everyone. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.
 
@@ -203,7 +204,7 @@ and set `OUTREACH_EXA_STARTER_ONLY=true` only after verifying those conditions.
 Never put a general-purpose key or a key with purchased credits here.
 Exa does not distinguish paid and free balances on a search request.
 Remove the flag before changing the team plan. Starter is skipped if the dedicated key or its
-free-only setting is missing.
+free-only setting is missing, or once `OUTREACH_EXA_KEY` is set.
 
 The application reserves at most 2,500 [Lite searches](https://exa.ai/docs/admin/pricing)
 per UTC calendar month across this deployment. Each request uses four

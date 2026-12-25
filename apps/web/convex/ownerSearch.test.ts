@@ -14,6 +14,9 @@ test("public searches omit property, street and ZIP and reject weak identities",
   expect(searchIdentity({ ...record, name: "Sample J" })).toBeUndefined();
   expect(searchIdentity({ ...record, mailing: { ...record.mailing, address: "" } })).toBeUndefined();
   expect(starterKey({ EXA_API_KEY: "paid", OUTREACH_EXA_STARTER_KEY: "unconfirmed" })).toBeUndefined();
+  const older = { OUTREACH_EXA_STARTER_ONLY: "true", OUTREACH_EXA_STARTER_KEY: "older" };
+  expect(starterKey(older)).toBe("older");
+  expect(starterKey({ ...older, OUTREACH_EXA_KEY: "owner" })).toBeUndefined();
 });
 test("an owner, locality, street and attributable contact must be in the same snippet", () => {
   expect(ownerMatch(who, [page(one)])).toEqual({ phone: "4325550110", email: "janet.sample@example.org" });
