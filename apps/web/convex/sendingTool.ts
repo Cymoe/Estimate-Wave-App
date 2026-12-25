@@ -23,6 +23,7 @@ import { open, seal } from "./lib/secretBox";
 import { FILL_INS, LEADS_PER_CALL, leadFor, newWebhookSecret, sendingTool, starterSequence, type Added, type OwnerForTool, type Sender, type ToolEvent } from "./lib/smartlead";
 import { draftContexts, draftFacts, leftOut, optOutAddress, ownerReplied, senderOf, skippedText, sortOut, type LeftOut } from "./emailOutreach";
 import { requirePro } from "./outreach";
+import { seenIds } from "./lib/ownersSeen";
 import { outreachListContext } from "./schema";
 
 /** How many owners one push takes: what fits in one action with an opening sentence written for each. */
@@ -81,8 +82,8 @@ async function sortForTool(ctx: QueryCtx | MutationCtx, organizationId: Id<"orga
 export const check = query({
   args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), includeUnsure: v.optional(v.boolean()) },
   handler: async (ctx, { organizationId, contactIds, includeUnsure = false }) => {
-    await requirePro(ctx, organizationId);
-    const { ready, skipped, left, unsure } = await sortForTool(ctx, organizationId, contactIds.slice(0, 1000), includeUnsure);
+    const { user } = await requirePro(ctx, organizationId);
+    const { ready, skipped, left, unsure } = await sortForTool(ctx, organizationId, await seenIds(ctx, user, contactIds.slice(0, 1000)), includeUnsure);
     return { count: ready.length, sample: 0, skipped, left, unsure };
   },
 });

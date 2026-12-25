@@ -1632,8 +1632,6 @@ export type OutreachContact = {
   /** A storage owner's name on the sign ("KO Storage"), when the roll's name is only the LLC behind it. */
   brand?: string;
   kinds: OutreachWho[];
-  /** Why this owner must not be contacted (a property of theirs is posted for a foreclosure sale). */
-  hold?: string;
   hasLandDeal?: boolean;
   listIds: string[];
   status: OutreachRowStatus;

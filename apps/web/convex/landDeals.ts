@@ -9,6 +9,7 @@ import { dealError, type LandDeal, type LandDealSummary } from "./lib/landDeals"
 import { OwnerGrouper } from "./lib/outreach";
 import { isLandUse, MIDLAND_PARCELS } from "./lib/parcels";
 import { requirePro, rollUse } from "./outreach";
+import { seenAs } from "./lib/ownersSeen";
 import { landDealInput } from "./schema";
 
 const target = {
@@ -31,7 +32,7 @@ async function currentPair(ctx: QueryCtx, key: Target) {
 async function requireTarget(ctx: QueryCtx, key: Target) {
   const { user } = await requirePro(ctx, key.organizationId);
   const current = await currentPair(ctx, key);
-  if (!current) fail("NOT_FOUND", "This tract is no longer available for this owner. Refresh the land list.");
+  if (!current || !seenAs(user, current.owner)) fail("NOT_FOUND", "This tract is no longer available for this owner. Refresh the land list.");
   return { ...current, user };
 }
 
@@ -104,13 +105,13 @@ export const save = mutation({
 export const list = query({
   args: { organizationId: target.organizationId, cursor: v.optional(v.string()) },
   handler: async (ctx, { organizationId, cursor }) => {
-    await requirePro(ctx, organizationId);
+    const { user } = await requirePro(ctx, organizationId);
     const page = await ctx.db.query("landDeals")
       .withIndex("by_follow_up", (q) => q.eq("organizationId", organizationId))
       .paginate({ cursor: cursor ?? null, numItems: 50 });
     const summaries = await Promise.all(page.page.map(async (deal): Promise<LandDealSummary | null> => {
       const pair = await currentPair(ctx, deal);
-      if (!pair) return null;
+      if (!pair || !seenAs(user, pair.owner)) return null;
       const { owner, parcel } = pair;
       const { stage, askingCents, offerCents, followUp } = deal.input;
       return {

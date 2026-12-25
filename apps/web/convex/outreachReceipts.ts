@@ -5,6 +5,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
+import { seenAs } from "./lib/ownersSeen";
 import { forOfficer } from "./lib/emailOutreach";
 import { bundledSources } from "./lib/fieldPlan";
 import { analyzeReceipt, doNotPursue, isAmbiguousEnformion, isAmbiguousTrace, labelMarks, mismatched, withMarks } from "./lib/lookupReceipt";
@@ -270,28 +271,29 @@ export async function hasReceiptReview(ctx: QueryCtx, user: Doc<"users">, organi
 }
 
 async function authorize(ctx: QueryCtx, organizationId: Receipt["organizationId"], listId?: Receipt["listId"]) {
-  const { organization } = await requireMember(ctx, organizationId, "admin");
+  const { organization, user } = await requireMember(ctx, organizationId, "admin");
   if (!organization.isActive) fail("FORBIDDEN", "Organization unavailable.");
-  if (!listId) return;
+  if (!listId) return user;
   const list = await ctx.db.get(listId);
   if (!list || list.organizationId !== organizationId || list.archivedAt || list.removing)
     fail("NOT_FOUND", "List unavailable.");
+  return user;
 }
 
 const fresh = (r: Receipt) => !!r.file && r._creationTime + lifetime > Date.now();
-async function subject(ctx: QueryCtx, row: Receipt) {
+async function subject(ctx: QueryCtx, row: Receipt, user: Doc<"users">) {
   const c = await ctx.db.get(row.contactId);
-  return c && c.organizationId === row.organizationId && (!row.listId || c.listIds.includes(row.listId)) ? c : null;
+  return c && c.organizationId === row.organizationId && (!row.listId || c.listIds.includes(row.listId)) && seenAs(user, c) ? c : null;
 }
 
 export const review = query({
   args: { ...scope, cursor: v.optional(v.string()) },
   handler: async (ctx, { organizationId, listId, cursor }) => {
-    await authorize(ctx, organizationId, listId);
+    const user = await authorize(ctx, organizationId, listId);
     const page = await flagged(ctx, organizationId, listId).paginate({ numItems: 15, cursor: cursor ?? null });
     const rows = [];
     for (const r of page.page) {
-      const c = await subject(ctx, r);
+      const c = await subject(ctx, r, user);
       if (!c) continue;
       const replayable = fresh(r);
       rows.push({
@@ -309,11 +311,11 @@ export const review = query({
 // Check access, current membership of the list and eligibility both before
 // opening the file and at commit. Never accept a file ID from the client.
 async function checked(ctx: QueryCtx, { id, organizationId, listId }: Infer<typeof one>) {
-  await authorize(ctx, organizationId, listId);
+  const user = await authorize(ctx, organizationId, listId);
   const r = await ctx.db.get(id);
   if (!r || r.organizationId !== organizationId || r.listId !== listId || !r.review || !r.file || !fresh(r))
     fail("NOT_FOUND", "This reply is no longer available.");
-  const c = await subject(ctx, r);
+  const c = await subject(ctx, r, user);
   if (!c || await ctx.db.get(r.queueId)) fail("INVALID", "The contact has changed or is still being checked.");
   return {
     file: r.file, status: r.status, source: r.source, requestId: r.requestId,

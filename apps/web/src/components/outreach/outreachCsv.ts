@@ -7,8 +7,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 export function outreachCsv(rows: OutreachContact[]): string {
   return toCsv(
     ['Name', 'Company', 'Decision maker', 'Title', 'Phone', 'Phone type', 'Phone line', 'DNC', 'Litigator', 'Other phones', 'Email', 'Status', 'Note', 'Mailing address', 'Mailing city', 'Mailing state', 'Mailing zip', 'Property address', 'Property value', 'Properties', 'Total value', 'Type', 'Why', 'Signals', 'Research', 'Research sources'],
-    // An owner with a home posted for foreclosure isn't contacted, so they aren't in a file made to contact people from.
-    rows.filter((r) => !r.hold).map((r) => [
+    rows.map((r) => [
       r.name,
       r.company ?? '',
       r.person?.name ?? '',
@@ -44,7 +43,6 @@ const SCRUBBED_AT_MOST = 3;
 
 /** Why an owner is left off a texting list, most common worry first. */
 export const TEXT_LEFT_OUT = {
-  hold: 'property posted for foreclosure, do not contact',
   none: 'no phone number found yet',
   unchecked: 'number not checked against the Do Not Call list',
   flagged: 'on a Do Not Call list, or a known litigator',
@@ -58,7 +56,6 @@ export type TextLeftOut = keyof typeof TEXT_LEFT_OUT;
  * related owner was scrubbed there), never one flagged Do Not Call or as a litigator's, never a made-up practice number.
  */
 export function textNumber(r: OutreachContact): { phone: string } | { leftOut: TextLeftOut } {
-  if (r.hold) return { leftOut: 'hold' };
   const cell = r.enrichment.phone;
   if (r.phones.length === 0 || cell?.simulated) return { leftOut: 'none' };
   const scrubbed = cell?.source === 'shared' || (cell?.tries ?? []).some((t) => t.source === 'tracerfy-dnc' && (t.outcome === 'hit' || t.outcome === 'miss'));

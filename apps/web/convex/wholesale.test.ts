@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import { DEFINITION_SCHEMA, definitionFromArgs, mailKey, ownerKey } from "./lib/outreach";
 import { addressKey, looseKey } from "./lib/parcels";
 import { moneyCents, parseRecords, readRecordFile, type RecordKind } from "./lib/signals";
+import { draftFacts } from "./emailOutreach";
 import { WHOLESALE_KEYS, kindsOn, mergeWholesale, type WholesaleKey } from "./lib/wholesale";
 import { UPLOAD_CHUNK } from "./signals";
 import { setup, signUp } from "./test.setup";
@@ -342,35 +343,31 @@ describe("the wholesale lists", () => {
     expect((await t.run((ctx) => ctx.db.get(listId)))!.rowCount).toBe(2);
   });
 
-  test("posted for foreclosure after joining a list: no lookup, email or lead, and it says so", async () => {
+  test("posted for foreclosure after joining a list: reached like any other owner, and the draft never says why", async () => {
     const { t, co } = await county();
     const org = co.organizationId;
     const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: def("tax") });
     await settle(t);
-    const jones = (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows.find((r) => r.name === "Jones Mary")!;
-    expect(jones).not.toHaveProperty("hold");
-    await t.run((ctx) => ctx.db.patch(jones.id, { emails: [{ email: "mary@example.com", source: "test" }] }));
-    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ count: 1 });
+    const find = async () => (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows.find((r) => r.name === "Jones Mary")!;
+    const jones = await find();
+    await t.run((ctx) => ctx.db.patch(jones.id, { emails: [{ email: "mary@example.com", source: "test" }], phones: [{ number: "4325550111", type: "mobile", source: "test" }] }));
     await co.as.mutation(api.foreclosures.addMany, { saleDate: "2027-01-05", kind: "mortgage", addresses: "3 Oak St" });
-    const held = (await co.as.query(api.outreach.contactsPage, { organizationId: org, listId })).rows.find((r) => r.name === "Jones Mary")!;
-    expect(held).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
-    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ count: 0, skipped: ["1 has a property posted for a foreclosure sale: do not contact"] });
-    await expect(co.as.mutation(api.outreach.sendToLeads, { organizationId: org, contactId: jones.id, listId })).rejects.toThrow(/Do not contact/);
-    expect(await co.as.mutation(api.outreach.sendManyToLeads, { organizationId: org, contactIds: [jones.id], listId })).toMatchObject({ sent: 0 });
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id], listId })).rejects.toThrow(/Do not contact/);
-    // Still shown to staff, with the days left, on a list that has no way to reach anyone.
-    // The platform owner's own lookups skip the wallet, and stop here all the same: nothing is queued.
-    await t.run((ctx) => ctx.db.patch(co.userId, { role: "super_admin" }));
-    await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id], fields: ["phone", "email"] })).rejects.toThrow(/posted for a foreclosure sale/);
-    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", jones.id)).collect()).length)).toBe(0);
-    expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows.find((r) => r.id === jones.id)).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
-    // The owners are counted again on their own: still listed, and on the Pre-foreclosure list too.
     await settle(t);
     expect(await names(co, "tax")).toContain("Jones Mary");
     expect(await names(co, "pre_foreclosure")).toContain("Jones Mary");
+    const posted = await find();
+    expect(posted).not.toHaveProperty("hold");
+    expect(posted).toMatchObject({ phones: [{ number: "4325550111" }], emails: [{ email: "mary@example.com" }] });
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ count: 1 });
+    // Someone who asked for no more email still gets none.
+    await t.run((ctx) => ctx.db.patch(jones.id, { email: { state: "opted_out", at: "2026-12-01T00:00:00.000Z" } }));
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ count: 0 });
+    const facts = draftFacts((await t.run((ctx) => ctx.db.get(jones.id)))!, { listId, land: false, county: "Midland", why: "Pre-foreclosure, sale Jan 5", properties: 1, totalValueCents: 0 }, "Midland");
+    expect(JSON.stringify(facts)).not.toMatch(/foreclos|tax|owes/i);
+    expect(await co.as.mutation(api.outreach.sendManyToLeads, { organizationId: org, contactIds: [jones.id], listId })).toMatchObject({ sent: 1 });
   });
 
-  test("Pre-foreclosure is a list like the others: saved with its rows, nobody on it can be reached, and a home off the sale comes off it", async () => {
+  test("Pre-foreclosure is a list like the others: saved with its rows, its owners can be looked up, emailed and sent to Leads, and a home off the sale comes off it", async () => {
     const { t, co, ids } = await county();
     const org = co.organizationId;
     // A commercial building, which has no seller score: posted all the same. And a later sale's home, and one not on the roll.
@@ -391,12 +388,22 @@ describe("the wholesale lists", () => {
       for (const r of rows) await ctx.db.patch(r.id, { emails: [{ email: `${r.id}@example.com`, source: "test" }], phones: [{ number: "4325550111", type: "mobile", source: "test" }] });
     });
     for (const r of await page()) {
-      expect(r).toMatchObject({ hold: expect.stringContaining("Do not contact"), phones: [], emails: [] });
-      await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [r.id], listId })).rejects.toThrow(/Do not contact/);
-      await expect(co.as.mutation(api.outreach.sendToLeads, { organizationId: org, contactId: r.id, listId })).rejects.toThrow(/Do not contact/);
+      expect(r).not.toHaveProperty("hold");
+      expect(r).toMatchObject({ phones: [{ number: "4325550111" }], emails: [{ email: `${r.id}@example.com` }] });
     }
-    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: rows.map((r) => r.id) })).toMatchObject({ count: 0 });
-    expect(await t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length)).toBe(0);
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: rows.map((r) => r.id) })).toMatchObject({ count: 3 });
+    // The owner of the platform pays the sources directly: a lookup asked for is queued. Nothing was before that.
+    const queued = () => t.run(async (ctx) => (await ctx.db.query("outreachQueue").collect()).length);
+    expect(await queued()).toBe(0);
+    await t.run(async (ctx) => {
+      await ctx.db.patch(co.userId, { role: "super_admin" });
+      await ctx.db.patch(rows[0].id, { phones: undefined });
+    });
+    await co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [rows[0].id], fields: ["phone"], listId });
+    expect(await queued()).toBe(1);
+    await t.run(async (ctx) => {
+      for (const r of await ctx.db.query("outreachQueue").collect()) await ctx.db.delete(r._id);
+    });
 
     const card = async (countyName = "Midland") => (await co.as.query(api.signals.wholesaleLists, { county: countyName })).lists.find((l) => l.key === "pre_foreclosure");
     expect(await card()).toMatchObject({ count: 3, saleDate: "2027-01-05", empty: false });
@@ -411,7 +418,7 @@ describe("the wholesale lists", () => {
     expect(await card()).toMatchObject({ count: 0, empty: true });
   });
 
-  test("two owners at a posted address: neither can be looked up or emailed, and both are listed, until it's taken off", async () => {
+  test("two owners at a posted address: both are listed, until it's taken off", async () => {
     const { t, co } = await county();
     const org = co.organizationId;
     // A second property at Jones's address, someone else's. Both owe taxes and are on a list before the sale is posted.
@@ -432,9 +439,7 @@ describe("the wholesale lists", () => {
     expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 2 });
 
     await co.as.mutation(api.foreclosures.addMany, { saleDate: "2027-01-05", kind: "mortgage", addresses: "3 Oak St" });
-    for (const r of await both()) expect(r).toMatchObject({ hold: expect.stringContaining("Do not contact"), emails: [] });
-    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 0 });
-    for (const id of ids) await expect(co.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [id], listId })).rejects.toThrow(/Do not contact/);
+    expect(await co.as.query(api.emailOutreach.check, { organizationId: org, contactIds: ids })).toMatchObject({ count: 2 });
     await settle(t);
     expect(await names(co, "pre_foreclosure")).toEqual(expect.arrayContaining(["Jones Mary", "Near Ned"]));
     const scored = async () => (await t.run((ctx) => ctx.db.query("distress").withIndex("by_parcel", (q) => q.eq("parcelId", second)).first()))?.lists ?? [];
@@ -445,29 +450,76 @@ describe("the wholesale lists", () => {
     await settle(t);
     expect(await scored()).not.toContain("pre_foreclosure");
     expect(await names(co, "pre_foreclosure")).toEqual(["Posted Pam"]);
-    expect((await both()).map((r) => "hold" in r)).toEqual([false, false]);
   });
 
   test("private to staff: customers, their companies and connected assistants can't make, open or see one", async () => {
-    const { t, co } = await county();
+    const { t } = await county();
     const customer = await signUp(t, "owner@roof.example");
     await t.run((ctx) => ctx.db.patch(customer.organizationId, { toolsUnlockedAt: "2026-10-01T00:00:00.000Z" }));
     for (const key of WHOLESALE_KEYS) {
       await expect(customer.as.query(api.outreach.preview, { organizationId: customer.organizationId, definition: def(key) })).rejects.toThrow(/only for Webb Leads staff/);
     }
     await expect(customer.as.mutation(api.outreach.create, { organizationId: customer.organizationId, definition: def("tax") })).rejects.toThrow(/staff/);
-    // Nor staff in a customer's company, where the customer would see it.
-    await t.run((ctx) => ctx.db.insert("memberships", { organizationId: customer.organizationId, userId: co.userId, role: "admin", createdAt: "2026-12-01T00:00:00.000Z" }));
-    await expect(co.as.mutation(api.outreach.create, { organizationId: customer.organizationId, definition: def("tax") })).rejects.toThrow(/members who aren't/);
-    // Someone who joins the staff company later sees neither the list nor its owners.
-    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: co.organizationId, definition: def("tax") });
-    await settle(t);
-    await t.run((ctx) => ctx.db.insert("memberships", { organizationId: co.organizationId, userId: customer.userId, role: "admin", createdAt: "2026-12-01T00:00:00.000Z" }));
-    expect(await customer.as.query(api.outreach.lists, { organizationId: co.organizationId })).toEqual([]);
-    for (const args of [{}, { listId }]) expect((await customer.as.query(api.outreach.contactsPage, { organizationId: co.organizationId, ...args })).rows).toEqual([]);
     // The assistant and connected tools have no word for it.
     expect(DEFINITION_SCHEMA.properties.who.enum).not.toContain("wholesale");
     expect(() => definitionFromArgs({ who: "wholesale", wholesale: "tax" })).toThrow(/who must be one of/);
+  });
+
+  test("a company with people who aren't staff: staff use the lists there, the others see nothing of them", async () => {
+    const { t, co } = await county();
+    const org = co.organizationId;
+    const mate = await signUp(t, "mate@webb.example");
+    await t.run((ctx) => ctx.db.insert("memberships", { organizationId: org, userId: mate.userId, role: "admin", createdAt: "2026-12-01T00:00:00.000Z" }));
+    expect((await co.as.query(api.outreach.preview, { organizationId: org, definition: def("tax") })).rows.length).toBeGreaterThan(0);
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: def("tax") });
+    await settle(t);
+    const page = async (who: typeof co | typeof mate, args: { listId?: typeof listId } = {}) => (await who.as.query(api.outreach.contactsPage, { organizationId: org, ...args })).rows;
+    const mine = await page(co, { listId });
+    expect(mine.map((r) => r.name)).toContain("Jones Mary");
+    const jones = mine.find((r) => r.name === "Jones Mary")!;
+    expect(jones.why).toMatch(/tax/i);
+
+    // The teammate: no list, no owner, and no way in by id.
+    expect(await mate.as.query(api.outreach.lists, { organizationId: org })).toEqual([]);
+    for (const args of [{}, { listId }]) {
+      expect(await page(mate, args)).toEqual([]);
+      expect((await mate.as.query(api.outreach.contacts, { organizationId: org, ...args })).rows).toEqual([]);
+    }
+    expect((await mate.as.query(api.outreach.changes, { organizationId: org, since: "2020-01-01T00:00:00.000Z" })).rows).toEqual([]);
+    await expect(mate.as.query(api.outreach.preview, { organizationId: org, definition: def("tax") })).rejects.toThrow(/staff/);
+    const one = { organizationId: org, contactId: jones.id };
+    await expect(mate.as.query(api.outreach.properties, one)).rejects.toThrow(/isn't here/);
+    await expect(mate.as.query(api.outreach.person, { ...one, name: "Jones Mary" })).rejects.toThrow(/isn't here/);
+    await expect(mate.as.query(api.outreach.connections, one)).rejects.toThrow(/isn't here/);
+    await expect(mate.as.mutation(api.outreach.setStatus, { ...one, status: "skip" })).rejects.toThrow(/No such/);
+    await expect(mate.as.mutation(api.outreach.sendToLeads, one)).rejects.toThrow(/No such/);
+    await expect(mate.as.mutation(api.outreach.enrich, { organizationId: org, contactIds: [jones.id] })).rejects.toThrow(/No such/);
+    expect(await mate.as.mutation(api.outreach.sendManyToLeads, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ sent: 0 });
+    await t.run((ctx) => ctx.db.patch(jones.id, { emails: [{ email: "mary@example.com", source: "test" }] }));
+    expect(await mate.as.query(api.emailOutreach.check, { organizationId: org, contactIds: [jones.id] })).toMatchObject({ count: 0, left: [] });
+    expect(await mate.as.query(api.emailOutreach.ofOwner, one)).toBeNull();
+    await expect(mate.as.mutation(api.outreach.remove, { organizationId: org, listId })).rejects.toThrow(/staff/);
+    await expect(mate.as.mutation(api.outreach.organizeList, { organizationId: org, listId, title: "Mine" })).rejects.toThrow(/staff/);
+
+    // An ordinary list picks the same owner up: the teammate sees them there, without what the tax list said.
+    const { listId: plain } = await co.as.mutation(api.outreach.create, { organizationId: org, definition: { county: "Midland", who: "absentee" } });
+    await t.run(async (ctx) => {
+      const c = (await ctx.db.get(jones.id))!;
+      if (c.listIds.includes(plain)) return;
+      await ctx.db.patch(c._id, { listIds: [...c.listIds, plain], kinds: [...c.kinds, "absentee"], updatedAt: new Date().toISOString() });
+      await ctx.db.insert("outreachMembers", { organizationId: org, listId: plain, contactId: c._id });
+    });
+    for (const args of [{}, { listId: plain }]) {
+      const seen = (await page(mate, args)).find((r) => r.id === jones.id)!;
+      expect(seen.kinds).toEqual(["absentee"]);
+      expect(JSON.stringify(seen)).not.toMatch(/wholesale|owes|tax/i);
+      expect((await mate.as.query(api.outreach.contacts, { organizationId: org, ...args })).rows.find((r) => r.id === jones.id)!.why).toBe(seen.why);
+    }
+    expect((await page(co)).find((r) => r.id === jones.id)!.kinds).toContain("wholesale");
+    // Deleting the tax list doesn't hand its reason to the teammate.
+    await co.as.mutation(api.outreach.remove, { organizationId: org, listId });
+    await settle(t);
+    expect((await page(mate, { listId: plain })).find((r) => r.id === jones.id)!.why).not.toMatch(/tax|owes/i);
   });
 
   test("probate and an estate on the deed are one kind of record, not two", () => {

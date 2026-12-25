@@ -72,9 +72,8 @@ const StatusBadge: React.FC<{ row: OutreachContact }> = ({ row }) =>
 
 /** An owner's badge under the name, or nothing when it's New. (Research has its column: an answer is for reading, not for a tag.) */
 const Badges: React.FC<{ row: OutreachContact }> = ({ row }) =>
-  row.status === 'new' && !row.hold ? null : (
+  row.status === 'new' ? null : (
     <span className="mt-0.5 flex flex-wrap gap-1" data-testid="badges">
-      {row.hold && <span className={`${badge} text-red-300 border-red-400/40`}>Do not contact</span>}
       <StatusBadge row={row} />
     </span>
   );
@@ -897,9 +896,7 @@ export const ContactCards: React.FC<{
               <AlertTriangle className="w-3.5 h-3.5" /> {signal.fresh ? <span className="px-1 text-[10px] font-medium uppercase tracking-wide text-[#121212] bg-amber-300">New</span> : null} {SIGNAL_LABEL[signal.kind]} {monthYear(signal.date)}
             </span>
           )}
-          {r.hold ? (
-            <Badges row={r} />
-          ) : quiet ? (
+          {quiet ? (
             <span className="block mt-2 text-sm text-gray-500" data-testid="nobody-to-reach">
               {r.person ? (
                 <span className="block text-gray-300">
@@ -952,13 +949,12 @@ export const ContactCards: React.FC<{
             </>
           )}
         </button>
-        {!r.hold && !r.phones[0] && r.enrichment.phone.status === 'failed' && (
+        {!r.phones[0] && r.enrichment.phone.status === 'failed' && (
           <div className="px-4 pb-2 text-sm">
             <Empty cell={r.enrichment.phone} onRetry={() => onRetry(r, 'phone')} />
           </div>
         )}
-        {/* One who must not be contacted has nothing to press, unless they're a lead already: that still opens. */}
-        <div className={r.hold && !r.leadId ? 'hidden' : 'flex gap-2 px-4 pb-3'} data-testid="card-actions">
+        <div className="flex gap-2 px-4 pb-3" data-testid="card-actions">
           {call && (
             <a href={`tel:${call.number}`} className={`${big} bg-[#336699] hover:bg-[#2a5580] text-white`} data-testid="card-call">
               <Phone className="w-4 h-4" /> Call
@@ -1312,7 +1308,6 @@ export const ContactSheet: React.FC<{
   return (
     <SlideOutDrawer isOpen onClose={close} title={row.name} width="md">
       <div className="p-6 space-y-5">
-        {row.hold && <p className="border border-red-400/40 p-3 text-sm text-red-300">{row.hold}</p>}
         <p className="text-sm text-gray-300">
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
@@ -1396,9 +1391,9 @@ export const ContactSheet: React.FC<{
               ) : person.status === 'none' ? (
                 <div className="space-y-2">
                   <p className="text-sm text-gray-500">The state lists no officer for this company.</p>
-                  {!row.hold && <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="No wallet charge" className={quiet} />}
+                  <TryAgain cell={person} onClick={() => enrich(['person'])} disabled={busy} note="No wallet charge" className={quiet} />
                 </div>
-              ) : row.hold ? null : (
+              ) : (
                 <div className="space-y-2 pt-1">
                   {person.status === 'failed' && <p className={`text-sm ${errorColor(person)}`}>{lookupError(person)}</p>}
                   <button type="button" onClick={() => enrich(['person'])} disabled={busy} className={quiet}>
@@ -1481,8 +1476,6 @@ export const ContactSheet: React.FC<{
             ) : null}
             {waiting ? (
               <p className="text-sm text-gray-400">Looking up contact details…</p>
-            ) : row.hold ? (
-              <p className="text-sm text-gray-500">No lookups for this owner.</p>
             ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
                 {phone.status === 'failed' && <p className={`text-sm ${errorColor(phone)}`}>{lookupError(phone)}</p>}
@@ -1516,7 +1509,7 @@ export const ContactSheet: React.FC<{
             ) : null}
           </div>
           {organizationId && row.email && <OwnerEmailsSection organizationId={organizationId} contactId={row.id} label={label} />}
-          <div className={row.hold && !row.research ? 'hidden' : 'py-3'} data-testid="research">
+          <div className="py-3" data-testid="research">
             <div className={label}>Research</div>
             {row.research ? (
               <div className="space-y-1 pt-1">
@@ -1645,11 +1638,9 @@ export const ContactSheet: React.FC<{
         {/* What to do with the owner stays in reach at the bottom of the sheet, however far down it's scrolled. */}
         <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-3 space-y-2 bg-[#121212] border-t border-[#333333]" data-testid="sheet-actions">
           <div className="flex flex-wrap gap-2">
-            {(!row.hold || row.leadId) && (
-              <button type="button" onClick={() => onLead(row)} disabled={busy} className={primary} data-testid="to-leads">
-                {row.leadId ? 'Open in Leads' : 'Send to Leads'} <ArrowRight className="w-4 h-4" />
-              </button>
-            )}
+            <button type="button" onClick={() => onLead(row)} disabled={busy} className={primary} data-testid="to-leads">
+              {row.leadId ? 'Open in Leads' : 'Send to Leads'} <ArrowRight className="w-4 h-4" />
+            </button>
             {!row.leadId && (
               <button type="button" onClick={() => set(row.status === 'skip' ? 'new' : 'skip')} disabled={busy} aria-pressed={row.status === 'skip'} className={quiet}>
                 {row.status === 'skip' ? 'Skipped · undo' : 'Skip'}
@@ -1662,7 +1653,7 @@ export const ContactSheet: React.FC<{
               <span className="text-gray-400">{row.known.kind === 'client' ? 'Sending makes the lead under that client, not a new one.' : 'Sending adds this owner to that lead instead of making another.'}</span>
             </p>
           )}
-          {(!row.hold || row.leadId) && <p className="text-xs text-gray-500">{row.leadId ? `${row.leadStage ? `In Leads: ${LEAD_STAGE[row.leadStage] ?? row.leadStage}. ` : ''}Calls, follow-ups and the estimate are in Leads.` : 'Calls, follow-ups and the estimate happen in Leads. The number, email, property and note go with them.'}</p>}
+          <p className="text-xs text-gray-500">{row.leadId ? `${row.leadStage ? `In Leads: ${LEAD_STAGE[row.leadStage] ?? row.leadStage}. ` : ''}Calls, follow-ups and the estimate are in Leads.` : 'Calls, follow-ups and the estimate happen in Leads. The number, email, property and note go with them.'}</p>
         </div>
         {error && (
           <p className="text-sm text-red-400" role="alert">
