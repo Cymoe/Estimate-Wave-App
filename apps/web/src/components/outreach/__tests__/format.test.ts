@@ -1,4 +1,5 @@
-import { askingText, callOk, cutShort, mailingLine, newSourcesOnly, oneLineAddress, openToLook, parcelSize, reachOf, sourceName } from '../format';
+import { askingText, callOk, cutShort, foundNothing, mailingLine, newSourcesOnly, notTheirs, oneLineAddress, openToLook, parcelSize, reachOf, sourceName } from '../format';
+import { IDENTITY_REVIEW } from '../../../../convex/lib/skipTrace';
 
 it('limits recent misses to untried sources until the exact monthly refresh boundary', () => {
   const miss = { status: 'none', at: '2026-01-01T00:00:00Z' };
@@ -68,4 +69,15 @@ test('a used-up free search is nothing found yet, not a failure, and the next Fi
   expect(cutShort({ status: 'failed', error })).toBe(true);
   expect(cutShort({ status: 'failed', error: 'HTTP 500' })).toBe(false);
   expect(openToLook({ status: 'failed' })).toBe(true);
+});
+
+test('an answer that is not clearly this person is nothing found, but any real error stays a failure', () => {
+  const failed = (error?: string) => ({ status: 'failed', error });
+  const review = 'skipmatch: ' + IDENTITY_REVIEW;
+  expect(notTheirs(failed(review))).toBe(true);
+  expect(notTheirs(failed(IDENTITY_REVIEW))).toBe(true);
+  expect(foundNothing(failed(review + '; usaskips: ' + IDENTITY_REVIEW))).toBe(true);
+  for (const error of [undefined, 'HTTP 500', 'tracerfy: HTTP 500; ' + review, review + '; tracerfy: HTTP 500', 'Tracerfy is out of credit. This lookup waits for your approval.'])
+    expect(foundNothing(failed(error))).toBe(false);
+  expect(notTheirs({ status: 'none', error: review })).toBe(false);
 });

@@ -14,7 +14,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, cutShort, markColor, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -242,11 +242,11 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
             <span className="block truncate text-[11px] text-gray-500">Manual retry required</span>
           </span>
         );
-      const cut = cutShort(cell);
+      const cut = foundNothing(cell);
       return (
         <span className="flex items-start gap-2 min-w-0">
           <span className="min-w-0 flex-1">
-            {cut ? <span className="text-gray-500 whitespace-nowrap">Nothing found yet</span> : <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
+            {cut ? <span className="text-gray-500 whitespace-nowrap">{cutShort(cell) ? 'Nothing found yet' : 'Nothing found'}</span> : <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Lookup failed</span>
             </span>}
             {cell.error && !cut && (
@@ -1104,13 +1104,17 @@ const lookupError = (c: OutreachCell) => {
   const provider = creditWaitOf(c);
   if (provider) return `${provider} lookup on hold. Check the balance before retrying.`;
   if (cutShort(c)) return 'Nothing found yet. A free search was used up for the day; the next Find includes it.';
+  if (notTheirs(c)) return 'Nothing found. A source answered, but not clearly about this person.';
   return c.error ?? "The lookup didn't go through.";
 };
+
+const errorColor = (c: OutreachCell) => (foundNothing(c) ? 'text-gray-500' : 'text-amber-300');
 
 /** What a step came to, for the badge at its right. */
 const stepBadge = (c: OutreachCell) => {
   if (creditWaitOf(c)) return 'On hold · free';
   if (cutShort(c)) return 'Nothing yet · free';
+  if (notTheirs(c)) return 'None · free';
   return c.status === 'found' ? `Found · ${c.simulated ? 'simulated' : dollarsOrFree(c.chargedCents)}` : c.status === 'none' ? 'None · free' : c.status === 'failed' ? 'Failed · free' : c.status === 'running' ? 'Looking…' : 'Not looked up';
 };
 
@@ -1146,7 +1150,7 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
             <div className="flex items-center gap-2 text-sm">
               <span className="inline-flex w-5 h-5 shrink-0 items-center justify-center border border-[#333333] text-[11px] text-gray-400 tabular-nums">{i + 1}</span>
               <span className="text-white">{STEP_TITLE[s.field]}</span>
-              <span className={`ml-auto text-xs ${s.cell.status === 'found' ? 'text-[#7fb0e0]' : s.cell.status === 'failed' ? 'text-amber-300' : 'text-gray-500'}`}>{stepBadge(s.cell)}</span>
+              <span className={`ml-auto text-xs ${s.cell.status === 'found' ? 'text-[#7fb0e0]' : s.cell.status === 'failed' && !foundNothing(s.cell) ? 'text-amber-300' : 'text-gray-500'}`}>{stepBadge(s.cell)}</span>
             </div>
             {s.cell.tries && s.cell.tries.length > 0 ? (
               <ul className="mt-1 ml-2 border-l border-[#333333] pl-4 space-y-1.5">
@@ -1165,7 +1169,7 @@ const HowFound: React.FC<{ row: OutreachContact }> = ({ row }) => {
             ) : s.cell.status === 'running' ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">Asking the sources now…</p>
             ) : s.cell.status === 'failed' ? (
-              <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-amber-300">{lookupError(s.cell)}</p>
+              <p className={`mt-1 ml-2 border-l border-[#333333] pl-4 text-xs ${errorColor(s.cell)}`}>{lookupError(s.cell)}</p>
             ) : s.cell.source ? (
               <p className="mt-1 ml-2 border-l border-[#333333] pl-4 text-xs text-gray-500">From {ledgerName(s.cell.source)}, before the ledger was kept.</p>
             ) : (
@@ -1396,7 +1400,7 @@ export const ContactSheet: React.FC<{
                 </div>
               ) : row.hold ? null : (
                 <div className="space-y-2 pt-1">
-                  {person.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(person)}</p>}
+                  {person.status === 'failed' && <p className={`text-sm ${errorColor(person)}`}>{lookupError(person)}</p>}
                   <button type="button" onClick={() => enrich(['person'])} disabled={busy} className={quiet}>
                     <User className="w-4 h-4" /> Find the person behind the company
                   </button>
@@ -1481,7 +1485,7 @@ export const ContactSheet: React.FC<{
               <p className="text-sm text-gray-500">No lookups for this owner.</p>
             ) : findPhone || findEmail ? (
               <div className="space-y-2 pt-1">
-                {phone.status === 'failed' && <p className="text-sm text-amber-300">{lookupError(phone)}</p>}
+                {phone.status === 'failed' && <p className={`text-sm ${errorColor(phone)}`}>{lookupError(phone)}</p>}
                 {phoneSources.length > 0 && <p className="text-sm text-gray-400">For a phone, check only {sourceList(phoneSources)}.</p>}
                 {emailSources.length > 0 && <p className="text-sm text-gray-400">For an email, check only {sourceList(emailSources)}.</p>}
                 <button
