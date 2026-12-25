@@ -667,7 +667,7 @@ test.each(["no key", "account", "key refused", "client", "older key only"])("a f
   const month = new Date().toISOString().slice(0, 7);
   await t.run(async ctx => {
     await ctx.db.insert("outreachLiteUsage", { month, reserved: 100 });
-    await ctx.db.insert("outreachLiteUsage", { month: "owner-" + month, reserved: 9_596_000 });
+    await ctx.db.insert("outreachLiteUsage", { month: "owner-" + month, reserved: 9_706_000 });
   });
   const original = fetch;
   let asked = 0, account = 0;
@@ -710,6 +710,42 @@ test.each(["no key", "account", "key refused", "client", "older key only"])("a f
   }
   expect(await t.run(ctx => ctx.db.query("walletTransactions").collect())).toEqual([]);
 });
+
+test("another try reads the owner's paid Exa answers instead of buying them again, for 30 days", async () => {
+  const { t, target, enqueue, responses, userId } = await fixture();
+  responses.pages = [];
+  vi.stubEnv("LEADMAGIC_API_KEY", "");
+  vi.stubEnv("OUTREACH_EXA_KEY", "owner-key");
+  await t.run(ctx => ctx.db.patch(userId, { role: "super_admin" }));
+  let bought = 0;
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async url => {
+    if (String(url) === exa) return new Response("limited", { status: 429 });
+    if (String(url) !== "https://api.exa.ai/search") throw Error("Unexpected provider");
+    bought++;
+    return Response.json({ results: [], costDollars: { total: 0.004 } });
+  }));
+  const go = async (key: string) => {
+    const before = bought;
+    // As another free search's limit leaves it: open to another try.
+    await t.run(async ctx => {
+      const c = (await ctx.db.get(target.contactId))!;
+      await ctx.db.patch(c._id, { enrichment: { ...c.enrichment!, email: { status: "failed", error: FREE_LIMIT_ERROR, tries: [
+        { source: "exa", outcome: "miss" }, { source: "treg", outcome: "skipped", note: FREE_LIMIT }] } } });
+    });
+    await enqueue(target, key, 5);
+    const pulse = setInterval(() => vi.advanceTimersByTime(250), 5);
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0)).finally(() => clearInterval(pulse));
+    return bought - before;
+  };
+  const first = await go("first-try");
+  expect(first).toBeGreaterThan(0);
+  expect(await go("second-try")).toBe(0);
+  const budgets = await t.run(ctx => ctx.db.query("outreachBudgets").collect());
+  expect(budgets.map(b => b.usedMicros)).toEqual([first * 4_000, 0]);
+  vi.setSystemTime(Date.now() + 31 * 86_400_000);
+  expect(await go("next-month")).toBe(first);
+  expect(await t.run(ctx => ctx.db.query("outreachExaPages").collect())).toHaveLength(first);
+}, 30_000);
 
 test("an owner still waiting for a free search from before finishes at the next turn of the queue", async () => {
   const { t, target, enqueue } = await fixture();

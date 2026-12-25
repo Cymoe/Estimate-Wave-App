@@ -140,7 +140,8 @@ missing something shows **Try again**, never "none found" for 30 days, and the
 next Find asks only what was cut short. Paid sources that already answered are
 not asked again. The platform owner's lookups use their own Exa account instead,
 set as `OUTREACH_EXA_KEY` in Convex. Its searches appear in the lookup's cost
-after the $10 monthly credit. Other accounts never use that key,
+after the $10 monthly credit. Its answers are kept for 30 days, so another try does
+not buy the same search again. Other accounts never use that key,
 and setting it turns the older Starter key below off for everyone. USASkips
 takes one owner at a time. An owner still in line when its worker must stop goes
 back in line under the same approval, up to six times. Nothing was sent.

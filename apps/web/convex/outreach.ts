@@ -3844,10 +3844,26 @@ export const waitForFree = internalMutation({
   handler: async (): Promise<Doc<"outreachQueue">["fields"]> => [],
 });
 
+const EXA_PAGES_MS = 30 * 86_400_000;
+/** The pages an earlier search on the owner's account answered with, if it is under 30 days old. */
+export const ownerSearchPages = internalQuery({
+  args: { query: v.string() },
+  handler: async (ctx, { query }) => {
+    const row = await ctx.db.query("outreachExaPages").withIndex("by_query", q => q.eq("query", query)).order("desc").first();
+    return row && row._creationTime > Date.now() - EXA_PAGES_MS ? row.pages : null;
+  },
+});
+
 /** One search on the platform owner's Exa account, in the lookup's cost. */
 export const recordOwnerSearch = internalMutation({
-  args: { queueId: v.id("outreachQueue"), micros: v.number() },
-  handler: async (ctx, { queueId, micros }) => {
+  // pages: what it answered, as JSON, kept for a repeat of the same search.
+  args: { queueId: v.id("outreachQueue"), micros: v.number(), query: v.string(), pages: v.optional(v.string()) },
+  handler: async (ctx, { queueId, micros, query, pages }) => {
+    if (pages) {
+      for (const old of await ctx.db.query("outreachExaPages").withIndex("by_query", q => q.eq("query", query)).take(10)) await ctx.db.delete(old._id);
+      for (const old of await ctx.db.query("outreachExaPages").withIndex("by_creation_time", q => q.lt("_creationTime", Date.now() - EXA_PAGES_MS)).take(5)) await ctx.db.delete(old._id);
+      await ctx.db.insert("outreachExaPages", { query, pages });
+    }
     const free = await countOwnerSearch(ctx, micros);
     const job = await ctx.db.get(queueId);
     const budget = job?.budgetId && await ctx.db.get(job.budgetId);

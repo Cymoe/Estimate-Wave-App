@@ -2010,6 +2010,11 @@ export default defineSchema({
     month: v.string(), reserved: v.number(),
   }).index("by_month", ["month"]),
 
+  // Pages the platform owner already paid Exa for, so a repeat within 30 days costs nothing.
+  outreachExaPages: defineTable({
+    query: v.string(), pages: v.string(),
+  }).index("by_query", ["query"]),
+
   // One row per verifier across all organizations sharing the server account.
   outreachFreeVerifierUsage: defineTable({
     provider: v.string(), period: v.string(), used: v.number(), instant: v.number(),

@@ -782,7 +782,8 @@ async function accountSearch(ctx: ActionCtx, queueId: TraceArgs["queueId"] & str
       return;
     }
     // A lost reply may still be charged.
-    await ctx.runMutation(internal.outreach.recordOwnerSearch, { queueId, micros: answer?.micros ?? LITE_MICROS });
+    await ctx.runMutation(internal.outreach.recordOwnerSearch, { queueId, query,
+      micros: answer?.micros ?? LITE_MICROS, ...(answer && { pages: JSON.stringify(answer.pages) }) });
     return answer?.pages;
   }
 }
@@ -793,6 +794,9 @@ function lookupSearch(ctx: ActionCtx, job?: Required<Pick<TraceArgs, "queueId" |
   const requests = new Map<string, ReturnType<typeof publicSearch>>();
   async function search(query: string) {
     let limited = false;
+    // Another try reads what the account already answered instead of buying it again.
+    const saved = account && await ctx.runQuery(internal.outreach.ownerSearchPages, { query });
+    if (saved) return JSON.parse(saved) as Awaited<ReturnType<typeof publicSearch>>;
     const results = await publicSearch(ctx, query, () => { limited = true; }, false, account ? 3_000 : undefined);
     if (limited && job && account) {
       const pages = await accountSearch(ctx, job.queueId, query, account);
