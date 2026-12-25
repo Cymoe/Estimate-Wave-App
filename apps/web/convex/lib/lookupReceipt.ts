@@ -328,7 +328,7 @@ export async function analyzeReceipt(
     if (source === "skipmatch") {
       const { charged_cents: cents } = response;
       if (typeof cents === "number") result.billed = cents > 0 ? "hit" : "miss";
-      const found = parseSkipmatch(response);
+      const found = parseSkipmatch(response, input);
       return found ? { ...result, found } : problem(identity);
     }
     if (source === "skipreach" || source === "fastappend") {
