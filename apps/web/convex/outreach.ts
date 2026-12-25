@@ -21,7 +21,7 @@ import { landParcel, listResults, outreachDefinition, outreachEmail, outreachFie
 import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
-import { contactSource } from "./lib/fieldPlan";
+import { contactSource, ownerOnly } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
@@ -1565,9 +1565,9 @@ function hintsOf(c:Doc<"outreachContacts">) {
 // Confirm a previously held bundle without making a provider call. The
 // worker reopens the files and verifies who and where before any purchase.
 // Reuse configuration and approval reads across a page.
-function sourceOffers(ctx: QueryCtx, listId?: Id<"outreachLists"> | null, staff = false) {
+function sourceOffers(ctx: QueryCtx, listId: Id<"outreachLists"> | null | undefined, atCost: boolean, staff = false) {
   const discovery = freeDiscoveryStatus(process.env).exa;
-  const sources = [...vendors(process.env), ...personalSources(process.env)].filter(s =>
+  const sources = [...vendors(process.env), ...personalSources(process.env)].filter(s => atCost || !ownerOnly(s.name)).filter(s =>
     staff || (maxMicros(s.name) ?? 0) >= (contactSource(s.name)?.micros ?? 1));
   const snapshots = new Map<Id<"outreachBudgets">, Doc<"outreachBudgets"> | null>();
   let holds: Set<string> | undefined;
@@ -1790,7 +1790,7 @@ export const contacts = query({
       else gone.add(c._id);
     }
     const index = await knownOf(ctx, organizationId);
-    const offers = sourceOffers(ctx, listId);
+    const offers = sourceOffers(ctx, listId, isSuperAdmin(user));
     const held = await heldAmong(ctx, picked);
     const rows = [];
     for (const [i, c] of picked.entries()) {
@@ -1886,7 +1886,7 @@ export const contactsPage = query({
     const since = await freshSince(ctx);
     const index = await knownOf(ctx, organizationId);
     const rows = [];
-    const offers = sourceOffers(ctx, listId);
+    const offers = sourceOffers(ctx, listId, isSuperAdmin(user));
     for (const c of picked) {
       const signals = c.signals ? badgesOf(c.signals, since) : c.property ? await signalsFor(ctx, c.property.parcelId, since) : [];
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
@@ -1984,7 +1984,7 @@ export const changes = query({
     const fresh = await freshSince(ctx);
     const rows = [];
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
-    const offers = sourceOffers(ctx, listId);
+    const offers = sourceOffers(ctx, listId, isSuperAdmin(user));
     const visible = seenBy(user, changed);
     const held = await heldAmong(ctx, visible);
     for (const original of visible) {
@@ -3484,7 +3484,7 @@ const enrichDef = mutationDef({
     // The platform's owner pays the sources directly, so nothing is charged to a wallet for their lookups.
     const atCost = isSuperAdmin(user);
     const reviewed = new Map(sourceRetries?.map(retry => [retry.contactId, retry]));
-    const offers = sourceOffers(ctx, listId);
+    const offers = sourceOffers(ctx, listId, atCost);
     const jobs: Array<{ contact: Doc<"outreachContacts">; fields: Doc<"dataSourceStats">["field"][]; rows: Doc<"outreachQueue">[]; retrySources?: SourceRetries }> = [];
     const isHeldOwner = await heldAmong(ctx, await Promise.all(contactIds.map((id) => ctx.db.get(id))));
     for (const id of new Set(contactIds)) {
@@ -4393,7 +4393,7 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
     if (!dryRun && (!staffRetryBy || !budgetId)) fail("FORBIDDEN", "Review and approve the retry first.");
     const paused = await pausedOwners(ctx, organizationId);
     const now = nowIso();
-    const offers = sourceOffers(ctx, listId, true);
+    const offers = sourceOffers(ctx, listId, true, true);
     let asked = 0;
     const sources = new Set<string>();
     const rows = await retryRows(ctx, organizationId, listId);

@@ -16,8 +16,9 @@ import { FREE_LIMIT, FREE_LIMIT_ERROR } from "./lib/sourceRetries";
 import { paced, timedFetch, IDENTITY_REVIEW, ReceiptUnavailable, budgetedFetch, comptrollerTexas, tregToken, withDiscovery, KEY_FOR, MISSED_BEFORE, NOT_VERIFIED, creditWaitError, isOutOfCredit, waitingOnCredit, PRACTICE_SKIP, applyEmailCheck, BUSY_RETRY_MS, SLOW_CALL_TIMEOUT_MS, isBusy, sourceFetch, checkEmails, checkPhonesWith, dedupeEmails, expectedNames, lineOwner, phoneCheckers, phoneScrub, rankPhones, scrubPhones, standsAlone, vendors, verifier, waterfall, type EmailCheck, type Field, type Found, type Progress, type Reuse, type TraceInput, type Try, type Vendor } from "./lib/skipTrace";
 import { buildPersonPlan } from "./lib/personPlan";
 import { TURN_MISSED, personalSources } from "./lib/personalSources";
+import { skipmatchFetch, skipmatchKey } from "./lib/skipmatch";
 import { listFinished, usaLookup } from "./usaLists";
-import { extraSource, personalSource } from "./lib/fieldPlan";
+import { extraSource, ownerOnly, personalSource } from "./lib/fieldPlan";
 import { contactWaterfall, mailboxChecks, scopeRetryVendors } from "./lib/contactWaterfall";
 import { canTraceAfterHold } from "./tracerfyBalance";
 import { budgetForJob } from "./outreachCosts";
@@ -120,6 +121,10 @@ export const trace = internalAction({
   },
 });
 
+/** How long one Skipmatch search is waited for, and the latest a worker still waits, before its ten-minute watchdog. */
+const SKIPMATCH_WAIT_MS = 3 * 60_000;
+const LAST_ANSWER_MS = 8.5 * 60_000;
+
 async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked, queueId, bulk, discovery, unified, listId }: TraceArgs): Promise<void> {
   const startedAt = Date.now();
   const job = queueId && { contactId, queueId, listId };
@@ -177,6 +182,14 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     // USASkips answers people together as a list, or one alone. Either way
     // each person is sent once, even when the response is slow or incomplete.
     if (source === "usaskips") return usaLookup(ctx, { queueId, contactId, input: who }, archive, startedAt, current);
+    const matchKey = source === "skipmatch" && skipmatchKey(process.env);
+    if (matchKey) {
+      const deadline = Math.min(Date.now() + SKIPMATCH_WAIT_MS, startedAt + LAST_ANSWER_MS);
+      return async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        if (deadline - Date.now() < 30_000) throw new Error("Too little time left to ask Skipmatch. The next Find asks it.");
+        return archive(skipmatchFetch({ key: matchKey, turn: () => reserveSlot(ctx)("skipmatch", 1_100), deadline }))(url, init);
+      };
+    }
     const archived = archive();
     // A restricted retry must never repeat a potentially billed request
     // in the transport, even on the older path without discovery enabled.
@@ -224,7 +237,7 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     // on a later page. Older jobs predate approval of either LeadMagic tool.
     const wasConnected = approval?.lookupSources?.includes(s.name) ??
       (!extraSource(s.name) && s.name !== "leadmagic" && s.name !== "leadmagic-mobile");
-    if (!wasConnected) external.push({ ...s, connected: false });
+    if (!wasConnected || (ownerOnly(s.name) && !input.atCost)) external.push({ ...s, connected: false });
     else if (skip?.includes(s.name) || asked?.includes(s.name)) external.push({ ...s, skipNote: MISSED_BEFORE });
     else if (held.has(s.name) && s.connected && s.fields.some((f) => wanted.includes(f))) {
       // Only when this source's turn comes, once for phone and email together.

@@ -1,6 +1,6 @@
 // Server-only. A receipt answers two separate questions: what did the source
 // bill, and can we attribute any candidates to this specific lookup?
-import { parseAddressLookup } from "./personalSources";
+import { parseAddressLookup, parseSkipmatch } from "./personalSources";
 import { street } from "./ownerSearch";
 import { officerName } from "./personAlternatives";
 import { validEmail, validPhone } from "./individualProviders";
@@ -184,11 +184,12 @@ export function mismatched(source: string, input: TraceInput, body: string): Fou
   try {
     const root: unknown = JSON.parse(body);
     if (!object(root) || root.error || root.isError || root.found === false || root.hit === false) return {};
-    const people = source === "usaskips" ? rows([root]) : source === "tracerfy" ? rows(root.persons) :
+    const people = source === "usaskips" || source === "skipmatch" ? rows([root]) : source === "tracerfy" ? rows(root.persons) :
       source === "enformion" ? rows([root.person]) : [];
     const { asked, named } = whose(input);
     const from = streetAddress(input.person?.address) ?? input.mailing;
     const label = (p: RecordValue) => {
+      if (source === "skipmatch") return p.name_check ? OTHER_NAME : DOUBT;
       if (!asked(p)) return named(p) ? OTHER_NAME : DOUBT;
       const at = source === "usaskips" && typeof p.current_address === "string" && p.current_address;
       return at && street(at) !== street([from.address, from.city, from.state, from.zip].filter(Boolean).join(" ")) ? ELSEWHERE : DOUBT;
@@ -323,6 +324,12 @@ export async function analyzeReceipt(
       const value = entries[0].result ?? entries[0];
       if (!object(value) || value.error) return problem(unparsed);
       return result;
+    }
+    if (source === "skipmatch") {
+      const { charged_cents: cents } = response;
+      if (typeof cents === "number") result.billed = cents > 0 ? "hit" : "miss";
+      const found = parseSkipmatch(response);
+      return found ? { ...result, found } : problem(identity);
     }
     if (source === "skipreach" || source === "fastappend") {
       const found = status === 200 && parseAddressLookup(source, input, response);

@@ -95,6 +95,16 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], he
       stop ||= !!saved.stop;
       targets.push({input:who, covered:saved.covered, review:saved.review});
     }
+    // One person, once: the officer at their own street if we have it, else by the rental's address.
+    const named = people[0];
+    const last = named && (streets.find(s => s.person?.name === named.person?.name) ?? named);
+    let lastTarget = targets.find(t => t.input === last);
+    if (last && !lastTarget && await personAttemptKey("skipmatch", last)) {
+      const saved = await savedContactEvidence(ctx, job, last, fields, cache, held);
+      if (saved.vendor) reuse.push({ ...saved.vendor, trace: (_, f) => saved.vendor!.trace(last, f) });
+      stop ||= !!saved.stop;
+      lastTarget = { input: last, covered: saved.covered, review: saved.review };
+    }
     stopped ||= stop;
     return {
       reuse,
@@ -112,7 +122,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], he
           const cityOnly = people.filter(x => !withStreet.has(key(x)));
           return [...(v.name === "fastappend" ? streets : []), ...cityOnly].map(input => ({input}));
         }
-        return targets.map(({input, covered, review}) => ({ input,
+        return (v.name === "skipmatch" ? lastTarget ? [lastTarget] : [] : targets).map(({input, covered, review}) => ({ input,
           note: review.includes(v.name) ? "Earlier reply needs identity review" :
             covered.includes(v.name) ? "Already checked this person and address" : undefined }));
       },
