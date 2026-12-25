@@ -83,6 +83,12 @@ const FREE_LIMIT = 'Free search limit reached';
 export const dueAgain = (c: { status: string; at?: string; tries?: Array<{ note?: string }> }, now = Date.now()) => c.status === 'none' && (!c.at || c.tries?.some((t) => t.note === FREE_LIMIT) || now >= Date.parse(c.at) + TRY_AGAIN_DAYS * DAY_MS);
 /** Finished, but a free search was used up for the day: nothing found yet, not a failure. The next Find includes it. */
 export const cutShort = (c: { status: string; error?: string }) => c.status === 'failed' && !!c.error?.includes('A free search hit its limit');
+/** A source answered, but not clearly about this person, and had nothing to show. The same words as the server's IDENTITY_REVIEW. */
+const NOT_THEIRS = 'The returned identity needs review. Check Lookup costs before retrying.';
+export const notTheirs = (c: { status: string; error?: string }) =>
+  c.status === 'failed' && !!c.error?.endsWith(NOT_THEIRS) && c.error.split('; ').every((part) => part.endsWith(NOT_THEIRS));
+/** Written as failed so the next Find asks again, but nothing went wrong. */
+export const foundNothing = (c: { status: string; error?: string }) => cutShort(c) || notTheirs(c);
 /** An email or phone label that only says a check is still to come. */
 export const markColor = (marked?: string) => (marked === 'not verified yet' ? 'text-amber-300' : 'text-red-400');
 type LookupCell = { status: string; at?: string; retrySources?: string[]; unchecked?: boolean; tries?: Array<{ note?: string }> };

@@ -1346,6 +1346,26 @@ describe('the Outreach page', () => {
     expect(document.body.querySelector('[data-testid="list-total"]')).toBeNull();
   });
 
+  it('an answer that is not clearly this person reads as nothing found, not a failure', async () => {
+    lists = [list];
+    const error = 'skipmatch: The returned identity needs review. Check Lookup costs before retrying.';
+    const email = { status: 'failed', at: '2026-11-05T15:01:00Z', error };
+    contacts = { ...twoContacts(), rows: [
+      contact('r1', { enrichment: { phone: { status: 'none' }, email, person: { status: 'none' } } }),
+      contact('r2', { enrichment: { phone: { status: 'none' }, email: { ...email, error: 'tracerfy: HTTP 500' }, person: { status: 'none' } } }),
+    ] };
+    await render('/outreach/l1');
+    const rows = () => document.body.querySelectorAll<HTMLElement>('[data-testid="contact-row"]');
+    expect(rows()[0].textContent).toContain('Nothing found');
+    expect(rows()[0].textContent).not.toMatch(/Lookup failed|identity needs review/);
+    expect(rows()[1].textContent).toContain('Lookup failed');
+    await act(async () => rows()[0].click());
+    expect(document.querySelector('[data-testid="how-found"]')?.textContent).toContain('Nothing found. A source answered, but not clearly about this person.');
+    expect(document.querySelector('[data-testid="how-found"]')?.textContent).not.toContain('Failed');
+    await click('Needs you');
+    expect(rows()).toHaveLength(1);
+  });
+
   it.each([
     ['Tracerfy', 'tracerfy', "and starts again by itself once it's topped up."],
     ['EnformionGO', 'enformion', "and starts again by itself once it's topped up."],
