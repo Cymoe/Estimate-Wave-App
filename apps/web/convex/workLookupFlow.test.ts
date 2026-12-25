@@ -714,7 +714,7 @@ test("an owner already marked as a miss while the free searches were limited ope
   expect(await t.run(ctx => ctx.db.query("outreachQueue").collect())).toMatchObject([{ fields: ["email"], asked: ["usaskips"] }]);
 });
 
-test("the platform owner sees a Do Not Call number, labeled, after the other sources had their turn", async () => {
+test.each([false, true])("the platform owner sees a labeled Do Not Call number after the other sources had their turn, unless the person opted out (%s)", async optedOut => {
   const person = { ...officer, address: "10 Test Street, Midland, TX 79701" };
   const { t, target, as, responses, organizationId, userId } = await fixture(person);
   const { listId, contactId } = target;
@@ -730,10 +730,22 @@ test("the platform owner sees a Do Not Call number, labeled, after the other sou
     asked.push(url === usaTrace ? "usaskips" : String(url).includes("dnc") ? "check" : "tracerfy");
     return Response.json(url === usaTrace
       ? { found: true, credits_charged: 1, name: person.name, current_address: person.address, phones: [{ number: "4325550123", line_type: "Mobile", dnc: true }] }
+      : optedOut ? { hit: true, credits_deducted: 5, persons: [{ first_name: "Dana", last_name: "Reyes", opted_out: true }] }
       : { hit: false, credits_deducted: 0, persons: [] });
   }));
   await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "flagged" } });
   await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+  if (optedOut) {
+    expect(asked).toEqual(["usaskips", "tracerfy"]);
+    expect(await t.run(ctx => ctx.db.query("outreachDncBatches").first())).toBeNull();
+    // Nor on a second try, from the saved replies.
+    vi.setSystemTime(Date.now() + 5000);
+    await as.mutation(api.outreach.enrich, { organizationId, listId, contactIds: [contactId], fields: ["phone"], providerBudget: { runKey: "again" } });
+    await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
+    expect(asked).toHaveLength(2);
+    expect((await t.run(ctx => ctx.db.get(contactId)))!.phones).toBeUndefined();
+    return;
+  }
   const batch = await t.run(ctx => ctx.db.query("outreachDncBatches").unique());
   await t.action(internal.outreachDnc.submit, { batchId: batch!._id });
   await t.mutation(internal.outreachDnc.settle, { batchId: batch!._id });

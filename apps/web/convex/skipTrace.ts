@@ -347,7 +347,8 @@ async function run(ctx: ActionCtx, { contactId, fields, attempt = 0, skip, asked
     if (field === "research" || retrying.has(field)) continue;
     const o = outcomes.find((x) => x.field === field)!;
     // Nothing better came back: the platform's owner still sees a Do Not Call number, with its label.
-    if (field === "phone" && !o.source && input.atCost && plan) {
+    // Not when a reply says to leave this person alone.
+    if (field === "phone" && !o.source && input.atCost && plan && !storageState.review) {
       const phones = await plan.doNotCall();
       if (phones.length) Object.assign(o, { source: phones[0].source, found: { phones } });
     }

@@ -25,6 +25,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
   const fields = requested.filter((f): f is "phone" | "email" => f === "phone" || f === "email");
   const cache: SavedEvidenceCache = new Map();
   let identity: string | undefined;
+  let stopped = false;
   // Suppressions apply equally to local, shared, web and paid evidence.
   async function permitted(candidate: { number?: string; address?: string }) {
     if (!identity) {
@@ -88,6 +89,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
       flagged.push(...saved.flagged ?? []);
       targets.push({input:who, covered:saved.covered, review:saved.review});
     }
+    stopped ||= stop;
     return {
       reuse,
       stop,
@@ -124,6 +126,7 @@ export function buildPersonPlan(ctx: ActionCtx, job: Job, requested: Field[], fl
   /** Numbers a source says are Do Not Call: shown with that label when nothing better was found. */
   async function doNotCall() {
     const kept: Phones = [];
+    if (stopped) return kept;
     for (const p of rankPhones(flagged).slice(0, 3)) if (await permitted({ number: p.number })) kept.push(p);
     return kept;
   }
