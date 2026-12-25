@@ -21,7 +21,7 @@ import { landParcel, listResults, outreachDefinition, outreachEmail, outreachFie
 import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, requireMember, requireStaff } from "./lib/access";
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
-import { contactSource, ownerOnly } from "./lib/fieldPlan";
+import { contactSource, extraSource, ownerOnly } from "./lib/fieldPlan";
 import { personalSources } from "./lib/personalSources";
 import { FREE_LIMIT, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
@@ -95,7 +95,7 @@ import { forOfficer, primaryChannels } from "./lib/emailOutreach";
 import { operatorGroups, operatorName, type OperatorOwner } from "./lib/operators";
 import { SAMPLE_MAX, SAMPLE_NOTE, isSampleNumber, sampleFor } from "./lib/outreachSample";
 import { validBirthYear } from "./lib/ownerAge";
-import { individual, isEstate, searchName, trustPerson, starterKey, reserveLite, countOwnerSearch } from "./lib/ownerSearch";
+import { fullPlan, individual, isEstate, searchName, trustPerson, starterKey, reserveLite, countOwnerSearch } from "./lib/ownerSearch";
 import { freeKey, providers as emailProviders } from "./lib/freeEmail";
 import { oceanKey } from "./lib/leadOcean";
 import { toolsUnlocked } from "./lib/tools";
@@ -1573,7 +1573,11 @@ function sourceOffers(ctx: QueryCtx, listId: Id<"outreachLists"> | null | undefi
     const cells = cellsOf(c);
     const offer: SourceRetries = {};
     if (isSampleRun(c)) return offer;
-    const investor = discovery && c.kinds.includes("investor");
+    const everySource = discovery && fullPlan(c, atCost && !staff);
+    // A wholesale owner's first lookup could be approved for every source and still have asked only the ordinary ones.
+    // A source with no turn on record is offered, once: any turn, even a skipped one, is recorded.
+    const passedOver = (name: string) => everySource && !c.kinds.includes("investor") && extraSource(name) &&
+      !retryFields.some(f => cells[f].source === name || cells[f].tries?.some(t => t.source === name));
     const legacy = new Set<keyof SourceRetries>();
     for (const field of retryFields) {
       const cell = cells[field];
@@ -1584,12 +1588,12 @@ function sourceOffers(ctx: QueryCtx, listId: Id<"outreachLists"> | null | undefi
       const budget = id && snapshots.get(id);
       if (!id || (budget && budget.organizationId === c.organizationId && !budget.lookupSources)) legacy.add(field);
       const allowed = eligibleSources(field, cell, cells[field === "phone" ? "email" : "phone"], sources,
-        investor,
-        budget && budget.organizationId === c.organizationId ? budget.lookupSources : undefined)
+        everySource,
+        budget && budget.organizationId === c.organizationId ? budget.lookupSources?.filter(name => !passedOver(name)) : undefined)
         .filter(name => !holds!.has(name));
       if (allowed.length) offer[field] = allowed;
     }
-    if (investor && !staff && legacy.size) pairBundledOffers(offer, cells, legacy);
+    if (everySource && !staff && legacy.size) pairBundledOffers(offer, cells, legacy);
     return offer;
   };
 }
@@ -4738,6 +4742,7 @@ export const contactForTrace = internalQuery({
       ...(c.key.startsWith("seller:") ? { seller: true } : {}),
       // Investor entities can own property under a different business name.
       investor: c.kinds.includes("investor"),
+      fullPlan: fullPlan(c, atCost),
       // Asked for by the platform's owner, who sees every number found and its Do Not Call label.
       atCost,
       // Addresses already on the contact: the mobile finder keys off one.

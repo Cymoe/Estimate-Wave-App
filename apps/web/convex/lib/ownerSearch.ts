@@ -37,6 +37,14 @@ export function trustPerson(c: { name: string; company?: string }) {
 /** The name the sources are asked for. */
 export const searchName = (c: { name: string; company?: string }) => trustPerson(c) ?? c.name;
 
+/**
+ * Who gets the full source order, saved replies and labeled answers: investors, and the wholesale lists' owners when the
+ * platform's owner asks. One whose name names nobody (heirs, a bank) keeps the ordinary lookup by address.
+ */
+export const fullPlan = (c: { name: string; company?: string; kinds: string[] }, atCost: boolean) =>
+  c.kinds.includes("investor") ||
+  (atCost && c.kinds.includes("wholesale") && ((c.company !== undefined && !c.kinds.includes("realtor")) || individual(c) || !!trustPerson(c)));
+
 type Owner = { name: string; kinds?: string[]; mailing: { city?: string; state?: string; address?: string; zip?: string } };
 export const norm = (s: string) =>
   s
