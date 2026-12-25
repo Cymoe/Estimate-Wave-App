@@ -6,6 +6,7 @@
  * signed-in user and Convex checks organization membership on the server.
  */
 
+import type { ProspectOutcome, ProspectRow, ProspectStatus } from '../../convex/lib/prospects';
 import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
@@ -1341,6 +1342,56 @@ export const permitsAPI = {
 };
 
 /** Webb Leads callers: the dial check, call outcomes, call lists and the tally. */
+export type Prospect = {
+  id: string;
+  company: string;
+  phone: string;
+  trade: string;
+  tier?: string;
+  email?: string;
+  website?: string;
+  city?: string;
+  market?: string;
+  rating?: number;
+  reviews?: number;
+  notes?: string;
+  contactName?: string;
+  status: ProspectStatus;
+  place: number;
+  lastCalledAt?: string;
+  lastOutcome?: ProspectOutcome;
+  lastNote?: string;
+};
+export type ProspectOverview = {
+  company: string;
+  counts: Array<{ trade: string; status: ProspectStatus; count: number }>;
+  today: { calls: number; answered: number; interested: number };
+  hours: { open: boolean; reason?: string };
+  script: string;
+};
+export type ProspectDetail = {
+  prospect: Prospect;
+  calls: Array<{ id: string; outcome: ProspectOutcome; note?: string; at: string; by: string }>;
+  blocked?: string;
+};
+
+/** The businesses a company sells to by phone (convex/prospects.ts). Staff only. */
+export const prospectsAPI = {
+  overview: (organizationId: string) => run<ProspectOverview>('query', api.prospects.overview, { organizationId }),
+  list: (organizationId: string, args: { tab: 'call' | 'callback' | 'interested' | 'done'; trade?: string; search?: string }) =>
+    run<Prospect[]>('query', api.prospects.list, defined({ organizationId, ...args })),
+  open: (organizationId: string, id: string) => run<ProspectDetail>('query', api.prospects.open, { organizationId, id }),
+  importRows: (organizationId: string, importId: string, rows: ProspectRow[]) =>
+    run<{ added: number; already: number; blocked: number; unreadable: number }>('mutation', api.prospects.importRows, { organizationId, importId, rows }),
+  undoImport: (organizationId: string, importId: string) =>
+    run<{ removed: number; more: boolean }>('mutation', api.prospects.undoImport, { organizationId, importId }),
+  log: (organizationId: string, args: { id: string; outcome: ProspectOutcome; note?: string; callbackAt?: string }) =>
+    run('mutation', api.prospects.log, defined({ organizationId, ...args })),
+  update: (organizationId: string, args: { id: string; contactName: string; email: string }) => run('mutation', api.prospects.update, { organizationId, ...args }),
+  reopen: (organizationId: string, id: string) => run('mutation', api.prospects.reopen, { organizationId, id }),
+  saveScript: (organizationId: string, script: string) => run('mutation', api.prospects.saveScript, { organizationId, script }),
+};
+
 export const callsAPI = {
   tally: (days?: number) => run('query', api.calls.tally, defined({ days })),
   check: (phone: string) => run('query', api.calls.check, { phone }),
