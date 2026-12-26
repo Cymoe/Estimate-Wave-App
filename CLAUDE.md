@@ -35,9 +35,19 @@ The script requests a temporary public key then submits a sealed batch. The owne
 
 For explicit edits to existing research drafts use the same trusted main command with `--edit-drafts`. Supply the exact original request including original CSV bytes and an additional `edits` array of objects containing only Prospect, Email, Subject and Body. Use the original names and recipients. This mode only updates matching first drafts in review. It checks the entire saved list against the original import or the requested result and refuses stale or scheduled records. On conflict stop for review. Never reimport as a workaround. The count verified includes unchanged rows. No approval or scheduling is part of editing drafts.
 
-## Loading a call list into Prospects
+## Loading a call list into Outreach
+
+Staff work from Outreach. The company list and Outreach → Calls share call records. Use the Prospects importer below once for both views. Never create a second Outreach list for the same batch.
 
 When the owner asks an agent to load businesses to call, run `node apps/web/scripts/research-list.mjs --prospects` with a private JSON object on stdin: company (exact display name) and csv (Company and Phone columns required, plus any of Vertical, Tier, Email, Website, City, Address, Market, Google Rating, Google Reviews and Notes). It uses the same sealed owner workflow and 44,000 byte limit as above, and the same privacy rules. It makes the company's account if there isn't one, skips companies already there and reads the list back. It contacts nobody.
+
+### Daily Outreach call check
+
+The commercial call brief goes in Notes. Write one line per business in the form `01 · YYYY-MM-DD. Ask for [name and title or role]. “Opening question?” [reason]. [https source]`. Keep it within 500 characters. A suggestion is separate from a confirmed contact. Never log calls just to populate a field.
+
+For the owner's requested daily check use `node apps/web/scripts/research-list.mjs --prospect-activity < input.json > output.json` from clean trusted main with owner GitHub access. Keep both files outside the worktree in a private directory with mode 0600 on the files (`umask 077`, fresh output). Supply exactly `{"company":"Webb Leads","phones":[]}` with up to ten distinct ten-digit US office numbers in the array. Both directions use the sealed owner channel. Do not print private results into logs.
+
+Check the response date against today in America/Chicago and match each row by phone and business. Only the owner's saved call outcomes count, whether logged from a list or Calls. Count a company once if attempts are positive. The separate account callback list covers up to five eligible commercial HVAC callbacks due by today's close. A missing or failed read is unknown. Never import to check activity, infer a call from status alone or treat a missing entry as proof the owner didn't dial.
 
 ## Webb Leads Scout
 

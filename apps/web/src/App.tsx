@@ -3,7 +3,7 @@ import { AppDialogs } from './components/common/AppDialogsHost';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { landingFor, isCaller, isSellerResearch, isStaff } from './lib/roles';
+import { landingFor, isCaller, isOutreachCalls, isSellerResearch, isStaff, OUTREACH_CALLS } from './lib/roles';
 import { ScrollRestoration } from './components/ScrollRestoration';
 import { PriceBook as PriceBookPage } from './pages/PriceBook';
 // Invoices removed - contractors use QuickBooks for invoicing
@@ -40,7 +40,6 @@ import VaultPage from './pages/VaultPage';
 import ReportPage from './pages/ReportPage';
 import OutreachPage from './pages/OutreachPage';
 import ScoutPage from './pages/ScoutPage';
-import ProspectsPage from './pages/ProspectsPage';
 import ConnectionsPage from './pages/ConnectionsPage';
 import DataSourcesPage from './pages/DataSourcesPage';
 import { ToolsGate } from './components/market/tools';
@@ -179,13 +178,14 @@ function ProjectEditRedirect() {
 
 function OutreachRoute() {
   const { user } = useAuth();
-  const research = isSellerResearch(user, useLocation());
+  const location = useLocation();
+  const research = isSellerResearch(user, location);
   if (research && !user?.organizationId) {
     return <OpsLayout><OutreachPage /></OpsLayout>;
   }
   return (
     <DashboardLayout fullWidth={true}>
-      {research ? <OutreachPage /> : <ToolsGate><OutreachPage /></ToolsGate>}
+      {research || isOutreachCalls(user, location) ? <OutreachPage /> : <ToolsGate><OutreachPage /></ToolsGate>}
     </DashboardLayout>
   );
 }
@@ -315,9 +315,7 @@ function AppRoutes() {
         path="/prospects"
         element={
           <StaffRoute>
-            <DashboardLayout fullWidth={true}>
-              <ProspectsPage />
-            </DashboardLayout>
+            <Navigate to={OUTREACH_CALLS} replace />
           </StaffRoute>
         }
       />

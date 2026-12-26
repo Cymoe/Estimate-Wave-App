@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { issue, sealReply, unseal } from "./research-envelope.mjs";
+import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -13,6 +14,13 @@ export async function runResearch(key, envelope, invoke) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
+  if (Object.hasOwn(input, "prospectActivity")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || !replyTo) throw Error();
+    validateActivityInput(input.prospectActivity);
+    const result = invoke("prospects:dailyActivity", input.prospectActivity);
+    validateActivityResult(input.prospectActivity, result);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
   if (Object.hasOwn(input, "prospectList")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || replyTo !== undefined) throw Error();
     const list = input.prospectList;

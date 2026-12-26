@@ -1,4 +1,4 @@
-import { homeFor, isCaller, isSellerResearch, isStaff, isSuperAdmin, landingFor } from '../roles';
+import { homeFor, isCaller, isOutreachCalls, isSellerResearch, OUTREACH_CALLS, isStaff, isSuperAdmin, landingFor } from '../roles';
 
 describe('who lands where', () => {
   it('sends staff and the owner to Ops, and everyone else to their company', () => {
@@ -28,6 +28,23 @@ describe('who lands where', () => {
     expect(isSellerResearch(null, research)).toBe(false);
     expect(isSellerResearch({ role: 'staff' }, { ...research, search: '' })).toBe(false);
     expect(isSellerResearch({ role: 'staff' }, { ...research, pathname: '/outreach/list1' })).toBe(false);
+  });
+
+  it('keeps the old staff call link in Outreach without opening contacts or seller research', () => {
+    const staff = { role: 'staff' };
+    const calls = new URL(OUTREACH_CALLS, 'https://company.example');
+    expect(OUTREACH_CALLS).toBe('/outreach?view=calls');
+    expect(isOutreachCalls(staff, calls)).toBe(true);
+    expect(isOutreachCalls({ role: 'super_admin' }, { pathname: '/outreach/', search: '?view=calls&trade=mechanical' })).toBe(true);
+    expect(isOutreachCalls({ role: 'user', isStaff: true }, calls)).toBe(true);
+    for (const role of ['admin', 'user', 'caller']) expect(isOutreachCalls({ role }, calls)).toBe(false);
+    expect(isOutreachCalls(null, calls)).toBe(false);
+    for (const pathname of ['/prospects', '/outreach/list1', '/outreach/sources', '/outreach//']) {
+      expect(isOutreachCalls(staff, { pathname, search: calls.search })).toBe(false);
+    }
+    for (const search of ['', '?view=contacts', '?sellers=1&view=calls', '?view=calls&sellers=0&sellers=1']) {
+      expect(isOutreachCalls(staff, { pathname: '/outreach', search })).toBe(false);
+    }
   });
 
   it('goes back to where they were headed, but never off the site', () => {

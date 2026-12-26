@@ -77,6 +77,15 @@ describe("the list", () => {
     expect(await s.names("done", { search: "roofer" })).toEqual(["Roofer 1"]);
   });
 
+  test("a name search spans call stages but stays in the selected trade before the result limit", async () => {
+    const s = await start([row(1, { company: "Example Roofing" }), row(2, { company: "Example Air", trade: "commercial hvac" })]);
+    expect((await s.names("done", { search: "Example" })).sort()).toEqual(["Example Air", "Example Roofing"]);
+    for (const [trade, match] of [["commercial hvac", "Example Air"], ["roofing", "Example Roofing"]]) {
+      expect(await s.names("done", { search: "Example", trade, limit: 1 })).toEqual([match]);
+    }
+    expect(await s.names("call", { search: "Example", trade: "plumbing" })).toEqual([]);
+  });
+
   test("undo takes back the import but keeps anyone already called", async () => {
     const s = await start();
     const [first] = await s.list("call");
@@ -125,6 +134,178 @@ describe("a list the owner had loaded", () => {
     expect(await s.names("call")).toHaveLength(2);
     await s.as.mutation(api.organizations.create, { data: { name: "Webb Leads" } });
     await expect(s.t.mutation(internal.prospects.loadList, args)).rejects.toThrow(/More than one/);
+  });
+});
+
+describe("the owner's daily call brief", () => {
+  const company = "Webb Leads";
+  const hvac = (n: number) => row(n, { company: `Air ${n}`, trade: "Commercial HVAC", notes: "Private details" });
+  const activity = (s: Awaited<ReturnType<typeof start>>, phones: string[] = []) =>
+    s.t.query(internal.prospects.dailyActivity, { company, phones });
+  async function ready(rows = [hvac(1)]) {
+    const s = await start(rows);
+    await s.as.mutation(api.organizations.update, { id: s.organizationId, data: { name: company } });
+    return s;
+  }
+
+  test("no account creation or unlocking, no other company, ambiguous owner or duplicate company", async () => {
+    const s = await start([]);
+    await expect(activity(s)).rejects.toThrow(/single active/);
+    expect(await s.t.run(ctx => ctx.db.query("organizations").collect())).toHaveLength(1);
+    await s.as.mutation(api.organizations.update, { id: s.organizationId, data: { name: company } });
+    const before = await s.t.run(ctx => ctx.db.get(s.organizationId));
+    expect(await activity(s)).toEqual({ date: "2026-11-03", rows: [], callbacks: [] });
+    expect(await s.t.run(ctx => ctx.db.get(s.organizationId))).toEqual(before);
+    await expect(s.t.query(internal.prospects.dailyActivity, { company: "Other", phones: [] })).rejects.toThrow(/Only Webb Leads/);
+    await s.as.mutation(api.organizations.create, { data: { name: company } });
+    await expect(activity(s)).rejects.toThrow(/single active/);
+    await signUp(s.t, "second@example.com", { role: "super_admin" });
+    await expect(activity(s)).rejects.toThrow(/single platform owner/);
+  });
+
+  test("a similarly named tenant cannot stand in for the owner's account", async () => {
+    const s = await start([]);
+    const tenant = await signUp(s.t, "other@example.com");
+    await tenant.as.mutation(api.organizations.update, { id: tenant.organizationId, data: { name: company } });
+    await expect(activity(s)).rejects.toThrow(/must own/);
+    await s.t.run(ctx => ctx.db.patch(s.userId, { role: "staff" }));
+    await expect(activity(s)).rejects.toThrow(/single platform owner/);
+  });
+
+  test("zero to ten distinct canonical numbers, always in request order", async () => {
+    const s = await ready();
+    const phones = Array.from({ length: 10 }, (_, i) => "432555010" + i);
+    for (const bad of [["4325550100", "4325550100"], ["(432) 555-0100"], ["432555010a"], [...phones, "4325550110"]]) {
+      await expect(activity(s, bad)).rejects.toThrow(/distinct 10-digit/);
+    }
+    const { rows } = await activity(s, phones);
+    expect(rows.map(r => r.phone)).toEqual(phones);
+    expect(rows[0]).toEqual({ phone: phones[0], status: "absent", attempts: 0 });
+    expect(rows[1]).toEqual({ phone: phones[1], status: "to_call", company: "Air 1", attempts: 0 });
+  });
+
+  test("only confirms a visible linked Outreach brief, without sending its contents or logging a call", async () => {
+    const s = await ready([
+      { ...hvac(1), notes: '01 · Start here. Ask for Avery P. Example, owner. “Who handles renewals?”' },
+      { ...hvac(2), notes: '02 · 2026-11-03. Ask for the manager. “Who handles repairs?”' },
+      hvac(3),
+    ]);
+    await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: new Date().toISOString() }));
+    const rows = (await s.list("call")).reverse();
+    const phones = rows.map(r => r.phone);
+    const brief = await activity(s, phones);
+    expect(brief.rows.map(r => r.outreachBrief)).toEqual([true, true, undefined]);
+    expect(brief.rows.every(r => r.attempts === 0)).toBe(true);
+    expect(JSON.stringify(brief)).not.toMatch(/Avery|manager|renewals|repairs|Private details/);
+    const c = await s.t.run(ctx => ctx.db.get(rows[0].contactId!));
+    const listId = c!.listIds[0];
+    const page = await s.as.query(api.outreach.contactsPage, { organizationId: s.organizationId, listId });
+    expect(page.rows.filter(r => r.prospectNotes?.includes("Ask for"))).toHaveLength(2);
+    await s.t.run(async ctx => {
+      const member = await ctx.db.query("outreachMembers").withIndex("by_list_contact", q =>
+        q.eq("listId", listId).eq("contactId", c!._id)).unique();
+      await ctx.db.delete(member!._id);
+    });
+    await s.log(rows[1]._id, "not_interested");
+    expect((await activity(s, phones)).rows.every(r => !r.outreachBrief)).toBe(true);
+  });
+
+  test("the latest owner outcome is independent of staff activity, contacts, notes and another account's calls", async () => {
+    const s = await ready([hvac(1), hvac(2)]);
+    const { organizationId } = s;
+    const [two, one] = await s.list("call");
+    const other = await signUp(s.t, "staff@example.com", { role: "staff" });
+    await s.t.run(ctx => ctx.db.insert("memberships", { userId: other.userId, organizationId, role: "member", createdAt: new Date().toISOString() }));
+    await s.as.mutation(api.prospects.update, { organizationId, id: one._id, contactName: "Private", email: "private@example.com" });
+    await s.log(one._id, "no_answer");
+    await s.log(one._id, "voicemail", { note: "Private voicemail note" });
+    for (const p of [one, two]) await other.as.mutation(api.prospects.log, { organizationId, id: p._id, outcome: "interested" });
+    await other.as.mutation(api.prospects.importRows, { organizationId: other.organizationId, importId: IMPORT, rows: [hvac(1)] });
+    const [foreign] = await other.as.query(api.prospects.list, { organizationId: other.organizationId, tab: "call" });
+    await s.as.mutation(api.prospects.log, { organizationId: other.organizationId, id: foreign._id, outcome: "callback", callbackAt: new Date(TUESDAY + 60000).toISOString() });
+    expect(await activity(s, [one.phone, two.phone])).toEqual({
+      date: "2026-11-03",
+      rows: [
+        { phone: one.phone, company: one.company, status: "interested", attempts: 2, outcome: "voicemail" },
+        { phone: two.phone, company: two.company, status: "interested", attempts: 0 },
+      ],
+      callbacks: [],
+    });
+  });
+
+  test.each([
+    ["2026-03-08", "2026-03-08T06:00:00Z", "2026-03-09T02:00:00Z", "2026-03-09T05:00:00Z"],
+    ["2026-11-01", "2026-11-01T05:00:00Z", "2026-11-02T03:00:00Z", "2026-11-02T06:00:00Z"],
+  ])("Central day %s includes midnight and ends at the next midnight, even when the clocks change", async (date, start, close, end) => {
+    vi.setSystemTime(Date.parse(start) - 1);
+    const s = await ready([hvac(1), hvac(2)]);
+    const [two, one] = await s.list("call");
+    await s.log(one._id, "no_answer");
+    vi.setSystemTime(Date.parse(start));
+    const callbackAt = new Date(Date.parse(close) - 1).toISOString();
+    await s.log(one._id, "callback", { callbackAt });
+    await s.log(two._id, "callback", { callbackAt: close });
+    vi.setSystemTime(Date.parse(start) + 8 * 3600000);
+    expect(await activity(s, [one.phone])).toEqual({
+      date, rows: [{ phone: one.phone, company: one.company, status: "callback", attempts: 1, outcome: "callback", callbackAt }],
+      callbacks: [{ phone: one.phone, company: one.company, callbackAt }],
+    });
+    vi.setSystemTime(Date.parse(end) - 1);
+    await s.log(one._id, "voicemail");
+    expect((await activity(s, [one.phone])).rows[0]).toMatchObject({ attempts: 2, outcome: "voicemail", callbackAt });
+    vi.setSystemTime(Date.parse(end));
+    expect((await activity(s, [one.phone])).rows[0]).toEqual({ phone: one.phone, company: one.company, status: "callback", attempts: 0, callbackAt });
+  });
+
+  test("first five unblocked commercial HVAC callbacks, including overdue but excluding future days", async () => {
+    const s = await ready([row(0), ...Array.from({ length: 9 }, (_, i) => hvac(i + 1))]);
+    const people = (await s.list("call")).reverse();
+    for (const [i, p] of people.entries()) {
+      await s.log(p._id, "callback", { callbackAt: new Date(TUESDAY + (i === 9 ? DAY : (i + 1) * 60000)).toISOString() });
+    }
+    vi.setSystemTime(TUESDAY + 240000);
+    const blocked = people[1];
+    await s.as.mutation(api.calls.addDoNotCall, { phone: blocked.phone });
+    for (let i = 0; i < 3; i++) await s.log(people[3]._id, "no_answer");
+    const { rows, callbacks } = await activity(s, [blocked.phone, people[3].phone]);
+    expect(rows.map(r => r.status)).toEqual(["blocked", "blocked"]);
+    expect(callbacks).toEqual([2, 4, 5, 6, 7].map(i => ({
+      phone: people[i].phone, company: people[i].company, callbackAt: new Date(TUESDAY + (i + 1) * 60000).toISOString(),
+    })));
+    for (const i of [2, 4, 5, 6, 7]) await s.log(people[i]._id, "interested");
+    expect((await activity(s)).callbacks.map(c => c.phone)).toEqual([people[8].phone]);
+  });
+
+  test("a do-not-call entry blocks even a number missing from the account, without losing actual call outcomes", async () => {
+    const s = await ready([hvac(1), hvac(2)]);
+    const [two, one] = await s.list("call");
+    await s.log(one._id, "wrong_number");
+    await s.log(two._id, "do_not_call");
+    await s.as.mutation(api.calls.addDoNotCall, { phone: "4325550103" });
+    expect((await activity(s, [one.phone, two.phone, "4325550103"])).rows).toEqual([
+      { phone: one.phone, company: one.company, status: "blocked", attempts: 1, outcome: "wrong_number" },
+      { phone: two.phone, company: two.company, status: "blocked", attempts: 1, outcome: "do_not_call" },
+      { phone: "4325550103", status: "blocked", attempts: 0 },
+    ]);
+  });
+
+  test("only flags matching the office number block the call card, daily results and callbacks", async () => {
+    const s = await ready();
+    const [p] = await s.list("call");
+    await s.log(p._id, "callback", { callbackAt: new Date(TUESDAY + 60000).toISOString() });
+    const phone = { number: "+1 (432) 555-0101", type: "unknown" as const, source: "csv" };
+    for (const flag of [{ dnc: true }, { litigator: true }, { unchecked: true }, { marked: "wrong person" }]) {
+      await s.t.run(ctx => ctx.db.patch(p.contactId!, { phones: [phone, { ...phone, ...flag }] }));
+      expect((await s.open(p._id)).blocked).toMatch(/Outreach flagged/);
+      const brief = await activity(s, [p.phone]);
+      expect(brief.rows[0]).toEqual({ phone: p.phone, company: p.company, status: "blocked", attempts: 1, outcome: "callback" });
+      expect(brief.callbacks).toEqual([]);
+    }
+    await s.t.run(ctx => ctx.db.patch(p.contactId!, { phones: [{ ...phone, number: "4325550102", dnc: true }, phone] }));
+    expect((await s.open(p._id)).blocked).toBeUndefined();
+    const brief = await activity(s, [p.phone]);
+    expect(brief.rows[0].status).toBe("callback");
+    expect(brief.callbacks.map(c => c.phone)).toEqual([p.phone]);
   });
 });
 
@@ -255,6 +436,7 @@ describe("calls", () => {
     const [one] = await s.list("call");
     await s.log(one._id, "not_interested");
     expect(await s.names("done")).toEqual(["Roofer 1"]);
+    expect((await s.open(one._id)).blocked).toMatch(/declined/);
     await s.as.mutation(api.prospects.reopen, { organizationId, id: one._id });
     await s.as.mutation(api.prospects.update, { organizationId, id: one._id, contactName: " Lee ", email: "Lee@Roof.example" });
     expect((await s.list("call"))[0]).toMatchObject({ contactName: "Lee", email: "lee@roof.example" });

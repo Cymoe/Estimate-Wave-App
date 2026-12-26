@@ -98,6 +98,8 @@ import { fullPlan, individual, isEstate, searchName, trustPerson, starterKey, re
 import { freeKey, providers as emailProviders } from "./lib/freeEmail";
 import { oceanKey } from "./lib/leadOcean";
 import { toolsUnlocked } from "./lib/tools";
+import { callOk } from "./lib/ownerText";
+import { prospectGuide } from "./lib/prospectGuide";
 import { WHO_RUNS_IT } from "./lib/research";
 import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, NOT_VERIFIED, fullTitle, isCompanyName, needsAttention, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
@@ -875,9 +877,10 @@ export async function requirePro(ctx: QueryCtx | MutationCtx, organizationId: Id
 
 /** What a list has turned into in Leads: owners sent, leads with an estimate, jobs sold; and the estimates' and the sold jobs' totals. */
 type ListResults = { sent: number; estimates: number; sold: number; estimateCents?: number; soldCents?: number };
-const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = { sent: 0, estimates: 0, sold: 0 }, stranded = 0) => ({
+const listView = (l: Doc<"outreachLists">, user: Doc<"users">, done: number, results: ListResults = { sent: 0, estimates: 0, sold: 0 }, stranded = 0) => ({
   id: l._id,
   title: l.title,
+  ...(isStaff(user) && l.prospectTrade ? { prospectTrade: l.prospectTrade } : {}),
   researchCampaignId: l.research?.campaignId,
   scout: l.research?.scout,
   ...(l.scoutSearch && { scoutSearch: { prompt: l.scoutSearch.prompt, criteria: l.scoutSearch.criteria } }),
@@ -1234,7 +1237,7 @@ export const extend = mutation({
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
     if (list.definition.who === "wholesale") await requireStaff(ctx);
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
-    if (list.prospectTrade) fail("INVALID", "Add businesses to this list in Prospects.");
+    if (list.prospectTrade) fail("INVALID", isStaff(user) ? "Add businesses to this list in Outreach → Calls." : "This list can't be extended here.");
     if (list.cashSales) fail("INVALID", "Add to this list from Cash sales.");
     if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
     // The background fill is still adding this list's first owners: the next page would run into it.
@@ -1389,7 +1392,7 @@ export const listsDef = queryDef({
     const { user } = await requirePro(ctx, organizationId);
     const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
     // A list being deleted (its last owners still coming off it in the background) is gone already.
-    return lists.filter((l) => !l.removing && seesList(user, l)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
+    return lists.filter((l) => !l.removing && seesList(user, l)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, user, l.done, l.results, l.kept ?? 0));
   },
 });
 export const lists = query(listsDef);
@@ -1664,7 +1667,54 @@ const contactView = (
   ...(joinedAt ? { joinedAt } : {}),
   createdAt: c.createdAt,
 });
-export type ContactView = ReturnType<typeof contactView>;
+type ProspectBrief = {
+  prospectId?: Id<"prospects">;
+  prospectStatus?: Doc<"prospects">["status"];
+  prospectNotes?: string;
+  prospectContactName?: string;
+  prospectLastOutcome?: Doc<"prospects">["lastOutcome"];
+};
+export type ContactView = ReturnType<typeof contactView> & ProspectBrief;
+
+// Only staff in the company may open a linked call card. Keep the imported
+// brief separate from lookup results and never include notes from actual calls.
+async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">): Promise<ProspectBrief> {
+  if (!isStaff(user) || contact.organizationId !== org || !/^business:\d{10}$/.test(contact.key)) return {};
+  const phone = contact.key.slice("business:".length);
+  const p = await ctx.db.query("prospects")
+    .withIndex("by_phone", q => q.eq("organizationId", org).eq("phone", phone)).first();
+  if (p?.contactId !== contact._id) return {};
+  return {
+    prospectId: p._id,
+    prospectStatus: p.status,
+    ...(p.notes ? { prospectNotes: p.notes } : {}),
+    ...(p.contactName ? { prospectContactName: p.contactName } : {}),
+    ...(p.lastOutcome ? { prospectLastOutcome: p.lastOutcome } : {}),
+  };
+}
+
+/** Check the actual staff list projection without returning a contact, script or call note. */
+export async function hasOutreachBrief(ctx: QueryCtx, owner: Doc<"users">, business: Doc<"prospects">) {
+  if (!business.contactId || !business.notes || !isStaff(owner)) return false;
+  const contact = await ctx.db.get(business.contactId);
+  if (!contact || contact.organizationId !== business.organizationId || contact.key !== `business:${business.phone}`) return false;
+  const projected = await prospectBrief(ctx, owner, business.organizationId, contact);
+  const guide = prospectGuide(projected.prospectNotes);
+  if (projected.prospectId !== business._id || !guide?.ask.trim() || !guide.question.trim()) return false;
+  for (const listId of contact.listIds) {
+    const list = await ctx.db.get(listId);
+    if (!list || list.organizationId !== business.organizationId || list.prospectTrade !== business.trade ||
+        list.removing || list.archivedAt || !seesList(owner, list)) continue;
+    const member = await ctx.db.query("outreachMembers")
+      .withIndex("by_list_contact", q => q.eq("listId", listId).eq("contactId", contact._id)).first();
+    if (member?.organizationId !== business.organizationId) continue;
+    const shown = await inListAs(ctx, owner, contact, list, member);
+    if (shown?.phones?.some(p => p.number === business.phone && callOk(p)) &&
+        (projected.prospectContactName || shown.person || shown.enrichment?.person?.status === "locked") &&
+        !shown.research && (!shown.enrichment?.research || shown.enrichment.research.status === "locked")) return true;
+  }
+  return false;
+}
 
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */
 export type SignalBadge = { kind: Doc<"signals">["kind"]; date: string; detail: string; fresh?: boolean };
@@ -1803,7 +1853,7 @@ export const contacts = query({
     const rows = [];
     for (const [i, c] of picked.entries()) {
       const shown = gone.has(c._id) ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)) });
+      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     return {
       rows,
@@ -1899,7 +1949,7 @@ export const contactsPage = query({
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     if (cursor) return { rows, cursor: next };
     const onNone = await ctx.db
@@ -1999,7 +2049,7 @@ export const changes = query({
       // A lead deleted in Leads leaves its owner New here, as the full read shows it.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     return { ...facts, reload: false as const, rows, upTo: changed.reduce((latest, c) => (c.updatedAt && c.updatedAt > latest ? c.updatedAt : latest), since) };
   },

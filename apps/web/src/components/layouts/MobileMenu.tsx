@@ -5,7 +5,7 @@ import { NavShapeMark } from './NavShapes';
 import { usePresence } from '../common/usePresence';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
-import { isStaff, isSuperAdmin } from '../../lib/roles';
+import { isStaff, isSuperAdmin, OUTREACH_CALLS } from '../../lib/roles';
 // Loaded when opened: it pulls in the application form and its backend calls.
 const AddCompanyDialog = lazy(() => import('../settings/AddCompanyDialog').then((m) => ({ default: m.AddCompanyDialog })));
 import { WalletTile } from '../market/WalletTile';
@@ -35,6 +35,7 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
   // The tools that come with the leads: locked until the company has loaded the lead minimum.
   const { unlocked: toolsOn, loading: toolsLoading } = useTools(selectedOrg.id || undefined);
   const planActive = toolsOn || toolsLoading;
+  const callsOnly = isStaff(user) && !planActive;
   const dim = planActive ? '' : ' opacity-40 grayscale';
 
   // Slides in from the left and back out, over a dim that fades.
@@ -199,7 +200,7 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
           </NavLink>
 
           <NavLink
-            to="/outreach"
+            to={callsOnly ? OUTREACH_CALLS : '/outreach'}
             onClick={onClose}
             className={({ isActive }) =>
               `flex items-center gap-3 p-3 rounded-[4px] transition-colors ${
@@ -227,23 +228,6 @@ export const MobileMenu: React.FC<MobileMenuProps> = ({
             <NavShapeMark shape="scout" className="w-5 h-5 shrink-0" />
             <span>Scout</span>
           </NavLink>
-
-          {isStaff(user) && (
-          <NavLink
-            to="/prospects"
-            onClick={onClose}
-            className={({ isActive }) =>
-              `flex items-center gap-3 p-3 rounded-[4px] transition-colors ${
-                isActive
-                  ? 'bg-gradient-to-br from-[#336699]/20 to-[#336699]/5 border border-[#336699]/50 text-white'
-                  : 'hover:bg-[#333333] text-gray-300'
-              }`
-            }
-          >
-            <NavShapeMark shape="prospects" className="w-5 h-5 shrink-0" />
-            <span>Prospects</span>
-          </NavLink>
-          )}
 
           <NavLink
             to="/work"

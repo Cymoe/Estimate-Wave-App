@@ -18,6 +18,15 @@ export const isStaff = (user: RoleUser | null | undefined) =>
 export const isSellerResearch = (user: RoleUser | null | undefined, location: { pathname: string; search: string }) =>
   isStaff(user) && /^\/outreach\/?$/.test(location.pathname) && new URLSearchParams(location.search).get('sellers') === '1';
 
+export const OUTREACH_CALLS = '/outreach?view=calls';
+
+// The former staff call queue keeps its access rules. No other Outreach view inherits this exception.
+export function isOutreachCalls(user: RoleUser | null | undefined, location: { pathname: string; search: string }) {
+  if (!isStaff(user) || !/^\/outreach\/?$/.test(location.pathname)) return false;
+  const params = new URLSearchParams(location.search);
+  return params.get('view') === 'calls' && !params.getAll('sellers').includes('1');
+}
+
 /** Phones homeowners from call lists: the Calls page is their whole app. Staff and the owner can make calls too. */
 export const isCaller = (user: RoleUser | null | undefined) => Boolean(user && (user.role === 'caller' || isStaff(user)));
 

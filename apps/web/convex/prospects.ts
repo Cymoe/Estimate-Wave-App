@@ -9,13 +9,16 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso, requireMember, requireStaff } from "./lib/access";
 import { CALL_WINDOW_DAYS, MAX_TRIES, callingHours, centralMidnight } from "./lib/calls";
+import { centralDay } from "./lib/emailOutreach";
+import { normalizePhone } from "./lib/intake";
 import { createOrganizationWithOwner } from "./lib/organizations";
+import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
-import { dropOwner, filing, roomFor } from "./outreach";
+import { dropOwner, filing, hasOutreachBrief, roomFor } from "./outreach";
 import { toolsUnlocked } from "./lib/tools";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
-import { prospectOutcome } from "./schema";
+import { prospectOutcome, prospectStatus } from "./schema";
 
 type Ctx = QueryCtx | MutationCtx;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -138,11 +141,29 @@ async function setEmail(ctx: MutationCtx, contactId: Id<"outreachContacts"> | un
   });
 }
 
+async function linkedBusiness(ctx: Ctx, p: Doc<"prospects">) {
+  const c = p.contactId ? await ctx.db.get(p.contactId) : null;
+  return c?.organizationId === p.organizationId && c.key === `business:${p.phone}` ? c : null;
+}
+
 /** The prospect as the page shows it, with what Outreach has since found: an email, and who runs the place. */
 async function shown(ctx: Ctx, p: Doc<"prospects">) {
-  const c = p.contactId && (!p.email || !p.contactName) ? await ctx.db.get(p.contactId) : null;
+  const c = !p.email || !p.contactName ? await linkedBusiness(ctx, p) : null;
   const email = p.email ?? c?.emails?.find((e) => e.verified !== false && e.nameMatch !== false && !e.marked)?.email;
   return { ...p, email, contactName: p.contactName ?? c?.person?.name };
+}
+
+/** Apply the same per-number restrictions in the daily brief and on the call card.
+ * A different number on this business doesn't disqualify its published office line. */
+async function callRestriction(ctx: QueryCtx, phone: string, p: Doc<"prospects"> | null, lists: Awaited<ReturnType<typeof listsState>>) {
+  if (p?.status === "do_not_call") return "They asked not to be called again.";
+  if (p?.status === "wrong_number") return "This number was wrong.";
+  const listed = await onDoNotCall(ctx, phone, lists);
+  if (listed || !p) return listed;
+  const contact = await linkedBusiness(ctx, p);
+  if (contact?.phones?.some(line => normalizePhone(line.number) === phone && !callOk(line))) {
+    return "Outreach flagged this number. Do not call it.";
+  }
 }
 
 // ---- Bringing a list in ----
@@ -252,6 +273,91 @@ export const verifyList = internalQuery({
   },
 });
 
+// ---- The owner's private call brief ----
+
+/** An editable company name alone isn't proof that the account belongs to the platform owner. */
+async function dailyAccount(ctx: QueryCtx, company: string) {
+  if (company !== "Webb Leads") fail("INVALID", "Only Webb Leads has a daily call brief");
+  const owners = await ctx.db.query("users").filter((q) => q.eq(q.field("role"), "super_admin")).take(2);
+  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
+  const matches = await ctx.db.query("organizations")
+    .filter((q) => q.and(q.eq(q.field("isActive"), true), q.eq(q.field("name"), company)))
+    .take(2);
+  if (matches.length !== 1 || matches[0].isSample) fail("INVALID", "Couldn't identify a single active Webb Leads account");
+  const organizationId = matches[0]._id;
+  const callerId = owners[0]._id;
+  const membership = await ctx.db.query("memberships")
+    .withIndex("by_organization_and_user", (q) => q.eq("organizationId", organizationId).eq("userId", callerId))
+    .unique();
+  if (membership?.role !== "owner") fail("FORBIDDEN", "The platform owner must own this account");
+  return { organizationId, callerId, owner: owners[0], listsEnabled: toolsUnlocked(matches[0]) };
+}
+
+/** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
+export const dailyActivity = internalQuery({
+  args: { company: v.string(), phones: v.array(v.string()) },
+  returns: v.object({
+    date: v.string(),
+    rows: v.array(v.object({
+      phone: v.string(), company: v.optional(v.string()), status: v.union(prospectStatus, v.literal("absent"), v.literal("blocked")),
+      attempts: v.number(), outcome: v.optional(prospectOutcome), callbackAt: v.optional(v.string()),
+      outreachBrief: v.optional(v.literal(true)),
+    })),
+    callbacks: v.array(v.object({ phone: v.string(), company: v.string(), callbackAt: v.string() })),
+  }),
+  handler: async (ctx, { company, phones }) => {
+    if (phones.length > 10 || new Set(phones).size !== phones.length || phones.some((phone) => !/^\d{10}$/.test(phone))) {
+      fail("INVALID", "Use up to ten distinct 10-digit phone numbers");
+    }
+    const { organizationId, callerId, owner, listsEnabled } = await dailyAccount(ctx, company);
+    const now = Date.now();
+    const asOf = new Date(now).toISOString();
+    const date = centralDay(now);
+    // centralMidnight uses the offset at the supplied instant. On a clock-change day,
+    // 06 UTC is before the change in Chicago, and 18 UTC has the evening's offset.
+    const start = new Date(centralMidnight(Date.parse(`${date}T06:00:00Z`))).toISOString();
+    const close = centralMidnight(Date.parse(`${date}T18:00:00Z`)) + 21 * 3_600_000;
+    const lists = await listsState(ctx);
+    const blocked = async (phone: string, p: Doc<"prospects"> | null) => {
+      if (await callRestriction(ctx, phone, p, lists)) return true;
+      if (!p || (p.status !== "to_call" && p.status !== "callback")) return false;
+      const recent = (await callsOf(ctx, p._id)).filter(c => c.organizationId === organizationId && c.at <= asOf);
+      return missesIn(recent, now) >= MAX_TRIES;
+    };
+
+    const rows = await Promise.all(phones.map(async (phone) => {
+      const p = await ctx.db.query("prospects")
+        .withIndex("by_phone", (q) => q.eq("organizationId", organizationId).eq("phone", phone))
+        .unique();
+      const status: ProspectStatus | "absent" | "blocked" = await blocked(phone, p) ? "blocked" : p?.status ?? "absent";
+      if (!p) return { phone, status, attempts: 0 };
+      const calls = await ctx.db.query("prospectCalls")
+        .withIndex("by_prospect", (q) => q.eq("prospectId", p._id).gte("at", start).lte("at", asOf))
+        .filter((q) => q.and(q.eq(q.field("organizationId"), organizationId), q.eq(q.field("callerId"), callerId)))
+        .order("desc")
+        .collect();
+      const visible = listsEnabled && p.status !== "do_not_call" && p.status !== "wrong_number" &&
+        p.status !== "not_interested" && await hasOutreachBrief(ctx, owner, p);
+      return {
+        phone, status, company: p.company, attempts: calls.length,
+        ...(visible ? { outreachBrief: true as const } : {}),
+        ...(calls.length ? { outcome: calls[0].outcome } : {}),
+        ...(status === "callback" ? { callbackAt: new Date(p.place).toISOString() } : {}),
+      };
+    }));
+
+    const callbacks: { phone: string; company: string; callbackAt: string }[] = [];
+    const due = ctx.db.query("prospects")
+      .withIndex("by_trade_and_place", (q) => q.eq("organizationId", organizationId).eq("trade", "commercial hvac").eq("status", "callback").gt("place", 0).lt("place", close));
+    for await (const p of due) {
+      if (await blocked(p.phone, p)) continue;
+      callbacks.push({ phone: p.phone, company: p.company, callbackAt: new Date(p.place).toISOString() });
+      if (callbacks.length === 5) break;
+    }
+    return { date, rows, callbacks };
+  },
+});
+
 /** Off its Outreach list with the import, unless it's been looked up, emailed or worked there. */
 async function unfile(ctx: MutationCtx, p: Doc<"prospects">) {
   const c = p.contactId && (await ctx.db.get(p.contactId));
@@ -318,7 +424,7 @@ export const overview = query({
 /**
  * One tab of the page, up to 100 unless asked for more: `call` is who to ring now, best first, with
  * companies that didn't pick up back the next day; `callback` soonest first;
- * `interested` and `done` newest first. `search` looks through all of them.
+ * `interested` and `done` newest first. Search spans tabs, staying in the selected trade.
  */
 export const list = query({
   args: {
@@ -334,10 +440,12 @@ export const list = query({
     const show = (rows: Doc<"prospects">[]) => Promise.all(rows.map((p) => shown(ctx, p)));
     const words = search?.trim().slice(0, 100);
     if (words) {
-      return await show(await ctx.db
+      const matches = ctx.db
         .query("prospects")
-        .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId))
-        .take(size));
+        .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId));
+      // Only organizationId is indexed on this search. Filter before limiting the page.
+      const scoped = trade ? matches.filter((q) => q.eq(q.field("trade"), trade)) : matches;
+      return await show(await scoped.take(size));
     }
     const read = (status: ProspectStatus, order: "asc" | "desc", until = Number.MAX_SAFE_INTEGER) =>
       (trade
@@ -380,11 +488,9 @@ export const open = query({
     const calls = await callsOf(ctx, id);
     const now = Date.now();
     const hours = callingHours(now);
-    let blocked: string | undefined;
-    if (prospect.status === "do_not_call") blocked = "They asked not to be called again.";
-    else if (prospect.status === "wrong_number") blocked = "This number was wrong.";
-    else blocked = await onDoNotCall(ctx, prospect.phone, await listsState(ctx));
-    if (!blocked && prospect.status === "to_call" && missesIn(calls, now) >= MAX_TRIES)
+    let blocked = await callRestriction(ctx, prospect.phone, prospect, await listsState(ctx));
+    if (!blocked && prospect.status === "not_interested") blocked = "They declined. This call is closed.";
+    if (!blocked && (prospect.status === "to_call" || prospect.status === "callback") && missesIn(calls, now) >= MAX_TRIES)
       blocked = `Called ${MAX_TRIES} times in the last ${CALL_WINDOW_DAYS} days without an answer. Leave it for now.`;
     if (!blocked && !hours.open) blocked = hours.reason;
     return {
