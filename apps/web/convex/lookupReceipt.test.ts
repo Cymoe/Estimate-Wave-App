@@ -190,10 +190,31 @@ describe("offline lookup receipts", () => {
   it("keeps explicit empty replies out of the review queue without inferring the invoice", async () => {
     for (const [source, data] of [
       ["batchdata", { results: { persons: [] } }], ["hunter", { data: { email: null } }],
-      ["enformion", { person: null }], ["leadmagic", { email: null }], ["leadmagic-mobile", { mobile_number: null }],
+      ["leadmagic", { email: null }], ["leadmagic-mobile", { mobile_number: null }],
       ["cobalt", { results: [] }], ["opensosdata", { success: true, total_results: 0 }],
     ] as const) {
       expect(await analyzeReceipt(source, JSON.stringify(data), 200, input)).toEqual({ billed: "unknown", found: {} });
+    }
+  });
+
+  it("reads an EnformionGO reply that found nobody as a free miss", async () => {
+    const error = { inputErrors: [], warnings: [] };
+    for (const data of [
+      { person: null }, { isError: false }, { isError: false, person: {}, message: "", error, pagination: { totalResults: 0 }, requestId: "r1" },
+      { isError: false, person: { name: { firstName: "", lastName: "" }, phones: [], emails: [] } },
+      { isError: true, message: "No strong matches", error }, { isError: true, person: null, error: { ...error, warnings: ["No strong matches found"] } },
+    ]) {
+      expect(isAmbiguousEnformion(input, data)).toBe(false);
+      expect(await analyzeReceipt("enformion", JSON.stringify(data), 200, input)).toMatchObject({ billed: "miss", found: {} });
+    }
+    for (const data of [
+      {}, { isError: true }, { isError: true, person: {} }, { isError: true, error: { ...error, warnings: ["Not enough criteria"] } },
+      { isError: true, message: "No match", error: { ...error, inputErrors: ["Bad address"] } }, { isError: false, person: { isDeceased: true } },
+      { isError: false, opted_out: true }, { isError: false, results: [person] }, { isError: false, data: { phones: [{ number: "4325550100" }] } },
+      { isError: false, person: { name: { firstName: "Pat", lastName: "Reyes" }, phones: [], emails: [] } },
+    ]) {
+      const answer = await analyzeReceipt("enformion", JSON.stringify(data), 200, input);
+      expect(answer).toMatchObject({ billed: "unknown", found: {}, reason: expect.any(String) });
     }
   });
 
