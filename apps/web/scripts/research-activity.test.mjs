@@ -10,7 +10,7 @@ const mode = "--prospect-activity";
 const input = { company: "Webb Leads", phones: ["4325550100", "4325550101"] };
 const date = "2026-10-01";
 const rows = [
-  { company: "Example HVAC", phone: input.phones[0], status: "to_call", attempts: 1, outcome: "voicemail" },
+  { company: "Example HVAC", phone: input.phones[0], status: "to_call", attempts: 1, outcome: "voicemail", outreachBrief: true },
   { phone: input.phones[1], status: "absent", attempts: 0 },
 ];
 const callbacks = [{ phone: "4325550123", company: "Example Chillers", callbackAt: date + "T18:00:00.000Z" }];
@@ -57,6 +57,8 @@ test("a partial or out-of-order result, unexpected field or invalid count cannot
     { ...receipt, date: "2026-02-31" }, { ...receipt, rows: [rows[0]] }, { ...receipt, rows: [...rows].reverse() },
     { ...receipt, rows: [{ ...rows[0], attempts: 0 }, rows[1]] },
     { ...receipt, rows: [rows[0], { ...rows[1], note: "private" }] },
+    { ...receipt, rows: [{ ...rows[0], outreachBrief: "private" }, rows[1]] },
+    { ...receipt, rows: [rows[0], { ...rows[1], outreachBrief: true }] },
     { ...receipt, callbacks: [{ ...callbacks[0], detail: "private" }] },
   ]) {
     await assert.rejects(researchRequest(input, mode, async e => "Research " + await runResearch("mock", e, () => bad)));

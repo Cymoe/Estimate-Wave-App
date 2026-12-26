@@ -98,6 +98,8 @@ import { fullPlan, individual, isEstate, searchName, trustPerson, starterKey, re
 import { freeKey, providers as emailProviders } from "./lib/freeEmail";
 import { oceanKey } from "./lib/leadOcean";
 import { toolsUnlocked } from "./lib/tools";
+import { callOk } from "./lib/ownerText";
+import { prospectGuide } from "./lib/prospectGuide";
 import { WHO_RUNS_IT } from "./lib/research";
 import { freeDiscoveryStatus, withDiscovery, BUSY_RETRY_MS, MISSED_BEFORE, NOT_VERIFIED, fullTitle, isCompanyName, needsAttention, phoneCheckers, phoneScrub, samePerson, splitName, standsAlone, vendors, verifier, type Found, type Person } from "./lib/skipTrace";
 import { dollars, postTransaction } from "./lib/wallet";
@@ -1682,6 +1684,29 @@ async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organiz
     ...(p.contactName ? { prospectContactName: p.contactName } : {}),
     ...(p.lastOutcome ? { prospectLastOutcome: p.lastOutcome } : {}),
   };
+}
+
+/** Check the actual staff list projection without returning a contact, script or call note. */
+export async function hasOutreachBrief(ctx: QueryCtx, owner: Doc<"users">, business: Doc<"prospects">) {
+  if (!business.contactId || !business.notes || !isStaff(owner)) return false;
+  const contact = await ctx.db.get(business.contactId);
+  if (!contact || contact.organizationId !== business.organizationId || contact.key !== `business:${business.phone}`) return false;
+  const projected = await prospectBrief(ctx, owner, business.organizationId, contact);
+  const guide = prospectGuide(projected.prospectNotes);
+  if (projected.prospectId !== business._id || !guide?.ask.trim() || !guide.question.trim()) return false;
+  for (const listId of contact.listIds) {
+    const list = await ctx.db.get(listId);
+    if (!list || list.organizationId !== business.organizationId || list.prospectTrade !== business.trade ||
+        list.removing || list.archivedAt || !seesList(owner, list)) continue;
+    const member = await ctx.db.query("outreachMembers")
+      .withIndex("by_list_contact", q => q.eq("listId", listId).eq("contactId", contact._id)).first();
+    if (member?.organizationId !== business.organizationId) continue;
+    const shown = await inListAs(ctx, owner, contact, list, member);
+    if (shown?.phones?.some(p => p.number === business.phone && callOk(p)) &&
+        (projected.prospectContactName || shown.person || shown.enrichment?.person?.status === "locked") &&
+        !shown.research && (!shown.enrichment?.research || shown.enrichment.research.status === "locked")) return true;
+  }
+  return false;
 }
 
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */

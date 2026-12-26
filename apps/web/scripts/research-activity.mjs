@@ -28,12 +28,13 @@ export function validateActivityResult({ phones }, result) {
     !Array.isArray(rows) || rows.length !== phones.length ||
     !Array.isArray(callbacks) || callbacks.length > 5) throw Error();
   for (const [i, row] of rows.entries()) {
-    fields(row, ["phone", "status", "attempts"], ["company", "outcome", "callbackAt"]);
+    fields(row, ["phone", "status", "attempts"], ["company", "outcome", "callbackAt", "outreachBrief"]);
     if (row.phone !== phones[i] || !statuses.includes(row.status) ||
       !Number.isSafeInteger(row.attempts) || row.attempts < 0 ||
       (row.attempts > 0 ? !outcomes.includes(row.outcome) : "outcome" in row) ||
       (row.status === "absent" && (row.attempts || "company" in row)) ||
       ("company" in row && !company(row.company)) ||
+      ("outreachBrief" in row && (row.outreachBrief !== true || !company(row.company))) ||
       (row.status === "callback" ? !timestamp(row.callbackAt) : "callbackAt" in row)) throw Error();
   }
   for (const cb of callbacks) {

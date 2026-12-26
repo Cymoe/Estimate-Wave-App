@@ -184,6 +184,32 @@ describe("the owner's daily call brief", () => {
     expect(rows[1]).toEqual({ phone: phones[1], status: "to_call", company: "Air 1", attempts: 0 });
   });
 
+  test("only confirms a visible linked Outreach brief, without sending its contents or logging a call", async () => {
+    const s = await ready([
+      { ...hvac(1), notes: '01 · Start here. Ask for Avery P. Example, owner. “Who handles renewals?”' },
+      { ...hvac(2), notes: '02 · 2026-11-03. Ask for the manager. “Who handles repairs?”' },
+      hvac(3),
+    ]);
+    await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: new Date().toISOString() }));
+    const rows = (await s.list("call")).reverse();
+    const phones = rows.map(r => r.phone);
+    const brief = await activity(s, phones);
+    expect(brief.rows.map(r => r.outreachBrief)).toEqual([true, true, undefined]);
+    expect(brief.rows.every(r => r.attempts === 0)).toBe(true);
+    expect(JSON.stringify(brief)).not.toMatch(/Avery|manager|renewals|repairs|Private details/);
+    const c = await s.t.run(ctx => ctx.db.get(rows[0].contactId!));
+    const listId = c!.listIds[0];
+    const page = await s.as.query(api.outreach.contactsPage, { organizationId: s.organizationId, listId });
+    expect(page.rows.filter(r => r.prospectNotes?.includes("Ask for"))).toHaveLength(2);
+    await s.t.run(async ctx => {
+      const member = await ctx.db.query("outreachMembers").withIndex("by_list_contact", q =>
+        q.eq("listId", listId).eq("contactId", c!._id)).unique();
+      await ctx.db.delete(member!._id);
+    });
+    await s.log(rows[1]._id, "not_interested");
+    expect((await activity(s, phones)).rows.every(r => !r.outreachBrief)).toBe(true);
+  });
+
   test("the latest owner outcome is independent of staff activity, contacts, notes and another account's calls", async () => {
     const s = await ready([hvac(1), hvac(2)]);
     const { organizationId } = s;

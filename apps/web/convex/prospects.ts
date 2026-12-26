@@ -14,7 +14,7 @@ import { normalizePhone } from "./lib/intake";
 import { createOrganizationWithOwner } from "./lib/organizations";
 import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
-import { dropOwner, filing, roomFor } from "./outreach";
+import { dropOwner, filing, hasOutreachBrief, roomFor } from "./outreach";
 import { toolsUnlocked } from "./lib/tools";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
@@ -290,7 +290,7 @@ async function dailyAccount(ctx: QueryCtx, company: string) {
     .withIndex("by_organization_and_user", (q) => q.eq("organizationId", organizationId).eq("userId", callerId))
     .unique();
   if (membership?.role !== "owner") fail("FORBIDDEN", "The platform owner must own this account");
-  return { organizationId, callerId };
+  return { organizationId, callerId, owner: owners[0], listsEnabled: toolsUnlocked(matches[0]) };
 }
 
 /** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
@@ -301,6 +301,7 @@ export const dailyActivity = internalQuery({
     rows: v.array(v.object({
       phone: v.string(), company: v.optional(v.string()), status: v.union(prospectStatus, v.literal("absent"), v.literal("blocked")),
       attempts: v.number(), outcome: v.optional(prospectOutcome), callbackAt: v.optional(v.string()),
+      outreachBrief: v.optional(v.literal(true)),
     })),
     callbacks: v.array(v.object({ phone: v.string(), company: v.string(), callbackAt: v.string() })),
   }),
@@ -308,7 +309,7 @@ export const dailyActivity = internalQuery({
     if (phones.length > 10 || new Set(phones).size !== phones.length || phones.some((phone) => !/^\d{10}$/.test(phone))) {
       fail("INVALID", "Use up to ten distinct 10-digit phone numbers");
     }
-    const { organizationId, callerId } = await dailyAccount(ctx, company);
+    const { organizationId, callerId, owner, listsEnabled } = await dailyAccount(ctx, company);
     const now = Date.now();
     const asOf = new Date(now).toISOString();
     const date = centralDay(now);
@@ -335,8 +336,11 @@ export const dailyActivity = internalQuery({
         .filter((q) => q.and(q.eq(q.field("organizationId"), organizationId), q.eq(q.field("callerId"), callerId)))
         .order("desc")
         .collect();
+      const visible = listsEnabled && p.status !== "do_not_call" && p.status !== "wrong_number" &&
+        p.status !== "not_interested" && await hasOutreachBrief(ctx, owner, p);
       return {
         phone, status, company: p.company, attempts: calls.length,
+        ...(visible ? { outreachBrief: true as const } : {}),
         ...(calls.length ? { outcome: calls[0].outcome } : {}),
         ...(status === "callback" ? { callbackAt: new Date(p.place).toISOString() } : {}),
       };
