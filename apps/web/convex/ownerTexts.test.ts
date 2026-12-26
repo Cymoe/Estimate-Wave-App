@@ -33,7 +33,7 @@ describe("texting owners one by one", () => {
   beforeEach(() => void vi.useFakeTimers({ now: new Date("2026-12-08T18:00:00Z"), toFake: ["Date"] }));
   afterEach(() => void vi.useRealTimers());
 
-  it("brings up everyone with a mobile, once a number, with what to know about them", async () => {
+  it("brings up everyone but who was marked off by hand, with what to know about them", async () => {
     const t = setup();
     const co = await proCompany(t);
     const ids = [
@@ -50,11 +50,19 @@ describe("texting owners one by one", () => {
     ];
     await t.run((ctx) => ctx.db.insert("doNotCall", { phone: "4325550104", list: "asked", addedAt: "2026-11-01T00:00:00.000Z" }));
     const { owners, leftOut } = await nextFor(co, ids);
-    expect(owners.map((o) => [o.first, o.address, o.phone])).toEqual([
-      ["Jane", "3 Oak St", "4325550100"], ["Checked", "3 Oak St", "4325550102"], ["Person", "3 Oak St", "4325550103"], ["Lead", "3 Oak St", "4325550107"], ["", undefined, "4325550106"],
+    expect(owners.map((o) => [o.name, o.phone, ...o.notes])).toEqual([
+      ["COLE JANE M", "4325550100"],
+      ["COLE JOHN", "4325550100"],
+      ["NO PHONE", "", "No mobile number found"],
+      ["LAND LINE", "", "No mobile number found"],
+      ["NOT CHECKED", "4325550102", "Not checked against the Do Not Call list"],
+      ["DNC PERSON", "4325550103", "On the Do Not Call list"],
+      ["OLD LEAD", "4325550107", "Marked not interested", "Unsubscribed from your emails"],
+      ["ESTATE OF ROE MARY", "4325550106"],
     ]);
-    expect(owners.map((o) => o.notes)).toEqual([[], ["Not checked against the Do Not Call list"], ["On the Do Not Call list"], ["Marked not interested", "Unsubscribed from your emails"], []]);
-    expect(leftOut).toEqual({ number: 2, stopped: 1, texted: 1, skipped: 1 });
+    expect([owners[0], owners[7]].map((o) => [o.first, o.address])).toEqual([["Jane", "3 Oak St"], ["", undefined]]);
+    // Only the hand marks: skipped, and asked to stop.
+    expect(leftOut).toEqual({ stopped: 1, skipped: 1 });
     // Nothing about why they were picked goes to the page's text.
     expect(JSON.stringify(owners)).not.toContain("auction");
   });
@@ -70,7 +78,7 @@ describe("texting owners one by one", () => {
     expect((await co.as.query(api.ownerTexts.check, { organizationId: co.organizationId, contactId: id, phone: "4325550102" })).blocked).toBe("You skipped this owner.");
   });
 
-  it("keeps a sent text once, takes a mistake back, and leaves them out next time", async () => {
+  it("keeps a sent text once, takes a mistake back, and keeps them in the line", async () => {
     const t = setup();
     const co = await proCompany(t);
     const org = co.organizationId;
@@ -79,11 +87,19 @@ describe("texting owners one by one", () => {
     const first = await co.as.mutation(api.ownerTexts.sent, args);
     expect(await co.as.mutation(api.ownerTexts.sent, args)).toBe(first);
     expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).sentToday).toBe(1);
-    expect((await nextFor(co, [id])).owners).toEqual([]);
-    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" })).toEqual({ blocked: "This owner was texted already." });
+    // Texted, and still in the line with the date.
+    expect((await nextFor(co, [id])).owners).toMatchObject([{ phone: "4325550100", texted: "2026-12-08T18:00:00.000Z" }]);
+    expect(await co.as.query(api.ownerTexts.check, { organizationId: org, contactId: id, phone: "4325550100" })).toEqual({});
     expect((await co.as.query(api.outreach.contacts, { organizationId: org })).rows[0]?.texted).toBeDefined();
+    // Another day's text is its own; undoing it leaves the first.
+    vi.setSystemTime(new Date("2026-12-09T18:00:00Z"));
+    const second = await co.as.mutation(api.ownerTexts.sent, args);
+    expect(second).not.toBe(first);
+    expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).recent).toHaveLength(1);
+    await co.as.mutation(api.ownerTexts.undoSent, { organizationId: org, id: second });
+    expect((await nextFor(co, [id])).owners[0].texted).toBe("2026-12-08T18:00:00.000Z");
     await co.as.mutation(api.ownerTexts.undoSent, { organizationId: org, id: first });
-    expect((await nextFor(co, [id])).owners).toHaveLength(1);
+    expect((await nextFor(co, [id])).owners[0].texted).toBeUndefined();
     // A number that isn't theirs isn't recorded.
     await expect(co.as.mutation(api.ownerTexts.sent, { ...args, phone: "4325550999" })).rejects.toThrow();
   });
@@ -96,6 +112,8 @@ describe("texting owners one by one", () => {
     // Only a number this company texted: it can't put just any number on the shared list.
     await expect(co.as.mutation(api.ownerTexts.stop, { organizationId: org, phone: "4325550100" })).rejects.toThrow();
     const sent = await co.as.mutation(api.ownerTexts.sent, { organizationId: org, contactId: id, phone: "4325550100" });
+    vi.setSystemTime(new Date("2026-12-08T18:05:00Z"));
+    await co.as.mutation(api.ownerTexts.sent, { organizationId: org, contactId: id, phone: "4325550100" });
     expect(await co.as.mutation(api.ownerTexts.stop, { organizationId: org, phone: "(432) 555-0100" })).toEqual({ name: "COLE JANE" });
     await t.run(async (ctx) => {
       expect(await ctx.db.query("doNotCall").collect()).toMatchObject([{ phone: "4325550100", list: "asked" }]);

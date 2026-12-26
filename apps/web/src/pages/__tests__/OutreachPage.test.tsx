@@ -165,7 +165,7 @@ const mockLandAPI = {
   list: jest.fn(async () => ({ rows: [{ id: 'd1', contactId: 'r1', parcelId: 'p2', cadId: 'R000123457',
     owner: 'Oak Plaza LLC', address: '20 Pine Rd', acres: 6, stage: 'offered', offerCents: 1100000, followUp: '2024-10-19' }], cursor: null })),
 };
-const mockTextNext = jest.fn(async (..._args: unknown[]) => ({ owners: [], leftOut: { number: 2, stopped: 0, texted: 0, skipped: 0 } }));
+const mockTextNext = jest.fn(async (..._args: unknown[]) => ({ owners: [], leftOut: { stopped: 0, skipped: 0 } }));
 jest.mock('../../lib/api', () => ({
   ownerTextsAPI: {
     status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, perDay: 50, recent: [] }),
