@@ -1667,11 +1667,18 @@ const contactView = (
   ...(joinedAt ? { joinedAt } : {}),
   createdAt: c.createdAt,
 });
-export type ContactView = ReturnType<typeof contactView> & Awaited<ReturnType<typeof prospectBrief>>;
+type ProspectBrief = {
+  prospectId?: Id<"prospects">;
+  prospectStatus?: Doc<"prospects">["status"];
+  prospectNotes?: string;
+  prospectContactName?: string;
+  prospectLastOutcome?: Doc<"prospects">["lastOutcome"];
+};
+export type ContactView = ReturnType<typeof contactView> & ProspectBrief;
 
 // Only staff in the company may open a linked call card. Keep the imported
 // brief separate from lookup results and never include notes from actual calls.
-async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">) {
+async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">): Promise<ProspectBrief> {
   if (!isStaff(user) || contact.organizationId !== org || !/^business:\d{10}$/.test(contact.key)) return {};
   const phone = contact.key.slice("business:".length);
   const p = await ctx.db.query("prospects")
