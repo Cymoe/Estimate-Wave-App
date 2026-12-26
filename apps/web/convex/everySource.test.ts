@@ -41,6 +41,7 @@ async function world({ owner = true, name = "REYES DANA", kinds = ["wholesale"] 
     const to = String(url);
     if (to.includes("zerobounce")) return Response.json({ status: "valid" });
     if (to.includes("tracerfy")) { order.push("tracerfy"); sent.tracerfy = JSON.parse(String(init?.body)); return Response.json(answers.tracerfy); }
+    if (to.includes("enformion")) { order.push("enformion"); return Response.json({ isError: false, message: "", error: { inputErrors: [], warnings: [] } }); }
     if (to.startsWith("https://usaskips.com/")) { order.push("usaskips"); sent.usaskips = JSON.parse(String(init?.body)); return Response.json(answers.usaskips); }
     if (to.startsWith("https://skipmatch.com/")) {
       if (to.endsWith("/searches")) { order.push("skipmatch"); sent.skipmatch = JSON.parse(String(init?.body)).record; return Response.json({ order_id: "11111111-2222-4333-8444-555555555555", status: "queued", reserved_cents: 10 }, { status: 202 }); }
@@ -223,4 +224,19 @@ test.each([
 ])("%s is searched as %s", (name, expected) => {
   const asked = personalRequest("usaskips", { name, mailing: { address: "10 Test Street", city: "Midland", state: "TX", zip: "79701" } });
   expect(asked && asked.first + " " + asked.last).toBe(expected);
+});
+
+test("an EnformionGO search that finds nobody says so and costs nothing", async () => {
+  const w = await world();
+  vi.stubEnv("ENFORMION_AP_NAME", "fixture");
+  vi.stubEnv("ENFORMION_AP_PASSWORD", "fixture");
+  vi.stubEnv("OUTREACH_PROVIDER_MAX_MICROS", JSON.stringify({ usaskips: 20_000, zerobounce: 10_000, tracerfy: 100_000, enformion: 250_000 }));
+  w.answers.tracerfy = nobody;
+  const c = await w.find("first");
+  expect(w.order).toEqual(["usaskips", "tracerfy", "enformion", "skipmatch"]);
+  expect(c.enrichment?.email.status).toBe("none");
+  expect(c.enrichment?.email.tries).toContainEqual({ source: "enformion", outcome: "miss", note: "No match" });
+  const budget = await w.t.run(ctx => ctx.db.query("outreachBudgets").first());
+  const spent = budget?.providers.find(p => p.source === "enformion");
+  expect(spent).toMatchObject({ units: 1, usedMicros: 250_000, freeMicros: 250_000 });
 });

@@ -129,13 +129,15 @@ async function read(ctx: ActionCtx, job: Job, row: Receipt, input: TraceInput, h
     const body = labeled?.body ?? saved.body;
     for (const [key, label] of labeled?.marks ?? []) held?.marks.set(key, label);
     const answer = await analyzeReceipt(source, body, row.status, saved.input, row.requestId);
-    if (answer.billed !== row.billed || answer.credits !== row.credits ||
+    // Saved as doubtful before an empty EnformionGO reply was known to be one.
+    const emptyAfterAll = source === "enformion" && answer.billed === "miss" && row.billed === "unknown";
+    if ((answer.billed !== row.billed && !emptyAfterAll) || answer.credits !== row.credits ||
         (row.requestId && row.requestId !== answer.requestId)) return hold;
     const owner = subject(saved.input);
     if (!owner) return hold;
     // A saved doubt stands unless the mark was all of it.
     const markOnly = labeled && body !== JSON.stringify(JSON.parse(saved.body)) && !(source === "tracerfy" && isAmbiguousTrace(saved.input, body));
-    if (answer.reason || (row.reason && !markOnly)) return { ...hold, stop: doNotPursue(saved.input, body),
+    if (answer.reason || (row.reason && !markOnly && !emptyAfterAll)) return { ...hold, stop: doNotPursue(saved.input, body),
       ...(labeled && { owner, doubtful: mismatched(source, saved.input, body), zip: personalRequest(source, saved.input)?.zip }) };
     const read = withMarks(answer.found, labeled?.marks ?? new Map());
     const found = {
