@@ -39,23 +39,25 @@ jobs:
             try { if (r.status === 0) return JSON.parse(r.stdout); } catch {}
             return [];
           };
-          const clean = x => (x ?? "").replace(/\d{4,}/g, "#").slice(0, 90);
+          const clean = x => (x ?? "").replace(/\d{4,}/g, "#").slice(0, 60);
           const bump = (o, x, n = 1) => { o[x] = (o[x] ?? 0) + n; };
+          const nk = x => (x ?? "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
           const l = table("outreachLists", 400).find(l => /active buyers/i.test(l.title)), last = table("outreachBudgets", 30).find(b => b.listId === l._id);
           const people = table("outreachContacts", 8000).filter(c => c.listIds?.includes(l._id)), receipts = table("outreachReceipts", 8000).filter(r => r.budgetId === last._id);
-          const out = { path: {}, facts: {}, review: {}, reviewShown: {}, gap: {}, person: {}, shapes: [], miss: {}, stopped: {}, waste: {} };
+          const files = Object.fromEntries(table("_storage", 8000).map(f => [f._id, f.size]));
+          const known = new Set([...table("leads", 5000), ...table("clients", 5000)].filter(k => k.organizationId === l.organizationId).flatMap(k => [k.name, k.company, k.companyName]).map(nk).filter(Boolean));
+          const out = { sizes: {}, storage: Object.keys(files).length, known: known.size, short: [], turns: {}, first: null, last: null };
           const from = last._creationTime - 60000;
-          for (const r of receipts) if (r.reason) { const c = people.find(c => c._id === r.contactId); bump(out.review, [r.source, r.billed, r.review, r.candidatePhones > 0 ? "P" : "", r.candidateEmails > 0 ? "E" : "", c?.phones?.length ? "has phone" : "no phone", c?.emails?.length ? "has email" : "no email", c?.phones?.some(p => p.source === r.source) || c?.emails?.some(p => p.source === r.source) ? "shown" : "not shown"].join("|")); }
+          for (const r of receipts) (out.sizes[[r.source, r.billed, r.reason ? clean(r.reason) : "ok", r.candidatePhones > 0 ? "P" : ""].join("|")] ??= []).push(files[r.file] ?? 0);
+          for (const k in out.sizes) out.sizes[k].sort((a, b) => a - b);
+          const ts = receipts.map(r => r._creationTime).sort(); out.first = new Date(ts[0]).toISOString(); out.last = new Date(ts.at(-1)).toISOString();
           for (const c of people) {
-            const cells = c.enrichment ?? {}, ran = ["phone", "email"].filter(f => Date.parse(cells[f]?.at) > from); if (!ran.length) { if (!c.phones?.length && !c.emails?.length) bump(out.gap, `not run: ${c.company ? "company" : /TRUST|ESTATE/i.test(c.name) ? "trust" : "person"} status ${cells.phone?.status} kinds ${c.kinds} contactstatus ${c.status}`); continue; }
-            const tries = ran.flatMap(f => cells[f].tries ?? []);
-            const path = tries.some(t => t.source === "batchdata" && t.note === "Not connected" || t.source === "hunter") ? "old" : tries.some(t => t.source === "usaskips" || t.source === "skipmatch") ? "full" : "neither";
-            const shape = c.company ? c.person ? "company+person" : "company no person" : /&|\b(AND|ETUX|ET UX|ET VIR)\b/i.test(c.name) ? "couple" : /\b(JR|SR|II|III|IV)\b/i.test(c.name) ? "suffix" : /\b(TRUST|ESTATE|HEIRS)\b/i.test(c.name) ? "trust/estate" : "individual";
-            bump(out.path, `${path}: ${shape} phone ${c.phones?.length ? "yes" : "no"} email ${c.emails?.length ? "yes" : "no"}`);
-            bump(out.facts, [path, "ran " + ran, "status " + c.status, c.optedOut ? "optout" : "", c.leadId ? "lead" : "", c.clientId ? "client" : "", "kinds " + [...c.kinds].sort(), "labeledonly " + ["phones", "emails"].filter(k => c[k]?.length && c[k].every(x => x.marked)), "keys " + Object.keys(c).filter(k => /mail|sent|contacted|note|skip|hold|unlock|bounce|reply|text/i.test(k))].join(" | "));
-            if (path === "old") bump(out.waste, receipts.filter(r => r.contactId === c._id).map(r => [r.source, r.billed, r.candidatePhones > 0 ? "P" : "", r.candidateEmails > 0 ? "E" : "", r.reason ? "held" : "ok"].join(":")).sort().join(" ") + ` => ${c.phones?.length ? "phone" : ""} ${c.emails?.length ? "email" : ""}`);
-            if (path === "old") { const w = c.name.trim().split(/\s+/); bump(out.miss, `${shape} words ${w.length} addr ${!!c.mailing?.address} pobox ${/box/i.test(c.mailing?.address ?? "")} zip ${!!c.mailing?.zip} comma ${c.name.includes(",")}`); }
-            if (c.company && !c.person) { const p = cells.person ?? {}; bump(out.person, `${p.status} ran=${Date.parse(p.at) > from} at=${(p.at ?? "").slice(0, 10)} | ${(p.tries ?? []).map(t => t.source + ":" + t.outcome + ":" + clean(t.note).slice(0, 40)).join("; ")} | ${clean(p.error)}`); }
+            const cells = c.enrichment ?? {}, ran = ["phone", "email"].filter(f => Date.parse(cells[f]?.at) > from); if (!ran.length || (c.company && !c.person)) continue;
+            const tries = ran.flatMap(f => cells[f].tries ?? []), got = receipts.filter(r => r.contactId === c._id);
+            const missing = ["usaskips", "tracerfy", "enformion", "skipmatch"].filter(s => !tries.some(t => t.source === s) && !got.some(r => r.source === s));
+            bump(out.turns, "never mentioned: " + (missing.join(",") || "none"));
+            if (!missing.length || (c.phones?.length && c.emails?.length)) continue;
+            out.short.push({ missing, kind: c.company ? "company" : "person", amp: c.name.includes("&"), kinds: c.kinds, ran, at: ran.map(f => cells[f].at), known: known.has(nk(c.name)), after: c.afterLookup, status: c.status, bank: /ESTATE|HEIR|TRUSTEE|BANK|FOUNDATION|DECEASED|ET AL|DECD|CHURCH|ASSOCIATION/i.test(c.name), trust: /TRUST/i.test(c.name), words: c.name.trim().split(/\s+/).length, phones: c.phones?.length ?? 0, emails: c.emails?.length ?? 0, sameBudget: ran.map(f => cells[f].budgetId === last._id), st: ran.map(f => cells[f].status), tries: ran.map(f => (cells[f].tries ?? []).map(t => t.source + ":" + t.outcome[0] + ":" + clean(t.note).slice(0, 24))), got: got.map(r => r.source) });
           }
           const k = c.randomBytes(32), iv = c.randomBytes(12), g = c.createCipheriv("aes-256-gcm", k, iv);
           const body = Buffer.concat([g.update(JSON.stringify(out)), g.final()]);
