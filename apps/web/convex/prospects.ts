@@ -16,6 +16,7 @@ import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
 import { dropOwner, filing, hasOutreachBrief, roomFor } from "./outreach";
 import { toolsUnlocked } from "./lib/tools";
+import { prospectGuide } from "./lib/prospectGuide";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
 import { prospectOutcome, prospectStatus } from "./schema";
@@ -292,6 +293,90 @@ async function dailyAccount(ctx: QueryCtx, company: string) {
   if (membership?.role !== "owner") fail("FORBIDDEN", "The platform owner must own this account");
   return { organizationId, callerId, owner: owners[0], listsEnabled: toolsUnlocked(matches[0]) };
 }
+
+// Public research belongs in the imported “Ask for” suggestion. A contact saved by
+// the caller, or found by Outreach, always takes precedence and must be left alone.
+const suggestionArgs = {
+  company: v.string(),
+  edits: v.array(v.object({
+    business: v.string(), phone: v.string(), expectedRole: v.string(), name: v.string(), title: v.string(),
+  })),
+};
+
+const roleKey = (s: string) => s.toLowerCase().replace(/^the /, "");
+const plain = (s: string, limit: number) => !!s && s === s.trim() && s.length <= limit && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s);
+
+/** Only replace an exact, role-only prompt. Never treat an existing name as a role. */
+function roleOnly(ask: string, p: Doc<"prospects">) {
+  let role = roleKey(ask);
+  for (const area of [p.city, p.market]) {
+    if (area && role.startsWith(area.toLowerCase() + " ")) role = role.slice(area.length + 1);
+  }
+  const words = role.split(" ");
+  return words.some(word => /^(owner|president|manager|director|lead|leader)$/.test(word)) &&
+    words.every(word => /^(owner|president|manager|director|lead|leader|or|and|of|the|commercial|service|sales|maintenance|agreements|operations|branch|regional|general|hvac)$/.test(word));
+}
+
+async function suggestionPlan(ctx: QueryCtx, { company, edits }: {
+  company: string;
+  edits: { business: string; phone: string; expectedRole: string; name: string; title: string }[];
+}) {
+  if (!edits.length || edits.length > 7 || new Set(edits.map(e => e.phone)).size !== edits.length ||
+      edits.some(e => !/^\d{10}$/.test(e.phone) || !plain(e.business, 160) || !plain(e.expectedRole, 100) ||
+        !plain(e.name, 70) || !plain(e.title, 60) || e.name.length + e.title.length + 2 > 120 ||
+        !/^[\p{L}\p{M} .’'-]+$/u.test(e.name) || !/\p{L} +\p{L}|\. +\p{L}/u.test(e.name) ||
+        !/^[\p{L}\p{M} ,&/-]+$/u.test(e.title))) fail("INVALID", "Check the suggested contacts");
+  const { organizationId, owner, listsEnabled } = await dailyAccount(ctx, company);
+  if (!listsEnabled) fail("FORBIDDEN", "Outreach lists must be enabled");
+  const lists = await listsState(ctx);
+  return Promise.all(edits.map(async ({ business, phone, expectedRole, name, title }) => {
+    const conflict = { phone, status: "conflict" as const };
+    const p = await ctx.db.query("prospects")
+      .withIndex("by_phone", q => q.eq("organizationId", organizationId).eq("phone", phone)).unique();
+    if (!p || p.company !== business || p.trade !== "commercial hvac" || !p.notes || !p.contactId ||
+        p.contactName || p.status === "not_interested" || await callRestriction(ctx, phone, p, lists) ||
+        (await linkedBusiness(ctx, p))?.person || !await hasOutreachBrief(ctx, owner, p)) return conflict;
+    const guide = prospectGuide(p.notes);
+    if (!guide || !plain(guide.ask, 120)) return conflict;
+    const ask = guide.ask;
+    const next = name + ", " + title;
+    if (ask === next) return { phone, status: "verified" as const, ask };
+    if (!roleOnly(ask, p) || roleKey(ask) !== roleKey(expectedRole)) return { ...conflict, ask };
+    const prefix = (guide.priority ? guide.priority + " " : "") + "Ask for ";
+    const notes = prefix + next + p.notes.slice(prefix.length + ask.length);
+    if (notes.length > 500 || prospectGuide(notes)?.ask !== next) return { ...conflict, ask };
+    return { phone, status: "ready" as const, ask, patch: { id: p._id, contactId: p.contactId, notes } };
+  }));
+}
+
+export const checkSuggestions = internalQuery({
+  args: suggestionArgs,
+  returns: v.object({ rows: v.array(v.object({
+    phone: v.string(), status: v.union(v.literal("ready"), v.literal("verified"), v.literal("conflict")), ask: v.optional(v.string()),
+  })) }),
+  handler: async (ctx, args) => {
+    const plan = await suggestionPlan(ctx, args);
+    return { rows: plan.map(row => ({ phone: row.phone, status: row.status, ...("ask" in row ? { ask: row.ask } : {}) })) };
+  },
+});
+
+export const applySuggestions = internalMutation({
+  args: suggestionArgs,
+  returns: v.object({ checked: v.number() }),
+  handler: async (ctx, args) => {
+    // Recheck within the transaction. A stale prompt stops the whole batch.
+    const plan = await suggestionPlan(ctx, args);
+    if (plan.some(row => row.status === "conflict")) fail("INVALID", "Review the suggested contacts before saving");
+    const updatedAt = nowIso();
+    for (const row of plan) {
+      if (row.status !== "ready") continue;
+      await ctx.db.patch(row.patch.id, { notes: row.patch.notes, updatedAt });
+      // The incremental list refresh follows the linked business timestamp.
+      await ctx.db.patch(row.patch.contactId, { updatedAt });
+    }
+    return { checked: plan.length };
+  },
+});
 
 /** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
 export const dailyActivity = internalQuery({

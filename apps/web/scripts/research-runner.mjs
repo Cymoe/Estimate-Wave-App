@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { issue, sealReply, unseal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
+import { validateContactInput, validateContactReplyKey, validateContactResult, validateContactWrite } from "./research-contacts.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -14,6 +15,20 @@ export async function runResearch(key, envelope, invoke) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
+  if (Object.hasOwn(input, "prospectContacts")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
+    const request = input.prospectContacts;
+    validateContactInput(request);
+    validateContactReplyKey(replyTo);
+    // Confirm the return key works before a request can change any records.
+    await sealReply(replyTo, {});
+    const { company, edits } = request;
+    const args = { company, edits };
+    if (request.apply) validateContactWrite(request, invoke("prospects:applySuggestions", args));
+    const result = invoke("prospects:checkSuggestions", args);
+    validateContactResult(request, result);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
   if (Object.hasOwn(input, "prospectActivity")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || !replyTo) throw Error();
     validateActivityInput(input.prospectActivity);

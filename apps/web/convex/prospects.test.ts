@@ -210,6 +210,101 @@ describe("the owner's daily call brief", () => {
     expect((await activity(s, phones)).rows.every(r => !r.outreachBrief)).toBe(true);
   });
 
+  const notes = '01 · Start here. Ask for the service manager. “Who handles renewals?” Check with the service manager.';
+  const brief = (n: number) => ({ ...hvac(n), notes, email: `office${n}@air.example` });
+  const edit = (n: number) => ({
+    business: `Air ${n}`, phone: `432555010${n}`, expectedRole: "Service Manager", name: "Jordan Example", title: "Service Director",
+  });
+  async function suggestions(rows = [brief(1)]) {
+    const s = await ready(rows);
+    await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: new Date().toISOString() }));
+    const check = (edits: ReturnType<typeof edit>[]) => s.t.query(internal.prospects.checkSuggestions, { company, edits });
+    const apply = (edits: ReturnType<typeof edit>[]) => s.t.mutation(internal.prospects.applySuggestions, { company, edits });
+    return { ...s, check, apply };
+  }
+
+  test("a suggested name changes only the ask in Outreach, keeping the callback, history and contact intact on repeat", async () => {
+    const s = await suggestions();
+    const [p] = await s.list("call");
+    await s.log(p._id, "callback", { note: "Call after lunch", callbackAt: new Date(TUESDAY + DAY).toISOString() });
+    const contact = () => s.t.run(ctx => ctx.db.get(p.contactId!));
+    const before = await s.open(p._id);
+    const business = await contact();
+    const edits = [edit(1)];
+    const ask = "Jordan Example, Service Director";
+    const updated = notes.replace("the service manager", ask);
+    expect(await s.check(edits)).toEqual({ rows: [{ phone: p.phone, status: "ready", ask: "the service manager" }] });
+    vi.setSystemTime(TUESDAY + 1000);
+    const updatedAt = new Date().toISOString();
+    expect(await s.apply(edits)).toEqual({ checked: 1 });
+    const page = await s.as.query(api.outreach.contactsPage, { organizationId: s.organizationId, listId: business!.listIds[0] });
+    expect(page.rows[0]).toMatchObject({ prospectId: p._id, prospectNotes: updated, prospectLastOutcome: "callback" });
+    expect(page.rows[0].prospectContactName).toBeUndefined();
+    expect(await s.check(edits)).toEqual({ rows: [{ phone: p.phone, status: "verified", ask }] });
+    vi.setSystemTime(TUESDAY + 2000);
+    expect(await s.apply(edits)).toEqual({ checked: 1 });
+    expect(await s.open(p._id)).toEqual({ ...before, prospect: { ...before.prospect, notes: updated, updatedAt } });
+    expect(await contact()).toEqual({ ...business, updatedAt });
+  });
+
+  test("accept a city or a leading job title, but never replace a named suggestion or truncate the question", async () => {
+    const s = await suggestions([
+      { ...brief(1), city: "Dallas", notes: notes.replace("the service manager", "Dallas sales manager") },
+      { ...brief(2), notes: notes.replace("the service manager", "Director of operations") },
+      { ...brief(3), notes: notes.replace("the service manager", "Taylor Example") },
+      { ...brief(4), notes: notes.padEnd(500, "x") },
+    ]);
+    const edits = ["Dallas sales manager", "director of operations", "Taylor Example", "service manager"]
+      .map((expectedRole, i) => ({ ...edit(i + 1), expectedRole }));
+    expect((await s.check(edits)).rows.map(r => r.status)).toEqual(["ready", "ready", "conflict", "conflict"]);
+    await expect(s.apply(edits)).rejects.toThrow();
+  });
+
+  test("a stale role, mismatched company or existing suggestion rejects the entire batch", async () => {
+    const s = await suggestions([brief(1), brief(2)]);
+    const first = edit(1);
+    const second = { ...edit(2), name: "Riley Example" };
+    const before = await s.list("call");
+    for (const stale of [{ expectedRole: "owner" }, { business: first.business }]) {
+      const edits = [first, { ...second, ...stale }];
+      expect((await s.check(edits)).rows.map(r => [r.phone, r.status])).toEqual([[first.phone, "ready"], [second.phone, "conflict"]]);
+      await expect(s.apply(edits)).rejects.toThrow();
+      expect(await s.list("call")).toEqual(before);
+    }
+    await s.apply([second]);
+    const conflict = [first, { ...second, name: "Alex Example" }];
+    await expect(s.apply(conflict)).rejects.toThrow();
+    expect((await s.check([first, second])).rows.map(r => r.status)).toEqual(["ready", "verified"]);
+  });
+
+  test("confirmed names, blocked or hidden contacts and other trades cannot receive suggestions", async () => {
+    const s = await suggestions([...[1, 2, 3, 4, 5, 6].map(brief), { ...brief(7), trade: "roofing" }]);
+    const [one, two, three, four, five, six] = (await s.list("call")).reverse();
+    await s.as.mutation(api.prospects.update, { organizationId: s.organizationId, id: one._id, contactName: "Avery Example", email: "" });
+    await s.t.run(ctx => ctx.db.patch(two.contactId!, { person: { name: "Casey Example", source: "tx-comptroller" } }));
+    await s.log(three._id, "wrong_number");
+    await s.log(four._id, "do_not_call");
+    await s.log(five._id, "not_interested");
+    await s.t.run(ctx => ctx.db.patch(six.contactId!, { listIds: [] }));
+    const edits = [1, 2, 3, 4, 5, 6, 7].map(edit);
+    expect((await s.check(edits)).rows.map(r => r.status)).toEqual(Array(7).fill("conflict"));
+    for (const e of edits) await expect(s.apply([e])).rejects.toThrow();
+  });
+
+  test("both suggestion operations require the owner's account and one to seven distinct office numbers", async () => {
+    const s = await suggestions();
+    const first = edit(1);
+    for (const edits of [[], [first, first], [{ ...first, phone: "(432) 555-0101" }], Array.from({ length: 8 }, (_, i) => edit(i))]) {
+      await expect(s.check(edits)).rejects.toThrow();
+      await expect(s.apply(edits)).rejects.toThrow();
+    }
+    const other = { company: "Other", edits: [first] };
+    await expect(s.t.query(internal.prospects.checkSuggestions, other)).rejects.toThrow();
+    await expect(s.t.mutation(internal.prospects.applySuggestions, other)).rejects.toThrow();
+    await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: undefined }));
+    await expect(s.apply([first])).rejects.toThrow();
+  });
+
   test("the latest owner outcome is independent of staff activity, contacts, notes and another account's calls", async () => {
     const s = await ready([hvac(1), hvac(2)]);
     const { organizationId } = s;
