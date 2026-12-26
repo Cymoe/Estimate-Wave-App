@@ -126,7 +126,7 @@ describe("texting owners one by one", () => {
     expect((await co.as.query(api.ownerTexts.status, { organizationId: org })).recent).toEqual([]);
   });
 
-  it("stops for the night and at the day's limit, and starts over the next day", async () => {
+  it("is open at any hour and past 50 texts a day, but not to someone skipped by hand or who said stop", async () => {
     const t = setup();
     const co = await proCompany(t);
     const org = co.organizationId;
@@ -136,11 +136,18 @@ describe("texting owners one by one", () => {
     await t.run(async (ctx) => {
       for (let i = 0; i < 50; i++) await ctx.db.insert("ownerTexts", { organizationId: org, contactId: id, phone: `43255501${10 + i}`, userId: co.userId, at: new Date().toISOString(), outcome: "sent" });
     });
-    expect((await check()).blocked).toMatch(/50 texts today/);
-    vi.setSystemTime(new Date("2026-12-09T18:00:00Z"));
     expect(await check()).toEqual({});
-    vi.setSystemTime(new Date("2026-12-10T04:00:00Z")); // 10pm
-    expect((await check()).blocked).toMatch(/You can text 9am to 9pm/);
+    // 3am, and a Sunday morning.
+    for (const at of ["2026-12-10T09:00:00Z", "2026-12-13T14:00:00Z"]) {
+      vi.setSystemTime(new Date(at));
+      expect(await check()).toEqual({});
+    }
+    await t.run((ctx) => ctx.db.patch(id, { status: "skip" }));
+    expect((await check()).blocked).toBe("You skipped this owner.");
+    await t.run((ctx) => ctx.db.patch(id, { status: "new" }));
+    await co.as.mutation(api.ownerTexts.sent, { organizationId: org, contactId: id, phone: "4325550100" });
+    await co.as.mutation(api.ownerTexts.stop, { organizationId: org, phone: "4325550100" });
+    expect((await check()).blocked).toBe("They asked you to stop.");
   });
 
   it("keeps wholesale owners to staff, and every company to its own", async () => {

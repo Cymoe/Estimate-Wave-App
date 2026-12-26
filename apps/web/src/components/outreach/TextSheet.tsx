@@ -111,7 +111,7 @@ export const TextSheet: React.FC<{ open: boolean; organizationId: string; listId
       live = false;
     };
   }, [organizationId, contactId, phone]);
-  // Asked again as each owner comes up: the number may have said stop, the day's texts or the hours run out.
+  // Asked again as each owner comes up: the number may have said stop.
   useEffect(() => (step === 'send' ? check() : undefined), [check, step]);
 
   const draft = { sender, body };
@@ -206,7 +206,7 @@ export const TextSheet: React.FC<{ open: boolean; organizationId: string; listId
             {owner ? (
               <>
                 <p className="text-xs text-gray-400" data-testid="text-place">
-                  {at + 1} of {queue.owners.length} · {status.sentToday} of {status.perDay} texts today
+                  {at + 1} of {queue.owners.length} · {status.sentToday} texted today
                 </p>
                 <div>
                   <p className="text-lg font-medium text-white">{owner.name}</p>

@@ -1679,7 +1679,7 @@ export type OutreachContact = {
   createdAt: string;
 };
 /** Texting owners one at a time from a person's own phone (convex/ownerTexts.ts). */
-export type TextStatus = { template: { sender: string; body: string }; saved: boolean; sentToday: number; perDay: number; recent: Array<{ phone: string; name: string; at: string }>; closed?: string };
+export type TextStatus = { template: { sender: string; body: string }; saved: boolean; sentToday: number; recent: Array<{ phone: string; name: string; at: string }> };
 export type TextOwner = { contactId: string; name: string; first: string; address?: string; phone: string; notes: string[]; texted?: string };
 export type TextQueue = { owners: TextOwner[]; leftOut: { stopped: number; skipped: number } };
 /** An Outreach owner behind a lead, for the lead's drawer. */

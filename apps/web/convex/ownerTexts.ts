@@ -7,7 +7,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
-import { callingHours, centralMidnight } from "./lib/calls";
+import { centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
 import { greetingName, ON_DNC, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
 import { seenAs } from "./lib/ownersSeen";
@@ -16,8 +16,6 @@ import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 type Ctx = QueryCtx | MutationCtx;
 /** The most owners asked about at once. */
 export const TEXT_PAGE = 200;
-/** Texts a company sends in a day: a personal phone sending more starts to look like a blast to the carrier. */
-export const TEXTS_A_DAY = 50;
 
 /** Every text to a number, the latest first. */
 const textsTo = (ctx: Ctx, organizationId: Id<"organizations">, phone: string) =>
@@ -67,21 +65,20 @@ const standing = (c: Doc<"outreachContacts">) =>
     c.email?.state === "opted_out" ? "Unsubscribed from your emails" : c.email?.state === "replied" && "Answered your email",
   ].filter((n): n is string => Boolean(n));
 
-/** The company's message (the starting one until it's saved), today's count, and whether it's a time to text. */
+/** The company's message (the starting one until it's saved) and today's count. When and how many to text is the person's call. */
 export const status = query({
   args: { organizationId: v.id("organizations") },
   handler: async (ctx, { organizationId }) => {
     const { user } = await requirePro(ctx, organizationId);
     const saved = await savedTemplate(ctx, organizationId);
-    const hours = callingHours();
     return {
       template: saved ? { sender: saved.sender, body: saved.body } : { sender: user.name?.trim().split(/\s+/)[0] ?? "", body: TEXT_BODY },
       saved: Boolean(saved),
       sentToday: await sentToday(ctx, organizationId),
-      perDay: TEXTS_A_DAY,
+      // No limit any more: only pages still open from before show it.
+      perDay: 50,
       // The latest texts, to mark who wrote back asking for no more.
       recent: await recent(ctx, organizationId, user),
-      closed: hours.open ? undefined : hours.reason?.replace("Calls are allowed", "You can text"),
     };
   },
 });
@@ -151,14 +148,12 @@ export const check = query({
     if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !phonesOf(c).includes(normalizePhone(phone) ?? "")) return { blocked: "This owner isn't here any more. Go to the next one." };
     const why = await notNow(ctx, c);
     if (why) return { blocked: { skipped: "You skipped this owner.", stopped: "They asked you to stop." }[why] };
-    if ((await sentToday(ctx, organizationId)) >= TEXTS_A_DAY) return { blocked: `That's ${TEXTS_A_DAY} texts today. Pick it up again tomorrow.` };
-    const hours = callingHours();
-    return hours.open ? {} : { blocked: hours.reason?.replace("Calls are allowed", "You can text") };
+    return {};
   },
 });
 
 /**
- * The person sent the text. It has happened, so it is always kept, past the day's limit or not: what isn't recorded
+ * The person sent the text. It has happened, so it is always kept: what isn't recorded
  * would look unsent. A second tap within a minute gives the same record back.
  */
 export const sent = mutation({
