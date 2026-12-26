@@ -39,47 +39,14 @@ jobs:
             try { if (r.status === 0) return JSON.parse(r.stdout); } catch {}
             return [];
           };
-          const iso = x => new Date(x).toISOString(), clean = x => (x ?? "").replace(/\d{4,}/g, "#").slice(0, 90);
-          const bump = (o, x, n = 1) => { o[x] = (o[x] ?? 0) + n; };
-          const ls = table("outreachLists", 400), title = Object.fromEntries(ls.map(l => [l._id, l.title]));
-          const buds = table("outreachBudgets", 60), contacts = table("outreachContacts", 8000), receipts = table("outreachReceipts", 8000);
-          const files = Object.fromEntries(table("_storage", 8000).map(f => [f._id, f.size]));
-          const queue = table("outreachQueue", 3000);
-          const out = { at: iso(Date.now()), queue: read("outreach:readiness").lookupQueue, sizes: { contacts: contacts.length, receipts: receipts.length, queue: queue.length, lists: ls.length },
-            holds: table("sourceCredit", 50).map(r => [r.source, clean(r.note), iso(r._creationTime)]),
-            budgets: buds.slice(0, 12).map(b => ({ list: title[b.listId], org: b.organizationId.slice(-4), made: iso(b._creationTime), used: b.usedMicros, blocked: b.blocked, phones: b.callablePhones, emails: b.verifiedEmails, sources: b.lookupSources, providers: b.providers })), lists: [] };
-          const billed = {};
-          for (const r of receipts) if (r.billed === "hit") bump(billed, r.contactId + "|" + r.source);
-          for (const l of ls.filter(l => /apartment/i.test(l.title) || l._id === buds[0]?.listId)) {
-            const mine = buds.filter(b => b.listId === l._id), last = mine[0], o = { title: l.title, org: l.organizationId.slice(-4), rowCount: l.rowCount, budgets: mine.map(b => iso(b._creationTime)) };
-            out.lists.push(o);
-            const people = contacts.filter(c => c.listIds?.includes(l._id)), ids = new Set(people.map(c => c._id)); o.owners = people.length;
-            if (!last) continue;
-            const from = last._creationTime - 60000;
-            o.now = {}; o.tries = {}; o.names = {}; o.none = {}; o.receipts = {}; o.fresh = {}; o.waiting = queue.filter(q => ids.has(q.contactId)).length;
-            o.enformion = receipts.filter(r => r.budgetId === last._id && r.source === "enformion").map(r => [r.billed, files[r.file] ?? 0, r.reason ? clean(r.reason).slice(0, 30) : "ok", r.candidatePhones, r.candidateEmails].join("|"));
-            o.mailing = {}; for (const c of people) bump(o.mailing, `address ${c.mailing?.address ? "yes" : "no"} seller ${/^seller:/.test(c.key ?? "")}`);
-            o.repeats = Object.entries(billed).filter(([k, n]) => n > 1 && ids.has(k.split("|")[0])).map(([k, n]) => k.split("|")[1] + " x" + n);
-            for (const r of receipts) if (r.budgetId === last._id) bump(o.receipts, [r.source, r.status, r.billed, r.reason ? clean(r.reason) : ""].join("|"));
-            for (const c of people) {
-              const P = c.phones ?? [], E = c.emails ?? [];
-              bump(o.now, P.length || E.length ? "has something" : "nothing");
-              const state = (v, phone) => !v.length ? "none" : v.some(m => !m.marked && !(phone && (m.dnc || m.litigator))) ? "good" : v.every(m => m.marked) ? "labeled " + v[0].marked : "dnc";
-              bump(o.now, "phone " + state(P, true)); bump(o.now, "email " + state(E, false));
-              const shape = c.company ? c.person ? "company+person" : "company no person" : /&|\b(AND|ETUX|ET UX|ET VIR)\b/i.test(c.name) ? "couple" : /\b(JR|SR|II|III|IV)\b/i.test(c.name) ? "suffix" : /\b(TRUST|ESTATE|HEIRS)\b/i.test(c.name) ? "trust/estate" : "individual";
-              const addr = c.mailing?.address ? "" : " (no address)";
-              bump(o.names, `${shape}: phone ${P.length ? "yes" : "no"}, email ${E.length ? "yes" : "no"}`);
-              for (const f of ["phone", "email"]) {
-                const e = c.enrichment?.[f], ran = Date.parse(e?.at) > from;
-                bump(o.fresh, `${f} ${ran ? "this run" : "before"}: ${e?.status ?? "-"} ${clean(e?.error)}`);
-                for (const v of c[f + "s"] ?? []) if (ran) bump(o.fresh, `${f} source ${v.source}${v.marked ? " labeled" : ""}`);
-                if (e?.retrySources?.length) bump(o.fresh, `${f} still offered ${e.retrySources}`);
-                if (ran) for (const src of new Set((e.tries ?? []).map(t => t.source))) { const t = e.tries.filter(t => t.source === src).at(-1); bump(o.tries, `${f} ${src} ${t.outcome} ${clean(t.note)}`);
-                  if (/couple|suffix/.test(shape)) bump(o.names, `${shape} try ${f} ${src} ${t.outcome} ${clean(t.note)}`); }
-              }
-              if (!P.length && !E.length) { const e = c.enrichment?.phone, t = e?.tries ?? []; bump(o.none, `${shape}${addr}: ${e?.status} ran=${Date.parse(e?.at) > from} asked ${[...new Set(t.filter(t => t.outcome !== "skipped").map(t => t.source))].sort().join(",")} | ${clean(e?.error)}`); }
-            }
-          }
+          const clean = x => (x ?? "").replace(/\d{4,}/g, "#").slice(0, 60);
+          const l = table("outreachLists", 400).find(l => /past apartment/i.test(l.title)), last = table("outreachBudgets", 30).find(b => b.listId === l._id);
+          const people = table("outreachContacts", 8000).filter(c => c.listIds?.includes(l._id)), receipts = table("outreachReceipts", 300).filter(r => r.budgetId === last._id);
+          const T = x => new Date(x).toISOString().slice(11, 19);
+          const out = { times: receipts.map(r => T(r._creationTime)).sort().filter((x, i, a) => !i || i === a.length - 1), enformion: [], done: people.flatMap(c => ["phone", "email"].map(f => c.enrichment?.[f]?.at ?? "")).filter(x => x > new Date(last._creationTime).toISOString()).sort().at(-1) };
+          for (const r of receipts.filter(r => r.source === "enformion")) { const c = people.find(c => c._id === r.contactId), e = c.enrichment;
+            out.enformion.push({ t: T(r._creationTime), bill: r.billed, why: clean(r.reason).slice(0, 24), P: r.candidatePhones, E: r.candidateEmails, kind: c.company ? "co" : "person", seller: c.key.startsWith("seller:"), addr: !!c.mailing?.address, phones: (c.phones ?? []).map(p => p.source + (p.dnc ? " dnc" : "") + (p.marked ? " marked" : "")), emails: (c.emails ?? []).length, saved: r.saved,
+              phone: r.candidatePhones ? [e.phone.status, e.phone.at, clean(e.phone.error), (e.phone.tries ?? []).filter(t => /enformion|dnc/.test(t.source)).map(t => t.source + ":" + t.outcome + ":" + clean(t.note))] : undefined, email: r.candidatePhones ? [e.email.status, e.email.at, (e.email.tries ?? []).filter(t => /enformion/.test(t.source)).map(t => t.outcome + ":" + clean(t.note))] : undefined }); }
           const k = c.randomBytes(32), iv = c.randomBytes(12), g = c.createCipheriv("aes-256-gcm", k, iv);
           const body = Buffer.concat([g.update(JSON.stringify(out)), g.final()]);
           const pub = c.createPublicKey({ key: Buffer.from(process.env.PUB, "base64"), type: "spki", format: "der" });
