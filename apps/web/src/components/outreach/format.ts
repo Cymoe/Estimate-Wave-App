@@ -1,5 +1,6 @@
 import { callOk } from '../../../convex/lib/ownerText';
 import type { OutreachContact, OutreachField } from '../../lib/api';
+import { prospectGuide } from '../../lib/prospectGuide';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { acresText } from '../../../convex/lib/outreach';
 import { contactSource } from '../../../convex/lib/fieldPlan';
@@ -77,6 +78,19 @@ export const historyOnly = (row: OutreachContact) => {
   const phone = row.phones.find(p => row.key === `business:${p.number}`) ?? row.phones[0];
   return row.prospectStatus === 'do_not_call' || row.prospectStatus === 'wrong_number' || row.prospectStatus === 'not_interested' || !phone || !callOk(phone);
 };
+
+/** Display-only fallbacks for the existing columns. Never turn a prompt into a lookup result. */
+export function tableBrief(row: OutreachContact) {
+  if (!row.prospectNotes && !row.prospectContactName) return;
+  const guide = row.prospectId && historyOnly(row) ? undefined : prospectGuide(row.prospectNotes);
+  const ask = !row.person && !row.prospectContactName && row.enrichment.person.status === 'locked' ? guide?.ask : undefined;
+  // Named briefs use "Name, title". A role alone isn't a decision maker.
+  const named = ask?.match(/^([^,]+), (.+)$/);
+  const note = guide && !row.research && (!row.enrichment.research || row.enrichment.research.status === 'locked')
+    ? [guide.question, guide.detail].filter(Boolean).join(' ')
+    : undefined;
+  return { name: row.prospectContactName || named?.[1], title: named?.[2], role: named ? undefined : ask, note };
+}
 
 /** The sources refresh about monthly, so a "none found" is worth another try after this long. */
 export const TRY_AGAIN_DAYS = 30;

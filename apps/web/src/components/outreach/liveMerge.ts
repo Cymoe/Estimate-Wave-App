@@ -4,8 +4,9 @@
 // costs one owner on the wire, not the whole list again.
 
 import type { OutreachContact, OutreachContacts, OutreachField } from '../../lib/api';
+import { tableBrief } from './format';
 
-/** The column headers' counts ("19 / 56 · 2 sources"), from the rows on the page: the same counting the server does. */
+/** Count populated cells in the whole list. Only actual lookups contribute lookup sources. */
 export function coverageOfRows(rows: OutreachContact[]): OutreachContacts['coverage'] {
   const count = (has: (r: OutreachContact) => boolean, source: (r: OutreachContact) => string | undefined, of: (r: OutreachContact) => boolean = () => true) => {
     const sources = new Set<string>();
@@ -22,11 +23,18 @@ export function coverageOfRows(rows: OutreachContact[]): OutreachContacts['cover
     return { found, total, sources: sources.size };
   };
   const cell = (r: OutreachContact, f: OutreachField) => r.enrichment[f]?.source;
+  const person = count((r) => Boolean(r.person), (r) => r.person?.source, (r) => Boolean(r.company));
+  const research = count((r) => Boolean(r.research), (r) => cell(r, 'research'));
+  for (const row of rows) {
+    const brief = tableBrief(row);
+    if (row.company && !row.person && brief?.name) person.found++;
+    if (brief?.note) research.found++;
+  }
   return {
     phone: count((r) => r.phones.length > 0, (r) => cell(r, 'phone')),
     email: count((r) => r.emails.length > 0, (r) => cell(r, 'email')),
-    person: count((r) => Boolean(r.person), (r) => r.person?.source, (r) => Boolean(r.company)),
-    research: count((r) => Boolean(r.research), (r) => cell(r, 'research')),
+    person,
+    research,
   };
 }
 

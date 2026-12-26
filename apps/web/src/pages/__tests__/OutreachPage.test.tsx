@@ -339,7 +339,12 @@ describe('the Outreach page', () => {
     const page = await render('/outreach/l1');
     const reads = getContacts.mock.calls.length;
     expect(page.querySelector('a[href^="tel:"]')).toBeNull();
-    await act(async () => page.querySelector<HTMLButtonElement>('[data-testid="prospect-call"]')!.click());
+    if (!mobile) {
+      expect(page.querySelector('[data-testid="prospect-call"]')).toBeNull();
+      await act(async () => page.querySelector<HTMLElement>('[data-testid="contact-row"]')!.click());
+      await flush();
+    }
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="prospect-call"]')!.click());
     await flush();
     expect(mockCalls.open).toHaveBeenCalledWith('o1', 'p1');
     expect(mockCalls.log).not.toHaveBeenCalled();
@@ -370,11 +375,12 @@ describe('the Outreach page', () => {
     expect(page.querySelector('[data-testid="outreach-calls"]')).not.toBeNull();
     await switchView();
     expect(path).toBe('/outreach/l1');
-    expect(page.querySelector('[data-testid="prospect-call"]')).not.toBeNull();
+    expect(page.querySelector(mobile ? '[data-testid="prospect-call"]' : '[data-testid="contact-row"]')).not.toBeNull();
     expect(mockCalls.log).not.toHaveBeenCalled();
   });
 
-  it('puts the newest dated business brief first, by rank, and lets staff search for a suggested contact', async () => {
+  it.each([false, true])('keeps the original table order, ranked cards and contact search (mobile %s)', async mobile => {
+    narrowScreen = mobile;
     authUser = { id: 'u1', role: 'staff' };
     businessList();
     const business = (name: string, priority: string, ask: string) => contact(name, {
@@ -388,9 +394,20 @@ describe('the Outreach page', () => {
       business('First', '01 · 2026-12-28', 'the sales manager'),
     ] };
     const page = await render('/outreach/l1');
-    const labels = () => Array.from(page.querySelectorAll('[data-testid="prospect-call"]'), b => b.getAttribute('aria-label')?.split(' · ')[1]);
-    expect(labels()).toEqual(['First', 'Next', 'Older']);
-    expect(page.textContent).not.toContain('Confirmed Boomers');
+    if (mobile) {
+      const actions = page.querySelectorAll('[data-testid="prospect-call"]');
+      expect(Array.from(actions, b => b.getAttribute('aria-label')?.split(' · ')[1])).toEqual(['First', 'Next', 'Older']);
+      return;
+    }
+    const labels = () => Array.from(page.querySelectorAll('[data-testid="contact-row"] td:first-child'), c => c.firstChild!.textContent);
+    expect(labels()).toEqual(['Older', 'Next', 'First']);
+    expect(page.querySelector('[data-testid="filter-bar"] nav')).toBeNull();
+    expect(page.textContent).not.toMatch(/Open calls|Call list order|with a logged call/);
+    for (const label of ['Confirmed Boomers', 'Likely Boomers', 'Senior exemption', 'Has a signal', 'Ready to call', 'Has email']) {
+      expect(button(label)).toBeTruthy();
+    }
+    await act(async () => page.querySelector<HTMLButtonElement>('[data-testid="name-sort"]')!.click());
+    expect(page.querySelector('[data-testid="name-sort"]')?.textContent).toBe('NameMost parcels first');
     await act(async () => type(page.querySelector<HTMLInputElement>('[data-testid="filter-controls"] input')!, 'lee'));
     await flush();
     expect(labels()).toEqual(['Next']);
@@ -410,7 +427,7 @@ describe('the Outreach page', () => {
     lists = [list];
     const prospectNotes = '06 · Research before calling. Ask for the service manager. "How do renewals work?" Two offices. https://example.com/team';
     const phones = [{ number: '4325550100', type: 'unknown', line: 'work', source: 'csv' }];
-    contacts = { ...twoContacts(), coverage: coverage(2, 0, 1), rows: [
+    contacts = { ...twoContacts(), coverage: { ...coverage(2, 0, 1), research: { found: 2, total: 2, sources: 0 } }, rows: [
       contact('r1', { prospectNotes, phones }),
       contact('r2', { name: 'Mesa', prospectNotes, phones, person: { name: 'Saved Contact', source: 'tx-comptroller' } }),
     ] };
@@ -421,8 +438,8 @@ describe('the Outreach page', () => {
     expect(row.textContent).toContain('"How do renewals work?"');
     expect(Array.from(rows).find(r => r.textContent?.includes('Saved Contact'))!.textContent).not.toContain('Ask for the service manager');
     if (!mobile) {
-      expect(document.querySelector('thead')!.textContent).toContain('Decision maker1 / 2 from lookups');
-      expect(document.querySelector('thead')!.textContent).toContain('Research0 / 2 from lookups');
+      expect(document.querySelector('thead')!.textContent).toContain('Decision maker1 / 2 companies');
+      expect(document.querySelector('thead')!.textContent).toContain('Research2 / 2');
       await act(async () => row.click());
       expect(document.querySelector('a[href="https://example.com/team"]')).not.toBeNull();
       expect(document.querySelector('[data-testid="decision-maker-person"]')).toBeNull();
