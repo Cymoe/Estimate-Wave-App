@@ -517,23 +517,13 @@ describe('the Outreach page', () => {
     lists = [list, { ...list, id: 'land', title: 'Paused landowners', who: 'land' }];
     contacts = twoContacts();
     await render('/outreach/l1');
-    await click('Data sources');
+    // The sources have a page of their own, opened on this list.
+    expect(Array.from(document.querySelectorAll('a')).find((l) => l.textContent?.trim() === 'Data sources')?.getAttribute('href')).toBe('/outreach/sources?list=l1');
     expect(mockCompanyReport).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/Free first pass|Resume free pass|Review free pass|Check ages/);
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
     await click('Check ages');
     expect(document.querySelector('[role="dialog"][aria-label="Check ages"]')).toBeTruthy();
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
-  it('only reads saved company evidence under staff Data sources for the selected company list', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [{ ...list, definition: { ...list.definition, companyOwned: true } }];
-    contacts = twoContacts();
-    await render('/outreach/l1');
-    expect(mockCompanyReport).not.toHaveBeenCalled();
-    await click('Data sources');
-    expect(mockCompanyReport).toHaveBeenCalledWith('o1', 'l1', expect.any(Function), expect.any(Function));
     expect(enrich).not.toHaveBeenCalled();
   });
 
@@ -684,107 +674,6 @@ describe('the Outreach page', () => {
     ]);
   });
 
-  it('previews failed fields by owner and retries only after staff confirm the selected list', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [{ ...list, id: 'land', title: 'Paused landowners' }, list];
-    const failed = { status: 'failed', error: 'Unavailable' };
-    const found = { status: 'found' };
-    contacts = { ...twoContacts(), rows: [
-      contact('r1', { enrichment: { person: found, phone: found, email: failed } }),
-      contact('r2', { enrichment: { person: found, phone: failed, email: failed } }),
-    ] };
-    await render('/outreach/l1');
-    await click('Data sources');
-    expect(retryFailed).not.toHaveBeenCalled();
-    await click('Retry failed lookups');
-    const panel = document.querySelector('[data-testid="retry-failed"]')!;
-    expect(panel.textContent).toContain('Retry just the failed fields (phone, email or both) for 2 owners on this list?');
-    expect(panel.textContent).toContain('Retrying may use provider credits. No Outreach wallet charge.');
-    await click('Cancel');
-    expect(retryFailed.mock.calls).toEqual([['o1', true, 'l1']]);
-    expect(button('Yes, retry them')).toBeFalsy();
-    await click('Retry failed lookups');
-    retryFailed.mockResolvedValueOnce({ asked: 1, dryRun: false, more: false });
-    await click('Yes, retry them');
-    expect(retryFailed.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1', expectedBudget()]]);
-    expect(panel.querySelector('[role="status"]')?.textContent).toBe('Retrying failed lookups for 1 owner.');
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
-  it('staff can preview and cancel a newly connected source without starting a retry, then approve it', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    await render('/outreach/l1');
-    await click('Data sources');
-    const panel = document.body.querySelector('[data-testid="try-new-sources"]')!;
-    expect(panel.textContent).toContain('Connecting a source won’t restart past lookups.');
-    expect(retryNewSources).not.toHaveBeenCalled();
-    await click('Try new sources on owners that came back empty');
-    expect(panel.textContent).toContain('Try EnformionGO for 3 owners on this list? Retrying may use provider credits. No Outreach wallet charge.');
-    await click('Cancel');
-    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1']]);
-    expect(button('Start retry')).toBeFalsy();
-    await click('Try new sources on owners that came back empty');
-    await click('Start retry');
-    expect(retryNewSources.mock.calls).toEqual([['o1', true, 'l1'], ['o1', true, 'l1'], ['o1', false, 'l1', expectedBudget()]]);
-    expect(panel.textContent).toContain('Retrying lookups for 3 owners.');
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
-  it('shows staff which vendors use only free searches while Outreach pricing stays the same', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    sources.mockResolvedValueOnce(['exa', 'treg', 'tracerfy'].map((name) => ({ name, fields: ['email'], connected: name !== 'treg', stats: [] })));
-    await render('/outreach/l1');
-    await click('Data sources');
-    const rows = document.body.querySelectorAll('[data-testid="sources-panel"] li');
-    const note = 'Free searches only. Standard Outreach pricing still applies.';
-    expect(rows[0].textContent).toContain('Exa');
-    expect(rows[0].textContent).toContain('Keyless');
-    expect(rows[0].textContent).toContain(note);
-    expect(rows[1].textContent).toContain('Treg');
-    expect(rows[1].textContent).toContain('Add TREG_TOKEN in Convex');
-    expect(rows[1].textContent).toContain(note);
-    expect(rows[1].textContent).toContain('No calls tracked yet');
-    expect(rows[2].textContent).not.toContain(note);
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
-  it('shows Treg provider outcomes across all lists separately from direct Hunter and saved results', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    sources.mockResolvedValueOnce([
-      { name: 'treg', connected: true, stats: [{ field: 'email', hits: 0, attempts: 3, chargedCents: 0 }], tregActivity: [
-        { provider: 'hunter', route: 'hunter.domain-finder', hit: 0, miss: 0, unknown: 1, error: 0 },
-        { provider: 'hunter', route: 'treg.people.email.find', hit: 1, miss: 2, unknown: 0, error: 0 },
-        { provider: 'unknown', route: 'treg.people.email.verify', hit: 0, miss: 0, unknown: 0, error: 1 },
-      ] },
-      { name: 'hunter', connected: false, stats: [] },
-    ]);
-    await render('/outreach/l1');
-    await click('Data sources');
-    const [treg, hunter] = Array.from(document.querySelectorAll('[data-testid="sources-panel"] li'));
-    const detail = treg.querySelector('details')!;
-    expect(detail.open).toBe(false);
-    expect(detail.querySelector('summary')!.textContent).toContain('Treg providers · 5 calls');
-    await act(async () => detail.querySelector('summary')!.click());
-    expect(detail.open).toBe(true);
-    expect(detail.textContent).toContain('Across all lists in this organization since tracking began');
-    expect(detail.textContent).toContain('Outreach checks it before saving');
-    expect(Array.from(detail.querySelectorAll('dt')).map(dt => [dt.textContent, dt.nextElementSibling!.textContent])).toEqual([
-      ['Hunter · Domain finder · hunter.domain-finder', '1 unknown'],
-      ['Hunter · Email finder · treg.people.email.find', '1 hit · 2 misses'],
-      ['Unknown provider · Email verification · treg.people.email.verify', '1 error'],
-    ]);
-    expect(treg.textContent).toContain('email: 0 / 3');
-    expect(hunter.textContent).toContain('Not connected');
-    expect(hunter.querySelector('details')).toBeNull();
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
   it('keeps the Treg history with the specific field in How we found it and skips older cells', async () => {
     lists = [list];
     contacts = { ...twoContacts(), rows: [contact('r1', { enrichment: {
@@ -803,77 +692,6 @@ describe('the Outreach page', () => {
     expect(detail.textContent).toContain('LeadMagic · Phone finder');
     expect(detail.textContent).toContain('steps shared across fields');
     expect(detail.textContent).not.toContain('Across all lists');
-    expect(enrich).not.toHaveBeenCalled();
-  });
-
-  it('checks the shared Tracerfy balance only on request and keeps the lookup hold separate', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    sources.mockImplementationOnce(async () => [
-      { name: 'tracerfy', fields: ['phone', 'email'], connected: true, outOfCredit: '2026-11-05T14:00:00.000Z', stats: [{ field: 'phone', attempts: 4, hits: 2, chargedCents: 200, problem: 'Tracerfy: HTTP 402 (Insufficient credits.)' }] },
-      { name: 'tracerfy-dnc', fields: ['phone'], connected: true, stats: [] },
-    ]);
-    const checkedAt = '2026-12-21T18:00:00.000Z';
-    tracerfyBalance.mockResolvedValueOnce({ status: 'ok', credits: 0, checkedAt })
-      .mockResolvedValueOnce({ status: 'ok', credits: 1234, checkedAt });
-    await render('/outreach/l1');
-    await click('Data sources');
-    const panel = document.querySelector('[data-testid="sources-panel"]')!;
-    expect(tracerfyBalance).not.toHaveBeenCalled();
-    expect(panel.textContent?.match(/Check balance/g)).toHaveLength(1);
-    expect(panel.querySelector('[data-testid="source-problem"]')).toBeNull();
-    await click('Check balance');
-    expect(panel.textContent).toContain('0 credits shared with DNC');
-    expect(panel.querySelector('time')?.dateTime).toBe(checkedAt);
-    await click('Refresh balance');
-    expect(panel.textContent).toContain('1,234 credits shared with DNC');
-    expect(panel.textContent).toContain('Lookup hold since Nov 5');
-    expect(panel.textContent).not.toContain('Out of credit');
-    expect(tracerfyBalance.mock.calls).toEqual([[], []]);
-    expect(enrich).not.toHaveBeenCalled();
-    expect(retryFailed).not.toHaveBeenCalled();
-    expect(retryNewSources).not.toHaveBeenCalled();
-  });
-
-  it('disables a pending check and never shows a failed read as zero or exposes provider errors', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    sources.mockResolvedValueOnce([{ name: 'tracerfy', connected: true, stats: [] }]);
-    let resolve!: (answer: TracerfyBalance) => void;
-    tracerfyBalance.mockImplementationOnce(() => new Promise((done) => { resolve = done; }))
-      .mockRejectedValueOnce(new Error('Private provider response'));
-    await render('/outreach/l1');
-    await click('Data sources');
-    await click('Check balance');
-    expect(button('Checking…').disabled).toBe(true);
-    await act(async () => resolve({ status: 'unauthorized', checkedAt: '2026-12-21T18:00:00.000Z' }));
-    expect(document.body.textContent).toContain('Check the Tracerfy API key.');
-    await click('Refresh balance');
-    expect(document.body.textContent).toContain('Balance unavailable.');
-    expect(document.body.textContent).not.toContain('Private provider response');
-    expect(document.body.textContent).not.toContain('0 credits shared');
-    expect(enrich).not.toHaveBeenCalled();
-    expect(retryFailed).not.toHaveBeenCalled();
-    expect(retryNewSources).not.toHaveBeenCalled();
-  });
-
-  it('hides a disconnected Tracerfy balance check and requires a manual retry for other providers', async () => {
-    authUser = { id: 'u1', role: 'staff' };
-    lists = [list];
-    contacts = twoContacts();
-    sources.mockResolvedValueOnce([
-      { name: 'tracerfy', connected: false, stats: [] },
-      { name: 'enformion', connected: true, outOfCredit: '2026-11-05T14:00:00.000Z', stats: [] },
-    ]);
-    await render('/outreach/l1');
-    await click('Data sources');
-    expect(button('Check balance')).toBeFalsy();
-    expect(tracerfyBalance).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-testid="source-credit"]')?.textContent).toMatch(/^Lookup hold since Nov 5, .*\. After adding credits, retry failed lookups manually\.$/);
-    expect(retryFailed).not.toHaveBeenCalled();
-    expect(retryNewSources).not.toHaveBeenCalled();
     expect(enrich).not.toHaveBeenCalled();
   });
 

@@ -22,6 +22,7 @@ import { fail, isStaff, isSuperAdmin, logActivity, nowIso, organizationIdsFor, r
 import { byTregField, countTreg, mergeTreg, tregCalls } from "./lib/tregStats";
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
 import { contactSource, extraSource, ownerOnly } from "./lib/fieldPlan";
+import { countFlow } from "./lib/sourceFlow";
 import { personalRequest, personalSources, unusualName } from "./lib/personalSources";
 import { FREE_LIMIT, NOT_READ, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
@@ -2371,6 +2372,37 @@ export const sources = query({
         return { field, attempts: row?.attempts ?? 0, hits: row?.hits ?? 0, chargedCents: row?.chargedCents ?? 0, lastAt: row?.lastAt, problem: row?.problem, problemAt: row?.problemAt };
       }),
     }));
+  },
+});
+
+/**
+ * Staff: what each source did for the company's owners (or one list's), field by field, counted from the owners' own
+ * saved history, with what the approved lookups set aside to pay each source. Reads only.
+ */
+export const sourceFlow = query({
+  args: { organizationId: v.id("organizations"), listId: v.optional(v.id("outreachLists")) },
+  handler: async (ctx, { organizationId, listId }) => {
+    await requireStaff(ctx);
+    const list = listId ? await ctx.db.get(listId) : null;
+    if (listId && (!list || list.organizationId !== organizationId || list.removing)) fail("NOT_FOUND", "No such list");
+    const all = await contactsOf(ctx, organizationId);
+    const cells = all.filter((c) => (!listId || c.listIds.includes(listId)) && !isSampleRun(c)).map((c) => ({ company: Boolean(c.company), ...cellsOf(c) }));
+    const budgets = listId
+      ? await ctx.db.query("outreachBudgets").withIndex("by_org_list", (q) => q.eq("organizationId", organizationId).eq("listId", listId)).take(1000)
+      : await ctx.db.query("outreachBudgets").withIndex("by_org_run", (q) => q.eq("organizationId", organizationId)).take(1000);
+    const micros = new Map<string, number>();
+    for (const b of budgets) for (const p of b.providers) micros.set(p.source, (micros.get(p.source) ?? 0) + Math.max(0, p.usedMicros - (p.freeMicros ?? 0)));
+    return {
+      list: list ? { id: list._id, title: list.title, companyOwned: Boolean(list.definition.companyOwned) } : undefined,
+      /** The company has more owners than one read holds: the counts are a floor. */
+      partial: all.length === OWNERS_READ_MAX,
+      phone: countFlow(cells.map((c) => c.phone), "phone"),
+      email: countFlow(cells.map((c) => c.email), "email"),
+      // A person is their own decision maker: only companies are looked up here.
+      person: countFlow(cells.filter((c) => c.company).map((c) => c.person), "person"),
+      /** Set aside when each lookup was approved, less what a source said was free: at most this, not a bill. */
+      spent: [...micros].filter(([, m]) => m > 0).map(([source, m]) => ({ source, micros: m })),
+    };
   },
 });
 

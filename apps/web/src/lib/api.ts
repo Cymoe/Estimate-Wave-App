@@ -1824,6 +1824,8 @@ export type OutreachSource = {
   stats: Array<{ field: OutreachField; attempts: number; hits: number; chargedCents: number; lastAt?: string; problem?: string; problemAt?: string }>;
 };
 export type TracerfyBalance = import('convex/server').FunctionReturnType<typeof api.tracerfyBalance.check>;
+export type SourceFlow = import('convex/server').FunctionReturnType<typeof api.outreach.sourceFlow>;
+export type SourceBalance = import('convex/server').FunctionReturnType<typeof api.sourceBalance.check>;
 /** count: what one list holds; total: how many owners the ask reaches (a floor when truncated). */
 export type OutreachPreview = { count: number; total: number; parcelCount?: number; truncated: boolean; limited: boolean; rows: OutreachPreviewRow[] };
 export type OutreachInterpreted =
@@ -2099,6 +2101,9 @@ export const outreachAPI = {
     run('mutation', api.outreach.retryNewSources, defined({ organizationId, dryRun, listId, providerBudget: dryRun ? undefined : providerBudget })),
   sources: (organizationId: string): Promise<OutreachSource[]> => run('query', api.outreach.sources, { organizationId }),
   tracerfyBalance: (): Promise<TracerfyBalance> => run('action', api.tracerfyBalance.check, {}),
+  /** Staff: what each source did for the company's owners, or one list's. */
+  sourceFlow: (organizationId: string, listId?: string): Promise<SourceFlow> => run('query', api.outreach.sourceFlow, { organizationId, ...(listId ? { listId } : {}) }),
+  sourceBalance: (source: 'leadmagic' | 'skipmatch'): Promise<SourceBalance> => run('action', api.sourceBalance.check, { source }),
   /** Staff: when the owners were last grouped, from how many parcels, and when the daily records pass last ran; a rebuild and a pass on demand. */
   status: (): Promise<{ syncedAt: string; parcels: number; owners: number; error?: string; records?: { at: string; touched: number; error?: string } } | null> => run('query', api.outreach.status, {}),
   rebuild: (): Promise<{ fetched: number; added: number; updated: number; error?: string }> => run('action', api.outreachRebuild.rebuildNow, {}),

@@ -13,6 +13,8 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as lib_sourceFlow from "../lib/sourceFlow.js";
+import type * as lib_sourceStages from "../lib/sourceStages.js";
 import type * as recruiting_adAgent from "../recruiting/adAgent.js";
 import type * as recruiting_ads from "../recruiting/ads.js";
 import type * as recruiting_agent from "../recruiting/agent.js";
@@ -80,6 +82,7 @@ import type * as lib_landHazards from "../lib/landHazards.js";
 import type * as lib_landMap from "../lib/landMap.js";
 import type * as individualPass from "../individualPass.js";
 import type * as ageChecks from "../ageChecks.js";
+import type * as sourceBalance from "../sourceBalance.js";
 import type * as usaLists from "../usaLists.js";
 import type * as usaTraceGate from "../usaTraceGate.js";
 import type * as waterfallDiscovery from "../waterfallDiscovery.js";
@@ -139,6 +142,8 @@ import type * as users from "../users.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  "lib/sourceFlow": typeof lib_sourceFlow;
+  "lib/sourceStages": typeof lib_sourceStages;
   "recruiting/adAgent": typeof recruiting_adAgent;
   "recruiting/ads": typeof recruiting_ads;
   "recruiting/agent": typeof recruiting_agent;
@@ -208,6 +213,7 @@ declare const fullApi: ApiFromModules<{
   ownerTexts: typeof ownerTexts;
   individualPass: typeof individualPass;
   ageChecks: typeof ageChecks;
+  sourceBalance: typeof sourceBalance;
   usaLists: typeof usaLists;
   usaTraceGate: typeof usaTraceGate;
   waterfallDiscovery: typeof waterfallDiscovery;
