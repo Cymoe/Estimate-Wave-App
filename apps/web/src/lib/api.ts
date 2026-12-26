@@ -1635,6 +1635,8 @@ export type OutreachResearch = { question: string; answer: string; sources: Arra
 export type OutreachSignal = { kind: 'code_violation' | 'dilapidated' | 'demolition' | 'stalled_permit'; date: string; detail: string; /** First seen in the last week. */ fresh?: boolean };
 /** One owner in a company's CRM: pulled by one or more lists, with what the company has paid to learn. */
 export type OutreachContact = {
+  /** Imported call-list notes, for display only. */
+  prospectNotes?: string;
   ageHints?: import('../../convex/lib/ownerAge').AgeHints;
   ownerAge?: import('../../convex/lib/ownerAge').OwnerAge;
   id: string;

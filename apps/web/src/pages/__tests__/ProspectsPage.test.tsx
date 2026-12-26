@@ -59,6 +59,37 @@ afterEach(async () => {
 });
 
 describe('Prospects', () => {
+  it('shows a call-list suggestion and opener without saving them as a contact or call', async () => {
+    const notes = '01 · Start here. Ask for Taylor J. Lee, owner. “Who follows up?” Repairs. https://example.com/team · https://example.com/repairs';
+    const row = { ...one, notes };
+    const saved = { ...two, notes: notes.replace('01 · Start here.', '02 · 2026-12-28.'), contactName: 'Saved Contact' };
+    api.list.mockResolvedValueOnce([row, saved]);
+    api.open.mockResolvedValueOnce({ prospect: row, calls: [], blocked: undefined });
+    await render();
+    expect(button('Peak Roofing').textContent).toContain('Ask for Taylor J. Lee, owner');
+    expect(button('Peak Roofing').textContent).toContain('“Who follows up?”');
+    expect(button('Mesa Roofing').textContent).toContain('02 · 2026-12-28. Ask for Saved Contact');
+    expect(button('Mesa Roofing').textContent).not.toContain('Taylor J. Lee');
+    await click('Peak Roofing');
+    expect(dialog()!.textContent).toContain('Start here.');
+    expect(dialog()!.textContent).toContain('Repairs.');
+    expect(dialog()!.querySelectorAll('a[href^="https://example.com/"]')).toHaveLength(2);
+    expect(dialog()!.querySelector('input')!.value).toBe('');
+    expect(dialog()!.querySelector('input')!.placeholder).toBe('Taylor J. Lee, owner');
+    expect(api.update).not.toHaveBeenCalled();
+    expect(api.log).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary notes intact without interpreting them as a call guide', async () => {
+    const row = { ...one, notes: 'Ask for a deposit after approval.' };
+    api.list.mockResolvedValueOnce([row]);
+    api.open.mockResolvedValueOnce({ prospect: row, calls: [], blocked: undefined });
+    await render();
+    expect(button('Peak Roofing').textContent).not.toContain('Ask for');
+    await click('Peak Roofing');
+    expect(dialog()!.textContent).toContain(row.notes);
+  });
+
   test('a long list opens with 100 and shows more when asked, from the start again on another tab', async () => {
     const many = Array.from({ length: 150 }, (_, i) => ({ ...one, id: `m${i}`, company: `Roofer ${i}` }));
     const list = api.list as jest.Mock;

@@ -1666,6 +1666,17 @@ const contactView = (
 });
 export type ContactView = ReturnType<typeof contactView>;
 
+// The importer already links a business to its call card. Only staff with
+// Prospects access in this company may see that card's original call brief.
+// Do not copy it into paid lookup results, or include notes from actual calls.
+async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">) {
+  if (!isStaff(user) || contact.organizationId !== org || !/^business:\d{10}$/.test(contact.key)) return {};
+  const phone = contact.key.slice("business:".length);
+  const p = await ctx.db.query("prospects")
+    .withIndex("by_phone", q => q.eq("organizationId", org).eq("phone", phone)).first();
+  return p?.contactId === contact._id && p.notes ? { prospectNotes: p.notes } : {};
+}
+
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */
 export type SignalBadge = { kind: Doc<"signals">["kind"]; date: string; detail: string; fresh?: boolean };
 
@@ -1803,7 +1814,7 @@ export const contacts = query({
     const rows = [];
     for (const [i, c] of picked.entries()) {
       const shown = gone.has(c._id) ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)) });
+      rows.push({ ...contactView(await offers(shown), shown, signals[i], relatedTo(c), shown.leadId ? undefined : knownFor(shown, index), stages.get(c._id)), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     return {
       rows,
@@ -1899,7 +1910,7 @@ export const contactsPage = query({
       // A lead deleted in Leads leaves its owner New here, ready to send again; one still there shows its stage.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, await related(c), shown.leadId ? undefined : knownFor(shown, index), lead?.status, joinedAt.get(c._id)), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     if (cursor) return { rows, cursor: next };
     const onNone = await ctx.db
@@ -1999,7 +2010,7 @@ export const changes = query({
       // A lead deleted in Leads leaves its owner New here, as the full read shows it.
       const lead = c.leadId ? await ctx.db.get(c.leadId) : null;
       const shown = c.leadId && !lead ? { ...c, status: c.status === "lead" ? ("new" as const) : c.status, leadId: undefined } : c;
-      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status) });
+      rows.push({ ...contactView(await offers(shown), shown, signals, undefined, undefined, lead?.status), ...await prospectBrief(ctx, user, organizationId, c) });
     }
     return { ...facts, reload: false as const, rows, upTo: changed.reduce((latest, c) => (c.updatedAt && c.updatedAt > latest ? c.updatedAt : latest), since) };
   },

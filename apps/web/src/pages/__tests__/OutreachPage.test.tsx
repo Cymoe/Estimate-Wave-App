@@ -312,6 +312,32 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  it.each([false, true])('shows call suggestions without changing lookup coverage or replacing a known name (mobile %s)', async mobile => {
+    narrowScreen = mobile;
+    touchScreen = true;
+    lists = [list];
+    const prospectNotes = '06 · Research before calling. Ask for the service manager. "How do renewals work?" Two offices. https://example.com/team';
+    const phones = [{ number: '4325550100', type: 'unknown', line: 'work', source: 'csv' }];
+    contacts = { ...twoContacts(), coverage: coverage(2, 0, 1), rows: [
+      contact('r1', { prospectNotes, phones }),
+      contact('r2', { name: 'Mesa', prospectNotes, phones, person: { name: 'Saved Contact', source: 'tx-comptroller' } }),
+    ] };
+    await render('/outreach/l1');
+    const rows = document.querySelectorAll<HTMLElement>(mobile ? '[data-testid="contact-card"]' : '[data-testid="contact-row"]');
+    const row = Array.from(rows).find(r => r.textContent?.includes('Oak Plaza LLC'))!;
+    expect(row.textContent).toContain('Ask for the service manager');
+    expect(row.textContent).toContain('"How do renewals work?"');
+    expect(Array.from(rows).find(r => r.textContent?.includes('Saved Contact'))!.textContent).not.toContain('Ask for the service manager');
+    if (!mobile) {
+      expect(document.querySelector('thead')!.textContent).toContain('Decision maker1 / 2 from lookups');
+      expect(document.querySelector('thead')!.textContent).toContain('Research0 / 2 from lookups');
+      await act(async () => row.click());
+      expect(document.querySelector('a[href="https://example.com/team"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="decision-maker-person"]')).toBeNull();
+    }
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
   it('keeps a single campaign toolbar across list updates and switches on a tablet', async () => {
     touchScreen = true;
     const research = { ...list, title: 'Rental turns', who: 'custom', definition: { who: 'custom', county: 'Midland' }, researchCampaignId: 'c1' };

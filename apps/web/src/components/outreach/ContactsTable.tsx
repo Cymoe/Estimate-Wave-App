@@ -6,6 +6,8 @@ import { individual } from '../../../convex/lib/ownerSearch';
 import { connectionsPath } from './ConnectionsMap';
 import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Clock, FileText, Lock, Mail, MapPin, MessageSquare, MinusCircle, Phone, RotateCw, User, ArrowRight, ArrowUpDown, Share2 } from 'lucide-react';
 import { AddressLink } from '../common/AddressLink';
+import { ProspectNotes } from '../common/ProspectNotes';
+import { prospectGuide } from '../../lib/prospectGuide';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -468,6 +470,7 @@ export const ContactsTable: React.FC<{
   const lit = useJustFilled(rows);
   const { isOpen, toggle } = useOpened(openAll);
   const { drawn, tail } = useDrawn(ownerItems(rows, operators, isOpen));
+  const hasCallNotes = rows.some(r => r.prospectNotes);
   /** Owners whose other numbers are showing under the first. */
   const [morePhones, setMorePhones] = useState<Set<string>>(() => new Set());
   const glow = (id: string, f: OutreachField) => (lit.has(`${id}:${f}`) ? ' cell-filled' : '');
@@ -495,6 +498,7 @@ export const ContactsTable: React.FC<{
 
   /** One owner: on its own, or (nested) one of a person's entities, set in under their line. */
   const ownerRow = (r: OutreachContact, nested: boolean) => {
+    const guide = prospectGuide(r.prospectNotes);
     const phone = r.phones[0];
     const email = r.emails[0];
     const more = morePhones.has(r.id);
@@ -548,6 +552,8 @@ export const ContactsTable: React.FC<{
                 </span>
               ) : null}
             </>
+          ) : guide && r.enrichment.person.status === 'locked' ? (
+            <span className="block whitespace-normal text-[#8dc2f7] [overflow-wrap:anywhere]">Ask for {guide.ask}</span>
           ) : r.company ? (
             <Empty cell={r.enrichment.person} onRetry={() => onRetry(r, 'person')} noneText="No one in state filings" againNow />
           ) : (
@@ -612,6 +618,11 @@ export const ContactsTable: React.FC<{
         <td className={`${td}${glow(r.id, 'research')}`} data-testid="research-cell">
           {r.research ? (
             <span className="line-clamp-2 whitespace-normal text-gray-200">{r.research.answer}</span>
+          ) : guide && (!r.enrichment.research || r.enrichment.research.status === 'locked') ? (
+            <span className="block whitespace-normal text-xs text-gray-300 [overflow-wrap:anywhere]">
+              <span className="block text-[#8dc2f7]">Call opener</span>
+              {guide.question}
+            </span>
           ) : (
             <Empty cell={r.enrichment.research ?? { status: 'locked' }} onRetry={() => onRetry(r, 'research')} noneText="Nothing found" />
           )}
@@ -770,7 +781,7 @@ export const ContactsTable: React.FC<{
               </th>
               <th className={th}>
                 Decision maker
-                <Coverage c={coverage.person} of={coverage.person.total === 1 ? 'company' : 'companies'} />
+                <Coverage c={coverage.person} of={hasCallNotes ? 'from lookups' : coverage.person.total === 1 ? 'company' : 'companies'} />
               </th>
               <th className={th}>
                 Phone
@@ -782,7 +793,7 @@ export const ContactsTable: React.FC<{
               </th>
               <th className={th}>
                 Research
-                <Coverage c={coverage.research} />
+                <Coverage c={coverage.research} of={hasCallNotes ? 'from lookups' : undefined} />
               </th>
               <th className={th}>Mailing address</th>
               <th className={th}>Property</th>
@@ -856,6 +867,7 @@ export const ContactCards: React.FC<{
   const square = 'w-11 h-11 shrink-0 inline-flex items-center justify-center border border-[#333333] text-gray-200 hover:bg-[#2A2A2A]';
 
   const ownerCard = (r: OutreachContact) => {
+    const guide = prospectGuide(r.prospectNotes);
     const call = r.phones.find(callOk);
     const text = r.phones.find((p) => callOk(p) && p.type === 'mobile');
     const email = primaryEmail(r);
@@ -924,11 +936,14 @@ export const ContactCards: React.FC<{
                     </>
                   ) : r.enrichment.person.status === 'running' ? (
                     <Live cell={r.enrichment.person} />
+                  ) : guide ? (
+                    <span className="text-[#8dc2f7]">Ask for {guide.ask}</span>
                   ) : (
                     <span className="text-gray-500">Decision maker: {r.enrichment.person.status === 'none' ? 'none found' : 'not looked up'}</span>
                   )}
                 </span>
               )}
+              {guide && <span className="block mt-1 text-sm text-gray-300">{guide.question}</span>}
               <span className="block mt-1 text-sm">
                 {r.phones[0] ? (
                   // One line always: the number and "+1 more" keep their width, and what's said about the line gives way (cut with dots) on a narrow phone.
@@ -1314,6 +1329,7 @@ export const ContactSheet: React.FC<{
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
         </p>
+        {row.prospectNotes && <ProspectNotes notes={row.prospectNotes} contact={row.person?.name} />}
         {onAge && organizationId && individual(row) && (
           <OwnerAgeEditor key={row.id} row={row} organizationId={organizationId} onUpdate={age => onAge(row.id,age)} />
         )}

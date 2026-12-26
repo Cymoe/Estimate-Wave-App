@@ -2,6 +2,8 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Globe, Mail, Phone, PhoneOff, Search, Upload } from 'lucide-react';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
+import { ProspectNotes } from '../components/common/ProspectNotes';
+import { prospectGuide } from '../lib/prospectGuide';
 import { useAuth } from '../contexts/AuthContext';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary } from '../components/ops/ui';
 import { prospectsAPI, type Prospect, type ProspectDetail, type ProspectOverview } from '../lib/api';
@@ -32,7 +34,7 @@ const STATUS_LABEL: Record<ProspectStatus, string> = {
 };
 
 const pretty = (d: string) => (d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : d);
-const label = (trade: string) => trade.charAt(0).toUpperCase() + trade.slice(1);
+const label = (trade: string) => (trade.charAt(0).toUpperCase() + trade.slice(1)).replace(/\bhvac\b/gi, 'HVAC');
 const when = (at: string | number) => new Date(at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 const companies = (n: number) => plural(n, 'company', 'companies');
@@ -40,6 +42,22 @@ const newImportId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)),
 
 const about = (p: Prospect) =>
   [label(p.trade), p.city, p.reviews !== undefined && `${p.rating ? `${p.rating}★ ` : ''}${plural(p.reviews, 'review', 'reviews')}`].filter(Boolean).join(' · ');
+
+function CallPreview({ prospect }: { prospect: Prospect }) {
+  const guide = prospectGuide(prospect.notes);
+  const ask = prospect.contactName || guide?.ask;
+  return (
+    <>
+      {ask && (
+        <span className="block mt-1 text-sm text-[#8dc2f7]">
+          {guide?.priority && <span className="text-xs text-gray-400 tabular-nums">{guide.priority} </span>}
+          Ask for {ask}
+        </span>
+      )}
+      {guide && <span className="block text-sm text-gray-200">{guide.question}</span>}
+    </>
+  );
+}
 
 /** Choose a spreadsheet, see what's in it and which account it goes to, then add it. */
 function ImportDialog({ org, company, onClose, onChanged }: { org: string; company: string; onClose: () => void; onChanged: () => void }) {
@@ -251,7 +269,7 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
       <div className="space-y-4">
         <div className="text-sm text-gray-300 space-y-1">
           <p>{about(p)}</p>
-          {p.notes && <p className="text-xs text-gray-400">{p.notes}</p>}
+          {p.notes && <ProspectNotes notes={p.notes} contact={p.contactName} />}
           {p.website && (
             <a href={p.website} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 min-h-[44px] text-[#8dc2f7]">
               <Globe className="w-4 h-4" /> Look at their website
@@ -278,7 +296,7 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
           <>
             <div className="grid sm:grid-cols-2 gap-x-3">
               <Field label="Who to ask for">
-                <input value={contactName} onChange={(e) => setContactName(e.target.value)} className={input} autoComplete="off" />
+                <input value={contactName} placeholder={prospectGuide(p.notes)?.ask} onChange={(e) => setContactName(e.target.value)} className={input} autoComplete="off" />
               </Field>
               <Field label="Email" hint={p.email ? 'Not checked yet. Confirm it on the call.' : undefined}>
                 <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} autoComplete="off" />
@@ -493,6 +511,7 @@ function Workspace({ org }: { org: string }) {
                       {(search || tab === 'done') && <span className="text-xs text-gray-400 shrink-0">{STATUS_LABEL[p.status]}</span>}
                     </span>
                     <span className="block text-sm text-gray-400">{about(p)}</span>
+                    <CallPreview prospect={p} />
                     <span className="flex flex-wrap items-center gap-x-3 text-xs text-gray-500 mt-0.5">
                       <span>{pretty(p.phone)}</span>
                       {p.email && (

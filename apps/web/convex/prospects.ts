@@ -9,13 +9,14 @@ import { internalMutation, internalQuery, mutation, query, type MutationCtx, typ
 import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso, requireMember, requireStaff } from "./lib/access";
 import { CALL_WINDOW_DAYS, MAX_TRIES, callingHours, centralMidnight } from "./lib/calls";
+import { centralDay } from "./lib/emailOutreach";
 import { createOrganizationWithOwner } from "./lib/organizations";
 import { optOutAddress } from "./emailOutreach";
 import { dropOwner, filing, roomFor } from "./outreach";
 import { toolsUnlocked } from "./lib/tools";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
-import { prospectOutcome } from "./schema";
+import { prospectOutcome, prospectStatus } from "./schema";
 
 type Ctx = QueryCtx | MutationCtx;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -249,6 +250,87 @@ export const verifyList = internalQuery({
       if (saved && (saved.status === "do_not_call" || (saved.contactId && (await ctx.db.get(saved.contactId))))) here++;
     }
     return { rows: rows.length, here };
+  },
+});
+
+// ---- The owner's private call brief ----
+
+/** An editable company name alone isn't proof that the account belongs to the platform owner. */
+async function dailyAccount(ctx: QueryCtx, company: string) {
+  if (company !== "Webb Leads") fail("INVALID", "Only Webb Leads has a daily call brief");
+  const owners = await ctx.db.query("users").filter((q) => q.eq(q.field("role"), "super_admin")).take(2);
+  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
+  const matches = await ctx.db.query("organizations")
+    .filter((q) => q.and(q.eq(q.field("isActive"), true), q.eq(q.field("name"), company)))
+    .take(2);
+  if (matches.length !== 1 || matches[0].isSample) fail("INVALID", "Couldn't identify a single active Webb Leads account");
+  const organizationId = matches[0]._id;
+  const callerId = owners[0]._id;
+  const membership = await ctx.db.query("memberships")
+    .withIndex("by_organization_and_user", (q) => q.eq("organizationId", organizationId).eq("userId", callerId))
+    .unique();
+  if (membership?.role !== "owner") fail("FORBIDDEN", "The platform owner must own this account");
+  return { organizationId, callerId };
+}
+
+/** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
+export const dailyActivity = internalQuery({
+  args: { company: v.string(), phones: v.array(v.string()) },
+  returns: v.object({
+    date: v.string(),
+    rows: v.array(v.object({
+      phone: v.string(), company: v.optional(v.string()), status: v.union(prospectStatus, v.literal("absent"), v.literal("blocked")),
+      attempts: v.number(), outcome: v.optional(prospectOutcome), callbackAt: v.optional(v.string()),
+    })),
+    callbacks: v.array(v.object({ phone: v.string(), company: v.string(), callbackAt: v.string() })),
+  }),
+  handler: async (ctx, { company, phones }) => {
+    if (phones.length > 10 || new Set(phones).size !== phones.length || phones.some((phone) => !/^\d{10}$/.test(phone))) {
+      fail("INVALID", "Use up to ten distinct 10-digit phone numbers");
+    }
+    const { organizationId, callerId } = await dailyAccount(ctx, company);
+    const now = Date.now();
+    const asOf = new Date(now).toISOString();
+    const date = centralDay(now);
+    // centralMidnight uses the offset at the supplied instant. On a clock-change day,
+    // 06 UTC is before the change in Chicago, and 18 UTC has the evening's offset.
+    const start = new Date(centralMidnight(Date.parse(`${date}T06:00:00Z`))).toISOString();
+    const close = centralMidnight(Date.parse(`${date}T18:00:00Z`)) + 21 * 3_600_000;
+    const lists = await listsState(ctx);
+    const blocked = async (phone: string, p: Doc<"prospects"> | null) => {
+      if (p?.status === "wrong_number" || p?.status === "do_not_call" || await onDoNotCall(ctx, phone, lists)) return true;
+      if (!p || (p.status !== "to_call" && p.status !== "callback")) return false;
+      const recent = (await callsOf(ctx, p._id)).filter(c => c.organizationId === organizationId && c.at <= asOf);
+      return missesIn(recent, now) >= MAX_TRIES;
+    };
+
+    const rows = await Promise.all(phones.map(async (phone) => {
+      const p = await ctx.db.query("prospects")
+        .withIndex("by_phone", (q) => q.eq("organizationId", organizationId).eq("phone", phone))
+        .unique();
+      const status: ProspectStatus | "absent" | "blocked" = await blocked(phone, p) ? "blocked" : p?.status ?? "absent";
+      if (!p) return { phone, status, attempts: 0 };
+      const calls = await ctx.db.query("prospectCalls")
+        .withIndex("by_prospect", (q) => q.eq("prospectId", p._id).gte("at", start).lte("at", asOf))
+        .filter((q) => q.and(q.eq(q.field("organizationId"), organizationId), q.eq(q.field("callerId"), callerId)))
+        .order("desc")
+        .collect();
+      return {
+        phone, status, company: p.company, attempts: calls.length,
+        ...(calls.length ? { outcome: calls[0].outcome } : {}),
+        ...(status === "callback" ? { callbackAt: new Date(p.place).toISOString() } : {}),
+      };
+    }));
+
+    const callbacks: { phone: string; company: string; callbackAt: string }[] = [];
+    const due = ctx.db.query("prospects")
+      .withIndex("by_trade_and_place", (q) => q.eq("organizationId", organizationId).eq("trade", "commercial hvac").eq("status", "callback").gt("place", 0).lt("place", close));
+    for await (const p of due) {
+      if (await blocked(p.phone, p)) continue;
+      callbacks.push({ phone: p.phone, company: p.company, callbackAt: new Date(p.place).toISOString() });
+      if (callbacks.length === 5) break;
+    }
+    return { date, rows, callbacks };
   },
 });
 

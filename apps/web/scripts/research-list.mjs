@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
+import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -120,6 +121,15 @@ function prospectInput({ company, csv, ...rest }) {
 }
 
 export async function researchRequest(raw, mode, send) {
+  if (mode === "--prospect-activity") {
+    validateActivityInput(raw);
+    const reply = await replyKey();
+    const key = JSON.parse(readPacket(await send(), "Research key "));
+    const sealed = await send(await seal(key, { prospectActivity: raw, replyTo: reply.recipient }));
+    const result = await reply.open(readPacket(sealed, "Research sealed "));
+    validateActivityResult(raw, result);
+    return JSON.stringify(result);
+  }
   if (mode === "--prospects") {
     const input = prospectInput(raw);
     if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
@@ -171,7 +181,7 @@ function privateFile(fd) {
 }
 
 // Only use an unmodified client matching the owner workflow on main.
-function weeklyDispatch() {
+function trustedDispatch() {
   const git = (...args) => execFileSync("git", args, {
     cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: "pipe",
   }).trim();
@@ -184,11 +194,12 @@ function weeklyDispatch() {
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
-  const weekly = mode?.startsWith("--weekly-");
-  if (weekly) privateFile(0);
-  if (mode === "--weekly-due") privateFile(1);
-  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, weekly ? weeklyDispatch() : dispatch);
-  if (mode === "--weekly-due") privateFile(1);
+  const restricted = mode?.startsWith("--weekly-") || mode === "--prospect-activity";
+  const privateOutput = mode === "--weekly-due" || mode === "--prospect-activity";
+  if (restricted) privateFile(0);
+  if (privateOutput) privateFile(1);
+  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, restricted ? trustedDispatch() : dispatch);
+  if (privateOutput) privateFile(1);
   writeFileSync(1, result + "\n");
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(() => {
