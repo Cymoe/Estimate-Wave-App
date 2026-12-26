@@ -1731,7 +1731,7 @@ const OutreachLists: React.FC = () => {
                     </button>
                   )}
                   {rows.length > 0 && organizationId && (
-                    <button type="button" role="menuitem" className={menuItem} onClick={() => (close(), setEmailNote(null), setTextIds(rows.map((r) => r.id)))} data-testid="text-these">
+                    <button type="button" role="menuitem" className={menuItem} disabled={data.partial || list?.filling} onClick={() => (close(), setEmailNote(null), setTextIds(rows.map((r) => r.id)))} data-testid="text-these">
                       <MessageSquare className="w-4 h-4 shrink-0" />
                       <span className="text-left leading-tight">
                         Text these owners

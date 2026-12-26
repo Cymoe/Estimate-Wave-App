@@ -9,7 +9,7 @@ import { fail, nowIso } from "./lib/access";
 import { tidyCase } from "./lib/addressCase";
 import { callingHours, centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
-import { greetingName, leaveAlone, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
+import { greetingName, ON_DNC, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
 import { seenAs } from "./lib/ownersSeen";
 import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 
@@ -19,8 +19,9 @@ export const TEXT_PAGE = 200;
 /** Texts a company sends in a day: a personal phone sending more starts to look like a blast to the carrier. */
 export const TEXTS_A_DAY = 50;
 
+/** Every text to a number, the latest first. */
 const textsTo = (ctx: Ctx, organizationId: Id<"organizations">, phone: string) =>
-  ctx.db.query("ownerTexts").withIndex("by_organization_and_phone", (q) => q.eq("organizationId", organizationId).eq("phone", phone)).first();
+  ctx.db.query("ownerTexts").withIndex("by_organization_and_phone", (q) => q.eq("organizationId", organizationId).eq("phone", phone)).order("desc").collect();
 
 async function sentToday(ctx: Ctx, organizationId: Id<"organizations">, now = Date.now()) {
   const rows = await ctx.db
@@ -35,7 +36,7 @@ async function recent(ctx: Ctx, organizationId: Id<"organizations">, user: Doc<"
   const out: Array<{ phone: string; name: string; at: string }> = [];
   for (const r of rows) {
     const c = r.outcome === "sent" ? await ctx.db.get(r.contactId) : null;
-    if (c && seenAs(user, c)) out.push({ phone: r.phone, name: c.name, at: r.at });
+    if (c && seenAs(user, c) && !out.some((o) => o.phone === r.phone)) out.push({ phone: r.phone, name: c.name, at: r.at });
   }
   return out;
 }
@@ -43,8 +44,28 @@ async function recent(ctx: Ctx, organizationId: Id<"organizations">, user: Doc<"
 const savedTemplate = (ctx: Ctx, organizationId: Id<"organizations">) =>
   ctx.db.query("textTemplates").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
 
-/** Worked elsewhere or asked for no more: not someone to text now. */
-const setAside = (c: Doc<"outreachContacts">) => Boolean(c.leadId) || Boolean(c.clientId) || ["skip", "lead", "not_interested"].includes(c.status) || leaveAlone(c) || c.email?.state === "opted_out" || c.email?.state === "replied";
+const phonesOf = (c: Doc<"outreachContacts">) => [...new Set((c.phones ?? []).map((p) => normalizePhone(p.number)).filter((p): p is string => Boolean(p)))];
+
+/**
+ * Why an owner isn't brought up: the owner of the business skipped them by hand, or marked that they asked to stop (at
+ * any of their numbers). Nothing else leaves anyone out; the rest is a note for the person texting.
+ */
+async function notNow(ctx: Ctx, c: Doc<"outreachContacts">): Promise<"skipped" | "stopped" | undefined> {
+  if (c.status === "skip") return "skipped";
+  for (const phone of phonesOf(c)) {
+    const listed = await ctx.db.query("doNotCall").withIndex("by_phone", (q) => q.eq("phone", phone)).collect();
+    if (listed.some((r) => r.list === "asked")) return "stopped";
+  }
+  return undefined;
+}
+
+/** What else to know before texting them: where they stand with the company. */
+const standing = (c: Doc<"outreachContacts">) =>
+  [
+    c.clientId ? "Already a client" : c.leadId && "Already in Leads",
+    c.status === "not_interested" && "Marked not interested",
+    c.email?.state === "opted_out" ? "Unsubscribed from your emails" : c.email?.state === "replied" && "Answered your email",
+  ].filter((n): n is string => Boolean(n));
 
 /** The company's message (the starting one until it's saved), today's count, and whether it's a time to text. */
 export const status = query({
@@ -80,7 +101,7 @@ export const saveTemplate = mutation({
   },
 });
 
-/** Of these owners, the ones who can be texted, in the order asked, and how many of the rest were left out and why. */
+/** Every one of these owners, in the order asked, but the ones marked off by hand (counted). One with no mobile comes up with no phone. */
 export const next = query({
   args: { organizationId: v.id("organizations"), contactIds: v.array(v.id("outreachContacts")), listId: v.optional(v.id("outreachLists")) },
   handler: async (ctx, { organizationId, contactIds, listId }) => {
@@ -88,34 +109,23 @@ export const next = query({
     if (contactIds.length > TEXT_PAGE) fail("INVALID", "Too many owners at once");
     const list = listId ? await requireList(ctx, organizationId, listId) : null;
     const lists = await listsState(ctx);
-    const leftOut = { number: 0, blocked: 0, texted: 0, aside: 0 };
-    const owners: Array<{ contactId: Id<"outreachContacts">; name: string; first: string; address?: string; phone: string }> = [];
+    const leftOut = { stopped: 0, skipped: 0 };
+    const owners: Array<{ contactId: Id<"outreachContacts">; name: string; first: string; address?: string; phone: string; notes: string[]; texted?: string }> = [];
     for (const id of new Set(contactIds)) {
       const c = await ctx.db.get(id);
       const seen = c && seenAs(user, c);
       if (!c || !seen || c.organizationId !== organizationId) continue;
-      if (setAside(c)) {
-        leftOut.aside++;
+      const why = await notNow(ctx, c);
+      if (why) {
+        leftOut[why]++;
         continue;
       }
-      const t = textNumber({ phones: c.phones ?? [], enrichment: { phone: cellsOf(c).phone } });
-      const phone = "phone" in t ? normalizePhone(t.phone) : undefined;
-      if (!phone) {
-        leftOut["leftOut" in t && t.leftOut === "flagged" ? "blocked" : "number"]++;
-        continue;
-      }
-      if (await onDoNotCall(ctx, phone, lists)) {
-        leftOut.blocked++;
-        continue;
-      }
-      // One text a number, however many owners share it (a couple, a person and their LLC).
-      if (owners.some((o) => o.phone === phone) || (await textsTo(ctx, organizationId, phone))) {
-        leftOut.texted++;
-        continue;
-      }
+      const best = textNumber({ phones: c.phones ?? [], enrichment: { phone: cellsOf(c).phone } });
+      const phone = (best && normalizePhone(best.phone)) || "";
+      // The uploaded national or Texas list.
+      const listed = phone && !best?.notes.includes(ON_DNC) && (await onDoNotCall(ctx, phone, lists));
       // The property the open list picked them for.
-      const shown = list ? await contactForList(ctx, c, list) : c;
-      if (!shown) continue;
+      const shown = (list && (await contactForList(ctx, c, list))) || c;
       const address = shown.property?.address?.trim();
       owners.push({
         contactId: id,
@@ -124,6 +134,8 @@ export const next = query({
         // A tract with no house number reads as nonsense in a text.
         address: address && /^\d+\s+\S/.test(address) ? tidyCase(address) : undefined,
         phone,
+        notes: [...(phone && best ? best.notes : ["No mobile number found"]), ...(listed ? [ON_DNC] : []), ...standing(c)],
+        texted: c.texted ?? (phone ? (await textsTo(ctx, organizationId, phone))[0]?.at : undefined),
       });
     }
     return { owners, leftOut };
@@ -136,10 +148,9 @@ export const check = query({
   handler: async (ctx, { organizationId, contactId, phone }): Promise<{ blocked?: string }> => {
     const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
-    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || setAside(c)) return { blocked: "Skip this one. They were taken off the line since you opened it." };
-    const normalized = normalizePhone(phone);
-    if (!normalized || (await onDoNotCall(ctx, normalized, await listsState(ctx)))) return { blocked: "This number is on a Do Not Call list." };
-    if (await textsTo(ctx, organizationId, normalized)) return { blocked: "This number was texted already." };
+    if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !phonesOf(c).includes(normalizePhone(phone) ?? "")) return { blocked: "This owner isn't here any more. Go to the next one." };
+    const why = await notNow(ctx, c);
+    if (why) return { blocked: { skipped: "You skipped this owner.", stopped: "They asked you to stop." }[why] };
     if ((await sentToday(ctx, organizationId)) >= TEXTS_A_DAY) return { blocked: `That's ${TEXTS_A_DAY} texts today. Pick it up again tomorrow.` };
     const hours = callingHours();
     return hours.open ? {} : { blocked: hours.reason?.replace("Calls are allowed", "You can text") };
@@ -148,7 +159,7 @@ export const check = query({
 
 /**
  * The person sent the text. It has happened, so it is always kept, past the day's limit or not: what isn't recorded
- * would be sent again. Once a number: a second tap gives the same record back.
+ * would look unsent. A second tap within a minute gives the same record back.
  */
 export const sent = mutation({
   args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), phone: v.string() },
@@ -158,8 +169,8 @@ export const sent = mutation({
     const normalized = normalizePhone(phone);
     if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !normalized || !c.phones?.some((p) => normalizePhone(p.number) === normalized))
       fail("NOT_FOUND", "That owner isn't here any more");
-    const before = await textsTo(ctx, organizationId, normalized);
-    if (before) return before._id;
+    const [before] = await textsTo(ctx, organizationId, normalized);
+    if (before?.contactId === contactId && Date.now() - Date.parse(before.at) < 60_000) return before._id;
     const at = nowIso();
     await ctx.db.patch(contactId, { texted: at, updatedAt: at });
     return await ctx.db.insert("ownerTexts", { organizationId, contactId, phone: normalized, userId: user._id, at, outcome: "sent" });
@@ -175,7 +186,7 @@ export const undoSent = mutation({
     if (!row || row.organizationId !== organizationId || row.userId !== user._id || row.outcome !== "sent") fail("NOT_FOUND", "There is nothing to undo");
     await ctx.db.delete(id);
     const c = await ctx.db.get(row.contactId);
-    if (c?.texted === row.at) await ctx.db.patch(c._id, { texted: undefined, updatedAt: nowIso() });
+    if (c?.texted === row.at) await ctx.db.patch(c._id, { texted: (await textsTo(ctx, organizationId, row.phone)).find((r) => r.contactId === c._id)?.at, updatedAt: nowIso() });
     return null;
   },
 });
@@ -187,11 +198,11 @@ export const stop = mutation({
     const { user } = await requirePro(ctx, organizationId);
     const normalized = normalizePhone(phone);
     if (!normalized) fail("INVALID", "Enter a 10-digit phone number");
-    const row = await textsTo(ctx, organizationId, normalized);
-    const c = row && (await ctx.db.get(row.contactId));
-    if (!row) fail("NOT_FOUND", "You haven't texted that number from here. Check the number and try again.");
+    const rows = await textsTo(ctx, organizationId, normalized);
+    const c = rows[0] && (await ctx.db.get(rows[0].contactId));
+    if (!rows.length) fail("NOT_FOUND", "You haven't texted that number from here. Check the number and try again.");
     await addAsked(ctx, normalized, user._id, "Asked to stop, by text");
-    await ctx.db.patch(row._id, { outcome: "stop" });
+    for (const row of rows) await ctx.db.patch(row._id, { outcome: "stop" });
     // Their number reads Do Not Call on the page too, so its Call and Text buttons go.
     if (c && c.organizationId === organizationId)
       await ctx.db.patch(c._id, { phones: c.phones?.map((p) => (normalizePhone(p.number) === normalized ? { ...p, dnc: true } : p)), updatedAt: nowIso() });
