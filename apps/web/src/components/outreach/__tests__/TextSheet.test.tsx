@@ -132,3 +132,18 @@ it('counts everyone: no mobile, a shared number and the ones already texted, who
   expect(id('open-text')).not.toBeNull();
   expect(document.body.textContent).not.toMatch(/left out|skip/i);
 });
+
+it('flips through everyone, back and forth, without marking anyone', async () => {
+  await show();
+  expect(button('Back')!.disabled).toBe(true);
+  await tap(button('Next'));
+  expect(id('text-place')!.textContent).toContain('2 of 2');
+  await tap(button('Next'));
+  expect(id('text-done')).not.toBeNull();
+  await tap(button('Back'));
+  expect(id('text-place')!.textContent).toContain('2 of 2');
+  await tap(button('Back'));
+  expect(id('text-body')!.textContent).toContain('Hi Jane');
+  expect(id('open-text')).not.toBeNull();
+  expect(api.sent).not.toHaveBeenCalled();
+});
