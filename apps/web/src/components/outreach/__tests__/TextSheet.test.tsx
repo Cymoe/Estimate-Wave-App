@@ -39,7 +39,7 @@ beforeEach(() => {
   jest.resetAllMocks();
   localStorage.clear();
   api.status.mockResolvedValue(status());
-  api.next.mockResolvedValue({ owners: [jane, estate], leftOut: { number: 1, stopped: 0, texted: 0, skipped: 0 } });
+  api.next.mockResolvedValue({ owners: [jane, estate], leftOut: { stopped: 0, skipped: 0 } });
   api.check.mockResolvedValue({});
   api.sent.mockResolvedValue('t1');
   api.stop.mockResolvedValue({ name: 'Cole Jane' });
@@ -61,7 +61,7 @@ it('goes one owner at a time: open the text, say it was sent, the next comes up'
   expect(id('text-notes')!.textContent).toBe('On the Do Not Call list · Already in Leads');
   expect(id('open-text')).not.toBeNull();
   // Undo goes back to the owner it was about, whoever was skipped since.
-  await tap(button('Skip'));
+  await tap(button('Next'));
   expect(id('text-done')!.textContent).toBe("That's everyone on this list.");
   await tap(button('Undo'));
   expect(id('text-body')!.textContent).toContain('Hi Jane');
@@ -69,8 +69,8 @@ it('goes one owner at a time: open the text, say it was sent, the next comes up'
 });
 
 it('asks about the open text again when the phone dropped the page', async () => {
-  api.next.mockResolvedValue({ owners: [estate, jane], leftOut: { number: 0, stopped: 0, texted: 0, skipped: 0 } });
-  localStorage.setItem('owner-text-opened:o1', jane.phone);
+  api.next.mockResolvedValue({ owners: [estate, jane], leftOut: { stopped: 0, skipped: 0 } });
+  localStorage.setItem('owner-text-opened:o1', jane.contactId);
   await show();
   expect(document.body.textContent).toContain('Did you send it?');
   expect(id('text-body')!.textContent).toContain('Hi Jane');
@@ -106,4 +106,29 @@ it('stops someone, right away or when they write back later', async () => {
   await tap(button('Cole Jane said stop'));
   expect(document.body.textContent).toContain("Cole Jane won't be texted or called again.");
   expect(api.stop).toHaveBeenCalledTimes(2);
+});
+
+it('counts everyone: no mobile, a shared number and the ones already texted, who come last', async () => {
+  api.next.mockResolvedValue({
+    owners: [
+      { ...jane, texted: '2026-12-08T18:00:00Z' },
+      { contactId: 'c3', name: 'No Phone', first: '', phone: '', notes: ['No mobile number found'] },
+      estate,
+      { ...estate, contactId: 'c4', name: 'Roe Heir', notes: [] },
+    ],
+    leftOut: { stopped: 0, skipped: 0 },
+  });
+  await show();
+  expect(id('text-place')!.textContent).toContain('1 of 4');
+  expect(id('text-notes')!.textContent).toBe('No mobile number found');
+  expect(id('text-body')).toBeNull();
+  expect(button('Open text')).toBeUndefined();
+  await tap(button('Next'));
+  await tap(button('Next'));
+  expect(id('text-notes')!.textContent).toBe('Same number as Roe Estate');
+  await tap(button('Next'));
+  expect(id('text-place')!.textContent).toContain('4 of 4');
+  expect(id('text-notes')!.textContent).toBe('Texted Dec 8');
+  expect(id('open-text')).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/left out|skip/i);
 });

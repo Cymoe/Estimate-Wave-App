@@ -1680,8 +1680,8 @@ export type OutreachContact = {
 };
 /** Texting owners one at a time from a person's own phone (convex/ownerTexts.ts). */
 export type TextStatus = { template: { sender: string; body: string }; saved: boolean; sentToday: number; perDay: number; recent: Array<{ phone: string; name: string; at: string }>; closed?: string };
-export type TextOwner = { contactId: string; name: string; first: string; address?: string; phone: string; notes: string[] };
-export type TextQueue = { owners: TextOwner[]; leftOut: { number: number; stopped: number; texted: number; skipped: number } };
+export type TextOwner = { contactId: string; name: string; first: string; address?: string; phone: string; notes: string[]; texted?: string };
+export type TextQueue = { owners: TextOwner[]; leftOut: { stopped: number; skipped: number } };
 /** An Outreach owner behind a lead, for the lead's drawer. */
 export type OutreachOwnerOfLead = { id: string; name: string; why: string; properties: number; totalValueCents: number; address?: string };
 export type OutreachPreviewRow = Pick<OutreachContact, 'key' | 'name' | 'company' | 'mailing' | 'property' | 'properties' | 'totalValueCents' | 'why'>;
