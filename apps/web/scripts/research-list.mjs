@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
+import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -121,13 +122,17 @@ function prospectInput({ company, csv, ...rest }) {
 }
 
 export async function researchRequest(raw, mode, send) {
-  if (mode === "--prospect-activity") {
-    validateActivityInput(raw);
+  if (mode === "--prospect-activity" || mode === "--prospect-contacts") {
+    const contacts = mode === "--prospect-contacts";
+    const checkInput = contacts ? validateContactInput : validateActivityInput;
+    const checkResult = contacts ? validateContactResult : validateActivityResult;
+    checkInput(raw);
     const reply = await replyKey();
     const key = JSON.parse(readPacket(await send(), "Research key "));
-    const sealed = await send(await seal(key, { prospectActivity: raw, replyTo: reply.recipient }));
+    const input = { [contacts ? "prospectContacts" : "prospectActivity"]: raw, replyTo: reply.recipient };
+    const sealed = await send(await seal(key, input));
     const result = await reply.open(readPacket(sealed, "Research sealed "));
-    validateActivityResult(raw, result);
+    checkResult(raw, result);
     return JSON.stringify(result);
   }
   if (mode === "--prospects") {
@@ -194,8 +199,8 @@ function trustedDispatch() {
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
-  const restricted = mode?.startsWith("--weekly-") || mode === "--prospect-activity";
-  const privateOutput = mode === "--weekly-due" || mode === "--prospect-activity";
+  const privateOutput = mode === "--weekly-due" || mode === "--prospect-activity" || mode === "--prospect-contacts";
+  const restricted = mode?.startsWith("--weekly-") || privateOutput;
   if (restricted) privateFile(0);
   if (privateOutput) privateFile(1);
   const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, restricted ? trustedDispatch() : dispatch);
