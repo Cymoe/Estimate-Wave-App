@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Ban, Check, MessageSquare } from 'lucide-react';
+import { Ban, Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react';
 import { fillText, smsLink, TEXT_MAX, textProblem } from '../../../convex/lib/ownerText';
 import { ownerTextsAPI, type TextOwner, type TextQueue, type TextStatus } from '../../lib/api';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
@@ -231,12 +231,18 @@ export const TextSheet: React.FC<{ open: boolean; organizationId: string; listId
                     ) : (
                       <button type="button" className={primary} disabled><MessageSquare className="h-5 w-5" /> Open text</button>
                     )}
-                    <button type="button" className={plain} disabled={busy} onClick={nextOwner}>Next</button>
+                    <div className="flex gap-2">
+                      <button type="button" className={plain} disabled={busy || at === 0} onClick={() => setAt(at - 1)}><ChevronLeft className="h-5 w-5" /> Back</button>
+                      <button type="button" className={plain} disabled={busy} onClick={nextOwner}>Next <ChevronRight className="h-5 w-5" /></button>
+                    </div>
                   </div>
                 )}
               </>
             ) : (
               <p className="text-base text-white" data-testid="text-done">{queue.owners.length ? "That's everyone on this list." : 'You marked off everyone on this list.'}</p>
+            )}
+            {!owner && queue.owners.length > 0 && (
+              <button type="button" className={plain} disabled={busy} onClick={() => setAt(queue.owners.length - 1)}><ChevronLeft className="h-5 w-5" /> Back</button>
             )}
             {last && (
               <p className="text-gray-400">
