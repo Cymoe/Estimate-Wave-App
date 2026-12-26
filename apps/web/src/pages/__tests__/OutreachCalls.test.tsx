@@ -26,7 +26,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => {
   return { OrganizationContext: createContext({ selectedOrg: { id: 'o1', name: 'Webb Leads' } }) };
 });
 
-import ProspectsPage from '../ProspectsPage';
+import { OutreachCalls } from '../../components/outreach/OutreachCalls';
 
 const flush = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); });
 const button = (text: string) => Array.from((dialog() ?? document.body).querySelectorAll('button')).find((b) => b.textContent?.trim().startsWith(text))!;
@@ -45,7 +45,7 @@ let root: ReturnType<typeof createRoot>;
 async function render() {
   const el = document.body.appendChild(document.createElement('div'));
   root = createRoot(el);
-  await act(async () => root.render(<MemoryRouter><ProspectsPage /></MemoryRouter>));
+  await act(async () => root.render(<MemoryRouter><OutreachCalls /></MemoryRouter>));
   await flush();
 }
 beforeEach(() => {
@@ -58,7 +58,7 @@ afterEach(async () => {
   document.body.innerHTML = '';
 });
 
-describe('Prospects', () => {
+describe('Outreach calls', () => {
   it('shows a call-list suggestion and opener without saving them as a contact or call', async () => {
     const notes = '01 · Start here. Ask for Taylor J. Lee, owner. “Who follows up?” Repairs. https://example.com/team · https://example.com/repairs';
     const row = { ...one, notes };
@@ -112,6 +112,15 @@ describe('Prospects', () => {
     await click('Peak Roofing');
     expect(dialog()!.textContent).toContain('Hi, this is Dana with Webb Leads. Is this Peak Roofing?');
     expect(dialog()!.querySelector('[data-testid="dial"]')!.getAttribute('href')).toBe('tel:+14325550101');
+  });
+
+  it.each(['wrong_number', 'not_interested', 'do_not_call'])('shows only history for a closed %s even if the server omits a reason', async status => {
+    api.open.mockResolvedValueOnce({ prospect: { ...one, status }, calls: [], blocked: undefined });
+    await render();
+    await click('Peak Roofing');
+    expect(dialog()!.querySelector('[data-testid="dial"], [data-testid="call-script"], textarea')).toBeNull();
+    expect(Boolean(button('Put back'))).toBe(status !== 'do_not_call');
+    expect(api.log).not.toHaveBeenCalled();
   });
 
   it('saves the call with its note and moves on to the next company', async () => {

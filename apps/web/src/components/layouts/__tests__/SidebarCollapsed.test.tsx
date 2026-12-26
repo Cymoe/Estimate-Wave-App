@@ -45,14 +45,20 @@ afterEach(() => {
 });
 
 describe('the right nav', () => {
-  it('shows every company the tools, dimmed while they are locked and clear once unlocked', async () => {
-    const tools = ['/vault', '/outreach', '/work', '/price-book', '/projects', '/scout'];
+  it('keeps staff call access on the single Outreach tile when company tools are locked', async () => {
+    const tools = ['/vault', '/work', '/price-book', '/projects', '/scout'];
     let nav = await render(false);
+    expect(nav.querySelectorAll('a[href="/outreach"]')).toHaveLength(1);
+    expect(nav.querySelector('a[href="/prospects"]')).toBeNull();
     for (const href of tools) expect(nav.querySelector(`a[href="${href}"]`)!.className).not.toContain('opacity-40');
     expect(nav.textContent).not.toContain('Tools locked');
     document.body.innerHTML = '';
     toolsOn = false;
     nav = await render(false);
+    const calls = nav.querySelector('a[href="/outreach?view=calls"]');
+    expect(calls?.textContent).toBe('Outreach');
+    expect(calls!.className).not.toContain('opacity-40');
+    expect(nav.querySelector('a[href="/prospects"]')).toBeNull();
     // Locked tools stay in the nav (tapping one shows how to unlock), dimmed; the lead pages never dim.
     for (const href of tools) expect(nav.querySelector(`a[href="${href}"]`)!.className).toContain('opacity-40');
     for (const href of ['/leads', '/bids', '/marketplace']) expect(nav.querySelector(`a[href="${href}"]`)!.className).not.toContain('opacity-40');

@@ -72,6 +72,12 @@ export const sourceName = (s: string) =>
 
 export { callOk };
 
+/** A linked business opens its call record. Only that dialog may offer to dial after the live checks. */
+export const historyOnly = (row: OutreachContact) => {
+  const phone = row.phones.find(p => row.key === `business:${p.number}`) ?? row.phones[0];
+  return row.prospectStatus === 'do_not_call' || row.prospectStatus === 'wrong_number' || row.prospectStatus === 'not_interested' || !phone || !callOk(phone);
+};
+
 /** The sources refresh about monthly, so a "none found" is worth another try after this long. */
 export const TRY_AGAIN_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;

@@ -4,7 +4,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role: 'user', email: 'ana@basin.example' }, signOut: jest.fn() }) }));
+let role = 'user';
+jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'u1', role, email: 'ana@basin.example' }, signOut: jest.fn() }) }));
 jest.mock('../../market/WalletTile', () => ({ WalletTile: () => null }));
 let toolsOn = true;
 jest.mock('../../market/tools', () => ({ useTools: () => ({ wallet: null, tools: null, unlocked: toolsOn, loading: false }) }));
@@ -37,9 +38,21 @@ const account = () => document.body.querySelector('button[aria-label="Account"]'
 
 afterEach(() => {
   document.body.innerHTML = '';
+  role = 'user';
+  toolsOn = true;
 });
 
 describe('the phone menu', () => {
+  it.each([true, false])('has one staff Outreach link and no separate prospect screen, tools unlocked %s', async unlocked => {
+    role = 'staff';
+    toolsOn = unlocked;
+    await open();
+    const links = document.querySelectorAll('nav a[href^="/outreach"]');
+    expect(links).toHaveLength(1);
+    expect(links[0].getAttribute('href')).toBe(unlocked ? '/outreach' : '/outreach?view=calls');
+    expect(document.querySelector('a[href="/prospects"]')).toBeNull();
+  });
+
   it('keeps the account items behind a tap on the name, as the desktop sidebar does', async () => {
     await open();
     expect(account().getAttribute('aria-expanded')).toBe('false');

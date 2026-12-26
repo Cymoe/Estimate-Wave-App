@@ -77,6 +77,15 @@ describe("the list", () => {
     expect(await s.names("done", { search: "roofer" })).toEqual(["Roofer 1"]);
   });
 
+  test("a name search spans call stages but stays in the selected trade before the result limit", async () => {
+    const s = await start([row(1, { company: "Example Roofing" }), row(2, { company: "Example Air", trade: "commercial hvac" })]);
+    expect((await s.names("done", { search: "Example" })).sort()).toEqual(["Example Air", "Example Roofing"]);
+    for (const [trade, match] of [["commercial hvac", "Example Air"], ["roofing", "Example Roofing"]]) {
+      expect(await s.names("done", { search: "Example", trade, limit: 1 })).toEqual([match]);
+    }
+    expect(await s.names("call", { search: "Example", trade: "plumbing" })).toEqual([]);
+  });
+
   test("undo takes back the import but keeps anyone already called", async () => {
     const s = await start();
     const [first] = await s.list("call");
@@ -253,6 +262,25 @@ describe("the owner's daily call brief", () => {
       { phone: "4325550103", status: "blocked", attempts: 0 },
     ]);
   });
+
+  test("only flags matching the office number block the call card, daily results and callbacks", async () => {
+    const s = await ready();
+    const [p] = await s.list("call");
+    await s.log(p._id, "callback", { callbackAt: new Date(TUESDAY + 60000).toISOString() });
+    const phone = { number: "+1 (432) 555-0101", type: "unknown" as const, source: "csv" };
+    for (const flag of [{ dnc: true }, { litigator: true }, { unchecked: true }, { marked: "wrong person" }]) {
+      await s.t.run(ctx => ctx.db.patch(p.contactId!, { phones: [phone, { ...phone, ...flag }] }));
+      expect((await s.open(p._id)).blocked).toMatch(/Outreach flagged/);
+      const brief = await activity(s, [p.phone]);
+      expect(brief.rows[0]).toEqual({ phone: p.phone, company: p.company, status: "blocked", attempts: 1, outcome: "callback" });
+      expect(brief.callbacks).toEqual([]);
+    }
+    await s.t.run(ctx => ctx.db.patch(p.contactId!, { phones: [{ ...phone, number: "4325550102", dnc: true }, phone] }));
+    expect((await s.open(p._id)).blocked).toBeUndefined();
+    const brief = await activity(s, [p.phone]);
+    expect(brief.rows[0].status).toBe("callback");
+    expect(brief.callbacks.map(c => c.phone)).toEqual([p.phone]);
+  });
 });
 
 test("a tab opens with 100 companies and gives more when asked", async () => {
@@ -382,6 +410,7 @@ describe("calls", () => {
     const [one] = await s.list("call");
     await s.log(one._id, "not_interested");
     expect(await s.names("done")).toEqual(["Roofer 1"]);
+    expect((await s.open(one._id)).blocked).toMatch(/declined/);
     await s.as.mutation(api.prospects.reopen, { organizationId, id: one._id });
     await s.as.mutation(api.prospects.update, { organizationId, id: one._id, contactName: " Lee ", email: "Lee@Roof.example" });
     expect((await s.list("call"))[0]).toMatchObject({ contactName: "Lee", email: "lee@roof.example" });

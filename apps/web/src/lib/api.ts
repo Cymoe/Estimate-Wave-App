@@ -1635,7 +1635,11 @@ export type OutreachResearch = { question: string; answer: string; sources: Arra
 export type OutreachSignal = { kind: 'code_violation' | 'dilapidated' | 'demolition' | 'stalled_permit'; date: string; detail: string; /** First seen in the last week. */ fresh?: boolean };
 /** One owner in a company's CRM: pulled by one or more lists, with what the company has paid to learn. */
 export type OutreachContact = {
-  /** Imported call-list notes, for display only. */
+  /** A linked business call card, available only to staff in this company. */
+  prospectId?: string;
+  prospectContactName?: string;
+  prospectStatus?: ProspectStatus;
+  prospectLastOutcome?: ProspectOutcome;
   prospectNotes?: string;
   ageHints?: import('../../convex/lib/ownerAge').AgeHints;
   ownerAge?: import('../../convex/lib/ownerAge').OwnerAge;
@@ -1699,6 +1703,7 @@ export type ScoutWeeklyStatus = ScoutWeeklyConfig & {
   runs: { date: string; count: number; listId?: string; title: string }[];
 };
 export type OutreachListSummary = {
+  prospectTrade?: string;
   scoutSearch?: { prompt: string; criteria: string };
   researchCampaignId?: string;
   scout?: { prompt: string; criteria: string; offer: string };

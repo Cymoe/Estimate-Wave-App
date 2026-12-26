@@ -875,9 +875,10 @@ export async function requirePro(ctx: QueryCtx | MutationCtx, organizationId: Id
 
 /** What a list has turned into in Leads: owners sent, leads with an estimate, jobs sold; and the estimates' and the sold jobs' totals. */
 type ListResults = { sent: number; estimates: number; sold: number; estimateCents?: number; soldCents?: number };
-const listView = (l: Doc<"outreachLists">, done: number, results: ListResults = { sent: 0, estimates: 0, sold: 0 }, stranded = 0) => ({
+const listView = (l: Doc<"outreachLists">, user: Doc<"users">, done: number, results: ListResults = { sent: 0, estimates: 0, sold: 0 }, stranded = 0) => ({
   id: l._id,
   title: l.title,
+  ...(isStaff(user) && l.prospectTrade ? { prospectTrade: l.prospectTrade } : {}),
   researchCampaignId: l.research?.campaignId,
   scout: l.research?.scout,
   ...(l.scoutSearch && { scoutSearch: { prompt: l.scoutSearch.prompt, criteria: l.scoutSearch.criteria } }),
@@ -1234,7 +1235,7 @@ export const extend = mutation({
     if (!list || list.organizationId !== organizationId || list.removing) fail("NOT_FOUND", "No such list");
     if (list.definition.who === "wholesale") await requireStaff(ctx);
     if (list.research) fail("INVALID", "Research lists have fixed membership.");
-    if (list.prospectTrade) fail("INVALID", "Add businesses to this list in Prospects.");
+    if (list.prospectTrade) fail("INVALID", isStaff(user) ? "Add businesses to this list in Outreach → Calls." : "This list can't be extended here.");
     if (list.cashSales) fail("INVALID", "Add to this list from Cash sales.");
     if (list.definition.who === "wholesale") await checkSellerFilters(ctx, user, organizationId, list.definition);
     // The background fill is still adding this list's first owners: the next page would run into it.
@@ -1389,7 +1390,7 @@ export const listsDef = queryDef({
     const { user } = await requirePro(ctx, organizationId);
     const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
     // A list being deleted (its last owners still coming off it in the background) is gone already.
-    return lists.filter((l) => !l.removing && seesList(user, l)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, l.done, l.results, l.kept ?? 0));
+    return lists.filter((l) => !l.removing && seesList(user, l)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((l) => listView(l, user, l.done, l.results, l.kept ?? 0));
   },
 });
 export const lists = query(listsDef);
@@ -1664,17 +1665,23 @@ const contactView = (
   ...(joinedAt ? { joinedAt } : {}),
   createdAt: c.createdAt,
 });
-export type ContactView = ReturnType<typeof contactView>;
+export type ContactView = ReturnType<typeof contactView> & Awaited<ReturnType<typeof prospectBrief>>;
 
-// The importer already links a business to its call card. Only staff with
-// Prospects access in this company may see that card's original call brief.
-// Do not copy it into paid lookup results, or include notes from actual calls.
+// Only staff in the company may open a linked call card. Keep the imported
+// brief separate from lookup results and never include notes from actual calls.
 async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">) {
   if (!isStaff(user) || contact.organizationId !== org || !/^business:\d{10}$/.test(contact.key)) return {};
   const phone = contact.key.slice("business:".length);
   const p = await ctx.db.query("prospects")
     .withIndex("by_phone", q => q.eq("organizationId", org).eq("phone", phone)).first();
-  return p?.contactId === contact._id && p.notes ? { prospectNotes: p.notes } : {};
+  if (p?.contactId !== contact._id) return {};
+  return {
+    prospectId: p._id,
+    prospectStatus: p.status,
+    ...(p.notes ? { prospectNotes: p.notes } : {}),
+    ...(p.contactName ? { prospectContactName: p.contactName } : {}),
+    ...(p.lastOutcome ? { prospectLastOutcome: p.lastOutcome } : {}),
+  };
 }
 
 /** What the Signals column says about a contact's property: the newest of each kind of public record. */

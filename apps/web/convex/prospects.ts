@@ -10,7 +10,9 @@ import { addAsked, listsState, onDoNotCall } from "./calls";
 import { fail, nowIso, requireMember, requireStaff } from "./lib/access";
 import { CALL_WINDOW_DAYS, MAX_TRIES, callingHours, centralMidnight } from "./lib/calls";
 import { centralDay } from "./lib/emailOutreach";
+import { normalizePhone } from "./lib/intake";
 import { createOrganizationWithOwner } from "./lib/organizations";
+import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
 import { dropOwner, filing, roomFor } from "./outreach";
 import { toolsUnlocked } from "./lib/tools";
@@ -139,11 +141,29 @@ async function setEmail(ctx: MutationCtx, contactId: Id<"outreachContacts"> | un
   });
 }
 
+async function linkedBusiness(ctx: Ctx, p: Doc<"prospects">) {
+  const c = p.contactId ? await ctx.db.get(p.contactId) : null;
+  return c?.organizationId === p.organizationId && c.key === `business:${p.phone}` ? c : null;
+}
+
 /** The prospect as the page shows it, with what Outreach has since found: an email, and who runs the place. */
 async function shown(ctx: Ctx, p: Doc<"prospects">) {
-  const c = p.contactId && (!p.email || !p.contactName) ? await ctx.db.get(p.contactId) : null;
+  const c = !p.email || !p.contactName ? await linkedBusiness(ctx, p) : null;
   const email = p.email ?? c?.emails?.find((e) => e.verified !== false && e.nameMatch !== false && !e.marked)?.email;
   return { ...p, email, contactName: p.contactName ?? c?.person?.name };
+}
+
+/** Apply the same per-number restrictions in the daily brief and on the call card.
+ * A different number on this business doesn't disqualify its published office line. */
+async function callRestriction(ctx: QueryCtx, phone: string, p: Doc<"prospects"> | null, lists: Awaited<ReturnType<typeof listsState>>) {
+  if (p?.status === "do_not_call") return "They asked not to be called again.";
+  if (p?.status === "wrong_number") return "This number was wrong.";
+  const listed = await onDoNotCall(ctx, phone, lists);
+  if (listed || !p) return listed;
+  const contact = await linkedBusiness(ctx, p);
+  if (contact?.phones?.some(line => normalizePhone(line.number) === phone && !callOk(line))) {
+    return "Outreach flagged this number. Do not call it.";
+  }
 }
 
 // ---- Bringing a list in ----
@@ -298,7 +318,7 @@ export const dailyActivity = internalQuery({
     const close = centralMidnight(Date.parse(`${date}T18:00:00Z`)) + 21 * 3_600_000;
     const lists = await listsState(ctx);
     const blocked = async (phone: string, p: Doc<"prospects"> | null) => {
-      if (p?.status === "wrong_number" || p?.status === "do_not_call" || await onDoNotCall(ctx, phone, lists)) return true;
+      if (await callRestriction(ctx, phone, p, lists)) return true;
       if (!p || (p.status !== "to_call" && p.status !== "callback")) return false;
       const recent = (await callsOf(ctx, p._id)).filter(c => c.organizationId === organizationId && c.at <= asOf);
       return missesIn(recent, now) >= MAX_TRIES;
@@ -400,7 +420,7 @@ export const overview = query({
 /**
  * One tab of the page, up to 100 unless asked for more: `call` is who to ring now, best first, with
  * companies that didn't pick up back the next day; `callback` soonest first;
- * `interested` and `done` newest first. `search` looks through all of them.
+ * `interested` and `done` newest first. Search spans tabs, staying in the selected trade.
  */
 export const list = query({
   args: {
@@ -416,10 +436,12 @@ export const list = query({
     const show = (rows: Doc<"prospects">[]) => Promise.all(rows.map((p) => shown(ctx, p)));
     const words = search?.trim().slice(0, 100);
     if (words) {
-      return await show(await ctx.db
+      const matches = ctx.db
         .query("prospects")
-        .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId))
-        .take(size));
+        .withSearchIndex("search_company", (q) => q.search("company", words).eq("organizationId", organizationId));
+      // Only organizationId is indexed on this search. Filter before limiting the page.
+      const scoped = trade ? matches.filter((q) => q.eq(q.field("trade"), trade)) : matches;
+      return await show(await scoped.take(size));
     }
     const read = (status: ProspectStatus, order: "asc" | "desc", until = Number.MAX_SAFE_INTEGER) =>
       (trade
@@ -462,11 +484,9 @@ export const open = query({
     const calls = await callsOf(ctx, id);
     const now = Date.now();
     const hours = callingHours(now);
-    let blocked: string | undefined;
-    if (prospect.status === "do_not_call") blocked = "They asked not to be called again.";
-    else if (prospect.status === "wrong_number") blocked = "This number was wrong.";
-    else blocked = await onDoNotCall(ctx, prospect.phone, await listsState(ctx));
-    if (!blocked && prospect.status === "to_call" && missesIn(calls, now) >= MAX_TRIES)
+    let blocked = await callRestriction(ctx, prospect.phone, prospect, await listsState(ctx));
+    if (!blocked && prospect.status === "not_interested") blocked = "They declined. This call is closed.";
+    if (!blocked && (prospect.status === "to_call" || prospect.status === "callback") && missesIn(calls, now) >= MAX_TRIES)
       blocked = `Called ${MAX_TRIES} times in the last ${CALL_WINDOW_DAYS} days without an answer. Leave it for now.`;
     if (!blocked && !hours.open) blocked = hours.reason;
     return {

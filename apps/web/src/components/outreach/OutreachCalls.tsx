@@ -1,13 +1,13 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { Globe, Mail, Phone, PhoneOff, Search, Upload } from 'lucide-react';
-import { OrganizationContext } from '../components/layouts/DashboardLayout';
-import { ProspectNotes } from '../components/common/ProspectNotes';
-import { prospectGuide } from '../lib/prospectGuide';
-import { useAuth } from '../contexts/AuthContext';
-import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary } from '../components/ops/ui';
-import { prospectsAPI, type Prospect, type ProspectDetail, type ProspectOverview } from '../lib/api';
-import { IMPORT_CHUNK, PROSPECT_OUTCOME_LABEL, fillScript, readProspects, type ProspectOutcome, type ProspectStatus } from '../../convex/lib/prospects';
+import { OrganizationContext } from '../layouts/DashboardLayout';
+import { ProspectNotes } from '../common/ProspectNotes';
+import { prospectGuide } from '../../lib/prospectGuide';
+import { useAuth } from '../../contexts/AuthContext';
+import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary } from '../ops/ui';
+import { prospectsAPI, type Prospect, type ProspectDetail, type ProspectOverview } from '../../lib/api';
+import { IMPORT_CHUNK, PROSPECT_OUTCOME_LABEL, fillScript, readProspects, type ProspectOutcome, type ProspectStatus } from '../../../convex/lib/prospects';
 
 type Tab = 'call' | 'callback' | 'interested' | 'done';
 
@@ -44,6 +44,7 @@ const about = (p: Prospect) =>
   [label(p.trade), p.city, p.reviews !== undefined && `${p.rating ? `${p.rating}★ ` : ''}${plural(p.reviews, 'review', 'reviews')}`].filter(Boolean).join(' · ');
 
 function CallPreview({ prospect }: { prospect: Prospect }) {
+  if (prospect.status === 'not_interested' || prospect.status === 'wrong_number' || prospect.status === 'do_not_call') return null;
   const guide = prospectGuide(prospect.notes);
   const ask = prospect.contactName || guide?.ask;
   return (
@@ -202,28 +203,34 @@ function ScriptDialog({ org, script, onClose, onSaved }: { org: string; script: 
 }
 
 /** One company: what we know, the script, the number, and how the call went. */
-function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id: string; us: string; script: string; onClose: () => void; onDone: (message: string, id: string) => void }) {
+export function CallDialog({ org, id, overview, onClose, onDone }: { org: string; id: string; overview?: ProspectOverview; onClose: () => void; onDone: (message: string, id: string) => void }) {
   const { user } = useAuth();
   const caller = (user?.name || user?.email || 'your name').split(/[\s@]/)[0];
-  const [detail, setDetail] = useState<ProspectDetail>();
+  const [detail, setDetail] = useState<ProspectDetail & { us: string; script: string }>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   const [callbackAt, setCallbackAt] = useState('');
   const [contactName, setContactName] = useState('');
   const [email, setEmail] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const d = await prospectsAPI.open(org, id);
-      setDetail(d);
+      // List rows and the call queue use the same permission and dial checks.
+      const [d, context] = await Promise.all([prospectsAPI.open(org, id), overview ?? prospectsAPI.overview(org)]);
+      setDetail({ ...d, us: context.company, script: context.script });
       setContactName(d.prospect.contactName ?? '');
       setEmail(d.prospect.email ?? '');
     } catch (err) {
       setError(describeError(err, "This company couldn't be loaded."));
     }
-  }, [org, id]);
+  }, [org, id, overview]);
   useEffect(() => void load(), [load]);
 
   if (!detail)
@@ -242,14 +249,15 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
       </Dialog>
     );
 
-  const { prospect: p, calls, blocked } = detail;
+  const { prospect: p, calls, blocked, us, script } = detail;
+  const closed = p.status === 'not_interested' || p.status === 'wrong_number' || p.status === 'do_not_call';
   const act = async (work: () => Promise<unknown>, message: string) => {
     setBusy(true);
     setError(null);
     try {
       if (contactName.trim() !== (p.contactName ?? '') || email.trim().toLowerCase() !== (p.email ?? '')) await prospectsAPI.update(org, { id, contactName, email });
       await work();
-      onDone(message, id);
+      if (mounted.current) onDone(message, id);
     } catch (err) {
       setError(describeError(err, "That didn't save. Try again."));
       setBusy(false);
@@ -269,7 +277,7 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
       <div className="space-y-4">
         <div className="text-sm text-gray-300 space-y-1">
           <p>{about(p)}</p>
-          {p.notes && <ProspectNotes notes={p.notes} contact={p.contactName} />}
+          {!closed && p.notes && <ProspectNotes notes={p.notes} contact={p.contactName} />}
           {p.website && (
             <a href={p.website} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 min-h-[44px] text-[#8dc2f7]">
               <Globe className="w-4 h-4" /> Look at their website
@@ -277,10 +285,10 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
           )}
         </div>
 
-        {blocked ? (
+        {blocked || closed ? (
           <p className="flex items-start gap-2 text-sm text-red-300" role="alert" data-testid="call-blocked">
             <PhoneOff className="w-4 h-4 mt-0.5 shrink-0" />
-            {pretty(p.phone)}: {blocked}
+            {pretty(p.phone)}: {blocked || STATUS_LABEL[p.status]}
           </p>
         ) : (
           <a href={`tel:+1${p.phone}`} className={`${primary} w-full py-3 text-base`} data-testid="dial">
@@ -288,11 +296,11 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
           </a>
         )}
 
-        <div className="rounded border border-[#2A2A2A] bg-[#151515] p-3 text-sm text-gray-200 whitespace-pre-line" data-testid="call-script">
+        {!closed && <div className="rounded border border-[#2A2A2A] bg-[#151515] p-3 text-sm text-gray-200 whitespace-pre-line" data-testid="call-script">
           {fillScript(script, { caller, us, company: p.company, trade: p.trade, city: p.city })}
-        </div>
+        </div>}
 
-        {p.status !== 'do_not_call' && (
+        {!closed && (
           <>
             <div className="grid sm:grid-cols-2 gap-x-3">
               <Field label="Who to ask for">
@@ -325,13 +333,13 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
               <button type="button" className={`${button} w-full text-red-300`} disabled={busy} onClick={() => log('do_not_call')}>
                 Don't call again
               </button>
-              {p.status !== 'to_call' && (
-                <button type="button" className={`${button} w-full`} disabled={busy} onClick={() => act(() => prospectsAPI.reopen(org, id), `${p.company} is back on the list to call.`)}>
-                  Put back on the list to call
-                </button>
-              )}
             </div>
           </>
+        )}
+        {p.status !== 'to_call' && p.status !== 'do_not_call' && (
+          <button type="button" className={`${button} w-full`} disabled={busy} onClick={() => act(() => prospectsAPI.reopen(org, id), `${p.company} is back on the list to call.`)}>
+            Put back on the list to call
+          </button>
         )}
         <ErrorLine error={error} onDismiss={() => setError(null)} />
 
@@ -357,7 +365,14 @@ function CallDialog({ org, id, us, script, onClose, onDone }: { org: string; id:
 function Workspace({ org }: { org: string }) {
   const [overview, setOverview] = useState<ProspectOverview>();
   const [tab, setTab] = useState<Tab>('call');
-  const [trade, setTrade] = useState('');
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const trade = params.get('trade')?.trim().toLowerCase().slice(0, 40) ?? '';
+  const setTrade = (next: string) => {
+    const search = new URLSearchParams({ view: 'calls' });
+    if (next) search.set('trade', next);
+    setParams(search, { replace: true, state: location.state });
+  };
   const [typed, setTyped] = useState('');
   const [search, setSearch] = useState('');
   const [rows, setRows] = useState<Prospect[]>();
@@ -429,19 +444,14 @@ function Workspace({ org }: { org: string }) {
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs text-gray-500">{overview.company}</p>
-          <h1 className="text-xl font-semibold">Prospects</h1>
+          <p className="text-xs text-gray-400">{overview.company} · Outreach</p>
+          <h1 className="text-xl font-semibold">{trade ? label(trade) + ' calls' : 'Sales calls'}</h1>
           <p className="text-sm text-gray-400" data-testid="today">
-            Today: {plural(overview.today.calls, 'call', 'calls')} · {overview.today.answered} answered · {overview.today.interested} interested
+            Company today · {plural(overview.today.calls, 'call', 'calls')} · {overview.today.answered} answered · {overview.today.interested} interested
           </p>
           {!overview.hours.open && <p className="text-sm text-amber-200/80">{overview.hours.reason}</p>}
         </div>
         <div className="flex flex-wrap gap-2">
-          {!empty && (
-            <Link to="/outreach" className={`${secondary} min-h-[44px]`}>
-              Find emails
-            </Link>
-          )}
           <button type="button" className={`${secondary} min-h-[44px]`} onClick={() => setEditing(true)}>
             What to say
           </button>
@@ -462,7 +472,7 @@ function Workspace({ org }: { org: string }) {
         <p className="mt-8 text-sm text-gray-400">No companies yet. Add a list of businesses for {overview.company} to call.</p>
       ) : (
         <>
-          <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 rounded border border-[#333] overflow-hidden" role="tablist" aria-label="Prospects">
+          <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 rounded border border-[#333] overflow-hidden" role="tablist" aria-label="Sales calls">
             {TABS.map(([value, name, statuses]) => (
               <button
                 key={value}
@@ -485,9 +495,10 @@ function Workspace({ org }: { org: string }) {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" aria-hidden="true" />
               <input type="search" aria-label="Find a company" placeholder="Find a company" value={typed} onChange={(e) => setTyped(e.target.value)} className={`${input} pl-9 min-h-[44px]`} />
             </div>
-            {trades.length > 1 && (
+            {(trades.length > 1 || trade) && (
               <select aria-label="Trade" value={trade} onChange={(e) => setTrade(e.target.value)} className={`${input} w-auto max-w-[45%] min-h-[44px]`}>
                 <option value="">All trades</option>
+                {trade && !trades.includes(trade) && <option value={trade}>{label(trade)}</option>}
                 {trades.map((t) => (
                   <option key={t} value={t}>
                     {label(t)}
@@ -553,7 +564,7 @@ function Workspace({ org }: { org: string }) {
         </>
       )}
 
-      {open && <CallDialog key={open} org={org} id={open} us={overview.company} script={overview.script} onClose={() => setOpen('')} onDone={done} />}
+      {open && <CallDialog key={open} org={org} id={open} overview={overview} onClose={() => setOpen('')} onDone={done} />}
       {importing && <ImportDialog org={org} company={overview.company} onClose={() => setImporting(false)} onChanged={load} />}
       {editing && <ScriptDialog org={org} script={overview.script} onClose={() => setEditing(false)} onSaved={load} />}
     </>
@@ -564,16 +575,10 @@ function Workspace({ org }: { org: string }) {
 const PAGE = 100;
 const MOST = 1000;
 
-/**
- * Prospects, for Webb Leads staff: the businesses the chosen company sells to
- * by phone. Add a spreadsheet, call the best ones first, say how each call
- * went, and it moves on to the next.
- */
-export default function ProspectsPage() {
+/** Staff call queues, imports, callbacks and script settings live inside Outreach. */
+export function OutreachCalls() {
   const { selectedOrg } = useContext(OrganizationContext);
-  return (
-    <div className="px-4 md:px-6 py-5 text-white max-w-3xl">
-      {selectedOrg?.id ? <Workspace key={selectedOrg.id} org={selectedOrg.id} /> : <p className="text-sm text-gray-400">Pick a company first.</p>}
-    </div>
-  );
+  return selectedOrg?.id
+    ? <Workspace key={selectedOrg.id} org={selectedOrg.id} />
+    : <p className="text-sm text-gray-400">Pick a company first.</p>;
 }

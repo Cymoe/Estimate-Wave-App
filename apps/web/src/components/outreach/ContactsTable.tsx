@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle2, ChevronRight, Circle, Clock, FileText, Loc
 import { AddressLink } from '../common/AddressLink';
 import { ProspectNotes } from '../common/ProspectNotes';
 import { prospectGuide } from '../../lib/prospectGuide';
+import { PROSPECT_OUTCOME_LABEL } from '../../../convex/lib/prospects';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -16,7 +17,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, historyOnly, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -110,6 +111,31 @@ const primaryEmail = (row: OutreachContact) => {
   const addresses = primaryChannels(row.emails, row.person?.name);
   return addresses.find(e => e.nameMatch !== false && !e.marked) ?? addresses[0];
 };
+
+type CallHandler = (row: OutreachContact) => void;
+
+function ProspectAction({ row, onCall, disabled }: { row: OutreachContact; onCall?: CallHandler; disabled?: boolean }) {
+  if (!row.prospectId || !onCall) return null;
+  const history = historyOnly(row);
+  const Icon = history ? Clock : Phone;
+  const action = history ? 'Call history' : 'Call / log call';
+  return (
+    <button type="button" data-testid="prospect-call" aria-label={`${action} · ${row.name}`} aria-haspopup="dialog" disabled={disabled}
+      className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-2 text-sm font-medium disabled:opacity-50 ${history ? 'border border-[#333333] text-gray-300 hover:bg-[#2A2A2A]' : 'bg-[#336699] hover:bg-[#2a5580] text-white'}`}
+      onClick={e => {
+        e.stopPropagation();
+        onCall(row);
+      }}>
+      <Icon className="w-4 h-4 shrink-0" aria-hidden /> {action}
+    </button>
+  );
+}
+
+function LastCall({ row }: { row: OutreachContact }) {
+  if (!row.prospectId) return null;
+  const outcome = row.prospectStatus === 'do_not_call' || row.prospectStatus === 'wrong_number' || row.prospectStatus === 'not_interested' ? row.prospectStatus : row.prospectLastOutcome;
+  return outcome ? <span className={`block text-xs mt-1 ${historyOnly(row) ? 'text-amber-300' : 'text-gray-400'}`}>{PROSPECT_OUTCOME_LABEL[outcome]}</span> : null;
+}
 
 /** A phone's small print: its type, personal or work, whether the checker confirmed it, and the Do Not Call and litigator flags. */
 export const PhoneBadges: React.FC<{ p: OutreachPhone }> = ({ p }) => {
@@ -444,6 +470,7 @@ const SORT_LABEL: Record<OwnerSort, string> = { list: 'List order', parcels: 'Mo
 
 export const ContactsTable: React.FC<{
   rows: OutreachContact[];
+  onCall?: CallHandler;
   coverage: OutreachContacts['coverage'];
   onOpen: (row: OutreachContact) => void;
   /** Run a failed field again, from the cell's Retry. */
@@ -466,11 +493,12 @@ export const ContactsTable: React.FC<{
   onSkipAll?: (op: Operator) => void;
   /** "Simulated" on each row that is. The page turns it off when every result is (it says so once, above the table). */
   markSimulated?: boolean;
-}> = ({ rows, coverage, onOpen, onRetry, sort = 'list', onSort, sortLabel, below = 0, placeOf, operators, openAll = false, onLeadAll, onSkipAll, markSimulated = true }) => {
+}> = ({ rows, coverage, onOpen, onCall, onRetry, sort = 'list', onSort, sortLabel, below = 0, placeOf, operators, openAll = false, onLeadAll, onSkipAll, markSimulated = true }) => {
   const lit = useJustFilled(rows);
   const { isOpen, toggle } = useOpened(openAll);
   const { drawn, tail } = useDrawn(ownerItems(rows, operators, isOpen));
   const hasCallNotes = rows.some(r => r.prospectNotes);
+  const businessCalls = rows.length > 0 && rows.every(r => r.prospectId);
   /** Owners whose other numbers are showing under the first. */
   const [morePhones, setMorePhones] = useState<Set<string>>(() => new Set());
   const glow = (id: string, f: OutreachField) => (lit.has(`${id}:${f}`) ? ' cell-filled' : '');
@@ -498,7 +526,7 @@ export const ContactsTable: React.FC<{
 
   /** One owner: on its own, or (nested) one of a person's entities, set in under their line. */
   const ownerRow = (r: OutreachContact, nested: boolean) => {
-    const guide = prospectGuide(r.prospectNotes);
+    const guide = r.prospectId && historyOnly(r) ? undefined : prospectGuide(r.prospectNotes);
     const phone = r.phones[0];
     const email = r.emails[0];
     const more = morePhones.has(r.id);
@@ -508,6 +536,8 @@ export const ContactsTable: React.FC<{
       <tr key={r.id} onClick={() => onOpen(r)} className="group cursor-pointer hover:bg-[#1A1A1A]" data-testid="contact-row" data-nested={nested || undefined} data-quiet={quiet || undefined}>
         <td className={`${pinned} left-0 z-10 ${td} border-r border-[#333333] max-w-[16rem] truncate ${nested ? 'pl-8 shadow-[inset_2px_0_0_rgba(51,102,153,0.7)]' : ''} ${r.status === 'skip' ? 'text-gray-500' : quiet ? 'text-gray-400' : 'text-white'}`}>
           <span className={r.status === 'skip' ? 'line-through' : undefined}>{r.name}</span>
+          {guide?.priority && <span className="block text-xs text-gray-400 tabular-nums whitespace-normal">{guide.priority}</span>}
+          <LastCall row={r} />
           <AgeBadge age={r.ownerAge} hints={r.ageHints} />
           {/* The name on the sign, when the roll's name is only the LLC behind it ("KO Storage" for Kosf II Midland LLC). */}
           {r.brand && (
@@ -541,7 +571,9 @@ export const ContactsTable: React.FC<{
           )}
         </td>
         <td className={`${td} max-w-[14rem] truncate${glow(r.id, 'person')}`}>
-          {r.person ? (
+          {r.prospectContactName ? (
+            <span className="block whitespace-normal text-[#8dc2f7] [overflow-wrap:anywhere]">{r.prospectContactName}</span>
+          ) : r.person ? (
             <>
               <span className="text-white">{r.person.name}</span>
               {r.person.title || r.person.confirmedBy?.length || r.person.via ? (
@@ -601,6 +633,7 @@ export const ContactsTable: React.FC<{
           ) : (
             <Empty cell={r.enrichment.phone} onRetry={() => onRetry(r, 'phone')} />
           )}
+          {r.prospectId && onCall && <div className="mt-1"><ProspectAction row={r} onCall={onCall} /></div>}
         </td>
         <td className={`${td} max-w-[14rem] truncate${glow(r.id, 'email')}`}>
           {email ? (
@@ -780,8 +813,8 @@ export const ContactsTable: React.FC<{
                 )}
               </th>
               <th className={th}>
-                Decision maker
-                <Coverage c={coverage.person} of={hasCallNotes ? 'from lookups' : coverage.person.total === 1 ? 'company' : 'companies'} />
+                {businessCalls ? 'Who to ask for' : 'Decision maker'}
+                {!businessCalls && <Coverage c={coverage.person} of={hasCallNotes ? 'from lookups' : coverage.person.total === 1 ? 'company' : 'companies'} />}
               </th>
               <th className={th}>
                 Phone
@@ -792,8 +825,8 @@ export const ContactsTable: React.FC<{
                 <Coverage c={coverage.email} />
               </th>
               <th className={th}>
-                Research
-                <Coverage c={coverage.research} of={hasCallNotes ? 'from lookups' : undefined} />
+                {businessCalls ? 'Call notes' : 'Research'}
+                {!businessCalls && <Coverage c={coverage.research} of={hasCallNotes ? 'from lookups' : undefined} />}
               </th>
               <th className={th}>Mailing address</th>
               <th className={th}>Property</th>
@@ -835,6 +868,7 @@ const Known: React.FC<{ row: OutreachContact; className?: string }> = ({ row, cl
 
 export const ContactCards: React.FC<{
   rows: OutreachContact[];
+  onCall?: CallHandler;
   onOpen: (row: OutreachContact) => void;
   onStatus: (row: OutreachContact, status: OutreachRowStatus) => Promise<void>;
   onRetry: (row: OutreachContact, field: OutreachField) => void;
@@ -847,7 +881,7 @@ export const ContactCards: React.FC<{
   openAll?: boolean;
   onLeadAll?: (op: Operator) => void;
   onSkipAll?: (op: Operator) => void;
-}> = ({ rows, onOpen, onStatus, onRetry, onLead, placeOf, operators, openAll = false, onLeadAll, onSkipAll }) => {
+}> = ({ rows, onOpen, onCall, onStatus, onRetry, onLead, placeOf, operators, openAll = false, onLeadAll, onSkipAll }) => {
   const [saving, setSaving] = useState<string | null>(null);
   const lit = useJustFilled(rows);
   const { isOpen, toggle } = useOpened(openAll);
@@ -867,9 +901,9 @@ export const ContactCards: React.FC<{
   const square = 'w-11 h-11 shrink-0 inline-flex items-center justify-center border border-[#333333] text-gray-200 hover:bg-[#2A2A2A]';
 
   const ownerCard = (r: OutreachContact) => {
-    const guide = prospectGuide(r.prospectNotes);
+    const guide = r.prospectId && historyOnly(r) ? undefined : prospectGuide(r.prospectNotes);
     const call = r.phones.find(callOk);
-    const text = r.phones.find((p) => callOk(p) && p.type === 'mobile');
+    const text = !r.prospectId && r.phones.find((p) => callOk(p) && p.type === 'mobile');
     const email = primaryEmail(r);
     const shown = call ?? r.phones[0];
     const signal = r.signals[0];
@@ -891,6 +925,8 @@ export const ContactCards: React.FC<{
         )}
         <button type="button" onClick={() => onOpen(r)} className="block w-full text-left pl-4 pr-20 pt-3 pb-2">
           <span className={`block text-[15px] font-medium ${r.status === 'skip' ? 'text-gray-500 line-through' : quiet ? 'text-gray-300' : 'text-white'}`}>{r.name}</span>
+          {guide?.priority && <span className="block text-xs text-gray-400 tabular-nums">{guide.priority}</span>}
+          <LastCall row={r} />
           <AgeBadge age={r.ownerAge} hints={r.ageHints} />
           {r.brand && (
             <span className="block text-xs text-[#7fb0e0]" data-testid="brand">
@@ -912,7 +948,9 @@ export const ContactCards: React.FC<{
           )}
           {quiet ? (
             <span className="block mt-2 text-sm text-gray-500" data-testid="nobody-to-reach">
-              {r.person ? (
+              {r.prospectContactName ? (
+                <span className="block text-gray-300">{r.prospectContactName}</span>
+              ) : r.person ? (
                 <span className="block text-gray-300">
                   {r.person.name}
                   {r.person.title ? <span className="text-gray-500"> · {r.person.title}</span> : null}
@@ -929,7 +967,9 @@ export const ContactCards: React.FC<{
             <>
               {r.company && (
                 <span className="block mt-2 text-sm">
-                  {r.person ? (
+                  {r.prospectContactName ? (
+                    <span className="text-[#8dc2f7]">{r.prospectContactName}</span>
+                  ) : r.person ? (
                     <>
                       <span className="text-gray-200">{r.person.name}</span>
                       {r.person.title ? <span className="text-gray-500"> · {r.person.title}</span> : null}
@@ -971,8 +1011,8 @@ export const ContactCards: React.FC<{
             <Empty cell={r.enrichment.phone} onRetry={() => onRetry(r, 'phone')} />
           </div>
         )}
-        <div className="flex gap-2 px-4 pb-3" data-testid="card-actions">
-          {call && (
+        <div className="flex flex-wrap gap-2 px-4 pb-3" data-testid="card-actions">
+          {r.prospectId ? <ProspectAction row={r} onCall={onCall} /> : call && (
             <a href={`tel:${call.number}`} className={`${big} bg-[#336699] hover:bg-[#2a5580] text-white`} data-testid="card-call">
               <Phone className="w-4 h-4" /> Call
             </a>
@@ -1006,8 +1046,10 @@ export const ContactCards: React.FC<{
   /** A person who runs several of the owners: one card, one call. Their companies are inside it, a tap away. */
   const personCard = (op: Operator, shown: OutreachContact[], open: boolean) => {
     const phones = operatorPhones(op);
-    const call = phones.find(callOk);
-    const text = phones.find((p) => callOk(p) && p.type === 'mobile');
+    // Open the specific company to log a call. A group can span several call records.
+    const linked = op.members.some(m => m.prospectId);
+    const call = linked ? undefined : phones.find(callOk);
+    const text = !linked && phones.find((p) => callOk(p) && p.type === 'mobile');
     const email = operatorEmails(op)[0];
     const waiting = operatorWaiting(op).length;
     const inLeads = op.members.some((m) => m.leadId);
@@ -1215,6 +1257,7 @@ const TryAgain: React.FC<{ cell: OutreachCell; onClick: () => void; disabled: bo
 };
 
 export const ContactSheet: React.FC<{
+  onCall?: CallHandler;
   onAge?: (id:string,age: OutreachContact['ownerAge'])=>void;
   row: OutreachContact | null;
   listId?: string;
@@ -1244,7 +1287,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onCall, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1318,8 +1361,8 @@ export const ContactSheet: React.FC<{
   const canResearch = balanceCents >= researchCents;
   const when = (c: OutreachCell) => (c.at ? ` ${new Date(c.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : '');
   // The buttons: the best number not on the Do Not Call list; a text only to a mobile.
-  const callable = row.phones.find(callOk);
-  const textable = row.phones.find((p) => callOk(p) && p.type === 'mobile');
+  const callable = !row.prospectId && row.phones.find(callOk);
+  const textable = !row.prospectId && row.phones.find((p) => callOk(p) && p.type === 'mobile');
   // The Email button goes to an address the contact check didn't say belongs to someone else.
   const email0 = primaryEmail(row);
   return (
@@ -1329,7 +1372,8 @@ export const ContactSheet: React.FC<{
           {row.why}
           {row.kinds.length ? <span className="text-gray-500"> · {row.kinds.map((k) => WHO_LABEL[k]).join(', ')}</span> : null}
         </p>
-        {row.prospectNotes && <ProspectNotes notes={row.prospectNotes} contact={row.person?.name} />}
+        {row.prospectNotes && !(row.prospectId && historyOnly(row)) && <ProspectNotes notes={row.prospectNotes} contact={row.prospectContactName || row.person?.name} />}
+        {row.prospectContactName && (!prospectGuide(row.prospectNotes) || historyOnly(row)) && <p className="text-sm text-[#8dc2f7]">Saved contact · {row.prospectContactName}</p>}
         {onAge && organizationId && individual(row) && (
           <OwnerAgeEditor key={row.id} row={row} organizationId={organizationId} onUpdate={age => onAge(row.id,age)} />
         )}
@@ -1423,12 +1467,13 @@ export const ContactSheet: React.FC<{
           )}
           <div className="py-3" data-testid="contact-details">
             <div className={label}>Phone & email</div>
-            {row.phones.length > 0 || row.emails.length > 0 ? (
+            <LastCall row={row} />
+            {row.phones.length > 0 || row.emails.length > 0 || row.prospectId ? (
               <ul className="space-y-1">
                 {row.phones.map((p) => (
                   <li key={p.number} className="flex items-baseline gap-2" data-testid="sheet-phone">
                     {/* The number is never broken over two lines: what's said about it wraps beside it instead. */}
-                    {callOk(p) ? (
+                    {!row.prospectId && callOk(p) ? (
                       <a href={`tel:${p.number}`} className={`${link} whitespace-nowrap shrink-0`}>
                         {phoneText(p.number)}
                       </a>
@@ -1465,8 +1510,14 @@ export const ContactSheet: React.FC<{
                   {when(phone.status === 'found' ? phone : email)}
                   {phone.chargedCents ? ` · ${dollars(phone.chargedCents)}` : ''}
                 </li>
-                {(callable || textable || email0) && (
-                  <li className="flex gap-2 pt-2" data-testid="reach">
+                {(callable || textable || email0 || (row.prospectId && onCall)) && (
+                  <li className="flex flex-wrap gap-2 pt-2" data-testid="reach">
+                    {row.prospectId && onCall && (
+                      <ProspectAction row={row} disabled={busy} onCall={() => void run(async () => {
+                        if (noteChanged) await onStatus(row, row.status, note);
+                        onCall(row);
+                      }, 'Couldn’t save your note.')} />
+                    )}
                     {callable && (
                       <a href={`tel:${callable.number}`} className={`${primary} flex-1 justify-center`}>
                         <Phone className="w-4 h-4" /> Call{!forOfficer(callable, row.person?.name) && ' ' + callable.matchedOfficer}

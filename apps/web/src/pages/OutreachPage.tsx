@@ -1,5 +1,9 @@
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import toast from 'react-hot-toast';
+import { prospectGuide } from '../lib/prospectGuide';
+import { OutreachViews } from '../components/outreach/OutreachViews';
+import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
@@ -31,9 +35,9 @@ import { csvName, download, outreachCsv } from '../components/outreach/outreachC
 import { useConfirm } from '../components/common/ConfirmDialog';
 import { fundErrorText, openFundingPage } from '../components/market/WalletBar';
 import { useAuth } from '../contexts/AuthContext';
-import { isSellerResearch, isStaff } from '../lib/roles';
+import { isOutreachCalls, isSellerResearch, isStaff } from '../lib/roles';
 import { DEFAULT_ROWS, FREE_LOOKUPS, MAX_ROWS, cityOf, listOrder } from '../../convex/lib/outreach';
-import { callOk, foundNothing, dueAgain, isSimulated, mailOnly, lookupFields, newSourcesOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
+import { callOk, historyOnly, foundNothing, dueAgain, isSimulated, mailOnly, lookupFields, newSourcesOnly, openToLook, sourceName, STATUS_LABEL } from '../components/outreach/format';
 import { operatorsOf } from '../components/outreach/operators';
 
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -61,7 +65,7 @@ const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => bo
   { value: 'new', label: 'New this week', has: (r) => r.signals.some((x) => x.fresh) },
   /** A code violation, a demolition order or a stalled permit on the property: the warmest calls on any list. */
   { value: 'signal', label: 'Has a signal', has: (r) => r.signals.length > 0 },
-  { value: 'ready', label: 'Ready to call', has: (r) => r.phones.some(callOk) },
+  { value: 'ready', label: 'Ready to call', has: (r) => r.prospectId ? !historyOnly(r) : r.phones.some(callOk) },
   /** A number that is the person's own, or the business's, among the ones worth calling. Shown only when there are some. */
   { value: 'personal', label: 'Personal number', has: (r) => r.phones.some((p) => callOk(p) && p.line === 'personal') },
   { value: 'work', label: 'Work number', has: (r) => r.phones.some((p) => callOk(p) && p.line === 'work') },
@@ -75,9 +79,17 @@ const SHOWS: Array<{ value: Show; label: string; has: (r: OutreachContact) => bo
 /** Owner, company, person or either street, any case. */
 const matches = (r: OutreachContact, q: string) => {
   // The name on the sign too ("KO" finds Kosf II Midland LLC), and the line that says why they're listed (who they bought from).
-  const hay = [r.name, r.brand, r.company, r.person?.name, r.mailing.address, r.property?.address, r.why].filter(Boolean).join('\n').toLowerCase();
+  const hay = [r.name, r.brand, r.company, r.person?.name, r.prospectContactName, r.prospectNotes, r.mailing.address, r.property?.address, r.why].filter(Boolean).join('\n').toLowerCase();
   return hay.includes(q);
 };
+
+/** Use the brief date and rank on business lists. Preserve import order for ties and ordinary rows. */
+function orderForCalls(rows: OutreachContact[]) {
+  return rows.map(row => {
+    const match = prospectGuide(row.prospectNotes)?.priority?.match(/^(\d{1,2}) · (?:(\d{4}-\d{2}-\d{2})\.)?/);
+    return { row, date: match?.[2] ?? '', priority: match ? Number(match[1]) : 100 };
+  }).sort((a, b) => b.date.localeCompare(a.date) || a.priority - b.priority).map(item => item.row);
+}
 
 /** What keeps an owner when its only list is deleted: something of yours on it (as the server's worthKeeping). */
 /** Running lookups' narration (which source is being asked, the turns so far), merged into their running cells. */
@@ -324,6 +336,15 @@ const LoadingRows: React.FC<{ label: string; rows?: number }> = ({ label, rows =
 const OutreachPage: React.FC = () => {
   const { user } = useAuth();
   const location = useLocation();
+  const { selectedOrg } = useContext(OrganizationContext);
+  if (isOutreachCalls(user, location)) {
+    return (
+      <div className="p-4 md:p-6 max-w-3xl text-white space-y-4" data-testid="outreach-calls">
+        <OutreachViews calls org={selectedOrg?.id} />
+        <OutreachCalls />
+      </div>
+    );
+  }
   // Seller research uses public records and staff permissions, independent of a company's contacts and wallet.
   return isSellerResearch(user, location) ? <SellerResearch /> : <OutreachLists />;
 };
@@ -407,11 +428,12 @@ const OutreachLists: React.FC = () => {
   });
   // A list already ordered by parcels skips "most parcels first", so every tap changes the order.
   const ownOrder = lists?.find((l) => l.id === listId);
+  const callList = Boolean(ownOrder?.prospectTrade || (data?.rows.length && data.rows.every(r => r.prospectId)));
   const parcelsFirst = ownOrder ? listOrder(ownOrder.definition).label === 'most properties first' : false;
-  const sortNow: OwnerSort = sort === 'parcels' && parcelsFirst ? 'list' : sort;
-  const listLabel = ownOrder ? listOrder(ownOrder.definition).label.replace(/^\w/, (c) => c.toUpperCase()).replace('properties', 'parcels') : 'Newest first';
+  const sortNow: OwnerSort = sort === 'parcels' && (callList || parcelsFirst) ? 'list' : sort;
+  const listLabel = callList ? 'Call list order' : ownOrder ? listOrder(ownOrder.definition).label.replace(/^\w/, (c) => c.toUpperCase()).replace('properties', 'parcels') : 'Newest first';
   const nextSort = () => {
-    const steps: OwnerSort[] = parcelsFirst ? ['list', 'name'] : ['list', 'parcels', 'name'];
+    const steps: OwnerSort[] = callList || parcelsFirst ? ['list', 'name'] : ['list', 'parcels', 'name'];
     const next = steps[(steps.indexOf(sortNow) + 1) % steps.length];
     setSort(next);
     try {
@@ -446,6 +468,7 @@ const OutreachLists: React.FC = () => {
   const [show, setShow] = useState<Show>('all');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState<OutreachContact | null>(null);
+  const [activeCall, setActiveCall] = useState<{ id: string; view: string }>();
   /** On a phone the staff lines (owners build, data sources) are folded until asked for. */
   const [staffOpen, setStaffOpen] = useState(false);
   // On a phone an open search box takes the list picker's place.
@@ -514,6 +537,12 @@ const OutreachLists: React.FC = () => {
   const viewKey = `${organizationId ?? ''}:${listId ?? 'all'}`;
   const currentKey = useRef(viewKey);
   currentKey.current = viewKey;
+  const callId = activeCall?.view === viewKey ? activeCall.id : undefined;
+  const openCall = isStaff(user) ? (row: OutreachContact) => {
+    if (!row.prospectId) return;
+    setOpen(null);
+    setActiveCall({ id: row.prospectId, view: viewKey });
+  } : undefined;
   const narration = useRef<Narration>(new Map());
   // The lists as they are now, for the live feed's handler (set up once per view) to order a list's new owners by.
   const listsNow = useRef(lists);
@@ -599,6 +628,7 @@ const OutreachLists: React.FC = () => {
   useLayoutEffect(() => {
     setData(seen.current.get(viewKey) ?? null);
     setOpen(null);
+    setActiveCall(undefined);
   }, [viewKey]);
   useEffect(() => {
     if (!organizationId) return;
@@ -792,9 +822,9 @@ const OutreachLists: React.FC = () => {
         ? [...kept].sort((a, b) => b.properties - a.properties || b.totalValueCents - a.totalValueCents || a.name.localeCompare(b.name))
         : sortNow === 'name'
           ? [...kept].sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base', numeric: true }))
-          : kept;
+          : callList ? orderForCalls(kept) : kept;
     return operators.size > 0 ? sorted.map(withRelated) : sorted;
-  }, [data, status, show, query, sortNow, countyNow, countiesOf, justNew, isNewHere, operators]);
+  }, [data, status, show, query, sortNow, callList, countyNow, countiesOf, justNew, isNewHere, operators]);
   /** The county filter's choices: every county, then each with its owners, most first. */
   const countyItems = (close: () => void) =>
     [['all', 'All counties', data?.rows.length ?? 0] as const, ...[...countyCounts.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => [c, countyOf(c).label.replace(/, TX/, ''), n] as const)].map(([value, label, n]) => (
@@ -1357,10 +1387,12 @@ const OutreachLists: React.FC = () => {
 
   if (!organizationId) return <p className="p-6 text-gray-400">Pick a company first.</p>;
 
+  const views = isStaff(user) && <OutreachViews org={organizationId} listId={listId} trade={list?.prospectTrade} />;
   // One owner's sheet.
   const ownerSheet = (
     <ContactSheet
       row={open}
+      onCall={openCall}
       onAge={(id,ownerAge)=>setData(d=>d && {...d,rows:d.rows.map(r=>r.id===id?{...r,ownerAge,ageHints:ownerAge?{seniorRoll:r.ageHints?.seniorRoll}:undefined}:r)})}
       listId={savedListId}
       isLand={list?.definition.who === 'land'}
@@ -1392,6 +1424,7 @@ const OutreachLists: React.FC = () => {
   if (managing)
     return (
       <div className="p-4 md:p-6 space-y-4" data-testid="outreach-page">
+        {views}
         <h1 className="text-2xl font-semibold text-white">Lists</h1>
         <p className="text-sm text-gray-500" data-testid="lists-note">
           Lists keep themselves up to date: when the county's records change, owners who newly match are added. Nobody is taken off.
@@ -1415,6 +1448,7 @@ const OutreachLists: React.FC = () => {
       <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="sr-only">Outreach</h1>
+          {views && !data?.rows.length && <div className="mb-2">{views}</div>}
           {/* On a wide screen the open list's name is the page's title, a tap away from the others. */}
           {lists && lists.length > 0 && !narrow && <ListPicker lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
           {isStaff(user) && (
@@ -1634,7 +1668,7 @@ const OutreachLists: React.FC = () => {
       {data && data.rows.length > 0 && list && (
         <p className="text-xs text-gray-500" data-testid="list-line">
           {/* What's done, what it's turned into and when it was made: who it is is in the title, the order under Name. */}
-          {list.done} worked
+          {callList ? `${data.rows.filter(r => r.prospectLastOutcome).length} of ${data.rows.length} with a logged call` : `${list.done} worked`}
           {list.results && list.results.sent > 0 && (
             <span data-testid="list-results">
               {' '}
@@ -1683,6 +1717,7 @@ const OutreachLists: React.FC = () => {
           data-testid="filter-bar"
         >
           {/* Two lines on every screen: search and status on the first, on the left where the eye starts; the tabs have the second to themselves. On a phone the first line is the list, search and a filter menu. */}
+          {narrow && views && <div className="pt-1">{views}</div>}
           {narrow ? (
             <div className="flex w-full items-center gap-2 py-1.5">
               {lists && lists.length > 0 && !searching && (
@@ -1727,12 +1762,13 @@ const OutreachLists: React.FC = () => {
                 {(close) => countyItems(close)}
               </TextMenu>
             )}
+            {views && <div className="ml-auto pl-1">{views}</div>}
           </div>
           )}
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
           <ChipRow>
             {SHOWS.map((s) =>
-              (s.value === 'needs' || s.value === 'new' || s.value === 'mail' || s.value === 'personal' || s.value === 'work' || s.value === 'replied') && counts[s.value] === 0 ? null : (
+              ((callList && s.value !== show && ['boomers', 'likely', 'senior', 'signal'].includes(s.value)) || s.value === 'needs' || s.value === 'new' || s.value === 'mail' || s.value === 'personal' || s.value === 'work' || s.value === 'replied') && counts[s.value] === 0 ? null : (
                 <button
                   key={s.value}
                   type="button"
@@ -1743,7 +1779,7 @@ const OutreachLists: React.FC = () => {
                     show === s.value ? 'text-white border-[#336699] bg-[#336699]/10' : `border-transparent hover:text-white hover:bg-[#2a2a2a] ${s.value === 'needs' ? 'text-amber-300' : 'text-gray-400'}`
                   }`}
                 >
-                  {s.label} {s.value !== 'all' && <span className={s.value === 'needs' && show !== s.value && counts[s.value] > 0 ? 'text-amber-300/70' : 'text-gray-500'}>{counts[s.value]}</span>}
+                  {callList && s.value === 'ready' ? 'Open calls' : s.label} {s.value !== 'all' && <span className={s.value === 'needs' && show !== s.value && counts[s.value] > 0 ? 'text-amber-300/70' : 'text-gray-500'}>{counts[s.value]}</span>}
                 </button>
               ),
             )}
@@ -1821,6 +1857,7 @@ const OutreachLists: React.FC = () => {
           rows={rows}
           placeOf={placeOf}
           onOpen={setOpen}
+          onCall={openCall}
           onStatus={(row, next) => setContactStatus(row, next, row.note ?? '')}
           onRetry={(row, field) => void lookupOne(row, [field]).catch(() => {})}
           onLead={(row) => void toLeads(row)}
@@ -1836,7 +1873,22 @@ const OutreachLists: React.FC = () => {
           below={barHeight}
           onSort={nextSort}
           onOpen={setOpen}
+          onCall={openCall}
           onRetry={(row, field) => void lookupOne(row, [field]).catch(() => {})}
+        />
+      )}
+      {callId && openCall && (
+        <CallDialog
+          key={`${viewKey}:${callId}`}
+          org={organizationId}
+          id={callId}
+          onClose={() => setActiveCall(undefined)}
+          onDone={(message, id) => {
+            if (!live.current || currentKey.current !== viewKey || id !== callId) return;
+            setActiveCall(undefined);
+            toast.success(message);
+            void load();
+          }}
         />
       )}
       {landView

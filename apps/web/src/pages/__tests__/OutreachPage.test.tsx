@@ -166,7 +166,19 @@ const mockLandAPI = {
     owner: 'Oak Plaza LLC', address: '20 Pine Rd', acres: 6, stage: 'offered', offerCents: 1100000, followUp: '2024-10-19' }], cursor: null })),
 };
 const mockTextNext = jest.fn(async (..._args: unknown[]) => ({ owners: [], leftOut: { stopped: 0, skipped: 0 } }));
+const mockProspect = { id: 'p1', company: 'Example Air', phone: '4325550100', trade: 'commercial hvac', status: 'to_call', place: -1 };
+const mockCalls = {
+  overview: jest.fn(async () => ({
+    company: 'Demo', counts: [{ trade: mockProspect.trade, status: 'to_call', count: 1 }], hours: { open: true },
+    today: { calls: 0, answered: 0, interested: 0 }, script: 'Hi, is this {company}?',
+  })),
+  open: jest.fn(async () => ({ prospect: mockProspect, calls: [] })),
+  list: jest.fn(async () => [mockProspect]),
+  log: jest.fn(async () => null),
+  update: jest.fn(async () => null),
+};
 jest.mock('../../lib/api', () => ({
+  get prospectsAPI() { return mockCalls; },
   ownerTextsAPI: {
     status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, recent: [] }),
     next: (...a: unknown[]) => mockTextNext(...a),
@@ -312,6 +324,86 @@ afterEach(() => {
 });
 
 describe('the Outreach page', () => {
+  function businessList() {
+    lists = [{ ...list, title: 'Commercial HVAC companies', who: 'custom', definition: { who: 'custom', county: 'Texas' }, prospectTrade: mockProspect.trade }];
+    contacts = { ...twoContacts(), rows: [contact('r1', {
+      name: mockProspect.company, company: mockProspect.company, prospectId: 'p1', prospectStatus: 'to_call',
+      phones: [{ number: mockProspect.phone, type: 'unknown', line: 'work', source: 'csv' }],
+    })] };
+  }
+
+  it.each([false, true])('logs an outcome on the linked company and reloads the open list (mobile %s)', async mobile => {
+    narrowScreen = mobile;
+    authUser = { id: 'u1', role: 'super_admin' };
+    businessList();
+    const page = await render('/outreach/l1');
+    const reads = getContacts.mock.calls.length;
+    expect(page.querySelector('a[href^="tel:"]')).toBeNull();
+    await act(async () => page.querySelector<HTMLButtonElement>('[data-testid="prospect-call"]')!.click());
+    await flush();
+    expect(mockCalls.open).toHaveBeenCalledWith('o1', 'p1');
+    expect(mockCalls.log).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="dial"]')?.getAttribute('href')).toBe('tel:+14325550100');
+    expect(document.querySelector('[data-testid="call-script"]')?.textContent).toContain('Example Air');
+    await click('Left voicemail');
+    expect(mockCalls.log).toHaveBeenCalledTimes(1);
+    expect(mockCalls.log).toHaveBeenCalledWith('o1', expect.objectContaining({ id: 'p1', outcome: 'voicemail' }));
+    expect(document.querySelector('[data-testid="dial"]')).toBeNull();
+    expect(getContacts.mock.calls.length).toBeGreaterThan(reads);
+    expect(path).toBe('/outreach/l1');
+    expect(enrich).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('opens Calls for this list’s trade and returns to the same list (mobile %s)', async mobile => {
+    narrowScreen = mobile;
+    authUser = { id: 'u1', role: 'staff' };
+    businessList();
+    const page = await render('/outreach/l1');
+    const switchView = async () => {
+      const links = page.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Outreach views"] a');
+      expect(links).toHaveLength(1);
+      await act(async () => links[0].click());
+      await flush();
+    };
+    await switchView();
+    expect(mockCalls.list).toHaveBeenCalledWith('o1', expect.objectContaining({ tab: 'call', trade: 'commercial hvac' }));
+    expect(page.querySelector('[data-testid="outreach-calls"]')).not.toBeNull();
+    await switchView();
+    expect(path).toBe('/outreach/l1');
+    expect(page.querySelector('[data-testid="prospect-call"]')).not.toBeNull();
+    expect(mockCalls.log).not.toHaveBeenCalled();
+  });
+
+  it('puts the newest dated business brief first, by rank, and lets staff search for a suggested contact', async () => {
+    authUser = { id: 'u1', role: 'staff' };
+    businessList();
+    const business = (name: string, priority: string, ask: string) => contact(name, {
+      name, company: name, prospectId: name, prospectStatus: 'to_call',
+      phones: [{ number: '4325550100', type: 'unknown', line: 'work', source: 'csv' }],
+      prospectNotes: `${priority}. Ask for ${ask}. “Who follows up?”`,
+    });
+    contacts = { ...twoContacts(), rows: [
+      business('Older', '01 · 2026-12-27', 'the owner'),
+      business('Next', '02 · 2026-12-28', 'Sam Lee'),
+      business('First', '01 · 2026-12-28', 'the sales manager'),
+    ] };
+    const page = await render('/outreach/l1');
+    const labels = () => Array.from(page.querySelectorAll('[data-testid="prospect-call"]'), b => b.getAttribute('aria-label')?.split(' · ')[1]);
+    expect(labels()).toEqual(['First', 'Next', 'Older']);
+    expect(page.textContent).not.toContain('Confirmed Boomers');
+    await act(async () => type(page.querySelector<HTMLInputElement>('[data-testid="filter-controls"] input')!, 'lee'));
+    await flush();
+    expect(labels()).toEqual(['Next']);
+  });
+
+  it('keeps ordinary Outreach users out of staff calling tools even with a calls URL', async () => {
+    businessList();
+    const page = await render('/outreach?view=calls');
+    expect(page.querySelector('nav[aria-label="Outreach views"], [data-testid="prospect-call"]')).toBeNull();
+    expect(mockCalls.list).not.toHaveBeenCalled();
+    expect(mockCalls.overview).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('shows call suggestions without changing lookup coverage or replacing a known name (mobile %s)', async mobile => {
     narrowScreen = mobile;
     touchScreen = true;
