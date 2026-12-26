@@ -168,7 +168,7 @@ const mockLandAPI = {
 const mockTextNext = jest.fn(async (..._args: unknown[]) => ({ owners: [], leftOut: { stopped: 0, skipped: 0 } }));
 jest.mock('../../lib/api', () => ({
   ownerTextsAPI: {
-    status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, perDay: 50, recent: [] }),
+    status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, recent: [] }),
     next: (...a: unknown[]) => mockTextNext(...a),
   },
   get landAPI() { return mockLandAPI; },

@@ -10,7 +10,7 @@ jest.mock('../../../lib/api', () => ({
   ownerTextsAPI: { status: jest.fn(), saveTemplate: jest.fn(), next: jest.fn(), check: jest.fn(), sent: jest.fn(), undoSent: jest.fn(), stop: jest.fn() },
 }));
 const api = ownerTextsAPI as jest.Mocked<typeof ownerTextsAPI>;
-const status = (over = {}) => ({ template: { sender: 'Sam', body: TEXT_BODY }, saved: true, sentToday: 3, perDay: 50, recent: [], ...over });
+const status = (over = {}) => ({ template: { sender: 'Sam', body: TEXT_BODY }, saved: true, sentToday: 3, recent: [], ...over });
 const jane = { contactId: 'c1', name: 'Cole Jane', first: 'Jane', address: '3 Oak St', phone: '4325550100', notes: [] };
 const estate = { contactId: 'c2', name: 'Roe Estate', first: '', phone: '4325550101', notes: ['On the Do Not Call list', 'Already in Leads'] };
 
