@@ -42,6 +42,7 @@ import OutreachPage from './pages/OutreachPage';
 import ScoutPage from './pages/ScoutPage';
 import ProspectsPage from './pages/ProspectsPage';
 import ConnectionsPage from './pages/ConnectionsPage';
+import DataSourcesPage from './pages/DataSourcesPage';
 import { ToolsGate } from './components/market/tools';
 import FundAccountPage from './pages/FundAccountPage';
 import JobApplyPage from './pages/JobApplyPage';
@@ -316,6 +317,16 @@ function AppRoutes() {
           <StaffRoute>
             <DashboardLayout fullWidth={true}>
               <ProspectsPage />
+            </DashboardLayout>
+          </StaffRoute>
+        }
+      />
+      <Route
+        path="/outreach/sources"
+        element={
+          <StaffRoute>
+            <DashboardLayout fullWidth={true}>
+              <DataSourcesPage />
             </DashboardLayout>
           </StaffRoute>
         }

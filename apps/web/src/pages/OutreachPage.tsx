@@ -5,7 +5,7 @@ import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSq
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
-import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type OutreachSource, type ProviderBudget, type SourceRetry, type TracerfyBalance } from '../lib/api';
+import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type ProviderBudget, type SourceRetry } from '../lib/api';
 import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
 import { LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
@@ -17,9 +17,6 @@ import { inMoney, landTotals, rememberList, UNLISTED } from '../components/outre
 import { mergeChanged, type ViewOf } from '../components/outreach/liveMerge';
 import { ListsOverview } from '../components/outreach/ListsOverview';
 import { AgeCheckSheet } from '../components/outreach/AgeCheckSheet';
-import { SavedMatches } from '../components/outreach/SavedMatches';
-import { TregProviders } from '../components/outreach/TregProviders';
-import { LookupOrder } from '../components/outreach/LookupOrder';
 import { CampaignImport } from '../components/outreach/CampaignImport';
 import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
@@ -28,7 +25,7 @@ import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { LookupCosts } from '../components/outreach/LookupCosts';
-import { approveLookup, useLookupConfirmation } from '../components/outreach/providerBudget';
+import { useLookupConfirmation } from '../components/outreach/providerBudget';
 import { LookupProgress } from '../components/outreach/LookupProgress';
 import { csvName, download, outreachCsv } from '../components/outreach/outreachCsv';
 import { useConfirm } from '../components/common/ConfirmDialog';
@@ -146,226 +143,6 @@ function pruneGone(c: OutreachContacts, gone: Gone): OutreachContacts {
   }
   return { ...c, rows };
 }
-
-const sourceTime = (iso: string) => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-
-const TracerfyCredits = () => {
-  const [busy, setBusy] = useState(false);
-  const [balance, setBalance] = useState<TracerfyBalance | null>(null);
-  const check = async () => {
-    setBusy(true);
-    try {
-      setBalance(await outreachAPI.tracerfyBalance());
-    } catch {
-      setBalance({ status: 'unavailable', checkedAt: new Date().toISOString() });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <>
-      <button type="button" className="text-[#7fb0e0] hover:text-white disabled:text-gray-400" disabled={busy} onClick={check}>
-        {busy ? 'Checking…' : balance ? 'Refresh balance' : 'Check balance'}{!busy && ' · Free'}
-      </button>
-      <span role="status" className="text-gray-300 tabular-nums">
-        {balance?.status === 'ok' ? (
-          <>
-            {balance.credits.toLocaleString('en-US')} {balance.credits === 1 ? 'credit' : 'credits'} shared with DNC
-            {' · '}Checked <time dateTime={balance.checkedAt}>{sourceTime(balance.checkedAt)}</time>
-          </>
-        ) : balance ? (
-          <span className="text-amber-300">
-            {balance.status === 'missing' ? 'Tracerfy key missing.' : balance.status === 'unauthorized' ? 'Check the Tracerfy API key.' : 'Balance unavailable. Try again later.'}
-          </span>
-        ) : null}
-      </span>
-    </>
-  );
-};
-
-/** The lookup order and this organization's source results are staff only. */
-const SourcesPanel: React.FC<{ organizationId: string; list?: OutreachListSummary; rows: OutreachContact[] }> = ({ organizationId, list, rows }) => {
-  const [sources, setSources] = useState<OutreachSource[] | null>();
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    setSources(undefined);
-    outreachAPI
-      .sources(organizationId)
-      .then((rows) => { if (current) setSources(rows); })
-      .catch(() => { if (current) setSources(null); });
-    return () => { current = false; };
-  }, [organizationId, open]);
-  const FIELD: Record<OutreachField, string> = { person: 'decision maker', phone: 'phone', email: 'email', research: 'research' };
-  return (
-    <div className="contents" data-testid="sources-panel">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="text-[#7fb0e0] hover:text-white">
-        {open ? 'Hide data sources' : 'Data sources'}
-      </button>
-      {open && sources && <LookupOrder sources={sources} />}
-      {open && sources && (
-        <ul aria-label="Connections and results" className="basis-full min-w-0 bg-[#121212] border border-t-0 border-[#333333] divide-y divide-[#333333]">
-          {sources.map((s) => (
-            <li key={s.name} className="px-3 py-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <span className="text-gray-300">
-                {sourceName(s.name)}
-              </span>
-              <span className={s.connected ? 'text-[#7fb0e0]' : 'text-amber-300'}>{s.connected ? (s.name === 'exa' ? 'Keyless' : 'Connected') : 'Not connected'}</span>
-              {s.stats.map((st) => (
-                <span key={st.field} className="tabular-nums">
-                  {FIELD[st.field]}: {st.hits} / {st.attempts}
-                  {st.attempts ? ` (${Math.round((st.hits / st.attempts) * 100)}%)` : ''}
-                  {st.chargedCents ? ` · ${dollars(st.chargedCents)}` : ''}
-                </span>
-              ))}
-              {(s.name === 'exa' || s.name === 'treg') && (
-                <span className="text-gray-400">
-                  Free searches only. Standard Outreach pricing still applies.
-                  {s.name === 'treg' && !s.connected && ' Add TREG_TOKEN in Convex to enable Treg.'}
-                </span>
-              )}
-              {s.name === 'treg' && <TregProviders rows={s.tregActivity} />}
-              {s.name === 'tracerfy' && s.connected && <TracerfyCredits />}
-              {s.outOfCredit && (
-                <span className="basis-full text-amber-300" data-testid="source-credit">
-                  {s.name === 'tracerfy'
-                    ? `Lookup hold since ${sourceTime(s.outOfCredit)}. Checking the balance won’t restart lookups.`
-                    : s.name === 'usaskips'
-                    ? `Lookup hold since ${sourceTime(s.outOfCredit)}. After adding credits, use Find phones & emails again. One owner checks the account first. Once that works, run it again for the rest.`
-                    : `Lookup hold since ${sourceTime(s.outOfCredit)}. After adding credits, retry failed lookups manually.`}
-                </span>
-              )}
-              {!s.outOfCredit && s.stats.some((st) => st.problem) && (
-                <span className="basis-full text-amber-300" data-testid="source-problem">
-                  Needs attention: {s.stats.find((st) => st.problem)!.problem}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {open && sources === undefined && <span className="basis-full text-gray-400" role="status">Loading data sources…</span>}
-      {open && sources === null && <span className="basis-full" role="alert">The sources couldn't be read.</span>}
-      {open && list && (
-        <>
-          {list.definition.companyOwned && <SavedMatches organizationId={organizationId} listId={list.id} rows={rows} />}
-          <RetryFailed organizationId={organizationId} listId={list.id} />
-          <TryNewSources organizationId={organizationId} listId={list.id} />
-        </>
-      )}
-    </div>
-  );
-};
-
-/** Staff preview the selected list and confirm before retrying missing fields. */
-const TryNewSources: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
-  const [count, setCount] = useState<{ asked: number; more: boolean; sources: string[] } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-  const names = (sources: string[]) => sources.map(sourceName).join(' and ') || 'the new sources';
-  const go = async (dryRun: boolean) => {
-    const approved = dryRun ? null : approveLookup();
-    setBusy(true);
-    setNote(null);
-    try {
-      const out = approved
-        ? await outreachAPI.retryNewSources(organizationId, false, listId, approved)
-        : await outreachAPI.retryNewSources(organizationId, true, listId);
-      if (dryRun) setCount(out.asked ? out : null);
-      else setCount(null);
-      setNote(
-        dryRun
-          ? out.asked
-            ? null
-            : 'No previous misses on this list qualify for a newly connected source.'
-          : `Retrying lookups for ${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner' : 'owners'}.${out.more ? ' Review the remaining owners when these finish.' : ''}`,
-      );
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="basis-full mt-2 flex flex-wrap items-center gap-2" data-testid="try-new-sources">
-      {count ? (
-        <>
-          <span className="text-amber-200">
-            Try {names(count.sources)} for {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
-          </span>
-          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#336699] text-white text-sm font-medium disabled:opacity-50">
-            {busy ? 'Starting…' : 'Start retry'}
-          </button>
-          <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
-            Cancel
-          </button>
-        </>
-      ) : (
-        <>
-          <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
-            {busy ? 'Counting…' : 'Try new sources on owners that came back empty'}
-          </button>
-          <span className="text-sm text-gray-400">Connecting a source won’t restart past lookups. Review the count and spending cap first.</span>
-        </>
-      )}
-      {note && <span role="status">{note}</span>}
-    </div>
-  );
-};
-
-/** Staff review the owner count before retrying failed phone or email fields. */
-const RetryFailed: React.FC<{ organizationId: string; listId: string }> = ({ organizationId, listId }) => {
-  const [count, setCount] = useState<{ asked: number; more: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-  const go = async (dryRun: boolean) => {
-    const approved = dryRun ? null : approveLookup();
-    setBusy(true);
-    setNote(null);
-    try {
-      const out = approved
-        ? await outreachAPI.retryFailed(organizationId, false, listId, approved)
-        : await outreachAPI.retryFailed(organizationId, true, listId);
-      setCount(dryRun && out.asked ? out : null);
-      setNote(
-        !out.asked
-          ? 'No failed phone or email lookups to retry on this list.'
-          : dryRun
-            ? null
-            : `Retrying failed lookups for ${out.asked.toLocaleString('en-US')} ${out.asked === 1 ? 'owner' : 'owners'}.${out.more ? ' Retry the remaining owners when these finish.' : ''}`,
-      );
-    } catch (e) {
-      setNote(e instanceof Error ? e.message : "That didn't work. Try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="basis-full mt-2 flex flex-wrap items-center gap-2" data-testid="retry-failed">
-      {count ? (
-        <>
-          <span className="text-amber-200">
-            Retry just the failed fields (phone, email or both) for {count.asked.toLocaleString('en-US')}
-            {count.more ? '+' : ''} {count.asked === 1 ? 'owner' : 'owners'} on this list? Retrying may use provider credits. No Outreach wallet charge.
-          </span>
-          <button type="button" disabled={busy} onClick={() => void go(false)} className="px-3 py-1.5 rounded bg-[#e2b350] text-black text-sm font-medium disabled:opacity-50">
-            {busy ? 'Starting…' : 'Yes, retry them'}
-          </button>
-          <button type="button" disabled={busy} onClick={() => setCount(null)} className="px-2 py-1.5 text-sm text-gray-300">
-            Cancel
-          </button>
-        </>
-      ) : (
-        <button type="button" disabled={busy} onClick={() => void go(true)} className="px-3 py-1.5 rounded border border-[#333333] text-sm text-gray-200 disabled:opacity-50">
-          {busy ? 'Counting…' : 'Retry failed lookups'}
-        </button>
-      )}
-      {note && <span role="status">{note}</span>}
-    </div>
-  );
-};
 
 /**
  * One line of filters that never wraps: when they don't fit, the row slides
@@ -1655,7 +1432,9 @@ const OutreachLists: React.FC = () => {
                 <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Seller filters
                 </Link>
-                <SourcesPanel key={viewKey} organizationId={organizationId} list={list} rows={scope} />
+                <Link to={`/outreach/sources${list ? `?list=${encodeURIComponent(list.id)}` : ''}`} className="text-[#7fb0e0] hover:text-white">
+                  Data sources
+                </Link>
               </div>
             </div>
           )}
