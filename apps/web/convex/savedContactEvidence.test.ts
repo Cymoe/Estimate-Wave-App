@@ -129,7 +129,7 @@ test("a covered miss, a different historical address, and a wrong identity never
 });
 
 test.each([[{ person: { ...found, isDeceased: true } }, true], [{ opted_out: true, person: {} }, true],
-  [{ person: { ...found, first_name: "Pat" } }, false], [{ isError: false }, false],
+  [{ person: { ...found, first_name: "Pat" } }, false], [{ isError: false, results: [found] }, false],
 ])("a doubtful reply rules out its own source, and a do-not-pursue reply stops the lookup (%#)", async (data, stop) => {
   const { run, save, network } = await fixture();
   await save("enformion", data);
@@ -153,6 +153,12 @@ test.each([
   const result = await run();
   expect(result.review).toEqual(["enformion"]);
   expect(result.vendor).toBeUndefined();
+});
+
+test("a saved EnformionGO reply that found nobody is a finished search, not a doubt", async () => {
+  const { run, save } = await fixture();
+  await save("enformion", { isError: false, message: "", error: { inputErrors: [], warnings: [] } });
+  expect(await run()).toMatchObject({ covered: ["enformion"], review: [] });
 });
 
 test("one job reads each archive once, while officer identity and expiry are evaluated per attempt", async () => {

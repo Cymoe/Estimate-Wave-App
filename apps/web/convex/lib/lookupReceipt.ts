@@ -63,11 +63,22 @@ function matchPerson(input: TraceInput, records: RecordValue[], strict = false) 
   return person;
 }
 
+/** Contact/Enrich found nobody: it says so, and nothing in the reply names or reaches anyone. Only matches are billed. */
+function noEnformionMatch(response: RecordValue) {
+  const { person, isError, message, error } = response;
+  if (response.suppressed || response.opted_out) return false;
+  const holds = (v: unknown): boolean => Array.isArray(v) ? v.some(holds) : object(v) ? Object.values(v).some(holds) : v != null && v !== "" && v !== false && v !== 0;
+  if (holds(person) || records(response).some(r => ["persons", "people", "results", "candidates", "phones", "emails"].some(key => holds(r[key])))) return false;
+  if (isError) return /\bno\b[^.]*\bmatch/i.test(JSON.stringify([message, object(error) && error.warnings])) && !(object(error) && holds(error.inputErrors));
+  return isError === false || person === null;
+}
+
 // Contact/Enrich returns its best suggestion. A name-free or conflicted
 // suggestion is not enough evidence to publish the contact on this owner.
 export function isAmbiguousEnformion(input: TraceInput, body: unknown): boolean {
   try {
     const response: unknown = typeof body === "string" ? JSON.parse(body) : body;
+    if (object(response) && noEnformionMatch(response)) return false;
     if (!object(response) || response.isError || response.persons != null || response.suppressed || response.opted_out)
       return true;
     return response.person !== null && !matchPerson(input, rows([response.person]), true);
@@ -352,7 +363,7 @@ export async function analyzeReceipt(
       if (source === "batchdata" && Array.isArray(persons) && !persons.length) return result;
       if (source === "enformion") {
         if (isAmbiguousEnformion(input, response)) return problem(identity);
-        if (response.person === null) return result;
+        if (noEnformionMatch(response)) return { ...result, billed: "miss" };
       }
       const person = matchPerson(input, rows(persons), source !== "batchdata");
       if (!person) return problem(identity);
