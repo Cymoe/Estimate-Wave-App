@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { issue, replyKey, seal, sealReply, unseal } from "./research-envelope.mjs";
 import { researchRequest } from "./research-list.mjs";
 import { runResearch } from "./research-runner.mjs";
+import { todayNotices, todayReceipt } from "./research-today.mjs";
 
 const day = { company: "Webb Leads", date: "2028-02-29" };
 const morning = { ...day, mode: "morning" };
@@ -28,6 +29,45 @@ const activity = { ...base, rows: [
 const today = "--prospect-today";
 const replenish = "--replenish-hvac";
 const sensitive = /Webb Leads|Example Air|Alex Example|example\.test|43255501|Midland|Review proposal/;
+
+test("five long morning and afternoon rows survive reordered GitHub notices, and damaged replies fail closed", async () => {
+  const rows = ["Midland", "Odessa", "Dallas", "Austin", "Houston"].map((city, i) => ({
+    ...brief.rows[0], city, company: "Example Air Commercial Services of " + city, phone: String(4325550100 + i),
+    email: "sales" + i + "@example.test", personSource: source + "/commercial-maintenance-director",
+    emailSource: "https://example.test/contact/commercial-service/" + city,
+    notes: notes + " This office handles replacement estimates, maintenance contracts and multi-site commercial work in " +
+      city + ". Ask how they track approvals when several buildings need equipment repairs at once. https://example.test/service/" + city,
+    nextAction: "Review proposal with the service manager and confirm the building owner's maintenance renewal date.",
+  }));
+  const notices = async (envelope, result) => {
+    const output = await runResearch("mock", envelope, () => result, { splitToday: true });
+    if (envelope) assert.ok(Array.isArray(output) && output.length > 1);
+    else assert.deepEqual(todayNotices(output), [output]);
+    return [].concat(output).map(part => "Research " + part);
+  };
+  for (const mode of ["morning", "afternoon"]) {
+    const result = { ...base, rows: mode === "morning" ? rows : rows.map(r => ({ ...r, attempts: 1, outcome: "voicemail" })) };
+    const run = change => researchRequest({ ...day, mode }, today, async envelope => {
+      const parts = await notices(envelope, result);
+      for (const part of parts) {
+        assert.ok(Buffer.byteLength(part) < 4096);
+        assert.doesNotMatch(part, sensitive);
+      }
+      if (!envelope) return todayReceipt(parts);
+      assert.ok(Buffer.byteLength(parts.join("")) > 4096);
+      return todayReceipt(await change(parts, envelope));
+    });
+    assert.deepEqual(JSON.parse(await run(parts => parts.reverse())), result);
+    await assert.rejects(run(parts => parts.slice(1)));
+    await assert.rejects(run(parts => [...parts, parts[0]]));
+    await assert.rejects(run(parts => [parts[0].slice(0, -1), ...parts.slice(1)]));
+    await assert.rejects(run(parts => [parts[0].slice(0, -1) + (parts[0].endsWith("A") ? "B" : "A"), ...parts.slice(1)]));
+    await assert.rejects(run(async (parts, envelope) => {
+      const other = await notices(envelope, result);
+      return [other[0], ...parts.slice(1)];
+    }));
+  }
+});
 
 test("each daily mode invokes only its scoped operation and returns a private receipt", async () => {
   for (const [mode, input, name, result] of [

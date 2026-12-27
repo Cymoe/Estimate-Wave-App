@@ -4,7 +4,7 @@ import { issue, sealReply, unseal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactReplyKey, validateContactResult, validateContactWrite } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
-import { validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { todayNotices, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -13,7 +13,7 @@ function packet(sealed) {
   return Buffer.from(sealed, "utf8").toString("base64url");
 }
 
-export async function runResearch(key, envelope, invoke) {
+export async function runResearch(key, envelope, invoke, { splitToday = false } = {}) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
@@ -31,7 +31,8 @@ export async function runResearch(key, envelope, invoke) {
       : invoke(mode === "morning" ? "webbSales:dailyBrief" : "webbSales:dailyCheck", { company, date });
     if (replenish) validateReplenishResult(request, result);
     else validateTodayResult(request, result);
-    return "sealed " + packet(await sealReply(replyTo, result));
+    const message = "sealed " + packet(await sealReply(replyTo, result));
+    return !replenish && splitToday ? todayNotices(message) : message;
   }
   if (Object.hasOwn(input, "prospectContacts") || Object.hasOwn(input, "prospectGaps")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
@@ -119,10 +120,12 @@ async function run() {
     // Never relay CLI output or validation errors to a public log.
     if (result.status !== 0) throw Error();
     return JSON.parse(result.stdout);
-  });
+  }, { splitToday: true });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) run()
-  .then((message) => console.log("::notice::Research " + message))
+  .then((output) => {
+    for (const message of [output].flat()) console.log("::notice::Research " + message);
+  })
   .catch(() => {
     console.error(
       "Research request failed. Check scope, duplicates and saved drafts before retrying.",

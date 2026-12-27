@@ -9,7 +9,7 @@ import { replyKey, seal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
-import { validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { todayReceipt, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -26,7 +26,7 @@ function api(path, body) {
   );
   return result.trim() ? JSON.parse(result) : null;
 }
-async function dispatch(envelope = "", expectedSha) {
+async function dispatch(envelope = "", expectedSha, today = false) {
   if (expectedSha && api("git/ref/heads/main").object.sha !== expectedSha)
     throw Error();
   const request = randomUUID();
@@ -51,6 +51,7 @@ async function dispatch(envelope = "", expectedSha) {
       (a) =>
         a.annotation_level === "notice" && a.message.startsWith("Research "),
     );
+    if (today) return todayReceipt(notes.map(note => note.message));
     if (notes.length !== 1) throw Error();
     return notes[0].message;
   }
@@ -189,14 +190,14 @@ function privateFile(fd) {
 }
 
 // Only use an unmodified client matching the owner workflow on main.
-function trustedDispatch() {
+function trustedDispatch(mode) {
   const git = (...args) => execFileSync("git", args, {
     cwd: new URL(".", import.meta.url), encoding: "utf8", stdio: "pipe",
   }).trim();
   if (git("status", "--porcelain", "--", "research*.mjs")) throw Error();
   const head = git("rev-parse", "HEAD");
   if (!/^[0-9a-f]{40}$/.test(head)) throw Error();
-  return envelope => dispatch(envelope, head);
+  return envelope => dispatch(envelope, head, mode === "--prospect-today");
 }
 
 async function main() {
@@ -209,7 +210,7 @@ async function main() {
   const raw = JSON.parse(readFileSync(0, "utf8"));
   const daily = mode === "--prospects" && Object.hasOwn(raw, "contacts");
   if (daily) privateFile(0);
-  const result = await researchRequest(raw, mode, restricted || daily ? trustedDispatch() : dispatch);
+  const result = await researchRequest(raw, mode, restricted || daily ? trustedDispatch(mode) : dispatch);
   if (privateOutput) privateFile(1);
   writeFileSync(1, result + "\n");
 }

@@ -64,3 +64,38 @@ export function validateReplenishResult(input, result) {
   receipt(input, result, "added");
   if (result.added !== input.contacts.length || result.added > result.replenished || result.added > result.remaining) throw Error();
 }
+
+// GitHub truncates a check annotation at 4096 characters. Split only the
+// already sealed Today response. Reassemble by position within a single
+// verified job before passing it to the existing authenticated reply reader.
+const partSize = 4000;
+const maxPacket = 43000;
+export function todayNotices(message) {
+  if (/^key [A-Za-z0-9_-]+$/.test(message) && message.length <= partSize) return [message];
+  const packet = /^sealed ([A-Za-z0-9_-]+)$/.exec(message)?.[1];
+  if (!packet || packet.length > maxPacket) throw Error();
+  if (packet.length <= partSize) return [message];
+  const total = Math.ceil(packet.length / partSize);
+  return Array.from({ length: total }, (_, i) =>
+    `today ${i + 1}/${total} ${packet.length} ${packet.slice(i * partSize, (i + 1) * partSize)}`);
+}
+
+export function todayReceipt(notices) {
+  if (notices.length === 1 && /^Research (?:key|sealed) [A-Za-z0-9_-]{1,4000}$/.test(notices[0]))
+    return notices[0];
+  if (notices.length < 2 || notices.length > Math.ceil(maxPacket / partSize)) throw Error();
+  const parts = new Map();
+  let length;
+  for (const notice of notices) {
+    const match = /^Research today ([1-9]\d?)\/([1-9]\d?) ([1-9]\d{3,4}) ([A-Za-z0-9_-]+)$/.exec(notice);
+    if (!match) throw Error();
+    const [, index, count, size, part] = match;
+    const position = Number(index);
+    length ??= Number(size);
+    if (Number(size) !== length || length > maxPacket || Math.ceil(length / partSize) !== notices.length ||
+      Number(count) !== notices.length || position > notices.length || parts.has(position) ||
+      part.length !== Math.min(partSize, length - (position - 1) * partSize)) throw Error();
+    parts.set(position, part);
+  }
+  return "Research sealed " + Array.from({ length: notices.length }, (_, i) => parts.get(i + 1)).join("");
+}
