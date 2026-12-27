@@ -17,6 +17,8 @@ import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
 import { dropOwner, filing, hasOutreachBrief, roomFor } from "./outreach";
 import { dailyAccount, salesNavigation } from "./lib/webbLeads";
+import { officeKey, remainingHvac, todayPlan } from "./lib/hvacPool";
+import { prepareSmartRow } from "./lib/smartImport";
 import { toolsUnlocked } from "./lib/tools";
 import { prospectGuide } from "./lib/prospectGuide";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
@@ -288,12 +290,7 @@ export const loadList = internalMutation({
     if (contacts) {
       const batch = await dailyBatch(ctx, company, importId, csv, contacts);
       if (batch.existing) return { state: "existing" };
-      // File only new offices. Save both sourced fields in this same transaction
-      // through the same checks as a reviewed contact fill.
-      const offices = batch.rows.map(r => ({ ...r, email: undefined }));
-      const result = await addRows(ctx, batch.callerId, batch.organizationId, importId, offices);
-      if (result.added !== offices.length) fail("INVALID", "Review blocked or duplicate offices");
-      await saveContacts(ctx, await gapPlan(ctx, batch.request));
+      await fileNewOffices(ctx, batch, importId);
       return { state: "created" };
     }
     const { rows } = readProspects(csv);
@@ -636,6 +633,71 @@ async function dailyBatch(ctx: QueryCtx, company: string, importId: string, csv:
   }
   return { organizationId, callerId, rows, request, existing: here > 0 };
 }
+
+/** Save both sourced fields in this transaction through the reviewed contact checks. */
+async function fileNewOffices(ctx: MutationCtx, batch: Awaited<ReturnType<typeof dailyBatch>>, importId: string) {
+  const offices = batch.rows.map(r => ({ ...r, email: undefined }));
+  const result = await addRows(ctx, batch.callerId, batch.organizationId, importId, offices);
+  if (result.added !== offices.length) fail("INVALID", "Review blocked or duplicate offices");
+  await saveContacts(ctx, await gapPlan(ctx, batch.request));
+}
+
+// The stock import cannot merge branches or bring a decline back on another line.
+// Scan this account only, including unlisted offices and alternate phone numbers
+// that are not represented in the primary-phone index.
+async function requireNewBusinesses(ctx: QueryCtx, organizationId: Id<"organizations">, rows: ProspectRow[]) {
+  const names = new Set(rows.map(officeKey));
+  const phones = new Set(rows.map(r => r.phone));
+  const emails = new Set(rows.map(r => r.email!));
+  const duplicate = () => fail("INVALID", "Choose distinct new companies, office phones and business emails.");
+  if (names.has("") || names.size !== rows.length || phones.size !== rows.length || emails.size !== rows.length) duplicate();
+  for await (const p of ctx.db.query("prospects").withIndex("by_phone", q => q.eq("organizationId", organizationId))) {
+    if (names.has(officeKey(p)) || phones.has(p.phone) || (p.email && emails.has(p.email.toLowerCase()))) duplicate();
+  }
+  for await (const c of ctx.db.query("outreachContacts").withIndex("by_organization", q => q.eq("organizationId", organizationId))) {
+    if (names.has(officeKey({ company: c.company ?? c.name })) || c.phones?.some(p => phones.has(normalizePhone(p.number) ?? "")) ||
+        c.emails?.some(e => emails.has(e.email.toLowerCase()))) duplicate();
+  }
+}
+
+/** Top up the uncalled HVAC pool only after today's five have been frozen.
+ * Reading and updating that same day record serializes concurrent agents. */
+export const replenishHvac = internalMutation({
+  args: { company: v.string(), date: v.string(), csv: v.string(), contacts: v.array(gapEdit) },
+  returns: v.object({ date: v.string(), added: v.number(), remaining: v.number(), replenished: v.number() }),
+  handler: async (ctx, { company, date, csv, contacts }) => {
+    if (date !== centralDay(Date.now())) fail("INVALID", "Use today's date in Chicago.");
+    const importId = "hvac-stock-" + date;
+    const batch = await dailyBatch(ctx, company, importId, csv, contacts);
+    if (batch.existing) fail("INVALID", "These companies have already been added.");
+    const { organizationId } = batch;
+    const day = await todayPlan(ctx, organizationId, date);
+    if (!day) fail("INVALID", "Prepare today's assignments first.");
+    const added = batch.rows.length;
+    const replenished = day.replenished + added;
+    if (!Number.isSafeInteger(day.replenished) || day.replenished < 0 || replenished > 5)
+      fail("INVALID", "This would exceed today's five new companies.");
+    const before = await remainingHvac(ctx, organizationId);
+    if (before + added > 50) fail("INVALID", "This would exceed 50 uncalled HVAC companies.");
+    await requireNewBusinesses(ctx, organizationId, batch.rows);
+    const rows = batch.rows.map((row, i) => {
+      const { person, email } = contacts[i];
+      const { issues } = prepareSmartRow({ ...row, person: person!.name, title: person!.title,
+        emailKind: email!.kind, sources: [person!.source, email!.source] });
+      if (issues.length) fail("INVALID", issues[0]);
+      // These are reserves, even if an agent copied a prior brief's ranking.
+      const priority = prospectGuide(row.notes)?.priority;
+      const notes = priority ? row.notes!.slice(priority.length + 1) : row.notes;
+      return { ...row, notes, tier: undefined, reviews: undefined };
+    });
+    await fileNewOffices(ctx, { ...batch, rows }, importId);
+    const remaining = await remainingHvac(ctx, organizationId);
+    if (remaining !== before + added || (await gapPlan(ctx, batch.request)).some(r => r.status !== "verified"))
+      fail("INVALID", "The new HVAC contacts could not be verified.");
+    await ctx.db.patch(day._id, { replenished });
+    return { date, added, remaining, replenished };
+  },
+});
 
 /** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
 export const dailyActivity = internalQuery({

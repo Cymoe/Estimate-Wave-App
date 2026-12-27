@@ -1349,9 +1349,18 @@ export default defineSchema({
     .index("by_phone", ["organizationId", "phone"])
     .index("by_status_and_place", ["organizationId", "status", "place"])
     .index("by_trade_and_place", ["organizationId", "trade", "status", "place"])
+    .index("by_trade_first_call", ["organizationId", "trade", "status", "lastCalledAt", "createdAt"])
     .index("by_import", ["organizationId", "importId", "lastCalledAt"])
     .index("by_business_email", ["organizationId", "email"])
     .searchIndex("search_company", { searchField: "company", filterFields: ["organizationId"] }),
+
+  // One ordered assignment per Central date. Never copy a phone, name, or notes here.
+  webbSalesDays: defineTable({
+    organizationId: v.id("organizations"),
+    date: v.string(),
+    prospectIds: v.array(v.id("prospects")),
+    replenished: v.number(),
+  }).index("by_day", ["organizationId", "date"]),
 
   // The platform owner's sales records. Financial fields never travel with ordinary prospect reads.
   webbSalesDeals: defineTable({

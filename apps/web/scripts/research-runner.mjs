@@ -4,6 +4,7 @@ import { issue, sealReply, unseal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactReplyKey, validateContactResult, validateContactWrite } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
+import { validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -16,6 +17,22 @@ export async function runResearch(key, envelope, invoke) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
+  if (Object.hasOwn(input, "prospectToday") || Object.hasOwn(input, "replenishHvac")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
+    const replenish = Object.hasOwn(input, "replenishHvac");
+    const request = replenish ? input.replenishHvac : input.prospectToday;
+    if (replenish) validateReplenishInput(request);
+    else validateTodayInput(request);
+    validateContactReplyKey(replyTo);
+    await sealReply(replyTo, {}); // Ensure a usable return channel before either mutation.
+    const { company, date, mode } = request;
+    const result = replenish
+      ? invoke("prospects:replenishHvac", request)
+      : invoke(mode === "morning" ? "webbSales:dailyBrief" : "webbSales:dailyCheck", { company, date });
+    if (replenish) validateReplenishResult(request, result);
+    else validateTodayResult(request, result);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
   if (Object.hasOwn(input, "prospectContacts") || Object.hasOwn(input, "prospectGaps")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
     const gaps = Object.hasOwn(input, "prospectGaps");

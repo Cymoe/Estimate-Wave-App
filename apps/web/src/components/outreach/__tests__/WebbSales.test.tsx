@@ -7,7 +7,7 @@ import { isWebbSales } from '../../../lib/webbSales';
 
 jest.mock('../../../lib/api', () => ({
   prospectsAPI: { log: jest.fn(), list: jest.fn() },
-  webbSalesAPI: { workspace: jest.fn(), save: jest.fn() },
+  webbSalesAPI: { startToday: jest.fn(), workspace: jest.fn(), save: jest.fn() },
 }));
 jest.mock('../OutreachCalls', () => ({ CallDialog: () => <div>Full call history</div> }));
 
@@ -21,6 +21,7 @@ const deal = { stage: 'pilot_paid' as const, nextAt: '2027-01-04T15:30:00Z', nex
   pilotPaidAt: '2027-01-01T15:30:00Z', updatedAt: 'version-1' };
 const base: SalesWorkspace = { today: [office, second], pipeline: [], callsDone: 0, pilotCash: 0, activeMrr: 0, hours: { open: true } };
 const workspace = jest.mocked(webbSalesAPI.workspace);
+const startToday = jest.mocked(webbSalesAPI.startToday);
 const save = jest.mocked(webbSalesAPI.save);
 const log = jest.mocked(prospectsAPI.log);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,6 +55,7 @@ async function show(view: 'today' | 'pipeline' = 'today') {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  startToday.mockResolvedValue(null);
   workspace.mockResolvedValue(base);
   save.mockResolvedValue(null);
 });
@@ -63,6 +65,60 @@ test('only an explicit server flag selects the workspace', () => {
   expect(isWebbSales(account)).toBe(false);
   expect(isWebbSales({ id: '', webbSales: true })).toBe(false);
   expect(isWebbSales({ id: 'internal', webbSales: true })).toBe(true);
+});
+
+test('Today waits for the shared plan, reuses it on refresh, and keeps the server order', async () => {
+  jest.useFakeTimers().setSystemTime(new Date('2027-01-04T15:00:00Z'));
+  let finish!: (result: null) => void;
+  startToday.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  workspace.mockResolvedValue({ ...base, today: [second, office] });
+  await show();
+  expect(startToday).toHaveBeenCalledWith('internal');
+  expect(workspace).not.toHaveBeenCalled();
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(workspace).not.toHaveBeenCalled();
+  await act(async () => { finish(null); });
+  expect(workspace).toHaveBeenCalledTimes(1);
+  const queue = document.querySelectorAll('[aria-label="Call queue"] button');
+  expect(queue[0].textContent).toContain('Mesa Air');
+  expect(queue[1].textContent).toContain('Basin Mechanical');
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(startToday).toHaveBeenCalledTimes(1);
+  expect(workspace).toHaveBeenCalledTimes(2);
+});
+
+test('Pipeline only reads and a late Today response cannot replace it', async () => {
+  await show('pipeline');
+  expect(startToday).not.toHaveBeenCalled();
+  let finish!: (result: null) => void;
+  startToday.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await show();
+  expect(text()).toContain('Loading your sales workspace');
+  await show('pipeline');
+  await act(async () => { finish(null); });
+  expect(startToday).toHaveBeenCalledTimes(1);
+  expect(workspace).toHaveBeenCalledTimes(2);
+  expect(text()).toContain('Sales pipeline');
+  await show();
+  expect(startToday).toHaveBeenCalledTimes(2);
+});
+
+test.each(['2027-01-04T05:58:30Z', '2027-06-04T04:58:30Z'])('a tab left open at %s starts the next Central day and retries without exposing yesterday’s calls', async before => {
+  jest.useFakeTimers().setSystemTime(new Date(before));
+  await show();
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(startToday).toHaveBeenCalledTimes(1);
+  startToday.mockRejectedValueOnce(new Error('Could not prepare Today'));
+  await act(async () => { jest.advanceTimersByTime(60_000); });
+  expect(text()).toContain('Could not prepare Today');
+  expect(text()).not.toContain('Basin Mechanical');
+  expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+  expect(workspace).toHaveBeenCalledTimes(2);
+  workspace.mockResolvedValue({ ...base, today: [second] });
+  await click('Try again');
+  expect(startToday).toHaveBeenCalledTimes(3);
+  expect(text()).toContain('Mesa Air');
+  expect(text()).toContain('0 / 1');
 });
 
 test('uses saved company contacts and opening question, with no call merely from opening a record', async () => {
@@ -99,7 +155,8 @@ test('callback saves a time and a note to the existing call record and reloads t
   change(/Call notes/, 'Try after ten');
   workspace.mockResolvedValue({ ...base, callsDone: 1, today: [{ ...office, done: true }, second] });
   await click('Log call');
-  expect(text()).toContain('1 / 5');
+  expect(text()).toContain('1 / 2');
+  expect(startToday).toHaveBeenCalledTimes(1);
   expect(log).toHaveBeenCalledWith('internal', { id: 'p', outcome: 'callback', note: 'Try after ten', callbackAt: new Date(due).toISOString() });
   expect(document.querySelector('article h2')?.textContent).toBe('Mesa Air');
 });
@@ -110,6 +167,34 @@ test('blocked calls have no dial link or quick log, even with a phone on file', 
   expect(text()).toContain('Wait until Monday');
   expect(text()).not.toContain('Meeting booked');
   expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+});
+
+test('a restricted company keeps its position without a dial or a false completion', async () => {
+  workspace.mockResolvedValue({ ...base, callsDone: 1, today: [
+    { ...office, blocked: 'This number has reached the unanswered call limit.' },
+    { ...second, done: true },
+  ] });
+  await show();
+  expect(text()).toContain('1 / 2');
+  expect(text()).toContain('1 unavailable');
+  expect(text()).toContain('unanswered call limit');
+  expect(text()).not.toContain('Daily goal reached');
+  expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+  expect(text()).not.toContain('Meeting booked');
+});
+
+test('do-not-call and after-hours restrictions never offer a quick dial or outcome', async () => {
+  workspace.mockResolvedValue({ ...base, today: [{ prospect: { ...office.prospect, status: 'do_not_call' } }] });
+  await show();
+  expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+  expect(text()).not.toContain('Meeting booked');
+  await show('pipeline');
+  workspace.mockResolvedValue({ ...base, hours: { open: false, reason: 'Outside calling hours.' } });
+  await show();
+  expect(text()).toContain('Outside calling hours.');
+  expect(text()).toContain('Who follows your quotes?');
+  expect(document.querySelector('a[href^="tel:"]')).toBeNull();
+  expect(text()).not.toContain('Meeting booked');
 });
 
 test('edit a paid pilot without logging a call, keeping concurrency protection and notes on failed save', async () => {

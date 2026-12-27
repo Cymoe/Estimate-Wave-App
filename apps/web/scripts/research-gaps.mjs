@@ -1,18 +1,18 @@
 // Check both directions of the private roster and contact update channel.
 import { createHash } from "node:crypto";
 
-function fields(value, required, optional = []) {
+export function fields(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
     required.some(k => !Object.hasOwn(value, k)) ||
     Object.keys(value).some(k => !required.includes(k) && !optional.includes(k))) throw Error();
 }
 
-function text(value, limit) {
+export function text(value, limit) {
   if (typeof value !== "string" || !value || value !== value.trim() ||
     value.length > limit || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) throw Error();
 }
 
-function web(value, source) {
+export function web(value, source) {
   text(value, source ? 400 : 500);
   if (!/^https?:\/\/[^/]/i.test(value) || /[\s\\]/u.test(value) || !URL.canParse(value)) throw Error();
   const url = new URL(value);

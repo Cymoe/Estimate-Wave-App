@@ -13,6 +13,7 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as lib_hvacPool from "../lib/hvacPool.js";
 import type * as lib_webbLeads from "../lib/webbLeads.js";
 import type * as lib_sourceFlow from "../lib/sourceFlow.js";
 import type * as lib_sourceStages from "../lib/sourceStages.js";
@@ -145,6 +146,7 @@ import type * as users from "../users.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  "lib/hvacPool": typeof lib_hvacPool;
   "lib/webbLeads": typeof lib_webbLeads;
   "lib/sourceFlow": typeof lib_sourceFlow;
   "lib/sourceStages": typeof lib_sourceStages;
