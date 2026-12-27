@@ -1377,6 +1377,25 @@ export type ProspectDetail = {
   blocked?: string;
 };
 
+export type ImportAgent = {
+  id: string;
+  label: string;
+  trade: string;
+  expiresAt: number;
+  usedToday: number;
+  last?: { at: number; added: number; filled: number; skipped: number };
+};
+
+/** Owner-managed import connections. The raw key never goes through this API. */
+export const agentImportsAPI = {
+  connections: (organizationId: string) =>
+    run<{ url: string; agents: ImportAgent[]; trades?: string[] }>('query', api.agentImports.connections, { organizationId }),
+  create: (organizationId: string, label: string, trade: string, digest: string) =>
+    run<string>('mutation', api.agentImports.create, { organizationId, label, trade, digest }),
+  revoke: (organizationId: string, id: string) =>
+    run<null>('mutation', api.agentImports.revoke, { organizationId, id }),
+};
+
 /** The businesses a company sells to by phone (convex/prospects.ts). Staff only. */
 export const prospectsAPI = {
   previewSmart: (organizationId: string, rows: SmartRow[]) =>

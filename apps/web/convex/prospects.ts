@@ -185,7 +185,7 @@ export const previewSmart = query({
   },
 });
 
-function smartTools(ctx: MutationCtx, org: Id<"organizations">, by: Id<"users">) {
+export function smartTools(ctx: MutationCtx, org: Id<"organizations">, by: Id<"users">) {
   return {
     by, createList: (trade: string) => createTradeList(ctx, org, trade, by),
     count: (trade: string, delta: number) => count(ctx, org, trade, "to_call", delta),

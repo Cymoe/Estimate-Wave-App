@@ -49,6 +49,14 @@ Use the existing Smart Import preview and account check before saving selected r
 
 Keep the scheduled five on the separate daily contacts option below. The simple CSV loader above is for basic call lists and does not map arbitrary agent fields.
 
+### Direct imports from research agents
+
+Use Outreach → Calls → Add a list → Connect a research agent. Each owner-issued key allows one agent to add companies and fill empty fields in a single trade list. Use the secure token setting in the agent's connector. Never put a key in messages, prompts, files in this repository or URLs. The separate daily call brief below keeps its own workflow.
+
+Use the exact URL shown in the app. Streamable HTTP MCP exposes only `import_companies` at `/agent-import/mcp`. JSON clients POST the same arguments to `/agent-import`. The public schema is at `/agent-import/openapi.json`. Authenticate with a Bearer token or the `X-Webb-Leads-Key` header. These credentials grant no access to the general assistant connector.
+
+Submit a unique `batchId` and 1–25 `rows` within 128 KiB. Send public HTTPS sources and a company name plus at least one office phone, email or website per row. Omit unknown fields. Use `person` for a published full name and `emailKind` for direct or company email. Supply no destination, credentials or commands. Invalid input rejects the batch. Conflict, duplicate and restricted rows are skipped. The receipt returns counts and one-based skipped row numbers. Verified means the write was read back. On a retry send the identical batch and count it once. Stop on conflict. No import starts a lookup or contacts anyone.
+
 ### Daily Outreach call check
 
 The commercial call brief goes in Notes. Write one line per business in the form `01 · YYYY-MM-DD. Ask for [name and title or role]. “Opening question?” [reason]. [https source]`. Keep it within 500 characters. A suggestion is separate from a confirmed contact. Never log calls just to populate a field.

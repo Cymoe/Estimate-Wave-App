@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, ClipboardPaste, Copy, FileSpreadsheet, Upload } from 'lucide-react';
+import { CheckCircle2, ClipboardPaste, Copy, FileSpreadsheet, Plug, Upload } from 'lucide-react';
 import { markDuplicates, SMART_CHUNK, type SmartCheck, type SmartRow } from '../../../convex/lib/smartImport';
+import { useAuth } from '../../contexts/AuthContext';
 import { prospectsAPI } from '../../lib/api';
+import { isStaff } from '../../lib/roles';
 import { Dialog, ErrorLine, Field, describeError, input, primary, secondary } from '../ops/ui';
+import { AgentConnections } from './AgentConnections';
 import { fieldLabels, guessMapping, mapSheet, parsePasted, readSheets, type Mapping, type Sheet } from './smartImportFile';
 
 type Props = { org: string; company: string; defaultTrade: string; onClose: () => void; onChanged: () => void };
@@ -22,7 +25,7 @@ const researchPrompt = `Research [business type] in [area] using public business
 Company,Trade,City,State,Website,Phone,Decision Maker,Title,Email,Email Type,Research,Call Notes,Source Links
 Use a published US office number and an actual person's full name and job title. For Email Type use direct for their published work address or company for a shared inbox. Summarize the fit in Research and suggest an opening question in Call Notes. Include supporting web URLs separated by spaces in Source Links. Leave unknowns blank. Quote fields containing commas. Do not contact anyone.`;
 
-function CopyPrompt() {
+function CopyPrompt({ onConnect }: { onConnect?: () => void }) {
   const [status, setStatus] = useState<'copied' | 'manual'>();
   const copy = async () => {
     try {
@@ -32,9 +35,14 @@ function CopyPrompt() {
   };
   return (
     <div className="border-t border-[#333] pt-1">
-      <button type="button" className="inline-flex items-center gap-2 min-h-[44px] text-[#9bcaff]" onClick={copy}>
-        <Copy className="w-4 h-4" /> Copy research prompt
-      </button>
+      <div className="flex flex-wrap justify-between gap-x-4 text-[#9bcaff]">
+        <button type="button" className="inline-flex items-center gap-2 min-h-[44px]" onClick={copy}>
+          <Copy className="w-4 h-4" /> Copy research prompt
+        </button>
+        {onConnect && <button type="button" className="inline-flex items-center gap-2 min-h-[44px]" onClick={onConnect}>
+          <Plug className="w-4 h-4" /> Connect a research agent
+        </button>}
+      </div>
       {status === 'copied' && <p role="status">Copied. Fill in the business type and area before sending it to your research tool.</p>}
       {status === 'manual' && <Field label="Select and copy the prompt">
         <textarea className={control} rows={5} readOnly value={researchPrompt} onFocus={e => e.target.select()} />
@@ -166,6 +174,8 @@ function accountError(error: unknown) {
 
 /** A failed check never authorizes a write. Each retry resumes at the first unverified batch. */
 export function SmartImport({ org, company, defaultTrade, onClose, onChanged }: Props) {
+  const { user } = useAuth();
+  const [agents, setAgents] = useState(false);
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [tab, setTab] = useState(0);
   const [filename, setFilename] = useState('');
@@ -298,6 +308,9 @@ export function SmartImport({ org, company, defaultTrade, onClose, onChanged }: 
   const noPhone = selected.filter(r => !r.row.phone).length;
   const complete = job && job.totals.verified === job.rows.length;
   const ignored = sheet?.headers.filter((_, i) => !Object.values(mapping).includes(i)) ?? [];
+  if (agents && isStaff(user)) {
+    return <AgentConnections key={user?.id} org={org} company={company} defaultTrade={defaultTrade} onBack={() => setAgents(false)} onClose={onClose} />;
+  }
   return (
     <Dialog title="Smart Import" onClose={() => !busy && onClose()} wide>
       <div className="text-sm text-gray-300 break-words flex flex-col gap-3 max-h-[calc(90dvh-6.25rem)]">
@@ -346,7 +359,7 @@ export function SmartImport({ org, company, defaultTrade, onClose, onChanged }: 
               <button type="button" disabled={!paste.trim() || busy} className={`${primary} w-full min-h-[44px]`} onClick={() => choose()}>
                 <ClipboardPaste className="w-4 h-4" /> Preview pasted list
               </button>
-              <CopyPrompt />
+              <CopyPrompt onConnect={!busy && isStaff(user) ? () => setAgents(true) : undefined} />
             </>
           ) : !review ? (
             <fieldset disabled={busy} className="min-w-0 space-y-3">
