@@ -219,3 +219,16 @@ test("a failed history scan records a safe error and does not stop another workf
   expect(await s.tick("development")).toMatchObject({ status: "success" });
   expect((await s.view()).workflows[0].last).toEqual(failure);
 });
+
+test("the production readiness check verifies all schedules without writing any records or disclosing customer data", async () => {
+  const s = await fixture();
+  const check = () => s.t.query(internal.opsAutomations.readiness, {});
+  vi.setSystemTime(morning - hour);
+  expect(await check()).toEqual(workflows.map(kind => ({ kind, enabled: true, nextAt: ago(0) })));
+  expect(await s.taskHistory()).toEqual([]);
+  expect(await s.t.run(ctx => ctx.db.query("webbSalesDays").collect())).toEqual([]);
+  await s.as.mutation(ops.configure, { kind: "recovery", enabled: false });
+  await expect(check()).rejects.toThrow(/active schedule/);
+  await s.t.run(ctx => ctx.db.patch(s.organizationId, { isActive: false }));
+  await expect(check()).rejects.toThrow(/single active/);
+});

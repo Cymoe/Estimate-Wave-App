@@ -81,6 +81,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      # The first Platform Ops automation release has no data migration.
+      # Scope this exception to the push from its exact production base.
+      # Later releases and manual deployments keep the usual maintenance.
+      OPS_ONLY: ${{ github.event_name == 'push' && github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' }}
       # The site users sign in from, and where alert links and assistant
       # sign-in point. Set the SITE_URL repository variable for production;
       # until then it's this branch's Vercel preview (never localhost, which
@@ -151,10 +155,16 @@ jobs:
           ARGS: ${{ inputs.args }}
         run: npx convex run "$FUNCTION" "$ARGS"
 
+      - name: Verify Webb Leads automations without changing records
+        if: env.OPS_ONLY == 'true'
+        run: npx convex run opsAutomations:readiness
+
       - name: Set up Convex Auth
+        if: env.OPS_ONLY == 'false'
         run: node scripts/convex-setup-auth.mjs
 
       - name: Make the key that seals connected Gmail accounts, once
+        if: env.OPS_ONLY == 'false'
         # Only when it's missing: a new key would lock out every Gmail already
         # connected. The value is made here and never printed.
         run: |
@@ -169,36 +179,45 @@ jobs:
           fi
 
       - name: Load shared catalog
+        if: env.OPS_ONLY == 'false'
         run: npx convex run seed:catalog
 
       - name: Fold old Price Book trade picks into each company's trades
+        if: env.OPS_ONLY == 'false'
         # One list of trades per company (organizations.leadTrades). Safe to
         # re-run: once the old rows are gone it does nothing.
         run: npx convex run industries:mergeChosenTrades
       - name: Remove bids placed outside a company's trades
+        if: env.OPS_ONLY == 'false'
         # Bids are only for listed trades. Safe to re-run: with none outside
         # the lists it does nothing.
         run: npx convex run bids:removeBidsOutsideTrades
       - name: Keep password accounts made before email codes
+        if: env.OPS_ONLY == 'false'
         # They got their invites when they signed up; mark them proven so they
         # aren't asked for a code. Safe to re-run: marked accounts are skipped.
         run: npx convex run users:keepEarlierPasswordAccounts
       - name: Rename projects still called "Estimate 0…"
+        if: env.OPS_ONLY == 'false'
         # Projects started from an estimate nobody named took its placeholder
         # title; name them after the client instead. Safe to re-run: renamed
         # ones no longer match.
         run: npx convex run projects:renamePlaceholderProjects
       - name: Clear "Estimate 0…" titles on estimates nobody named
+        if: env.OPS_ONLY == 'false'
         # Screens show the estimate number and client instead. Safe to re-run.
         run: npx convex run estimates:clearPlaceholderTitles
       - name: Pull Midland's permits
+        if: env.OPS_ONLY == 'false'
         # The Webb Report's permits. Incremental after the first run.
         run: npx convex run permits:syncMidland
       - name: Pull Midland's home owners
+        if: env.OPS_ONLY == 'false'
         # The appraisal roll callers work from. Skipped when a clean pass ran
         # in the last week; the weekly job keeps it current.
         run: npx convex run parcels:syncMidland '{"ifStale":true}'
       - name: Pull Odessa's, Lubbock's and Abilene's agents and brokers
+        if: env.OPS_ONLY == 'false'
         # TREC's active license holders, for those counties' realtor lists. A
         # page or two each; the weekly job keeps them current.
         run: |
@@ -206,6 +225,7 @@ jobs:
           npx convex run realtors:syncCounty '{"county":"Lubbock"}'
           npx convex run realtors:syncCounty '{"county":"Taylor"}'
       - name: Pull Odessa's, Lubbock's and Abilene's property owners
+        if: env.OPS_ONLY == 'false'
         # Each county's appraisal roll, read in the background a page at a
         # time; when a read finishes it builds that county's Outreach owners.
         # Skipped when a clean read ran in the last week.
@@ -214,63 +234,77 @@ jobs:
           npx convex run parcels:syncCounty '{"county":"Lubbock","ifStale":true,"background":true}'
           npx convex run parcels:syncCounty '{"county":"Taylor","ifStale":true,"background":true}'
       - name: Move Outreach's old list rows into contacts
+        if: env.OPS_ONLY == 'false'
         run: npx convex run outreach:migrateRows
       - name: Give contacts unlocked before per-field cells their cells
+        if: env.OPS_ONLY == 'false'
         run: npx convex run outreach:migrateUnlocks
       - name: Remove sample-only owners left from deleted lists
+        if: env.OPS_ONLY == 'false'
         # Owners on no list with only sample or simulated results (no paid lookup, never sent to Leads).
         # Safe to re-run: once they're gone it does nothing.
         run: npx convex run outreach:clearLeftovers
       - name: Keep each Outreach owner's public records on the owner
+        if: env.OPS_ONLY == 'false'
         # So the owners page reads them with the owners, not one lookup each.
         # Owners saved before get theirs; finishes in the background. Safe to re-run.
         run: npx convex run outreach:backfillContactSignals
       - name: File each Outreach owner under its lists, company family and mailing address
+        if: env.OPS_ONLY == 'false'
         # Membership rows and indexed fields, so a list (and a company's sister entities) can be read without reading
         # every owner. Owners saved before get theirs; finishes in the background. Safe to re-run.
         run: npx convex run outreach:backfillFiling
       - name: File each parcel under its owner, so an owner's sheet can list everything they hold
+        if: env.OPS_ONLY == 'false'
         # The parcels read before this kept no owner key. A county at a time, in the background; only the unfiled are
         # read, so a re-run costs a lookup per county.
         run: npx convex run parcels:fileOwners '{}'
       - name: Count the Outreach lists saved before their numbers were kept on them
+        if: env.OPS_ONLY == 'false'
         # Owners worked and results in Leads, stored on each list so the lists read without reading every owner.
         # In the background; safe to re-run: a list already counted is left alone.
         run: npx convex run outreach:recountAll
       - name: Key permits by address for Outreach
+        if: env.OPS_ONLY == 'false'
         # Permits imported before the key existed get theirs; finishes in the background. Safe to re-run.
         run: npx convex run permits:backfillAddressKeys
 
       - name: Give saved Outreach owners the key their name has today
+        if: env.OPS_ONLY == 'false'
         # A hyphen or a slash in an owner's name is read as a space now ("KOSF II-MIDLAND LLC" is "KOSF II MIDLAND
         # LLC"): the owners a company saved under the old key keep their notes and calls. In the background; a key
         # already right is passed over, so it is safe to re-run.
         run: npx convex run outreach:rekeyContacts '{}'
       - name: Read Midland from the appraisal district's certified roll
+        if: env.OPS_ONLY == 'false'
         # Every account with its owner, mailing address, property type and deed history, from the district's own
         # files. In the background; skipped when the district hasn't posted new files since the last read.
         run: npx convex run districtRoll:importRoll '{"background":true}'
 
       - name: Group the roll into owners for Outreach
+        if: env.OPS_ONLY == 'false'
         # One row per owner and per office that gets several owners' tax
         # bills (lib/outreach.ts). Skipped when a clean build is newer than
         # the roll read above.
         run: npx convex run outreachRebuild:rebuild '{"ifStale":true,"background":true}'
       - name: Check Midland's land against the flood and wetland maps
+        if: env.OPS_ONLY == 'false'
         # How much of each parcel a flood zone (the City of Midland's maps) or a wetland (the national inventory)
         # covers, for Outreach's Land filters. In the background; skipped when a clean check ran in the last week.
         run: npx convex run landHazards:sync '{"ifStale":true,"background":true}'
       - name: Pull Midland's distress signals
+        if: env.OPS_ONLY == 'false'
         # Code violations, dilapidated buildings, demolition orders and stalled
         # permits for the Sellers lists. All of them the first time; skipped
         # when a clean run happened in the last day.
         run: npx convex run signals:syncMidland '{"ifStale":true}'
 
       - name: Smoke test the live deployment
+        if: env.OPS_ONLY == 'false'
         run: node scripts/convex-smoke-test.mjs
 
       - name: Remove smoke-test data
         # The smoke test makes throwaway @fieldquote.test accounts (one with a
         # company); delete them so test companies don't pile up.
-        if: always()
+        if: always() && env.OPS_ONLY == 'false'
         run: npx convex run seed:removeSmokeTests

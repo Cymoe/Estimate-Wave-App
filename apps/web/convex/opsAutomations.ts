@@ -2,7 +2,7 @@
 // credits, or write back to the source estimate, client or Outreach record.
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, requireSuperAdmin } from "./lib/access";
 import { recoveryCandidates, reactivationCandidates } from "./lib/automationCandidates";
 import { defaults, schedule, workflow, workflows, type Candidate, type Dashboard, type Run, type Workflow } from "./lib/automationRules";
@@ -157,6 +157,25 @@ async function execute(ctx: MutationCtx, account: Account, kind: Workflow, setti
   await ctx.db.insert("opsAutomationRuns", record);
   return result(record);
 }
+
+// Read-only release check. Exercise the scheduler's ownership and timing
+// checks without claiming Today, writing a run or returning any client data.
+export const readiness = internalQuery({
+  args: {},
+  handler: async ctx => {
+    const { organizationId } = await target(ctx);
+    const now = Date.now();
+    const checks = [];
+    for (const kind of workflows) {
+      const { enabled, hour } = await rules(ctx, organizationId, kind);
+      const { nextAt } = await timing(ctx, organizationId, kind, now, hour);
+      if (!enabled || !Number.isFinite(nextAt) || nextAt <= now)
+        fail("INVALID", "Expected an active schedule for " + kind);
+      checks.push({ kind, enabled, nextAt: new Date(nextAt).toISOString() });
+    }
+    return checks;
+  },
+});
 
 // Each timer is a separate transaction. The indexed last-run read prevents
 // racing ticks from creating two runs, even across DST or a settings edit.
