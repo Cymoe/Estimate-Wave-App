@@ -3,7 +3,8 @@
 // A list comes in from a spreadsheet; the best are called first; every call is
 // kept. "Don't call again" goes on the same list the homeowner calls obey
 // (calls.ts), as do the calling hours. Rules: lib/prospects.ts.
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
+import { seesList } from "./lib/ownersSeen";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { addAsked, listsState, onDoNotCall } from "./calls";
@@ -373,6 +374,173 @@ export const applySuggestions = internalMutation({
       await ctx.db.patch(row.patch.id, { notes: row.patch.notes, updatedAt });
       // The incremental list refresh follows the linked business timestamp.
       await ctx.db.patch(row.patch.contactId, { updatedAt });
+    }
+    return { checked: plan.length };
+  },
+});
+
+// Only the owner workflow can read this bounded business roster or add public
+// research. No saved personal details, call notes or mailbox values leave it.
+const gapList = { company: v.string(), trade: v.union(v.literal("commercial hvac"), v.literal("roofing")) };
+const gapEdit = v.object({
+  business: v.string(), phone: v.string(),
+  person: v.optional(v.object({ name: v.string(), title: v.string(), source: v.string() })),
+  email: v.optional(v.object({
+    address: v.string(), kind: v.union(v.literal("direct"), v.literal("company")), source: v.string(),
+  })),
+});
+const gapArgs = { ...gapList, edits: v.array(gapEdit) };
+
+async function gapAccess(ctx: QueryCtx, company: string) {
+  const account = await dailyAccount(ctx, company);
+  if (!account.listsEnabled) fail("FORBIDDEN", "Outreach must be enabled");
+  return { ...account, lists: await listsState(ctx) };
+}
+
+async function gapContact(ctx: QueryCtx, access: Awaited<ReturnType<typeof gapAccess>>, p: Doc<"prospects">) {
+  if (p.organizationId !== access.organizationId || p.status === "not_interested" ||
+      await callRestriction(ctx, p.phone, p, access.lists)) return null;
+  const c = await linkedBusiness(ctx, p);
+  if (!c || c.company !== searchable(p.company) || c.status === "not_interested" || c.email?.state === "opted_out" ||
+      !c.phones?.some(line => normalizePhone(line.number) === p.phone && callOk(line))) return null;
+  for (const listId of c.listIds) {
+    const list = await ctx.db.get(listId);
+    if (!list || list.organizationId !== p.organizationId || list.prospectTrade !== p.trade ||
+        list.definition.who !== "custom" || list.archivedAt || list.removing || !seesList(access.owner, list)) continue;
+    const member = await ctx.db.query("outreachMembers")
+      .withIndex("by_list_contact", q => q.eq("listId", listId).eq("contactId", c._id)).first();
+    if (member?.organizationId === p.organizationId) return c;
+  }
+  return null;
+}
+
+function gaps(p: Doc<"prospects">, c: Doc<"outreachContacts">) {
+  const ask = prospectGuide(p.notes)?.ask;
+  return {
+    missingName: !p.contactName && !c.person && (!ask || roleOnly(ask, p)),
+    missingEmail: !p.email && !c.emails?.length && !c.email,
+  };
+}
+
+const GAP_PAGE = 20;
+export const contactRoster = internalQuery({
+  args: { ...gapList, offset: v.number() },
+  returns: v.object({
+    rows: v.array(v.object({
+      business: v.string(), phone: v.string(), city: v.optional(v.string()), website: v.optional(v.string()),
+      missingName: v.boolean(), missingEmail: v.boolean(),
+    })),
+    next: v.union(v.number(), v.null()), skipped: v.number(),
+  }),
+  handler: async (ctx, { company, trade, offset }) => {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 500) fail("INVALID", "Check the page");
+    const access = await gapAccess(ctx, company);
+    const page = (await ctx.db.query("prospects").withIndex("by_trade_and_place",
+      q => q.eq("organizationId", access.organizationId).eq("trade", trade))
+      .take(offset + GAP_PAGE + 1)).slice(offset);
+    const rows = [];
+    let skipped = 0;
+    for (const p of page.slice(0, GAP_PAGE)) {
+      const c = await gapContact(ctx, access, p);
+      if (!c) { skipped++; continue; }
+      rows.push({
+        business: p.company, phone: p.phone, ...gaps(p, c),
+        ...(p.city ? { city: p.city } : {}), ...(p.website ? { website: p.website } : {}),
+      });
+    }
+    const next = page.length > GAP_PAGE ? offset + GAP_PAGE : null;
+    if (next && next > 500) fail("INVALID", "List exceeds the roster limit");
+    return { rows, next, skipped };
+  },
+});
+
+function evidence(source: string) {
+  if (!plain(source, 400) || !/^https:\/\/[^/]/i.test(source) || /[\s\\]/u.test(source)) return false;
+  try {
+    const url = new URL(source);
+    return !url.username && !url.password;
+  } catch { return false; }
+}
+
+function validGapEdit({ business, phone, person, email }: Infer<typeof gapEdit>) {
+  if (!plain(business, 160) || !/^\d{10}$/.test(phone) || (!person && !email)) return false;
+  if (person && (!plain(person.name, 70) || !plain(person.title, 60) || !evidence(person.source) ||
+      !/^[\p{L}\p{M} .’'-]+$/u.test(person.name) || !/\p{L} +\p{L}|\. +\p{L}/u.test(person.name) ||
+      !/^[\p{L}\p{M} ,&/-]+$/u.test(person.title))) return false;
+  if (email && (!plain(email.address, 254) || !evidence(email.source) ||
+      !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email.address) ||
+      /(^\.|\.\.|\.@|@\.|\.$)/.test(email.address))) return false;
+  return true;
+}
+
+async function gapPlan(ctx: QueryCtx, { company, trade, edits }: {
+  company: string; trade: string; edits: Infer<typeof gapEdit>[];
+}) {
+  if (!edits.length || edits.length > 10 || new Set(edits.map(e => e.phone)).size !== edits.length ||
+      !edits.every(validGapEdit)) fail("INVALID", "Check the business contacts and sources");
+  const access = await gapAccess(ctx, company);
+  return await Promise.all(edits.map(async ({ business, phone, person, email }) => {
+    const conflict = { phone, status: "conflict" as const };
+    const p = await ctx.db.query("prospects")
+      .withIndex("by_phone", q => q.eq("organizationId", access.organizationId).eq("phone", phone)).unique();
+    if (!p || p.company !== business || p.trade !== trade) return conflict;
+    const c = await gapContact(ctx, access, p);
+    if (!c || !c.enrichment || c.enrichment.person.status === "running" || c.enrichment.email.status === "running" ||
+        await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", c._id)).first()) return conflict;
+    const address = email?.address.toLowerCase();
+    if (address && await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
+      q => q.eq("organizationId", access.organizationId).eq("email", address)).first()) return conflict;
+    const { missingName, missingEmail } = gaps(p, c);
+    // Read back both projections. An existing value can satisfy an exact
+    // retry but must never be replaced, even by a later, better match.
+    if (person && !missingName && (p.contactName || c.person?.name !== person.name ||
+        c.person.title !== person.title || c.enrichment.person.status !== "found")) return conflict;
+    const saved = c.emails?.[0];
+    if (address && !missingEmail && (p.email !== address || saved?.email !== address || saved.marked ||
+        saved.verified === false || saved.nameMatch === false || c.enrichment.email.status !== "found")) return conflict;
+    if ((!person || !missingName) && (!email || !missingEmail)) return { phone, status: "verified" as const };
+    if (c.email || c.afterLookup || c.unlock) return conflict;
+    return { phone, status: "ready" as const, id: p._id, contactId: c._id, cells: c.enrichment,
+      person: missingName ? person : undefined, email: missingEmail ? email : undefined };
+  }));
+}
+
+export const checkContactGaps = internalQuery({
+  args: gapArgs,
+  returns: v.object({ rows: v.array(v.object({
+    phone: v.string(), status: v.union(v.literal("ready"), v.literal("conflict"), v.literal("verified")),
+  })) }),
+  handler: async (ctx, args) => ({
+    rows: (await gapPlan(ctx, args)).map(({ phone, status }) => ({ phone, status })),
+  }),
+});
+
+export const applyContactGaps = internalMutation({
+  args: gapArgs,
+  returns: v.object({ checked: v.number() }),
+  handler: async (ctx, args) => {
+    const plan = await gapPlan(ctx, args);
+    if (plan.some(r => r.status === "conflict")) fail("INVALID", "Review changed or unavailable contacts");
+    const updatedAt = nowIso();
+    for (const row of plan) {
+      if (row.status !== "ready") continue;
+      const { person, email, cells } = row;
+      const found = (cell: typeof cells.person, note: string) => ({
+        status: "found" as const, at: updatedAt, source: "csv",
+        tries: [...(cell.tries ?? []), { source: "csv", outcome: "hit" as const, note }],
+      });
+      // A public business address is neither a delivery check nor a personal match.
+      await ctx.db.patch(row.contactId, {
+        ...(person ? { person: { name: person.name, title: person.title, source: "csv" } } : {}),
+        ...(email ? { emails: [{ email: email.address.toLowerCase(), source: "csv" }] } : {}),
+        enrichment: {
+          ...cells,
+          ...(person ? { person: found(cells.person, "Published role at " + person.source) } : {}),
+          ...(email ? { email: found(cells.email, (email.kind === "company" ? "Company inbox at " : "Work address at ") + email.source) } : {}),
+        },
+        updatedAt,
+      });
+      if (email) await ctx.db.patch(row.id, { email: email.address.toLowerCase(), updatedAt });
     }
     return { checked: plan.length };
   },

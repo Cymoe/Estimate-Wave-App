@@ -305,6 +305,179 @@ describe("the owner's daily call brief", () => {
     await expect(s.apply([first])).rejects.toThrow();
   });
 
+  describe("filling missing Outreach contacts from public business sources", () => {
+    const roof = { company, trade: "roofing" } as const;
+    const air = { company, trade: "commercial hvac" } as const;
+    const person = { name: "Jordan Example", title: "President", source: "https://peak.example/leadership" };
+    const email = { address: "office@peak.example", kind: "company", source: "https://peak.example/contact" } as const;
+    const office = (n: number) => ({ business: `Roofer ${n}`, phone: `43255501${String(n).padStart(2, "0")}` });
+    async function fixture(rows: (ReturnType<typeof row> & Record<string, unknown>)[] = [row(1)]) {
+      const s = await ready(rows);
+      await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: new Date().toISOString() }));
+      const snapshot = () => s.t.run(async ctx => ({
+        contacts: await ctx.db.query("outreachContacts").collect(),
+        prospects: await ctx.db.query("prospects").collect(),
+        calls: await ctx.db.query("prospectCalls").collect(),
+      }));
+      return { ...s, snapshot };
+    }
+
+    test("pages one trade by office, exposing gaps without saved names, addresses or notes", async () => {
+      const s = await fixture([...Array.from({ length: 21 }, (_, i) => row(i + 1)), {
+        ...hvac(22), city: "Odessa", website: "https://air.example", email: "saved@air.example",
+        notes: notes.replace("the service manager", "Avery Example, Director"),
+      }]);
+      const page = (offset: number) => s.t.query(internal.prospects.contactRoster, { ...roof, offset });
+      const first = await page(0);
+      expect(first.rows).toHaveLength(20);
+      expect(first.next).toBe(20);
+      const last = await page(first.next!);
+      expect(last.next).toBeNull();
+      expect(last.rows).toHaveLength(1);
+      expect([...first.rows, ...last.rows]).toEqual(expect.arrayContaining(
+        Array.from({ length: 21 }, (_, i) => ({ ...office(i + 1), missingName: true, missingEmail: true })),
+      ));
+      expect(await s.t.query(internal.prospects.contactRoster, { ...air, offset: 0 })).toEqual({
+        rows: [{ business: "Air 22", phone: "4325550122", city: "Odessa", website: "https://air.example", missingName: false, missingEmail: false }],
+        next: null, skipped: 0,
+      });
+      for (const offset of [-1, 0.5, 501]) await expect(page(offset)).rejects.toThrow();
+    });
+
+    test("a read-only check followed by a repeatable fill keeps the callback and leaves delivery unverified", async () => {
+      const s = await fixture([row(1, { notes: "Keep the original notes" })]);
+      const [p] = await s.list("call");
+      await s.log(p._id, "callback", { note: "Call back tomorrow", callbackAt: new Date(TUESDAY + DAY).toISOString() });
+      const args = { ...roof, edits: [{ ...office(1), person, email }] };
+      const before = await s.snapshot();
+      expect(await s.t.query(internal.prospects.checkContactGaps, args)).toEqual({ rows: [{ phone: p.phone, status: "ready" }] });
+      expect(await s.snapshot()).toEqual(before);
+      vi.setSystemTime(TUESDAY + 1000);
+      expect(await s.t.mutation(internal.prospects.applyContactGaps, args)).toEqual({ checked: 1 });
+      const saved = await s.snapshot();
+      expect(saved.contacts).toHaveLength(1);
+      expect(saved.contacts[0].person).toEqual({ name: person.name, title: person.title, source: "csv" });
+      expect(saved.contacts[0].emails).toEqual([{ email: email.address, source: "csv" }]);
+      expect(saved.contacts[0].enrichment?.person.tries?.at(-1)?.note).toContain(person.source);
+      expect(saved.contacts[0].enrichment?.email.tries?.at(-1)?.note).toBe("Company inbox at " + email.source);
+      expect(saved.prospects).toEqual([{ ...before.prospects[0], email: email.address, updatedAt: new Date().toISOString() }]);
+      expect(saved.calls).toEqual(before.calls);
+      expect((await s.open(p._id)).prospect).toMatchObject({ contactName: person.name, email: email.address });
+      expect(await s.t.query(internal.prospects.checkContactGaps, args)).toEqual({ rows: [{ phone: p.phone, status: "verified" }] });
+      vi.setSystemTime(TUESDAY + 2000);
+      await s.t.mutation(internal.prospects.applyContactGaps, args);
+      expect(await s.snapshot()).toEqual(saved);
+    });
+
+    test("email alone preserves a named call guide and a name alone preserves an existing mailbox", async () => {
+      const guide = notes.replace("the service manager", "Avery Example, Director");
+      const s = await fixture([{ ...hvac(1), notes: guide }, { ...hvac(2), email: "saved@air.example" }]);
+      const edits = [
+        { business: "Air 1", phone: office(1).phone, email: { ...email, address: "avery@air.example", kind: "direct" as const } },
+        { business: "Air 2", phone: office(2).phone, person },
+      ];
+      expect(await s.t.mutation(internal.prospects.applyContactGaps, { ...air, edits })).toEqual({ checked: 2 });
+      const saved = await s.snapshot();
+      expect(saved.prospects[0]).toMatchObject({ notes: guide, email: "avery@air.example" });
+      expect(saved.contacts[0].person).toBeUndefined();
+      expect(saved.contacts[1].emails).toEqual([{ email: "saved@air.example", source: "csv" }]);
+      expect(saved.contacts[1].person?.name).toBe(person.name);
+      const change = { ...air, edits: [{ business: "Air 1", phone: office(1).phone, person }] };
+      await expect(s.t.mutation(internal.prospects.applyContactGaps, change)).rejects.toThrow();
+      expect(await s.snapshot()).toEqual(saved);
+    });
+
+    test("a lookup in progress or an address saved only in Outreach blocks a stale fill", async () => {
+      const s = await fixture([row(1), row(2)]);
+      const [one, two] = (await s.list("call")).reverse();
+      await s.t.run(async ctx => {
+        const c = await ctx.db.get(one.contactId!);
+        await ctx.db.patch(one.contactId!, { enrichment: { ...c!.enrichment!, person: { status: "running" } } });
+        await ctx.db.patch(two.contactId!, { emails: [{ email: "existing@peak.example", source: "csv" }] });
+      });
+      const args = { ...roof, edits: [{ ...office(1), person }, { ...office(2), email }] };
+      const before = await s.snapshot();
+      expect((await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status)).toEqual(["conflict", "conflict"]);
+      await expect(s.t.mutation(internal.prospects.applyContactGaps, args)).rejects.toThrow();
+      expect(await s.snapshot()).toEqual(before);
+    });
+
+    test("a stale or mismatched row rejects the whole batch, even after a successful check", async () => {
+      const s = await fixture([row(1), row(2)]);
+      const args = { ...roof, edits: [{ ...office(1), person }, { ...office(2), email }] };
+      expect((await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status)).toEqual(["ready", "ready"]);
+      const [second] = await s.list("call");
+      await s.as.mutation(api.prospects.update, { organizationId: s.organizationId, id: second._id, contactName: "Casey Example", email: "saved@peak.example" });
+      const before = await s.snapshot();
+      for (const stale of [args.edits[1], { ...office(2), person }, { ...office(3), email }]) {
+        const batch = { ...roof, edits: [args.edits[0], stale] };
+        expect((await s.t.query(internal.prospects.checkContactGaps, batch)).rows.map(r => r.status)).toEqual(["ready", "conflict"]);
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, batch)).rejects.toThrow();
+        expect(await s.snapshot()).toEqual(before);
+      }
+      for (const invalid of [{ ...roof, edits: [{ ...office(1), business: "Different shop", person }] },
+        { ...air, edits: [{ ...office(1), person }] }]) {
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, invalid)).rejects.toThrow();
+      }
+      expect(await s.snapshot()).toEqual(before);
+    });
+
+    test("blocked, disconnected and declined offices are skipped, and an email opt-out prevents the write", async () => {
+      const s = await fixture([1, 2, 3, 4, 5, 6].map(n => row(n)));
+      const [one, two, three, four, five] = (await s.list("call")).reverse();
+      await s.log(one._id, "wrong_number");
+      await s.log(two._id, "not_interested");
+      await s.as.mutation(api.calls.addDoNotCall, { phone: three.phone });
+      await s.t.run(async ctx => {
+        await ctx.db.patch(four._id, { contactId: undefined });
+        await ctx.db.patch(five.contactId!, { listIds: [] });
+        await ctx.db.insert("emailOptOuts", { organizationId: s.organizationId, email: email.address, how: "unsubscribe", at: new Date().toISOString() });
+      });
+      expect(await s.t.query(internal.prospects.contactRoster, { ...roof, offset: 0 })).toEqual({
+        rows: [{ ...office(6), missingName: true, missingEmail: true }], next: null, skipped: 5,
+      });
+      const args = { ...roof, edits: [...[1, 2, 3, 4, 5].map(n => ({ ...office(n), person })), { ...office(6), email }] };
+      const before = await s.snapshot();
+      expect((await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status)).toEqual(Array(6).fill("conflict"));
+      await expect(s.t.mutation(internal.prospects.applyContactGaps, args)).rejects.toThrow();
+      expect(await s.snapshot()).toEqual(before);
+    });
+
+    test("losing membership or archiving the list after review prevents a write", async () => {
+      const s = await fixture([row(1), row(2)]);
+      const args = { ...roof, edits: [1, 2].map(n => ({ ...office(n), person })) };
+      const check = async () => (await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status);
+      expect(await check()).toEqual(["ready", "ready"]);
+      const listId = await s.t.run(async ctx => {
+        const [member] = await ctx.db.query("outreachMembers").collect();
+        await ctx.db.delete(member._id);
+        return member.listId;
+      });
+      expect(await check()).toEqual(["conflict", "ready"]);
+      await s.t.run(ctx => ctx.db.patch(listId, { archivedAt: new Date().toISOString() }));
+      expect(await check()).toEqual(["conflict", "conflict"]);
+      await expect(s.t.mutation(internal.prospects.applyContactGaps, args)).rejects.toThrow();
+    });
+
+    test("both operations require a valid, bounded batch, HTTPS evidence and the owner's enabled account", async () => {
+      const s = await fixture();
+      const first = { ...office(1), person };
+      for (const edits of [[], [office(1)], [first, first], [{ ...first, phone: "(432) 555-0101" }],
+        [{ ...first, person: { ...person, source: "http://peak.example" } }],
+        [{ ...office(1), email: { ...email, source: "javascript:void(0)" } }],
+        Array.from({ length: 11 }, (_, i) => ({ ...office(i), person }))]) {
+        await expect(s.t.query(internal.prospects.checkContactGaps, { ...roof, edits })).rejects.toThrow();
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, { ...roof, edits })).rejects.toThrow();
+      }
+      for (const account of [{ ...roof, company: "Other" }, roof]) {
+        if (account === roof) await s.t.run(ctx => ctx.db.patch(s.organizationId, { toolsUnlockedAt: undefined }));
+        await expect(s.t.query(internal.prospects.contactRoster, { ...account, offset: 0 })).rejects.toThrow();
+        await expect(s.t.query(internal.prospects.checkContactGaps, { ...account, edits: [first] })).rejects.toThrow();
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, { ...account, edits: [first] })).rejects.toThrow();
+      }
+    });
+  });
+
   test("the latest owner outcome is independent of staff activity, contacts, notes and another account's calls", async () => {
     const s = await ready([hvac(1), hvac(2)]);
     const { organizationId } = s;
