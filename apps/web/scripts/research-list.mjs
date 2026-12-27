@@ -2,13 +2,13 @@
 // stdin only. Never place plaintext in git, a dispatch field, or a log.
 import { fstatSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
-import { validateGapInput, validateGapResult } from "./research-gaps.mjs";
+import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -115,13 +115,6 @@ function readPacket(notice, prefix) {
   return bytes.toString("utf8");
 }
 
-/** Businesses to call, saved to one company's Prospects. The same input always carries the same import id. */
-function prospectInput({ company, csv, ...rest }) {
-  if (Object.keys(rest).length || !company?.trim() || !csv?.trim()) throw Error();
-  const importId = "owner-" + createHash("sha256").update(JSON.stringify([company, csv])).digest("hex").slice(0, 32);
-  return { prospectList: { company, csv, importId } };
-}
-
 const privateProspectModes = new Map([
   ["--prospect-activity", ["prospectActivity", validateActivityInput, validateActivityResult]],
   ["--prospect-contacts", ["prospectContacts", validateContactInput, validateContactResult]],
@@ -142,11 +135,12 @@ export async function researchRequest(raw, mode, send) {
     return JSON.stringify(result);
   }
   if (mode === "--prospects") {
-    const input = prospectInput(raw);
+    const input = { prospectList: prospectList(raw) };
     if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
     const key = JSON.parse(readPacket(await send(), "Research key "));
     const result = await send(await seal(key, input));
-    if (!/^Research prospects (created|existing) \d+ of \d+ verified$/.test(result)) throw Error();
+    const receipt = /^Research prospects (?:created|existing) (\d+) of (\d+) verified$/.exec(result);
+    if (!receipt || (raw.contacts && (receipt[1] !== String(raw.contacts.length) || receipt[2] !== receipt[1]))) throw Error();
     return result;
   }
   const weekly = mode?.startsWith("--weekly-");
@@ -209,7 +203,10 @@ async function main() {
   const restricted = mode?.startsWith("--weekly-") || privateOutput;
   if (restricted) privateFile(0);
   if (privateOutput) privateFile(1);
-  const result = await researchRequest(JSON.parse(readFileSync(0, "utf8")), mode, restricted ? trustedDispatch() : dispatch);
+  const raw = JSON.parse(readFileSync(0, "utf8"));
+  const daily = mode === "--prospects" && Object.hasOwn(raw, "contacts");
+  if (daily) privateFile(0);
+  const result = await researchRequest(raw, mode, restricted || daily ? trustedDispatch() : dispatch);
   if (privateOutput) privateFile(1);
   writeFileSync(1, result + "\n");
 }

@@ -233,7 +233,17 @@ async function namedCompany(ctx: Ctx, company: string) {
   return found[0];
 }
 
-const loadArgs = { company: v.string(), importId: v.string(), csv: v.string() };
+const gapEdit = v.object({
+  business: v.string(), phone: v.string(),
+  person: v.optional(v.object({ name: v.string(), title: v.string(), source: v.string() })),
+  email: v.optional(v.object({
+    address: v.string(), kind: v.union(v.literal("direct"), v.literal("company")), source: v.string(),
+  })),
+});
+const loadArgs = {
+  company: v.string(), importId: v.string(), csv: v.string(),
+  contacts: v.optional(v.array(gapEdit)),
+};
 
 /**
  * A list the platform owner had an agent load (scripts/research-list.mjs
@@ -242,7 +252,18 @@ const loadArgs = { company: v.string(), importId: v.string(), csv: v.string() };
  */
 export const loadList = internalMutation({
   args: loadArgs,
-  handler: async (ctx, { company, importId, csv }) => {
+  handler: async (ctx, { company, importId, csv, contacts }) => {
+    if (contacts) {
+      const batch = await dailyBatch(ctx, company, importId, csv, contacts);
+      if (batch.existing) return { state: "existing" };
+      // File only new offices. Save both sourced fields in this same transaction
+      // through the same checks as a reviewed contact fill.
+      const offices = batch.rows.map(r => ({ ...r, email: undefined }));
+      const result = await addRows(ctx, batch.callerId, batch.organizationId, importId, offices);
+      if (result.added !== offices.length) fail("INVALID", "Review blocked or duplicate offices");
+      await saveContacts(ctx, await gapPlan(ctx, batch.request));
+      return { state: "created" };
+    }
     const { rows } = readProspects(csv);
     if (rows.length === 0) fail("INVALID", "No companies with a phone number were found");
     const owner = (await ctx.db.query("users").take(5000)).find((u) => u.role === "super_admin");
@@ -259,7 +280,11 @@ export const loadList = internalMutation({
 /** How many of the list's companies are on that account now, read back from what was saved. */
 export const verifyList = internalQuery({
   args: loadArgs,
-  handler: async (ctx, { company, csv }) => {
+  handler: async (ctx, { company, importId, csv, contacts }) => {
+    if (contacts) {
+      const batch = await dailyBatch(ctx, company, importId, csv, contacts);
+      return { rows: contacts.length, here: batch.existing ? contacts.length : 0 };
+    }
     const org = await namedCompany(ctx, company);
     if (!org) fail("NOT_FOUND", "That company wasn't found");
     const { rows } = readProspects(csv);
@@ -382,13 +407,6 @@ export const applySuggestions = internalMutation({
 // Only the owner workflow can read this bounded business roster or add public
 // research. No saved personal details, call notes or mailbox values leave it.
 const gapList = { company: v.string(), trade: v.union(v.literal("commercial hvac"), v.literal("roofing")) };
-const gapEdit = v.object({
-  business: v.string(), phone: v.string(),
-  person: v.optional(v.object({ name: v.string(), title: v.string(), source: v.string() })),
-  email: v.optional(v.object({
-    address: v.string(), kind: v.union(v.literal("direct"), v.literal("company")), source: v.string(),
-  })),
-});
 const gapArgs = { ...gapList, edits: v.array(gapEdit) };
 
 async function gapAccess(ctx: QueryCtx, company: string) {
@@ -417,7 +435,7 @@ async function gapContact(ctx: QueryCtx, access: Awaited<ReturnType<typeof gapAc
 function gaps(p: Doc<"prospects">, c: Doc<"outreachContacts">) {
   const ask = prospectGuide(p.notes)?.ask;
   return {
-    missingName: !p.contactName && !c.person && (!ask || roleOnly(ask, p)),
+    missingName: !p.contactName && !c.person && (p.trade === "commercial hvac" || !ask || roleOnly(ask, p)),
     missingEmail: !p.email && !c.emails?.length && !c.email,
   };
 }
@@ -464,13 +482,24 @@ function evidence(source: string) {
 
 function validGapEdit({ business, phone, person, email }: Infer<typeof gapEdit>) {
   if (!plain(business, 160) || !/^\d{10}$/.test(phone) || (!person && !email)) return false;
-  if (person && (!plain(person.name, 70) || !plain(person.title, 60) || !evidence(person.source) ||
+  if (person && (!plain(person.name, 70) || !plain(person.title, 60) ||
+      (person.source === "call-guide" ? !!email : !evidence(person.source)) ||
       !/^[\p{L}\p{M} .’'-]+$/u.test(person.name) || !/\p{L} +\p{L}|\. +\p{L}/u.test(person.name) ||
       !/^[\p{L}\p{M} ,&/-]+$/u.test(person.title))) return false;
   if (email && (!plain(email.address, 254) || !evidence(email.source) ||
       !/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email.address) ||
       /(^\.|\.\.|\.@|@\.|\.$)/.test(email.address))) return false;
   return true;
+}
+
+// A guide is never scraped into a person. The owner must supply both fields
+// independently. An alternate routing instruction belongs only in the notes.
+function matchesGuide(p: Doc<"prospects">, person: NonNullable<Infer<typeof gapEdit>["person"]>) {
+  const ask = prospectGuide(p.notes)?.ask;
+  if (!ask || roleOnly(person.name, p) || person.title.includes(", or ")) return false;
+  const [named, fallback, ...extra] = ask.split(", or ");
+  return named === person.name + ", " + person.title && !extra.length &&
+    (fallback === undefined || roleOnly(fallback, p));
 }
 
 async function gapPlan(ctx: QueryCtx, { company, trade, edits }: {
@@ -491,6 +520,17 @@ async function gapPlan(ctx: QueryCtx, { company, trade, edits }: {
     if (address && await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email",
       q => q.eq("organizationId", access.organizationId).eq("email", address)).first()) return conflict;
     const { missingName, missingEmail } = gaps(p, c);
+    if (person?.source === "call-guide" && trade !== "commercial hvac") return conflict;
+    if (person && trade === "commercial hvac") {
+      const cell = c.enrichment.person;
+      if (cell.simulated || (missingName && cell.status === "found")) return conflict;
+      if (person.source === "call-guide") {
+        if (!matchesGuide(p, person) || (missingName && cell.status !== "locked")) return conflict;
+      } else if (missingName) {
+        const ask = prospectGuide(p.notes)?.ask;
+        if (ask && !roleOnly(ask, p) && !matchesGuide(p, person)) return conflict;
+      }
+    }
     // Read back both projections. An existing value can satisfy an exact
     // retry but must never be replaced, even by a later, better match.
     if (person && !missingName && (p.contactName || c.person?.name !== person.name ||
@@ -519,32 +559,69 @@ export const applyContactGaps = internalMutation({
   args: gapArgs,
   returns: v.object({ checked: v.number() }),
   handler: async (ctx, args) => {
-    const plan = await gapPlan(ctx, args);
-    if (plan.some(r => r.status === "conflict")) fail("INVALID", "Review changed or unavailable contacts");
-    const updatedAt = nowIso();
-    for (const row of plan) {
-      if (row.status !== "ready") continue;
-      const { person, email, cells } = row;
-      const found = (cell: typeof cells.person, note: string) => ({
-        status: "found" as const, at: updatedAt, source: "csv",
-        tries: [...(cell.tries ?? []), { source: "csv", outcome: "hit" as const, note }],
-      });
-      // A public business address is neither a delivery check nor a personal match.
-      await ctx.db.patch(row.contactId, {
-        ...(person ? { person: { name: person.name, title: person.title, source: "csv" } } : {}),
-        ...(email ? { emails: [{ email: email.address.toLowerCase(), source: "csv" }] } : {}),
-        enrichment: {
-          ...cells,
-          ...(person ? { person: found(cells.person, "Published role at " + person.source) } : {}),
-          ...(email ? { email: found(cells.email, (email.kind === "company" ? "Company inbox at " : "Work address at ") + email.source) } : {}),
-        },
-        updatedAt,
-      });
-      if (email) await ctx.db.patch(row.id, { email: email.address.toLowerCase(), updatedAt });
-    }
-    return { checked: plan.length };
+    return await saveContacts(ctx, await gapPlan(ctx, args));
   },
 });
+
+async function saveContacts(ctx: MutationCtx, plan: Awaited<ReturnType<typeof gapPlan>>) {
+  if (plan.some(r => r.status === "conflict")) fail("INVALID", "Review changed or unavailable contacts");
+  const updatedAt = nowIso();
+  for (const row of plan) {
+    if (row.status !== "ready") continue;
+    const { person, email, cells } = row;
+    const found = (cell: typeof cells.person, note: string) => ({
+      status: "found" as const, at: updatedAt, source: "csv",
+      tries: [...(cell.tries ?? []), { source: "csv", outcome: "hit" as const, note }],
+    });
+    // A public business address is neither a delivery check nor a personal match.
+    await ctx.db.patch(row.contactId, {
+      ...(person ? { person: { name: person.name, title: person.title, source: "csv" } } : {}),
+      ...(email ? { emails: [{ email: email.address.toLowerCase(), source: "csv" }] } : {}),
+      enrichment: {
+        ...cells,
+        ...(person ? { person: found(cells.person, person.source === "call-guide"
+          ? "Name and title from the existing call notes" : "Published role at " + person.source) } : {}),
+        ...(email ? { email: found(cells.email, (email.kind === "company" ? "Company inbox at " : "Work address at ") + email.source) } : {}),
+      },
+      updatedAt,
+    });
+    if (email) await ctx.db.patch(row.id, { email: email.address.toLowerCase(), updatedAt });
+  }
+  return { checked: plan.length };
+}
+
+// The optional daily payload is all-new or an exact readback of the same batch.
+// It must never take the general importer's update path for an existing office.
+async function dailyBatch(ctx: QueryCtx, company: string, importId: string, csv: string, contacts: Infer<typeof gapEdit>[]) {
+  const { rows, noPhone, repeats } = readProspects(csv);
+  const trade = "commercial hvac";
+  if (!contacts.length || contacts.length > 5 || contacts.length !== rows.length || noPhone || repeats ||
+      new Set(rows.map(r => searchable(r.company).toLowerCase())).size !== rows.length ||
+      contacts.some((e, i) => {
+        const r = rows[i];
+        return !validGapEdit(e) || !e.person || !e.email || e.person.source === "call-guide" ||
+          r.trade !== trade || r.phone !== e.phone || r.company !== e.business ||
+          r.email !== e.email.address.toLowerCase() || prospectGuide(r.notes)?.ask !== e.person.name + ", " + e.person.title;
+      })) fail("INVALID", "Check the daily offices and their published contacts");
+  const { organizationId, callerId } = await gapAccess(ctx, company);
+  const request = { company, trade, edits: contacts };
+  let here = 0;
+  for (const row of rows) {
+    const saved = await ctx.db.query("prospects")
+      .withIndex("by_phone", q => q.eq("organizationId", organizationId).eq("phone", row.phone)).unique();
+    if (saved) {
+      if (saved.importId !== importId || saved.notes !== row.notes) fail("INVALID", "Review an existing office");
+      here++;
+    } else if (await ctx.db.query("outreachContacts")
+      .withIndex("by_organization_and_key", q => q.eq("organizationId", organizationId).eq("key", "business:" + row.phone)).first()) {
+      fail("INVALID", "Review an existing business contact");
+    }
+  }
+  if (here && (here !== rows.length || (await gapPlan(ctx, request)).some(r => r.status !== "verified"))) {
+    fail("INVALID", "Review changed or incomplete daily contacts");
+  }
+  return { organizationId, callerId, rows, request, existing: here > 0 };
+}
 
 /** Read only. Status and promised callbacks belong to the account, but only the owner's calls count. */
 export const dailyActivity = internalQuery({

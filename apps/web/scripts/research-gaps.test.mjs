@@ -27,6 +27,8 @@ const page = { rows: [{ ...row, city: "Midland", website: "http://example.test" 
 const read = "prospects:contactRoster";
 const check = "prospects:checkContactGaps";
 const apply = "prospects:applyContactGaps";
+const guide = { ...args, trade: "commercial hvac",
+  edits: edits.map(e => ({ business: e.business, phone: e.phone, person: { ...person, source: "call-guide" } })) };
 
 test("sealed roster, dry run and verified save each call only the expected operations", async () => {
   const first = { rows: Array.from({ length: 19 }, (_, i) => ({ ...row, ...business(i) })), next: 20, skipped: 1 };
@@ -38,6 +40,8 @@ test("sealed roster, dry run and verified save each call only the expected opera
     [roster, [[read, roster]], { rows: [], skipped: 0, next: null }],
     [preview, [[check, args]], mixed],
     [save, [[apply, args], [check, args]], verified],
+    [{ ...guide, apply: false }, [[check, guide]], mixed],
+    [{ ...guide, apply: true }, [[apply, guide], [check, guide]], verified],
     [{ ...ten, apply: false }, [[check, ten]], { rows: ten.edits.map(e => ({ phone: e.phone, status: "ready" })) }],
   ]) {
     const calls = [];
@@ -67,6 +71,9 @@ test("malformed edits, mixed modes and missing or unusable reply keys never reac
     { ...roster, offset: -1 }, { ...roster, offset: 501 }, { ...roster, offset: "0" }, { ...roster, offset: 0.5 },
     { ...roster, company: "Other" }, { ...roster, trade: "HVAC" }, { ...roster, apply: false }, { ...roster, edits },
     { ...save, company: "Other" }, { ...save, trade: "solar" }, { ...save, offset: 0 }, args, { ...save, apply: 1 },
+    { ...save, edits: guide.edits },
+    { ...guide, apply: true, edits: [{ ...guide.edits[0], email }] },
+    { ...guide, apply: true, edits: [{ ...business(0), email: { ...email, source: "call-guide" } }] },
     { ...save, edits: [] }, { ...save, edits: [edits[0], edits[0]] },
     { ...save, edits: Array.from({ length: 11 }, (_, i) => ({ ...business(i), person })) },
     one({}), one({ person: null }), one({ email, phone: 4325550100 }), one({ email, phone: "43255x0100" }),
