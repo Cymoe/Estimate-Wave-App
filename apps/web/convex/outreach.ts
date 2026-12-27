@@ -6,6 +6,7 @@
 // rows a company saved stay as they were, whatever the next roll says.
 import { convexToJson, v } from "convex/values";
 import { internal } from "./_generated/api";
+import { savedBusinessFields } from "./lib/businessLookup";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   action,
@@ -1679,7 +1680,11 @@ export type ContactView = ReturnType<typeof contactView> & ProspectBrief;
 // Only staff in the company may open a linked call card. Keep the imported
 // brief separate from lookup results and never include notes from actual calls.
 async function prospectBrief(ctx: QueryCtx, user: Doc<"users">, org: Id<"organizations">, contact: Doc<"outreachContacts">): Promise<ProspectBrief> {
-  if (!isStaff(user) || contact.organizationId !== org || !/^business:\d{10}$/.test(contact.key)) return {};
+  if (!isStaff(user) || contact.organizationId !== org) return {};
+  if (contact.key.startsWith("business:import:") && contact.smartImport?.pendingNotes) {
+    return { prospectNotes: contact.smartImport.pendingNotes };
+  }
+  if (!/^business:\d{10}$/.test(contact.key)) return {};
   const phone = contact.key.slice("business:".length);
   const p = await ctx.db.query("prospects")
     .withIndex("by_phone", q => q.eq("organizationId", org).eq("phone", phone)).first();
@@ -3423,6 +3428,14 @@ async function pausedOwners(ctx: QueryCtx, org: Id<"organizations">) {
   return paused;
 }
 
+// A manual save may land after a lookup was approved. Restore only the
+// running marker. A name or email held solely by Calls stays there.
+function keepBusinessCell(c: Doc<"outreachContacts">, field: Doc<"dataSourceStats">["field"]): Cell {
+  const source = field === "person" ? c.person?.source : field === "phone" ? c.phones?.[0]?.source :
+    field === "email" ? c.emails?.[0]?.source : c.research ? "csv" : undefined;
+  return source ? { status: "found", source, at: nowIso() } : LOCKED;
+}
+
 const lookupScope = { contactId: v.id("outreachContacts"), queueId: v.id("outreachQueue"), listId: v.optional(v.id("outreachLists")) };
 async function currentLookup(ctx: QueryCtx, { contactId, queueId, listId }: { contactId: Id<"outreachContacts">; queueId: Id<"outreachQueue">; listId?: Id<"outreachLists"> }) {
   const row = await ctx.db.get(queueId);
@@ -3439,7 +3452,9 @@ async function currentLookup(ctx: QueryCtx, { contactId, queueId, listId }: { co
     if (!list || list.archivedAt || list.removing || list.organizationId !== c.organizationId || !c.listIds.includes(listId)) return false;
   }
   const cells = cellsOf(c);
+  const saved = await savedBusinessFields(ctx, c);
   return row.fields.every(field => {
+    if (saved?.[field]) return false;
     const cell = cellFor(cells, field);
     return cell.status === "running" && cell.at === row.at;
   });
@@ -3489,10 +3504,12 @@ export const beginRetry = internalMutation({
     const approved = !retry || (actor && isStaff(actor) && job.free && budget &&
       budget.requestedBy === actor._id && budget.organizationId === c.organizationId &&
       budget.listId === listId && matching.every(f => cells[f]?.budgetId === budget._id));
-    if (approved && matching.length && matching.length === job.fields.length && !c.afterLookup &&
+    const saved = await savedBusinessFields(ctx, c);
+    if (approved && matching.length && matching.length === job.fields.length && !matching.some(f => saved?.[f]) && !c.afterLookup &&
         !(await pausedOwners(ctx, c.organizationId)).has(contactId)) return true;
     for (const field of matching) {
-      if (field !== "research") {
+      if (saved?.[field]) cells[field] = keepBusinessCell(c, field);
+      else if (field !== "research") {
         cells[field] = job.retryCells?.[field] ?? {
           status: "failed", at: nowIso(), requestedBy: cells[field]?.requestedBy, error: STOPPED_ERROR,
         };
@@ -3559,8 +3576,9 @@ const enrichDef = mutationDef({
       // them covers has nothing behind it (stuck), and is asked for again like a failed one.
       const rows = await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect();
       const covered = new Set(rows.flatMap((r) => r.fields));
+      const saved = await savedBusinessFields(ctx, c);
       const open = FIELDS.filter(
-        (f) => fields.includes(f) && (f !== "person" || isCompany(c)) && (cellFor(cells, f).status !== "found" || (atCost && (f === "phone" || f === "email") && cells[f].unchecked)) && (cellFor(cells, f).status !== "running" || !covered.has(f)),
+        (f) => !saved?.[f] && fields.includes(f) && (f !== "person" || isCompany(c)) && (cellFor(cells, f).status !== "found" || (atCost && (f === "phone" || f === "email") && cells[f].unchecked)) && (cellFor(cells, f).status !== "running" || !covered.has(f)),
       );
       const preview = reviewed.get(id);
       const retrySources: SourceRetries = {};
@@ -3908,6 +3926,21 @@ export const lookupDone = internalMutation({
   handler: async (ctx, { queueId }) => {
     const row = await ctx.db.get(queueId);
     if (row) {
+      // A worker may exit before calling a provider because a field was
+      // filled in the meantime. Do not let its watchdog turn it into a miss.
+      if (row.fields.length) {
+        const c = await ctx.db.get(row.contactId);
+        const saved = c && await savedBusinessFields(ctx, c);
+        if (c && saved) {
+          const cells = { ...cellsOf(c) };
+          const done = row.fields.filter(f => saved[f] && cells[f]?.status === "running" && cells[f]?.at === row.at);
+          for (const f of done) cells[f] = keepBusinessCell(c, f);
+          if (done.length) {
+            await ctx.db.patch(c._id, { enrichment: cells, ...(done.includes("research") ? { researchQuestion: undefined } : {}) });
+            await clearProgress(ctx, c._id, done);
+          }
+        }
+      }
       await ctx.db.delete(queueId);
       // Its list deleted while it ran: finish the delete for the owner now the answer is in.
       await settleAfterLookup(ctx, row.contactId);
@@ -3977,7 +4010,8 @@ async function requeue(ctx: MutationCtx, job: Doc<"outreachQueue">, fields: Doc<
   const c = await ctx.db.get(job.contactId);
   if (!c || job.state !== "active" || !job.budgetId) return [];
   const cells = { ...cellsOf(c) };
-  const again = fields.filter(f => job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
+  const saved = await savedBusinessFields(ctx, c);
+  const again = fields.filter(f => !saved?.[f] && job.fields.includes(f) && cellFor(cells, f).status === "running" && cellFor(cells, f).at === job.at);
   if (!again.length) return [];
   // Later than this turn's stamp, so its watchdog leaves the next one alone.
   const at = new Date(Math.max(Date.now(), Date.parse(job.at) + 1)).toISOString();
@@ -4075,12 +4109,13 @@ export const tryAgainLater = internalMutation({
     if (wait === undefined || !c) return [];
     const cells = { ...cellsOf(c) };
     const cell = cellFor(cells, field);
-    if (cell.status !== "running") return [];
+    const saved = await savedBusinessFields(ctx, c);
+    if (cell.status !== "running" || saved?.[field]) return [];
     const job = queueId && await ctx.db.get(queueId);
     if (queueId && (!job || job.state !== "active" || job.contactId !== contactId || job.at !== cell.at || !job.fields.includes(field) || (job.attempt ?? 0) !== attempt)) return [];
     const fields = [field];
     // Only join the email from this same active request, never a separate lookup for this contact.
-    if (field === "phone" && emailTries && job?.fields.includes("email") && cells.email.status === "running" && cells.email.at === job.at && cells.email.requestedBy === cell.requestedBy) {
+    if (field === "phone" && emailTries && !saved?.email && job?.fields.includes("email") && cells.email.status === "running" && cells.email.at === job.at && cells.email.requestedBy === cell.requestedBy) {
       fields.push("email");
     }
     // Always later than the first try's stamp, so its watchdog can't take this one for its own.
@@ -4186,7 +4221,7 @@ export const retryNobody = internalMutation({
         // Nobody found, or the lookup failed (the first batch the state turned away), before the cutoff.
         const nobody = (cell.status === "none" || cell.status === "failed") && (cell.at ?? "") < before;
         const aCompany = cell.status === "found" && Boolean(c.person?.name && isCompanyName(c.person.name));
-        if (!nobody && !aCompany) continue;
+        if ((!nobody && !aCompany) || (await savedBusinessFields(ctx, c))?.person) continue;
         const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.includes("person"));
         if (covered) continue;
         await ctx.db.patch(c._id, { enrichment: { ...cellsOf(c), person: { status: "running", at: now, requestedBy: cell.requestedBy } }, ...(aCompany ? { person: undefined } : {}), updatedAt: now });
@@ -4234,6 +4269,8 @@ export const lookUpPhones = internalMutation({
         if ((phone.status === "found" && !phone.simulated && !madeUp) || phone.status === "running") continue;
         // After a run cut short (the source's credit ran out): only the lookups that failed, not the ones it already answered.
         if (onlyFailed && phone.status !== "failed") continue;
+        const saved = await savedBusinessFields(ctx, c);
+        if (saved?.phone) continue;
         const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.includes("phone"));
         if (covered) continue;
         asked.push(c.name);
@@ -4241,7 +4278,7 @@ export const lookUpPhones = internalMutation({
         const email = cellFor(cells, "email");
         // Addresses at example.com are made up too (copied from a sister's practice run once).
         const fakeEmails = (c.emails ?? []).length > 0 && (c.emails ?? []).every((e) => FAKE_EMAIL(e.email));
-        const redoEmail = !(email.status === "found" && !email.simulated && !fakeEmails) && email.status !== "running";
+        const redoEmail = !saved?.email && !(email.status === "found" && !email.simulated && !fakeEmails) && email.status !== "running";
         await ctx.db.patch(c._id, {
           enrichment: { ...cells, phone: { status: "running", at: now }, ...(redoEmail ? { email: { status: "running", at: now } } : {}) },
           phones: undefined,
@@ -4326,7 +4363,9 @@ export const askSourceAgain = internalMutation({
           const cell = cellFor(cells, f);
           return "tries" in cell ? (cell.tries ?? []) : [];
         };
+        const saved = await savedBusinessFields(ctx, c);
         const fields = (["phone", "email"] as const).filter((f) => {
+          if (saved?.[f]) return false;
           const cell = cellFor(cells, f);
           if (cell.simulated) return false;
           return busy ? cell.status === "failed" && triesOf(f).some(turnedAway) : cell.status === "none" && triesOf(f).some((t) => t.source === source && t.outcome === "miss");
@@ -4376,7 +4415,8 @@ export const researchMissingPeople = internalMutation({
       const cells = cellsOf(c);
       const person = cellFor(cells, "person");
       const named = person.status === "found" && !person.simulated && Boolean(c.person?.name) && !isCompanyName(c.person!.name);
-      if (named) continue;
+      const saved = await savedBusinessFields(ctx, c);
+      if (named || saved?.person || saved?.research) continue;
       const research = cellFor(cells, "research");
       if ((research.status === "found" && !research.simulated) || research.status === "running") continue;
       if ((await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).length) continue;
@@ -4410,7 +4450,7 @@ export const researchedWithoutPerson = internalQuery({
     const out: Array<{ contactId: Id<"outreachContacts">; company: string; answer: string; sources: Array<{ url: string }> }> = [];
     for (const m of await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", lists[0]._id)).take(3000)) {
       const c = await ctx.db.get(m.contactId);
-      if (!c || !isCompany(c) || isSampleRun(c) || !noDecisionMaker(c)) continue;
+      if (!c || !isCompany(c) || isSampleRun(c) || !noDecisionMaker(c) || (await savedBusinessFields(ctx, c))?.person) continue;
       const research = cellFor(cellsOf(c), "research");
       if (research.status !== "found" || research.simulated || c.research?.question !== WHO_RUNS_IT || !c.research.answer) continue;
       out.push({ contactId: c._id, company: c.company ?? c.name, answer: c.research.answer, sources: (c.research.sources ?? []).map((s) => ({ url: s.url })) });
@@ -4427,7 +4467,7 @@ export const setPersonFromResearch = internalMutation({
   args: { contactId: v.id("outreachContacts"), name: v.string(), title: v.optional(v.string()) },
   handler: async (ctx, { contactId, name, title }) => {
     const c = await ctx.db.get(contactId);
-    if (!c || !noDecisionMaker(c)) return false;
+    if (!c || !noDecisionMaker(c) || (await savedBusinessFields(ctx, c))?.person) return false;
     const now = nowIso();
     const person = { name, ...(title ? { title } : {}), source: "claude" };
     const cells = { ...cellsOf(c), person: { status: "found" as const, at: now, source: "claude", tries: [{ source: "claude", outcome: "hit" as const, note: "Named in the research answer, with its sources" }] } };
@@ -4464,7 +4504,8 @@ async function queueNewSources(ctx: MutationCtx, organizationId: Id<"organizatio
       const person = cellFor(cells, "person");
       if (isCompany(c) && (person.status !== "found" || person.simulated || !c.person?.name || isCompanyName(c.person.name))) continue;
       const retrySources = await offers(c);
-      const fields = retryFields.filter(f => retrySources[f]?.length);
+      const saved = await savedBusinessFields(ctx, c);
+      const fields = retryFields.filter(f => !saved?.[f] && retrySources[f]?.length);
       if (!fields.length) continue;
       const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).some((r) => r.fields.some((f) => (fields as readonly string[]).includes(f)));
       if (covered) continue;
@@ -4502,7 +4543,8 @@ export const retryFailed = mutation({
       if (asked >= RETRY_FAILED_MAX) break;
       if (isSampleRun(c) || paused.has(c._id)) continue;
       const cells = cellsOf(c);
-      const failed = (["phone", "email"] as const).filter(f => cells[f].status === "failed");
+      const saved = await savedBusinessFields(ctx, c);
+      const failed = (["phone", "email"] as const).filter(f => !saved?.[f] && cells[f].status === "failed");
       if (!failed.length) continue;
       const queue = await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", c._id)).collect();
       const open = failed.filter(f => !queue.some(row => row.fields.includes(f)));
@@ -4551,7 +4593,8 @@ export const lookUpList = internalMutation({
           const cell = cellFor(cells, f);
           return cell.status === "running" || (cell.status === "found" && !cell.simulated) || (cell.status === "none" && !cell.simulated);
         };
-        const fields = (["person", "phone", "email"] as const).filter((f) => !(f === "person" && !isCompany(c)) && !real(f));
+        const saved = await savedBusinessFields(ctx, c);
+        const fields = (["person", "phone", "email"] as const).filter((f) => !saved?.[f] && !(f === "person" && !isCompany(c)) && !real(f));
         if (!fields.length) continue;
         const covered = (await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()).length > 0;
         if (covered) continue;
@@ -4792,7 +4835,8 @@ export const contactForTrace = internalQuery({
     const c = await ctx.db.get(contactId);
     if (!c) return null;
     const cells = cellsOf(c);
-    const fields = FIELDS.filter((f) => cellFor(cells, f).status === "running");
+    const saved = await savedBusinessFields(ctx, c);
+    const fields = FIELDS.filter((f) => !saved?.[f] && cellFor(cells, f).status === "running");
     if (fields.length === 0) return null;
     // An owner of one property the appraisal district keeps a page for: before anything is paid for, the lookup asks
     // the district whether they still own it (skipTrace.ts). An owner of several is still an owner if one has sold.
@@ -4809,7 +4853,7 @@ export const contactForTrace = internalQuery({
       estate: !isCompany(c) && isEstate(c.name),
       unverified: (c.emails ?? []).filter(e => e.marked === NOT_VERIFIED),
       company: c.company,
-      person: madeUp ? undefined : c.person,
+      person: saved?.caller ?? (madeUp ? undefined : c.person),
       ...(c.property ? { property: { address: c.property.address, city: cityOf(await countyOfOwner(ctx, c)), state: "TX", zip: undefined as string | undefined } } : {}),
       mailing: c.mailing,
       ...(c.website ? { website: c.website } : {}),
@@ -5010,6 +5054,12 @@ const recordEnrichmentDef = mutationDef({
     if (budgetId && cellBudget && cellBudget !== budgetId) return null;
     budgetId ??= cellBudget;
     const now = nowIso();
+    if ((await savedBusinessFields(ctx, c))?.[field]) {
+      cells[field] = keepBusinessCell(c, field);
+      await ctx.db.patch(contactId, { enrichment: cells, ...(field === "research" ? { researchQuestion: undefined } : {}) });
+      await finishField(ctx, contactId, field);
+      return null;
+    }
     const requestedBy = cellFor(cells, field).requestedBy;
     const found = field === "phone" ? phones.length > 0 : field === "email" ? emails.length > 0 : field === "person" ? Boolean(person) : Boolean(research);
     // Copied from a related owner with the same decision maker (already paid for there), or a sample run: no charge, no scorecard.
@@ -5071,11 +5121,7 @@ const recordEnrichmentDef = mutationDef({
         else await ctx.db.delete(prior._id);
       }
     }
-    await clearProgress(ctx, contactId, [field]);
-    // Its queue row keeps only what's still to land, so the balance held for running lookups stays exact.
-    for (const row of await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect()) {
-      if (row.fields.includes(field)) await ctx.db.patch(row._id, { fields: row.fields.filter((f) => f !== field) });
-    }
+    await finishField(ctx, contactId, field);
     // The stack's own scorecard: an attempt per source asked, a hit for the one that answered.
     if (!shared && (source || !error)) await bumpStat(ctx, c.organizationId, source ?? "none", field, found, chargedCents, now);
     // Include unsuccessful discovery attempts, not only the source of the final field.
@@ -5089,6 +5135,14 @@ const recordEnrichmentDef = mutationDef({
     return null;
   },
 });
+
+// Release a completed or superseded field before computing further holds.
+async function finishField(ctx: MutationCtx, contactId: Id<"outreachContacts">, field: Doc<"dataSourceStats">["field"]) {
+  await clearProgress(ctx, contactId, [field]);
+  for (const row of await ctx.db.query("outreachQueue").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect()) {
+    if (row.fields.includes(field)) await ctx.db.patch(row._id, { fields: row.fields.filter((f) => f !== field) });
+  }
+}
 
 export const recordEnrichment = internalMutation(recordEnrichmentDef);
 export const writeEnrichment = recordEnrichmentDef.handler;

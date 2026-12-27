@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
+import { savedBusinessFields } from "./lib/businessLookup";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, query, type ActionCtx, type MutationCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMemberOrStaff } from "./lib/access";
@@ -147,10 +148,12 @@ export const reserve = internalMutation({
     const job = await ctx.db.get(queueId);
     if (!job || job.state !== "active" || !job.fields.length || job.budgetId !== budgetId)
       return { ok: false, error: "Provider approval expired." };
+    const contact = await ctx.db.get(job.contactId);
+    const saved = contact && await savedBusinessFields(ctx, contact);
+    if (job.fields.some(field => saved?.[field])) return { ok: false, error: "Business contact changed. Refresh Outreach." };
     // Investor work-email requests require the atomic evidence check,
     // even from an older queued task that predates the new finder.
     if (isWorkFinder(source)) {
-      const contact = await ctx.db.get(job.contactId);
       if (!contact || contact.kinds.includes("investor")) return { ok: false, error: "A verified business is required." };
     }
     if (extraSource(source)) return { ok:false, error:"Personal lookup not approved." };

@@ -1327,6 +1327,7 @@ export default defineSchema({
     reviews: v.optional(v.number()),
     notes: v.optional(v.string()),
     contactName: v.optional(v.string()),
+    smartFilled: v.optional(v.literal(true)),
     // The same business in Outreach, where its email and owner are looked up.
     contactId: v.optional(v.id("outreachContacts")),
     status: prospectStatus,
@@ -1342,6 +1343,7 @@ export default defineSchema({
     .index("by_status_and_place", ["organizationId", "status", "place"])
     .index("by_trade_and_place", ["organizationId", "trade", "status", "place"])
     .index("by_import", ["organizationId", "importId", "lastCalledAt"])
+    .index("by_business_email", ["organizationId", "email"])
     .searchIndex("search_company", { searchField: "company", filterFields: ["organizationId"] }),
 
   // Every sales call to a prospect, and how it went.
@@ -1930,6 +1932,19 @@ export default defineSchema({
   // them there. Lists tag a contact; the contact keeps its status, note and
   // any phone or email the company paid to unlock.
   outreachContacts: defineTable({
+    // An import stays attached to the existing business. Keep a source for each
+    // field added, including when another file fills a later gap.
+    smartImport: v.optional(v.object({
+      id: v.string(), at: v.string(), by: v.id("users"), added: v.boolean(), undo: v.optional(v.string()),
+      company: v.string(), email: v.optional(v.string()), trade: v.string(),
+      version: v.string(), rowKey: v.string(), pendingNotes: v.optional(v.string()),
+      market: v.optional(v.string()), tier: v.optional(v.string()), rating: v.optional(v.number()), reviews: v.optional(v.number()),
+      website: v.optional(v.string()),
+      evidence: v.array(v.object({
+        fields: v.array(v.string()), origin: v.optional(v.string()), sources: v.optional(v.array(v.string())),
+        emailKind: v.optional(v.union(v.literal("direct"), v.literal("company"))),
+      })),
+    })),
     // The same contact can appear on many lists. Cache completed public
     // searches, including no match, without storing snippets or dates of birth.
     freeSearch: v.optional(v.object({identity: v.string(), age: v.boolean()})),
@@ -2008,6 +2023,10 @@ export default defineSchema({
   })
     .index("by_organization", ["organizationId"])
     .index("by_organization_and_key", ["organizationId", "key"])
+    .index("by_smart_company", ["organizationId", "smartImport.company"])
+    .index("by_smart_email", ["organizationId", "smartImport.email"])
+    .index("by_smart_undo", ["organizationId", "smartImport.undo"])
+    .index("by_business_name", ["organizationId", "company"])
     .index("by_lead", ["leadId"])
     .index("by_key", ["key"])
     .index("by_parcel", ["property.parcelId"])

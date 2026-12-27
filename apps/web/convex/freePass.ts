@@ -3,6 +3,7 @@
 import { v } from "convex/values";
 import { countTreg, tregCalls } from "./lib/tregStats";
 import { internal } from "./_generated/api";
+import { savedBusinessFields, type BusinessFields } from "./lib/businessLookup";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalQuery, internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, requireMember } from "./lib/access";
@@ -43,8 +44,8 @@ export const needs = (c: Contact) => {
   const cells = cellsOf(c);
   return { phone: !c.phones?.length && cells.phone.status !== "found", email: !c.emails?.length && cells.email.status !== "found" };
 };
-function tally(p: Pass, c: Contact, cached: boolean) {
-  const open = gaps(c, p);
+function tally(p: Pass, c: Contact, cached: boolean, saved?: BusinessFields) {
+  const open = gaps(c, p, saved);
   if (open.phone && cached) {
     p.screen.push(c._id);
     if (!isCompany(c)) (p.individualScreens ??= []).push(c._id);
@@ -327,7 +328,8 @@ export const step = internalMutation({
       }
       const company = isCompany(c);
       const cached = await savedFreeCandidate(ctx, c);
-      const open = gaps(c, p);
+      const saved = await savedBusinessFields(ctx, c);
+      const open = gaps(c, p, saved);
       if (p.automatic && !p.blocked.includes("finish")) {
         const pending = open.email ? cached?.pending : undefined;
         const searched = c.freeSearch?.identity === freeIdentity(c);
@@ -355,7 +357,7 @@ export const step = internalMutation({
       const queuedEmail = !!(p.companyListId && open.email &&
         p.savedChecks?.queue.some(item=>!item.recheck && item.contacts.includes(c._id)));
       if (queuedEmail) open.email = false;
-      if (!p.automatic && company && !p.blocked.includes("finish") && (!c.person || (open.phone && !cached?.phone) || open.email)) {
+      if (!p.automatic && company && !p.blocked.includes("finish") && ((!c.person && !saved?.person) || (open.phone && !cached?.phone) || open.email)) {
         p.updated = Date.now();
         p.generation++;
         await ctx.db.replace(passId, p);
@@ -363,13 +365,13 @@ export const step = internalMutation({
         await ctx.scheduler.runAfter(0, internal.skipTrace.freeOnly, {
           passId, generation: p.generation, contactId: c._id, identity: freeIdentity(c), blocked: p.blocked,
           byField: !!p.companyListId, queuedEmail, searchOnly: p.searchOnlyFrom !== undefined && p.cursor >= p.searchOnlyFrom,
-          input: { name: c.name, company: c.company, mailing: c.mailing, person: c.person, address: c.property?.address,
+          input: { name: c.name, company: c.company, mailing: c.mailing, person: c.person ?? saved?.caller, address: c.property?.address,
             needPhone: open.phone && !cached?.phone, needEmail: open.email, pending: cached?.pending },
         });
         return;
       }
       if (queuedEmail && !p.blocked.includes("finish")) p.deferred.push(c._id);
-      else tally(p, c, !!cached?.phone);
+      else tally(p, c, !!cached?.phone, saved);
       p.cursor++;
     }
     await schedule(ctx, p);
@@ -405,11 +407,12 @@ export const save = internalMutation({
       (p.companyListId && (!inCompanyList(c, p) || !await listActive(ctx, p) || knownFor(c, await knownOf(ctx, p.organizationId)))) ||
       (p.automatic && (!individual(c) || knownFor(c, await knownOf(ctx, p.organizationId))))) p.skipped++;
     else {
-      const open = gaps(c, p);
+      const saved = await savedBusinessFields(ctx, c);
+      const open = gaps(c, p, saved);
       const at = new Date().toISOString();
       const cells = cellsOf(c);
       const patch: Partial<Contact> = {};
-      if (args.person && !c.person && cells.person.status !== "found") {
+      if (args.person && !c.person && !saved?.person && cells.person.status !== "found") {
         patch.person = args.person;
         patch.home = args.person.address?.trim().toUpperCase();
         cells.person = { status: "found", at, source: args.person.source, chargedCents: 0 };
@@ -481,7 +484,7 @@ export const save = internalMutation({
       if (args.retry) p.deferred.push(c._id);
       else {
         if (args.unavailable) p.errors++;
-        tally(p, { ...c, ...patch }, Boolean(allowed));
+        tally(p, { ...c, ...patch }, Boolean(allowed), saved);
       }
     }
     await schedule(ctx, p);
@@ -561,7 +564,8 @@ export const approve = mutation({
     for (const id of ids) {
       const c = await ctx.db.get(id);
       if (!c || !eligible(c, p)) continue;
-      const open = gaps(c, p);
+      const saved = await savedBusinessFields(ctx, c);
+      const open = gaps(c, p, saved);
       if (mode === "emailOnly" ? !open.email : !open.phone) continue;
       if (mode === "screen" && !(await savedFreeCandidate(ctx, c))?.phone)
         fail("INVALID", "Saved phones have changed. Start a new free pass.");
@@ -698,13 +702,15 @@ export const ownerInput = internalQuery({
 // receive only an opaque pass ID and generation, never an email or API key.
 const VERIFY = "treg.people.email.verify";
 
-export function gaps(c: Contact, p: Pick<Pass, "companyListId">) {
+export function gaps(c: Contact, p: Pick<Pass, "companyListId">, saved?: BusinessFields) {
   const open = needs(c);
   if (p.companyListId) {
     open.email = !c.emails?.some(e=>e.verified===true && e.nameMatch!==false && e.grade!=="F" &&
       validEmail(e.email) && !isSampleAddress(e.email));
     open.phone = !c.phones?.some(n=>!n.dnc && !n.litigator && n.grade!=="F" && validPhone(n.number));
   }
+  if (saved?.phone) open.phone = false;
+  if (saved?.email) open.email = false;
   return open;
 }
 
@@ -1560,7 +1566,8 @@ export const saveOfficers = internalMutation({
       if (!onlyOcean) note(stats, "officerRows");
       if (p.officers.ocean && !oceanIssue) note(stats, "oceanRows");
       const prior = await savedFreeCandidate(ctx, c);
-      const open = gaps(c, p);
+      const saved = await savedBusinessFields(ctx, c);
+      const open = gaps(c, p, saved);
       const candidate = r.email ?? r.pending;
       const address = candidate && validEmail(candidate.email);
       let pending = prior?.pending,
