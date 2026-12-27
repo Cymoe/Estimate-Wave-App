@@ -338,7 +338,7 @@ describe("the owner's daily call brief", () => {
         Array.from({ length: 21 }, (_, i) => ({ ...office(i + 1), missingName: true, missingEmail: true })),
       ));
       expect(await s.t.query(internal.prospects.contactRoster, { ...air, offset: 0 })).toEqual({
-        rows: [{ business: "Air 22", phone: "4325550122", city: "Odessa", website: "https://air.example", missingName: false, missingEmail: false }],
+        rows: [{ business: "Air 22", phone: "4325550122", city: "Odessa", website: "https://air.example", missingName: true, missingEmail: false }],
         next: null, skipped: 0,
       });
       for (const offset of [-1, 0.5, 501]) await expect(page(offset)).rejects.toThrow();
@@ -385,6 +385,111 @@ describe("the owner's daily call brief", () => {
       const change = { ...air, edits: [{ business: "Air 1", phone: office(1).phone, person }] };
       await expect(s.t.mutation(internal.prospects.applyContactGaps, change)).rejects.toThrow();
       expect(await s.snapshot()).toEqual(saved);
+    });
+
+    const guidePerson = { ...person, source: "call-guide" };
+    const guide = notes.replace("the service manager", "Jordan Example, President");
+    const guided = (n: number) => ({ business: `Air ${n}`, phone: office(n).phone, person: guidePerson });
+
+    test("reviewed names populate the contact and call card once, leaving other data intact", async () => {
+      const alternate = guide.replace("President.", "President, or Midland service manager.");
+      const s = await fixture([{ ...brief(1), notes: alternate, city: "Midland" }, { ...hvac(2), notes: guide }]);
+      const args = { ...air, edits: [guided(1), guided(2)] };
+      const check = async () => (await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status);
+      const before = await s.snapshot();
+      expect(await check()).toEqual(["ready", "ready"]);
+      expect(await s.snapshot()).toEqual(before);
+      vi.setSystemTime(TUESDAY + 1000);
+      await s.t.mutation(internal.prospects.applyContactGaps, args);
+      const saved = await s.snapshot();
+      expect(saved.prospects).toEqual(before.prospects);
+      expect(saved.calls).toEqual([]);
+      for (const [i, c] of saved.contacts.entries()) {
+        const prior = before.contacts[i];
+        expect(c).toEqual({ ...prior, person: { name: person.name, title: person.title, source: "csv" },
+          updatedAt: new Date().toISOString(), enrichment: { ...prior.enrichment,
+            person: { status: "found", source: "csv", at: new Date().toISOString(),
+              tries: [{ source: "csv", outcome: "hit", note: "Name and title from the existing call notes" }] },
+          } });
+        expect((await s.open(saved.prospects[i]._id)).prospect.contactName).toBe(person.name);
+      }
+      expect(await check()).toEqual(["verified", "verified"]);
+      vi.setSystemTime(TUESDAY + 2000);
+      await s.t.mutation(internal.prospects.applyContactGaps, args);
+      expect(await s.snapshot()).toEqual(saved);
+    });
+
+    test("a missing, conflicting or role-only guide, or a caller's own contact blocks the entire fill", async () => {
+      const s = await fixture([{ ...brief(1), notes: guide }, brief(2), hvac(3), { ...brief(4), notes: guide },
+        { ...brief(5), notes: notes.replace("the service manager", "Sales Manager, President") }]);
+      const [four] = (await s.list("call")).filter(p => p.company === "Air 4");
+      await s.as.mutation(api.prospects.update, { organizationId: s.organizationId, id: four._id, contactName: "Saved Contact", email: "" });
+      const before = await s.snapshot();
+      for (const other of [guided(2), guided(3), guided(4), { ...guided(5), person: { ...guidePerson, name: "Sales Manager" } }]) {
+        const args = { ...air, edits: [guided(1), other] };
+        expect((await s.t.query(internal.prospects.checkContactGaps, args)).rows.map(r => r.status)).toEqual(["ready", "conflict"]);
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, args)).rejects.toThrow();
+      }
+      for (const patch of [{ person: { ...guidePerson, title: "Vice President" } }, { email }]) {
+        const args = { ...air, edits: [{ ...guided(1), ...patch }] };
+        await expect(s.t.mutation(internal.prospects.applyContactGaps, args)).rejects.toThrow();
+      }
+      expect(await s.snapshot()).toEqual(before);
+    });
+
+    const daily = (n: number) => {
+      const contacts = Array.from({ length: n }, (_, i) => ({ ...guided(i + 1), person,
+        email: { ...email, address: `office${i + 1}@air.example` } }));
+      const csv = ["Company,Phone,Vertical,Email,Notes", ...contacts.map(c =>
+        [c.business, c.phone, "Commercial HVAC", c.email.address, '"' + guide + '"'].join(","))].join("\n");
+      return { company, importId: "daily-list", csv, contacts };
+    };
+
+    test("the morning import verifies all five saved people and inboxes and refuses to repair stale data on retry", async () => {
+      const s = await fixture([]);
+      const args = daily(5);
+      const read = () => s.t.query(internal.prospects.verifyList, args);
+      const save = () => s.t.mutation(internal.prospects.loadList, args);
+      expect(await read()).toEqual({ rows: 5, here: 0 });
+      expect(await save()).toEqual({ state: "created" });
+      expect(await read()).toEqual({ rows: 5, here: 5 });
+      const after = await s.snapshot();
+      expect(after.contacts).toHaveLength(5);
+      expect(after.calls).toHaveLength(0);
+      for (const [i, c] of after.contacts.entries()) {
+        expect(c.person).toEqual({ name: person.name, title: person.title, source: "csv" });
+        expect(c.enrichment?.person.tries?.at(-1)?.note).toContain(person.source);
+        expect(c.enrichment?.email.tries?.at(-1)?.note).toContain(email.source);
+        expect(c.emails).toEqual([{ email: args.contacts[i].email.address, source: "csv" }]);
+        expect(after.prospects[i]).toMatchObject({ notes: guide, email: args.contacts[i].email.address });
+        expect(after.prospects[i].contactName).toBeUndefined();
+      }
+      vi.setSystemTime(TUESDAY + 1000);
+      expect(await save()).toEqual({ state: "existing" });
+      expect(await s.snapshot()).toEqual(after);
+      await s.t.run(ctx => ctx.db.patch(after.contacts[0]._id, { person: undefined }));
+      const changed = await s.snapshot();
+      await expect(read()).rejects.toThrow();
+      await expect(save()).rejects.toThrow();
+      expect(await s.snapshot()).toEqual(changed);
+    });
+
+    test("morning saves reject incomplete lists, mismatches, duplicates and blocked addresses without partial imports", async () => {
+      const s = await fixture([brief(3)]);
+      const args = daily(2);
+      const { csv, contacts } = args;
+      const before = await s.snapshot();
+      for (const bad of [
+        daily(3), daily(6), { ...args, contacts: [] }, { ...args, contacts: [...contacts].reverse() },
+        { ...args, csv: csv.replace("President", "Director") }, { ...args, csv: csv.replace("office1", "new") },
+        { ...args, csv: csv.replace("Commercial HVAC", "Roofing") },
+        { ...args, contacts: [guided(1), contacts[1]] }, { ...args, contacts: [{ ...contacts[0], person: guidePerson }, contacts[1]] },
+      ]) await expect(s.t.mutation(internal.prospects.loadList, bad)).rejects.toThrow();
+      await s.t.run(ctx => ctx.db.insert("emailOptOuts", {
+        organizationId: s.organizationId, email: contacts[1].email.address, how: "unsubscribe", at: new Date().toISOString(),
+      }));
+      await expect(s.t.mutation(internal.prospects.loadList, args)).rejects.toThrow();
+      expect(await s.snapshot()).toEqual(before);
     });
 
     test("a lookup in progress or an address saved only in Outreach blocks a stale fill", async () => {

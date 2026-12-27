@@ -1,4 +1,6 @@
 // Check both directions of the private roster and contact update channel.
+import { createHash } from "node:crypto";
+
 function fields(value, required, optional = []) {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
     required.some(k => !Object.hasOwn(value, k)) ||
@@ -45,7 +47,9 @@ export function validateGapInput(input) {
       text(title, 60);
       if (!/^[\p{L}\p{M} .’'-]+$/u.test(name) || !/\p{L} +\p{L}|\. +\p{L}/u.test(name) ||
         !/^[\p{L}\p{M} ,&/-]+$/u.test(title)) throw Error();
-      web(source, true);
+      if (source === "call-guide") {
+        if (input.trade !== "commercial hvac" || Object.hasOwn(edit, "email")) throw Error();
+      } else web(source, true);
     }
     if (Object.hasOwn(edit, "email")) {
       fields(edit.email, ["address", "kind", "source"]);
@@ -56,6 +60,21 @@ export function validateGapInput(input) {
       web(source, true);
     }
   }
+}
+
+/** A daily list requires both sourced fields on every new business. Keep legacy import IDs stable. */
+export function prospectList(input) {
+  fields(input, ["company", "csv"], ["contacts"]);
+  const { company, csv, contacts } = input;
+  if (!company?.trim() || !csv?.trim()) throw Error();
+  const identity = [company, csv];
+  if (Object.hasOwn(input, "contacts")) {
+    validateGapInput({ company, trade: "commercial hvac", apply: true, edits: contacts });
+    if (contacts.length > 5 || contacts.some(c => !c.person || !c.email)) throw Error();
+    identity.push(contacts);
+  }
+  const importId = "owner-" + createHash("sha256").update(JSON.stringify(identity)).digest("hex").slice(0, 32);
+  return { ...input, importId };
 }
 
 export function validateGapResult(input, result) {
