@@ -1377,6 +1377,40 @@ export type ProspectDetail = {
   blocked?: string;
 };
 
+export type SalesStage = import('../../convex/_generated/dataModel').Doc<'webbSalesDeals'>['stage'];
+export type SalesDeal = {
+  stage: SalesStage;
+  nextAction?: string;
+  nextAt?: string;
+  pilotAmount: number;
+  monthlyAmount: number;
+  pilotPaidAt?: string;
+  note?: string;
+  updatedAt: string;
+};
+export type SalesRow = {
+  prospect: Prospect & { contactTitle?: string };
+  deal?: SalesDeal;
+  done?: boolean;
+  blocked?: string;
+};
+export type SalesWorkspace = {
+  today: SalesRow[];
+  pipeline: SalesRow[];
+  callsDone: number;
+  pilotCash: number;
+  activeMrr: number;
+  hours: ProspectOverview['hours'];
+};
+type SalesEdit = Omit<SalesDeal, 'updatedAt' | 'pilotPaidAt'> & {
+  id: string; expectedUpdatedAt?: string; logCall?: boolean; clearPilotPayment?: boolean;
+};
+
+export const webbSalesAPI = {
+  workspace: (organizationId: string) => run<SalesWorkspace>('query', api.webbSales.workspace, { organizationId }),
+  save: (organizationId: string, args: SalesEdit) => run<null>('mutation', api.webbSales.save, defined({ organizationId, ...args })),
+};
+
 export type ImportAgent = {
   id: string;
   label: string;

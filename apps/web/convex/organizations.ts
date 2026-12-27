@@ -5,6 +5,7 @@ import { fail, isSuperAdmin, nowIso, organizationIdsFor, pick, requireMember, re
 import { fileType } from "./lib/contractDocs";
 import { createOrganizationWithOwner, logoUrlOf, uniqueSlug } from "./lib/organizations";
 import { organizationFields } from "./schema";
+import { salesNavigation } from "./lib/webbLeads";
 import { cleanLink } from "./lib/selections";
 
 /** Organizations the signed-in user belongs to (all of them for super admins). */
@@ -12,15 +13,16 @@ export const list = query({
   args: {},
   handler: async (ctx) => {
     const user = await requireUser(ctx);
+    const decorate = (orgs: Doc<"organizations">[]) => Promise.all(orgs.map(org => salesNavigation(ctx, user, org)));
     if (isSuperAdmin(user)) {
       // Deactivated companies (e.g. ones removed by their owner) stay hidden.
-      return (await ctx.db.query("organizations").order("desc").take(500)).filter((org) => org.isActive);
+      return decorate((await ctx.db.query("organizations").order("desc").take(500)).filter((org) => org.isActive));
     }
     const ids = await organizationIdsFor(ctx, user._id);
     const orgs = await Promise.all(ids.map((id) => ctx.db.get(id)));
-    return orgs
+    return decorate(orgs
       .filter((org): org is Doc<"organizations"> => org !== null && org.isActive)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
   },
 });
 
@@ -41,8 +43,8 @@ export const myRole = query({
 export const get = query({
   args: { id: v.id("organizations") },
   handler: async (ctx, { id }) => {
-    const { organization } = await requireMember(ctx, id);
-    return { ...organization, logoUrl: await logoUrlOf(ctx, organization) };
+    const { user, organization } = await requireMember(ctx, id);
+    return { ...await salesNavigation(ctx, user, organization), logoUrl: await logoUrlOf(ctx, organization) };
   },
 });
 

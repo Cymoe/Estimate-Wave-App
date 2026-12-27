@@ -16,6 +16,7 @@ import { createOrganizationWithOwner } from "./lib/organizations";
 import { callOk } from "./lib/ownerText";
 import { optOutAddress } from "./emailOutreach";
 import { dropOwner, filing, hasOutreachBrief, roomFor } from "./outreach";
+import { dailyAccount, salesNavigation } from "./lib/webbLeads";
 import { toolsUnlocked } from "./lib/tools";
 import { prospectGuide } from "./lib/prospectGuide";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
@@ -37,10 +38,10 @@ async function requireSeller(ctx: Ctx, organizationId: Id<"organizations">) {
 
 /** The prospect, for someone who may work it. Another company's reads as missing. */
 async function owned(ctx: Ctx, organizationId: Id<"organizations">, id: Id<"prospects">) {
-  const { user } = await requireSeller(ctx, organizationId);
+  const { user, organization } = await requireSeller(ctx, organizationId);
   const prospect = await ctx.db.get(id);
   if (!prospect || prospect.organizationId !== organizationId) fail("NOT_FOUND", "That company isn't on this list any more");
-  return { user, prospect };
+  return { user, organization, prospect };
 }
 
 /** Keeps the numbers on the page without reading every company. */
@@ -148,26 +149,27 @@ async function setEmail(ctx: MutationCtx, contactId: Id<"outreachContacts"> | un
   });
 }
 
-async function linkedBusiness(ctx: Ctx, p: Doc<"prospects">) {
+export async function linkedBusiness(ctx: Ctx, p: Doc<"prospects">) {
   const c = p.contactId ? await ctx.db.get(p.contactId) : null;
   return c?.organizationId === p.organizationId && c.key === `business:${p.phone}` ? c : null;
 }
 
 /** The prospect as the page shows it, with what Outreach has since found: an email, and who runs the place. */
-async function shown(ctx: Ctx, p: Doc<"prospects">) {
-  const c = !p.email || !p.contactName ? await linkedBusiness(ctx, p) : null;
+export async function shown(ctx: Ctx, p: Doc<"prospects">, contact?: Doc<"outreachContacts"> | null) {
+  const c = contact !== undefined ? contact : !p.email || !p.contactName ? await linkedBusiness(ctx, p) : null;
   const email = p.email ?? c?.emails?.find((e) => e.verified !== false && e.nameMatch !== false && !e.marked)?.email;
   return { ...p, email, contactName: p.contactName ?? c?.person?.name };
 }
 
 /** Apply the same per-number restrictions in the daily brief and on the call card.
  * A different number on this business doesn't disqualify its published office line. */
-async function callRestriction(ctx: QueryCtx, phone: string, p: Doc<"prospects"> | null, lists: Awaited<ReturnType<typeof listsState>>) {
+export async function callRestriction(ctx: QueryCtx, phone: string, p: Doc<"prospects"> | null,
+  lists: Awaited<ReturnType<typeof listsState>>, linked?: Doc<"outreachContacts"> | null) {
   if (p?.status === "do_not_call") return "They asked not to be called again.";
   if (p?.status === "wrong_number") return "This number was wrong.";
   const listed = await onDoNotCall(ctx, phone, lists);
   if (listed || !p) return listed;
-  const contact = await linkedBusiness(ctx, p);
+  const contact = linked !== undefined ? linked : await linkedBusiness(ctx, p);
   if (contact?.phones?.some(line => normalizePhone(line.number) === phone && !callOk(line))) {
     return "Outreach flagged this number. Do not call it.";
   }
@@ -331,24 +333,6 @@ export const verifyList = internalQuery({
 });
 
 // ---- The owner's private call brief ----
-
-/** An editable company name alone isn't proof that the account belongs to the platform owner. */
-async function dailyAccount(ctx: QueryCtx, company: string) {
-  if (company !== "Webb Leads") fail("INVALID", "Only Webb Leads has a daily call brief");
-  const owners = await ctx.db.query("users").filter((q) => q.eq(q.field("role"), "super_admin")).take(2);
-  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
-  const matches = await ctx.db.query("organizations")
-    .filter((q) => q.and(q.eq(q.field("isActive"), true), q.eq(q.field("name"), company)))
-    .take(2);
-  if (matches.length !== 1 || matches[0].isSample) fail("INVALID", "Couldn't identify a single active Webb Leads account");
-  const organizationId = matches[0]._id;
-  const callerId = owners[0]._id;
-  const membership = await ctx.db.query("memberships")
-    .withIndex("by_organization_and_user", (q) => q.eq("organizationId", organizationId).eq("userId", callerId))
-    .unique();
-  if (membership?.role !== "owner") fail("FORBIDDEN", "The platform owner must own this account");
-  return { organizationId, callerId, owner: owners[0], listsEnabled: toolsUnlocked(matches[0]) };
-}
 
 // Public research belongs in the imported “Ask for” suggestion. A contact saved by
 // the caller, or found by Outreach, always takes precedence and must be left alone.
@@ -741,7 +725,7 @@ export const undoImport = mutation({
     const rows = await ctx.db
       .query("prospects")
       .withIndex("by_import", (q) => q.eq("organizationId", organizationId).eq("importId", importId).eq("lastCalledAt", undefined))
-      .filter(q => q.neq(q.field("smartFilled"), true))
+      .filter(q => q.and(q.neq(q.field("smartFilled"), true), q.eq(q.field("webbDealId"), undefined)))
       .take(IMPORT_CHUNK);
     const gone = new Map<string, { trade: string; status: ProspectStatus; by: number }>();
     for (const p of rows) {
@@ -830,15 +814,15 @@ export const list = query({
   },
 });
 
-const callsOf = (ctx: Ctx, id: Id<"prospects">) =>
+export const callsOf = (ctx: Ctx, id: Id<"prospects">, limit = 50) =>
   ctx.db
     .query("prospectCalls")
     .withIndex("by_prospect", (q) => q.eq("prospectId", id))
     .order("desc")
-    .take(50);
+    .take(limit);
 
 /** Calls in the last 30 days since someone there last picked up. */
-function missesIn(calls: Doc<"prospectCalls">[], now: number) {
+export function missesIn(calls: Doc<"prospectCalls">[], now: number) {
   const from = new Date(now - CALL_WINDOW_DAYS * DAY_MS).toISOString();
   const answered = calls.findIndex((c) => ANSWERED.has(c.outcome));
   return (answered < 0 ? calls : calls.slice(0, answered)).filter((c) => c.at >= from && MISSED.has(c.outcome)).length;
@@ -872,43 +856,56 @@ export const open = query({
 
 // ---- After a call ----
 
-/** How a call went: kept on the company, which moves to where it belongs next. */
-export const log = mutation({
-  args: {
-    organizationId: v.id("organizations"),
-    id: v.id("prospects"),
-    outcome: prospectOutcome,
-    note: v.optional(v.string()),
-    callbackAt: v.optional(v.string()),
-  },
-  handler: async (ctx, { organizationId, id, outcome, note, callbackAt }) => {
-    const { user, prospect } = await owned(ctx, organizationId, id);
-    if (prospect.status === "do_not_call") fail("INVALID", "They asked not to be called again");
-    const now = Date.now();
-    const due = callbackAt ? Date.parse(callbackAt) : NaN;
-    if (outcome === "callback" && !(due > now)) fail("INVALID", "Pick a time later than now to call back");
-    const at = new Date(now).toISOString();
-    const said = note?.trim().slice(0, 1000) || undefined;
-    await ctx.db.insert("prospectCalls", { organizationId, prospectId: id, callerId: user._id, outcome, note: said, at });
-    const called = { lastCalledAt: at, lastOutcome: outcome, lastNote: said ?? prospect.lastNote };
-    if (MISSED.has(outcome)) {
-      const wait = missesIn(await callsOf(ctx, id), now) >= MAX_TRIES ? CALL_WINDOW_DAYS * DAY_MS : RETRY_MS;
-      // Someone who said yes, or asked for a call, stays there when they miss the next one.
-      if (prospect.status === "interested" || prospect.status === "callback") await move(ctx, prospect, prospect.status, called);
-      else await move(ctx, prospect, "to_call", { ...called, place: now + wait });
-      return null;
-    }
-    await move(ctx, prospect, outcome as ProspectStatus, { ...called, place: outcome === "callback" ? due : now });
-    if (outcome === "do_not_call") await addAsked(ctx, prospect.phone, user._id, "Asked on a sales call");
-    const contact = prospect.contactId && (await ctx.db.get(prospect.contactId));
-    if (contact && contact.status !== "lead" && contact.status !== "client" && (outcome === "interested" || outcome === "not_interested" || outcome === "do_not_call"))
-      await ctx.db.patch(contact._id, { status: outcome === "interested" ? "interested" : "not_interested", updatedAt: at });
-    // Someone who doesn't want to hear from us isn't emailed instead.
-    if (contact && (outcome === "not_interested" || outcome === "do_not_call"))
-      for (const e of contact.emails ?? []) await optOutAddress(ctx, organizationId, e.email, "reply");
-    return null;
-  },
+const callArgs = v.object({
+  organizationId: v.id("organizations"),
+  id: v.id("prospects"),
+  outcome: prospectOutcome,
+  note: v.optional(v.string()),
+  callbackAt: v.optional(v.string()),
 });
+
+/** Sales can record an actual call and a meeting in one transaction. */
+export async function recordProspectCall(ctx: MutationCtx, { organizationId, id, outcome, note, callbackAt }: Infer<typeof callArgs>) {
+  const { user, organization, prospect } = await owned(ctx, organizationId, id);
+  if (prospect.status === "do_not_call") fail("INVALID", "They asked not to be called again");
+  const now = Date.now();
+  const due = callbackAt ? Date.parse(callbackAt) : NaN;
+  if (outcome === "callback" && !(due > now)) fail("INVALID", "Pick a time later than now to call back");
+  const at = new Date(now).toISOString();
+  const said = note?.trim().slice(0, 1000) || undefined;
+  await ctx.db.insert("prospectCalls", { organizationId, prospectId: id, callerId: user._id, outcome, note: said, at });
+  const called = { lastCalledAt: at, lastOutcome: outcome, lastNote: said ?? prospect.lastNote };
+  if (MISSED.has(outcome)) {
+    const wait = missesIn(await callsOf(ctx, id), now) >= MAX_TRIES ? CALL_WINDOW_DAYS * DAY_MS : RETRY_MS;
+    // Someone who said yes, or asked for a call, stays there when they miss the next one.
+    if (prospect.status === "interested" || prospect.status === "callback") await move(ctx, prospect, prospect.status, called);
+    else await move(ctx, prospect, "to_call", { ...called, place: now + wait });
+    return null;
+  }
+  await move(ctx, prospect, outcome as ProspectStatus, { ...called, place: outcome === "callback" ? due : now });
+  if (prospect.webbDealId && outcome !== "interested" && "webbSales" in await salesNavigation(ctx, user, organization)) {
+    const deal = await ctx.db.get(prospect.webbDealId);
+    if (deal?.organizationId === organizationId && deal.prospectId === id && deal.stage !== "closed") {
+      // A callback replaces the old reminder. A refusal ends outreach, never a paid subscription.
+      const next = outcome === "callback" ? { nextAction: "Call back", nextAt: new Date(due).toISOString() }
+        : deal.stage !== "active" ? { stage: "closed" as const, nextAction: undefined, nextAt: undefined } : null;
+      if (next) await ctx.db.patch(deal._id, {
+        ...next, updatedBy: user._id, updatedAt: new Date(Math.max(now, Date.parse(deal.updatedAt) + 1)).toISOString(),
+      });
+    }
+  }
+  if (outcome === "do_not_call") await addAsked(ctx, prospect.phone, user._id, "Asked on a sales call");
+  const contact = prospect.contactId && (await ctx.db.get(prospect.contactId));
+  if (contact && contact.status !== "lead" && contact.status !== "client" && (outcome === "interested" || outcome === "not_interested" || outcome === "do_not_call"))
+    await ctx.db.patch(contact._id, { status: outcome === "interested" ? "interested" : "not_interested", updatedAt: at });
+  // Someone who doesn't want to hear from us isn't emailed instead.
+  if (contact && (outcome === "not_interested" || outcome === "do_not_call"))
+    for (const e of contact.emails ?? []) await optOutAddress(ctx, organizationId, e.email, "reply");
+  return null;
+}
+
+/** How a call went: kept on the company, which moves to where it belongs next. */
+export const log = mutation({ args: callArgs.fields, handler: recordProspectCall });
 
 /** Who to ask for, their email and notes: what the caller learns. */
 export const update = mutation({

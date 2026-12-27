@@ -177,7 +177,9 @@ const mockCalls = {
   log: jest.fn(async () => null),
   update: jest.fn(async () => null),
 };
+const mockSales = jest.fn(async () => ({ today: [], pipeline: [], hours: { open: true }, callsDone: 0, pilotCash: 0, activeMrr: 0 }));
 jest.mock('../../lib/api', () => ({
+  webbSalesAPI: { workspace: () => mockSales() },
   get prospectsAPI() { return mockCalls; },
   ownerTextsAPI: {
     status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, recent: [] }),
@@ -225,6 +227,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
 }));
 
 import OutreachPage from '../OutreachPage';
+import { OrganizationContext } from '../../components/layouts/DashboardLayout';
 import { setReadyCounties } from '../../components/outreach/county';
 import ConnectionsPage from '../ConnectionsPage';
 import { openFundingPage } from '../../components/market/WalletBar';
@@ -260,18 +263,23 @@ const clearPage = () => {
   act(() => roots.splice(0).forEach((r) => r.unmount()));
   document.body.innerHTML = '';
 };
-async function render(at = '/outreach') {
+async function render(at = '/outreach', internal = false) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
+  const element = internal ? (
+    <OrganizationContext.Provider value={{ selectedOrg: { id: 'o1', name: 'Webb Leads', industry: '', webbSales: true }, setSelectedOrg: () => {} }}>
+      <OutreachPage />
+    </OrganizationContext.Provider>
+  ) : <OutreachPage />;
   await act(async () =>
     root.render(
       <MemoryRouter initialEntries={[at]}>
         <Where />
         <Routes>
-          <Route path="/outreach" element={<OutreachPage />} />
-          <Route path="/outreach/:listId" element={<OutreachPage />} />
+          <Route path="/outreach" element={element} />
+          <Route path="/outreach/:listId" element={element} />
           <Route path="/outreach/connections/:contactId" element={<ConnectionsPage />} />
         </Routes>
       </MemoryRouter>,
@@ -331,6 +339,38 @@ describe('the Outreach page', () => {
       phones: [{ number: mockProspect.phone, type: 'unknown', line: 'work', source: 'csv' }],
     })] };
   }
+
+  it('keeps the complete Companies table identical and only adds sales views for verified staff', async () => {
+    authUser = { id: 'u1', role: 'super_admin' };
+    businessList();
+    const tables = (node: HTMLElement) => Array.from(node.querySelectorAll('table')).map(t => t.outerHTML);
+    const basic = await render('/outreach/l1');
+    const expected = tables(basic);
+    expect(expected).toHaveLength(2);
+    clearPage();
+    const page = await render('/outreach/l1', true);
+    expect(tables(page)).toEqual(expected);
+    for (const view of ['today', 'pipeline']) {
+      const link = page.querySelector<HTMLAnchorElement>('a[href="/outreach?view=' + view + '"]')!;
+      await act(async () => link.click());
+      await flush();
+      expect(page.querySelector('h1')?.textContent).toBe(view === 'today' ? 'Today’s calls' : 'Sales pipeline');
+    }
+    const companies = page.querySelector<HTMLAnchorElement>('a[href="/outreach"]')!;
+    await act(async () => companies.click());
+    await flush();
+    expect(page.querySelector('table[aria-label="Contacts"]')).toBeTruthy();
+    expect(mockCalls.log).not.toHaveBeenCalled();
+  });
+
+  it.each(['today', 'pipeline'])('never opens %s from a guessed URL at another staff company', async view => {
+    authUser = { id: 'u1', role: 'super_admin' };
+    businessList();
+    mockSales.mockClear();
+    const page = await render('/outreach?view=' + view);
+    expect(page.querySelector('table[aria-label="Contacts"]')).toBeTruthy();
+    expect(mockSales).not.toHaveBeenCalled();
+  });
 
   it.each([false, true])('logs an outcome on the linked company and reloads the open list (mobile %s)', async mobile => {
     narrowScreen = mobile;

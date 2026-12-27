@@ -2,6 +2,8 @@ import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, us
 import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
 import { prospectGuide } from '../lib/prospectGuide';
+import { isWebbSales } from '../lib/webbSales';
+import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -337,10 +339,15 @@ const OutreachPage: React.FC = () => {
   const { user } = useAuth();
   const location = useLocation();
   const { selectedOrg } = useContext(OrganizationContext);
+  const view = new URLSearchParams(location.search).get('view');
+  if (isWebbSales(selectedOrg) && isStaff(user) && /^\/outreach\/?$/.test(location.pathname) &&
+      !isSellerResearch(user, location) && (view === 'today' || view === 'pipeline')) {
+    return <SalesWorkspaceView key={selectedOrg.id} org={selectedOrg.id} view={view} />;
+  }
   if (isOutreachCalls(user, location)) {
     return (
       <div className="p-4 md:p-6 max-w-3xl text-white space-y-4" data-testid="outreach-calls">
-        <OutreachViews calls org={selectedOrg?.id} />
+        <OutreachViews sales={isWebbSales(selectedOrg)} calls org={selectedOrg?.id} />
         <OutreachCalls />
       </div>
     );
@@ -1387,7 +1394,7 @@ const OutreachLists: React.FC = () => {
 
   if (!organizationId) return <p className="p-6 text-gray-400">Pick a company first.</p>;
 
-  const views = isStaff(user) && <OutreachViews org={organizationId} listId={listId} trade={list?.prospectTrade} />;
+  const views = isStaff(user) && <OutreachViews sales={isWebbSales(selectedOrg)} org={organizationId} listId={listId} trade={list?.prospectTrade} />;
   // One owner's sheet.
   const ownerSheet = (
     <ContactSheet

@@ -27,6 +27,7 @@ import OpenInAssistant from './pages/OpenInAssistant';
 import { Callback } from './components/auth/Callback';
 import { Toaster } from 'react-hot-toast';
 import { DashboardLayout } from './components/layouts/DashboardLayout';
+import { StaffHome } from './components/layouts/WebbSalesLayout';
 import { OpsLayout } from './components/layouts/OpsLayout';
 import { FEATURES } from './config/features';
 import LeadsPage from './pages/LeadsPage';
@@ -157,10 +158,11 @@ function CallerRoute({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** The signed-in home: the place they were headed (?next=), else Ops for staff and the owner, the company for everyone else. */
+/** Explicit destinations win. Staff with a company may have the sales workspace selected. */
 function HomeRedirect() {
   const { user } = useAuth();
   const [params] = useSearchParams();
+  if (user?.organizationId && isStaff(user) && !params.get('next')) return <StaffHome key={user.id} />;
   return <Navigate to={landingFor(user, params.get('next'))} replace />;
 }
 

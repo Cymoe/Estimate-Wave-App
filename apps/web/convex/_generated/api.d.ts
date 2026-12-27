@@ -13,6 +13,7 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as lib_webbLeads from "../lib/webbLeads.js";
 import type * as lib_sourceFlow from "../lib/sourceFlow.js";
 import type * as lib_sourceStages from "../lib/sourceStages.js";
 import type * as recruiting_adAgent from "../recruiting/adAgent.js";
@@ -129,6 +130,7 @@ import type * as projects from "../projects.js";
 import type * as publicEstimates from "../publicEstimates.js";
 import type * as agentImports from "../agentImports.js";
 import type * as prospects from "../prospects.js";
+import type * as webbSales from "../webbSales.js";
 import type * as scoutWeekly from "../scoutWeekly.js";
 import type * as emailOutreach from "../emailOutreach.js";
 import type * as seed from "../seed.js";
@@ -143,6 +145,7 @@ import type * as users from "../users.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  "lib/webbLeads": typeof lib_webbLeads;
   "lib/sourceFlow": typeof lib_sourceFlow;
   "lib/sourceStages": typeof lib_sourceStages;
   "recruiting/adAgent": typeof recruiting_adAgent;
@@ -259,6 +262,7 @@ declare const fullApi: ApiFromModules<{
   publicEstimates: typeof publicEstimates;
   agentImports: typeof agentImports;
   prospects: typeof prospects;
+  webbSales: typeof webbSales;
   scoutWeekly: typeof scoutWeekly;
   emailOutreach: typeof emailOutreach;
   seed: typeof seed;

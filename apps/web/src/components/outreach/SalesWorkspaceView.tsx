@@ -1,0 +1,253 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight, Check, ExternalLink, Phone, Plus } from 'lucide-react';
+import { prospectsAPI, webbSalesAPI, type SalesRow, type SalesStage, type SalesWorkspace } from '../../lib/api';
+import { prospectGuide } from '../../lib/prospectGuide';
+import { afterCall, WEBB_PIPELINE, currency, stageLabels } from '../../lib/webbSales';
+import { PROSPECT_OUTCOME_LABEL } from '../../../convex/lib/prospects';
+import { Dialog, Field, describeError, input, primary, secondary } from '../ops/ui';
+import { CallDialog } from './OutreachCalls';
+import { SalesNav } from './OutreachViews';
+import { FindOpportunity, SalesDealDialog } from './SalesDealDialog';
+
+type View = 'today' | 'pipeline';
+type Outcome = 'voicemail' | 'no_answer' | 'callback';
+type Sheet = { kind: 'find' } | { kind: 'deal' | 'progress' | 'history' | Outcome; row: SalesRow };
+const button = `${secondary} min-h-[44px]`;
+const phone = (s: string) => s.replace(/^(\d{3})(\d{3})(\d{4})$/, '($1) $2-$3');
+const when = (v: string | number) => new Date(v).toLocaleString('en-US', {
+  weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+});
+const due = ({ deal, prospect }: SalesRow) => deal?.nextAt ?? (prospect.status === 'callback' ? prospect.place : undefined);
+function step({ deal, prospect: p }: SalesRow) {
+  if (deal) return stageLabels[deal.stage];
+  if (p.status === 'interested') return 'Interested';
+  if (p.status === 'callback') return 'Callback';
+  if (p.lastOutcome && p.status !== 'to_call') return PROSPECT_OUTCOME_LABEL[p.lastOutcome];
+  return p.lastCalledAt ? 'Follow-up' : 'First call';
+}
+
+function LogOutcome({ org, row, outcome, onClose, onSaved }: {
+  org: string; row: SalesRow; outcome: Outcome; onClose: () => void; onSaved: (message: string) => void;
+}) {
+  const [note, setNote] = useState('');
+  const [at, setAt] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const label = PROSPECT_OUTCOME_LABEL[outcome];
+  return (
+    <Dialog title={`${label} · ${row.prospect.company}`} onClose={() => { if (!busy) onClose(); }}>
+      <form onSubmit={async e => {
+        e.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        try {
+          await prospectsAPI.log(org, {
+            id: row.prospect.id, outcome, note: note.trim() || undefined,
+            callbackAt: outcome === 'callback' ? new Date(at).toISOString() : undefined,
+          });
+          onSaved(`${row.prospect.company} · ${label}${at ? ' ' + when(at) : ''}`);
+        } catch (err) {
+          setError(describeError(err, 'This attempt could not be saved.'));
+          setBusy(false);
+        }
+      }}>
+        {outcome === 'callback' && <Field label="Call back at" hint={`Local time · ${Intl.DateTimeFormat().resolvedOptions().timeZone}`}>
+          <input type="datetime-local" className={`${input} min-h-[44px]`} required value={at} onChange={e => setAt(e.target.value)} />
+        </Field>}
+        <Field label="Call notes (optional)">
+          <textarea rows={3} className={input} maxLength={1000} value={note} onChange={e => setNote(e.target.value)} />
+        </Field>
+        {error && <p role="alert" className="text-red-300 mb-3">{error}</p>}
+        <button type="submit" className={`${primary} w-full min-h-[44px]`} disabled={busy}>{busy ? 'Saving…' : 'Log call'}</button>
+      </form>
+    </Dialog>
+  );
+}
+
+function Detail({ row, show, view }: { row: SalesRow; show: (sheet: Sheet) => void; view: View }) {
+  const { prospect: p, deal, blocked, done } = row;
+  const guide = prospectGuide(p.notes);
+  const ask = [p.contactName, p.contactTitle].filter(Boolean).join(' · ') || guide?.ask;
+  const at = due(row);
+  const closed = ['do_not_call', 'wrong_number', 'not_interested'].includes(p.status) || deal?.stage === 'closed';
+  const canCall = !blocked && !closed && (!done || (p.status === 'callback' && p.lastOutcome === 'callback'));
+  const website = p.website && /^https?:\/\//i.test(p.website) ? p.website : undefined;
+  const source = guide?.detail?.match(/https:\/\/\S+/)?.[0];
+  const details = guide ? guide.detail?.replace(/https:\/\/\S+/g, '').trim() : p.notes;
+  const showDeal = Boolean(deal || view === 'pipeline' || done);
+  const advance = deal ? afterCall[deal.stage] : 'discovery';
+  const trade = p.trade.replace(/hvac/i, 'HVAC').replace(/^./, s => s.toUpperCase());
+  return (
+    <article className="min-w-0 p-4 sm:p-6 [overflow-wrap:anywhere]" aria-label="Selected company">
+      <p className="font-medium text-sm text-[#8dc2f7]">{[step(row), p.city, trade].filter(Boolean).join(' · ')}</p>
+      <h2 className="mt-1 text-xl sm:text-2xl font-semibold tracking-tight">{p.company}</h2>
+      {ask && <p className="mt-3 text-base font-medium">{ask}</p>}
+      {p.email && <p className="text-sm text-gray-400 select-text">{p.email}</p>}
+      {at && <p className="mt-3 text-sm text-[#8dc2f7]">
+        <span className="font-medium">{deal?.nextAction || 'Call back'}</span> · {when(at)}
+      </p>}
+      {deal && <p className="mt-3 text-sm text-gray-300">
+        Pilot {currency(deal.pilotAmount)} · {deal.pilotPaidAt ? 'Paid' : 'Not recorded as paid'}<br />
+        {deal.stage === 'active' ? 'Active' : 'Proposed'} monthly fee · {currency(deal.monthlyAmount)}
+      </p>}
+      {deal?.note && <p className="mt-2 text-sm text-gray-200 whitespace-pre-wrap">{deal.note}</p>}
+      {p.lastOutcome && <p className="mt-2 text-sm text-gray-300 whitespace-pre-wrap">
+        Last call · {PROSPECT_OUTCOME_LABEL[p.lastOutcome]}{p.lastNote && ` — ${p.lastNote}`}
+      </p>}
+      {!closed && details && <p className="mt-3 text-sm text-gray-300">{details}</p>}
+      {!closed && !deal && guide && <p className="mt-3 border-l-[3px] border-[#336699] pl-3 text-base leading-relaxed text-gray-100">{guide.question}</p>}
+      <div className="flex items-center gap-x-4 flex-wrap">
+        {(website || source) && <a href={source || website} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 min-h-[44px] text-sm text-[#8dc2f7]">
+          {source ? 'Research source' : 'Website'} <ExternalLink className="w-3.5 h-3.5" aria-hidden />
+        </a>}
+        <button type="button" onClick={() => show({ kind: 'history', row })} className="min-h-[44px] text-sm text-[#8dc2f7]">Call details &amp; history</button>
+      </div>
+      <div className="flex gap-2 flex-wrap items-center mt-2">
+        {canCall ? <a className={`${primary} min-h-[44px] text-base`} href={`tel:+1${p.phone}`}><Phone className="w-4 h-4" aria-hidden /> Call {phone(p.phone)}</a> :
+          <p className="text-sm text-gray-300">{phone(p.phone)}{blocked && !done ? ` · ${blocked}` : ''}</p>}
+        {(deal || !closed) && <button type="button" onClick={() => show({ kind: 'deal', row })} className={showDeal && !canCall ? `${primary} min-h-[44px]` : button}>
+          {deal ? 'Update opportunity' : 'Add to pipeline'}
+        </button>}
+      </div>
+      {canCall && <div className="mt-4">
+        <h3 className="text-xs text-gray-400 font-semibold uppercase tracking-wider">Call outcome</h3>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {advance && <button type="button" onClick={() => show({ kind: 'progress', row })} className={button}>
+            {advance === 'discovery' ? 'Meeting booked' : advance === 'active' ? 'Retainer started' : stageLabels[advance]}
+          </button>}
+          {(['callback', 'voicemail', 'no_answer'] as const).map(kind => (
+            <button key={kind} type="button" onClick={() => show({ kind, row })} className={button}>{PROSPECT_OUTCOME_LABEL[kind]}</button>
+          ))}
+          <button type="button" onClick={() => show({ kind: 'history', row })} className={button}>Other outcomes</button>
+        </div>
+      </div>}
+    </article>
+  );
+}
+
+function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (sheet: Sheet) => void }) {
+  const [stage, setStage] = useState<SalesStage | 'open' | 'interested'>('open');
+  const [selected, setSelected] = useState('');
+  const pipeline = view === 'pipeline';
+  const rows = pipeline ? data.pipeline.filter(r => stage === 'open' ? r.deal?.stage !== 'closed' :
+    (r.deal?.stage ?? 'interested') === stage) : data.today;
+  const next = rows.find(r => !r.blocked && r.prospect.lastOutcome === 'callback' && r.prospect.status === 'callback')
+    ?? rows.find(r => !r.done && !r.blocked) ?? rows.find(r => !r.done);
+  const current = rows.find(r => r.prospect.id === selected) ?? (pipeline ? rows[0] : next || rows[0]);
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2 flex-wrap my-3">
+        <h1 className="text-lg font-semibold">{pipeline ? 'Sales pipeline' : 'Today’s calls'}</h1>
+        {pipeline ? <div className="flex flex-wrap gap-2">
+          <select aria-label="Filter by stage" value={stage} className={`${input} !w-auto min-h-[44px]`} onChange={e => { setSelected(''); setStage(e.target.value as typeof stage); }}>
+            <option value="open">All open</option>
+            <option value="interested">Interested</option>
+            {Object.entries(stageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <button type="button" className={`${primary} min-h-[44px]`} onClick={() => show({ kind: 'find' })}><Plus className="w-4 h-4" aria-hidden />Add opportunity</button>
+        </div> : <p className="text-sm text-gray-400">{data.callsDone >= 5 ? 'Daily goal reached' : `${5 - data.callsDone} to go · Central time`}</p>}
+      </div>
+      {!pipeline && !data.hours.open && <p className="text-sm text-amber-200 mb-3">{data.hours.reason} Review your notes here in the meantime.</p>}
+      {!current ? <div className="p-6 bg-[#151515] border border-[#333] rounded text-sm text-gray-300">
+        {pipeline ? (stage === 'open' ? 'No open opportunities. Add a company or mark a call as interested.' : 'No companies in this stage.')
+          : 'No calls are due. Open Companies to review your lists.'}
+      </div> :
+        <div className="rounded-lg overflow-hidden border border-[#333] bg-[#111] flex flex-col-reverse md:grid md:grid-cols-[minmax(235px,36%)_1fr]">
+          <div className="bg-[#161616] border-t md:border-t-0 md:border-r border-[#333] md:max-h-[72dvh] md:overflow-y-auto" role="group" aria-label={pipeline ? 'Opportunities' : 'Call queue'}>
+            {rows.map((r, i) => {
+              const active = r.prospect.id === current.prospect.id;
+              const at = due(r);
+              return (
+                <button type="button" key={r.prospect.id} aria-pressed={active} onClick={() => setSelected(r.prospect.id)}
+                  className={`w-full text-left flex items-center gap-3 px-3 sm:px-4 py-4 border-l-[3px] border-b border-b-[#333] ${active ? 'bg-[#336699]/20 border-l-[#8dc2f7]' : 'border-l-transparent hover:bg-[#222]'}`}>
+                  <span className={`w-7 h-7 shrink-0 flex items-center justify-center text-xs font-medium rounded-full ${active ? 'bg-[#336699] text-white' : 'bg-[#222] text-gray-300'}`}>
+                    {r.done && !pipeline ? <Check aria-label="Called" className="w-4 h-4" /> : i + 1}
+                  </span>
+                  <span className="min-w-0 [overflow-wrap:anywhere]">
+                    <span className="block font-medium text-sm">{r.prospect.company}</span>
+                    <span className="mt-1 block text-xs text-gray-300">{[step(r), at ? when(at) : r.prospect.city].filter(Boolean).join(' · ')}</span>
+                    {pipeline && <span className="mt-1 block text-sm text-gray-400">{r.deal?.nextAction || (r.deal ? 'Closed' : 'Set a next step')}</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="min-w-0">
+            <Detail row={current} view={view} show={show} />
+            {!pipeline && current.done && current !== next && <div className="px-4 sm:px-6 pb-5">
+              {next ? <button type="button" className={button} onClick={() => setSelected(next.prospect.id)}>Next call <ArrowRight className="w-4 h-4" aria-hidden /></button>
+                : <Link to={WEBB_PIPELINE} className={button}>Review pipeline</Link>}
+            </div>}
+          </div>
+        </div>}
+    </>
+  );
+}
+
+export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
+  const [data, setData] = useState<SalesWorkspace>();
+  const [sheet, setSheet] = useState<Sheet>();
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+  const seq = useRef(0);
+  const cancelReads = useCallback(() => { seq.current++; }, []);
+  const load = useCallback(async () => {
+    const id = ++seq.current;
+    try {
+      const workspace = await webbSalesAPI.workspace(org);
+      if (id !== seq.current) return;
+      setData(workspace);
+      setError('');
+    } catch (err) {
+      if (id !== seq.current) return;
+      setError(describeError(err, 'Could not load your sales workspace.'));
+      setData(undefined);
+      setSheet(undefined);
+    }
+  }, [org]);
+  useEffect(() => {
+    setMessage('');
+    void load();
+    const refresh = () => { if (!document.hidden) void load(); };
+    const interval = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelReads();
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [load, cancelReads, view]);
+  const close = () => setSheet(undefined);
+  const saved = (summary: string) => {
+    close();
+    setMessage(summary);
+    void load();
+  };
+  return (
+    <div className="max-w-6xl mx-auto px-4 md:px-6 pb-12 text-white">
+      <SalesNav active={view} />
+      {message && <p role="status" className="mt-3 text-sm text-emerald-300 [overflow-wrap:anywhere]">{message}</p>}
+      {error ? <div className="my-4 space-y-3">
+        <p role="alert" className="text-red-300">{error}</p>
+        <button className={button} type="button" onClick={load}>Try again</button>
+      </div> : !data ? <p role="status" className="py-8 text-gray-400">Loading your sales workspace…</p> :
+        <>
+          <dl className="grid grid-cols-3 divide-x divide-[#333] py-3 border-b border-[#333] tabular-nums">
+            {[['Calls done', `${data.callsDone} / 5`], ['Pilot cash', currency(data.pilotCash)], ['Active MRR', currency(data.activeMrr)]].map(([label, value]) => (
+              <div key={label} className="pl-2 first:pl-0 sm:pl-5 min-w-0 [overflow-wrap:anywhere]">
+                <dt className="text-xs sm:text-sm text-gray-400">{label}</dt>
+                <dd className="text-lg sm:text-2xl font-semibold mt-0.5 tracking-tight">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <Queue key={view} data={data} view={view} show={s => { setMessage(''); setSheet(s); }} />
+          {sheet?.kind === 'find' && <FindOpportunity org={org} pipeline={data.pipeline} onClose={close} onSelect={row => setSheet({ kind: 'deal', row })} />}
+          {sheet?.kind === 'history' && <CallDialog org={org} id={sheet.row.prospect.id} onClose={close} onDone={saved} />}
+          {sheet && (sheet.kind === 'deal' || sheet.kind === 'progress') && <SalesDealDialog org={org} row={sheet.row} fromCall={sheet.kind === 'progress'} onClose={close} onSaved={saved} />}
+          {sheet && (sheet.kind === 'callback' || sheet.kind === 'no_answer' || sheet.kind === 'voicemail') &&
+            <LogOutcome org={org} row={sheet.row} outcome={sheet.kind} onClose={close} onSaved={saved} />}
+        </>}
+    </div>
+  );
+}

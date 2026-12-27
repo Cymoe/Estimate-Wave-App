@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
-import { homeFor } from "../../lib/roles";
+import { homeFor, isStaff } from "../../lib/roles";
 
 /**
  * Legacy sign-in landing route. Convex Auth finishes OAuth on its own, so this
@@ -22,7 +22,10 @@ export const Callback = () => {
     }
 
     if (isLoading) return;
-    navigate(user ? homeFor(user) : '/');
+    if (user?.organizationId && isStaff(user)) {
+      const next = searchParams.get('next');
+      navigate(next ? '/home?next=' + encodeURIComponent(next) : '/home', { replace: true });
+    } else navigate(user ? homeFor(user) : '/');
   }, [searchParams, navigate, user, isLoading]);
 
   return (
