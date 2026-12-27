@@ -13,6 +13,10 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as followUps from "../followUps.js";
+import type * as opsAutomations from "../opsAutomations.js";
+import type * as lib_automationRules from "../lib/automationRules.js";
+import type * as lib_automationCandidates from "../lib/automationCandidates.js";
 import type * as lib_hvacPool from "../lib/hvacPool.js";
 import type * as lib_webbLeads from "../lib/webbLeads.js";
 import type * as lib_sourceFlow from "../lib/sourceFlow.js";
@@ -146,6 +150,10 @@ import type * as users from "../users.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  followUps: typeof followUps;
+  opsAutomations: typeof opsAutomations;
+  "lib/automationRules": typeof lib_automationRules;
+  "lib/automationCandidates": typeof lib_automationCandidates;
   "lib/hvacPool": typeof lib_hvacPool;
   "lib/webbLeads": typeof lib_webbLeads;
   "lib/sourceFlow": typeof lib_sourceFlow;

@@ -33,31 +33,34 @@ export const OpsLayout: React.FC<{ children: React.ReactNode }> = ({ children })
   const hasCompany = Boolean(user?.organizationId);
   const recruiting = location.pathname.startsWith('/ops/recruiting');
   const onOps = location.pathname.startsWith('/ops');
+  const ownerOps = onOps && isSuperAdmin(user);
+  const automations = location.pathname.startsWith('/ops/automations');
   const payments = usePaymentsMode<{ playMoney: boolean }>();
   const name = user?.name || user?.email || 'You';
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-white" data-testid="ops-layout">
       <header className="sticky top-0 z-40 border-b border-[#2A2A2A] bg-[#0A0A0A]/95 backdrop-blur">
-        <div className="flex items-center justify-between px-4 md:px-6 h-12">
+        <div className={`flex items-center justify-between px-4 md:px-6 ${ownerOps ? 'flex-wrap gap-x-2 py-1.5 md:flex-nowrap md:h-12 md:py-0' : 'h-12'}`}>
           <span className="flex items-center gap-2 text-sm">
             <span className="font-semibold tracking-tight">Webb Leads</span>
             <span className="text-xs px-1.5 py-0.5 rounded border border-[#336699]/60 bg-[#336699]/15 text-[#cfe2f5]">Ops</span>
-            <span className="hidden md:inline text-gray-500">· {isSuperAdmin(user) ? 'platform owner' : user?.role === 'caller' ? 'caller' : 'staff'}</span>
+            <span className={`hidden ${ownerOps ? 'lg:inline' : 'md:inline'} text-gray-500`}>· {isSuperAdmin(user) ? 'platform owner' : user?.role === 'caller' ? 'caller' : 'staff'}</span>
           </span>
           {isStaff(user) && onOps && (
-            <nav className="flex rounded border border-[#333] overflow-hidden text-sm" aria-label="Ops workspace">
+            <nav className={`flex rounded border border-[#333] overflow-hidden text-sm ${ownerOps ? 'order-last mt-1.5 w-full md:order-none md:mt-0 md:w-auto' : ''}`} aria-label="Ops workspace">
               {(
                 [
-                  ['/ops', 'Leads', !recruiting],
+                  ['/ops', 'Leads', !recruiting && !automations],
                   ['/ops/recruiting', 'Recruiting', recruiting],
+                  ...(ownerOps ? [['/ops/automations', 'Automations', automations] as const] : []),
                 ] as const
               ).map(([to, label, active]) => (
                 <Link
                   key={to}
                   to={to}
                   aria-current={active ? 'page' : undefined}
-                  className={`px-3 py-1 whitespace-nowrap ${active ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
+                  className={`${ownerOps ? 'flex-auto text-center py-2 px-1 md:py-1.5 md:px-3' : 'px-3 py-1'} whitespace-nowrap ${active ? 'bg-[#336699] text-white' : 'text-gray-300 [@media(hover:hover)]:hover:bg-[#222]'}`}
                 >
                   {label}
                 </Link>

@@ -89,11 +89,17 @@ async function readWorkspace(ctx: QueryCtx, organizationId: Id<"organizations">,
   const pipeline = await Promise.all([...offices, ...interested].map(async p => (await forOffice(p)).row));
   pipeline.sort((a, b) => (a.deal?.nextAt ?? "").localeCompare(b.deal?.nextAt ?? ""));
   const today: typeof pipeline = [];
+  const forReview: typeof pipeline = [];
   if (plan) {
     for (const id of plan.prospectIds) {
       const p = await ctx.db.get(id);
       // A removal shortens the list. Never silently substitute another company.
-      if (p?.organizationId === organizationId) today.push((await forOffice(p)).row);
+      if (p?.organizationId !== organizationId) continue;
+      const { reason, row } = await forOffice(p);
+      today.push(row);
+      // A time restriction allows prep. A refusal, removal, completed call
+      // or other restriction must also withdraw the Platform Ops draft.
+      if (!reason && !called.has(id) && row.deal?.stage !== "closed") forReview.push(row);
     }
   } else {
     const names = new Set<string>();
@@ -138,7 +144,7 @@ async function readWorkspace(ctx: QueryCtx, organizationId: Id<"organizations">,
     }
   }
   return {
-    myCalls,
+    myCalls, forReview,
     view: {
       today, pipeline, callsDone: today.filter(row => row.done).length, hours,
       pilotCash: deals.reduce((sum, d) => sum + (d.pilotPaidAt ? d.pilotCents : 0), 0) / 100,
@@ -149,7 +155,7 @@ async function readWorkspace(ctx: QueryCtx, organizationId: Id<"organizations">,
 
 // The indexed read and insert share a transaction. Racing opens or reruns
 // resolve to the first assignment, including an intentionally short list.
-async function ensurePlan(ctx: MutationCtx, organizationId: Id<"organizations">, callerId: Id<"users">, date: string) {
+export async function ensurePlan(ctx: MutationCtx, organizationId: Id<"organizations">, callerId: Id<"users">, date: string) {
   const existing = await todayPlan(ctx, organizationId, date);
   if (existing) return existing;
   const { view } = await readWorkspace(ctx, organizationId, callerId, null);
@@ -157,6 +163,11 @@ async function ensurePlan(ctx: MutationCtx, organizationId: Id<"organizations">,
     organizationId, date, prospectIds: view.today.map(row => row.prospect.id), replenished: 0,
   });
   return (await ctx.db.get(id))!;
+}
+
+/** Internal helper only. Never build a second assignment from the remaining pool. */
+export async function reviewToday(ctx: QueryCtx, plan: Day, callerId: Id<"users">) {
+  return (await readWorkspace(ctx, plan.organizationId, callerId, plan)).forReview;
 }
 
 export const startToday = mutation({
@@ -187,7 +198,7 @@ async function ownerForDate(ctx: QueryCtx, company: string, date: string) {
   return account;
 }
 
-function publicSource(value?: string) {
+export function publicSource(value?: string) {
   if (!value || value.length > 400 || !/^https:\/\/[^/]/i.test(value) || /[\s\\]/.test(value)) return;
   try {
     const url = new URL(value);

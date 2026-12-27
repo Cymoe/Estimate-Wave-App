@@ -5,6 +5,7 @@ import { v } from "convex/values";
 import { recruitTables } from "./recruiting/tables";
 import { leadAgentTables } from "./leadAgent/tables";
 import { contentTables } from "./content/tables";
+import { workflow } from "./lib/automationRules";
 import { siteTables } from "./sites/tables";
 
 /**
@@ -1376,6 +1377,38 @@ export default defineSchema({
     updatedBy: v.id("users"),
     updatedAt: v.string(),
   }).index("by_organization", ["organizationId"]),
+
+  // Platform Ops keeps only the rules, counts and review keys. Contact
+  // details and drafts are read from current sources, never copied here.
+  opsAutomationSettings: defineTable({
+    organizationId: v.id("organizations"),
+    kind: workflow,
+    enabled: v.boolean(),
+    hour: v.number(),
+    days: v.optional(v.array(v.number())),
+    dormantDays: v.optional(v.number()),
+    updatedAt: v.number(),
+  }).index("by_kind", ["organizationId", "kind"]),
+
+  opsAutomationRuns: defineTable({
+    organizationId: v.id("organizations"),
+    kind: workflow,
+    at: v.number(),
+    trigger: v.union(v.literal("scheduled"), v.literal("manual")),
+    status: v.union(v.literal("success"), v.literal("error")),
+    keys: v.array(v.string()),
+    summary: v.string(),
+  })
+    .index("by_client", ["organizationId", "at"])
+    .index("by_kind", ["organizationId", "kind", "at"])
+    .index("by_trigger", ["organizationId", "kind", "trigger", "at"]),
+
+  opsAutomationReviews: defineTable({
+    organizationId: v.id("organizations"),
+    kind: workflow,
+    key: v.string(),
+    at: v.number(),
+  }).index("by_key", ["organizationId", "kind", "key"]),
 
   // Every sales call to a prospect, and how it went.
   prospectCalls: defineTable({

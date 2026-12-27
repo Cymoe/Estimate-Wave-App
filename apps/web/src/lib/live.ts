@@ -78,6 +78,26 @@ const q = (name: string) => makeFunctionReference<'query'>(name);
 const forOrg = (organizationId?: string): Args => (organizationId ? { organizationId } : 'skip');
 
 // Ops
+/** Only the platform owner mounts this view. The server resolves the single eligible company. */
+export function useAutomations() {
+  // The date and office hours can change with no writes. Keep an open
+  // schedule editor intact while Convex refreshes that same owner's view.
+  const minute = () => Math.floor(Date.now() / 60_000);
+  const [tick, setTick] = useState(minute);
+  const current = useLive<import('../../convex/lib/automationRules').Dashboard>(q('opsAutomations:dashboard'), { tick });
+  const [previous, setPrevious] = useState(current);
+  useEffect(() => { if (current) setPrevious(current); }, [current]);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) setTick(minute()); };
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+  return current ?? previous;
+}
 /** The demand board: every county and trade with a bid or a lead. */
 export const useDemandBoard = <T>() => useLive<T>(q('demand:board'), {});
 /** One slot opened: who bids there and the leads it has seen. */
