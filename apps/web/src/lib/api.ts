@@ -7,6 +7,7 @@
  */
 
 import type { CashAgent, CashBuyer } from '../../convex/lib/cashSales';
+import type { Run, Workflow } from '../../convex/lib/automationRules';
 import type { SmartCheck, SmartRow } from '../../convex/lib/smartImport';
 import type { ProspectOutcome, ProspectRow, ProspectStatus } from '../../convex/lib/prospects';
 import { ConvexError } from 'convex/values';
@@ -1410,6 +1411,13 @@ export const webbSalesAPI = {
   startToday: (organizationId: string) => run<null>('mutation', api.webbSales.startToday, { organizationId }),
   workspace: (organizationId: string) => run<SalesWorkspace>('query', api.webbSales.workspace, { organizationId }),
   save: (organizationId: string, args: SalesEdit) => run<null>('mutation', api.webbSales.save, defined({ organizationId, ...args })),
+};
+
+export const opsAutomationsAPI = {
+  configure: (args: { kind: Workflow; enabled?: boolean; hour?: number; days?: number[]; dormantDays?: number }) =>
+    run<null>('mutation', api.opsAutomations.configure, args),
+  runNow: (kind: Workflow) => run<Run>('mutation', api.opsAutomations.runNow, { kind }),
+  review: (kind: Workflow, key: string) => run<null>('mutation', api.opsAutomations.review, { kind, key }),
 };
 
 export type ImportAgent = {

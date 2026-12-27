@@ -35,6 +35,7 @@ import LeadMarketPage from './pages/LeadMarketPage';
 import CallsPage from './pages/CallsPage';
 import { LegacyRealEstateRedirect } from './components/ops/DataSourcesCard';
 import RecruitingOpsPage from './pages/RecruitingOpsPage';
+import AutomationsPage from './pages/AutomationsPage';
 import BidsPage from './pages/BidsPage';
 import MarketplacePage from './pages/MarketplacePage';
 import VaultPage from './pages/VaultPage';
@@ -383,6 +384,16 @@ function AppRoutes() {
         element={
           <StaffRoute>
             <LegacyRealEstateRedirect />
+          </StaffRoute>
+        }
+      />
+      <Route
+        path="/ops/automations"
+        element={
+          <StaffRoute>
+            <OpsLayout>
+              <AutomationsPage />
+            </OpsLayout>
           </StaffRoute>
         }
       />

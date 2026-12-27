@@ -3,6 +3,12 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Isolate each run. Its own Central schedule, verified account and settings
+// are checked again in the same transaction as the work.
+for (const kind of ["recovery", "reactivation", "development"] as const) {
+  crons.hourly(`Webb Leads ${kind} review`, { minuteUTC: 0 }, internal.opsAutomations.scheduled, { kind });
+}
+
 // Marketplace leads nobody bought in a week move to the Vault, and stay there
 // until someone claims them.
 crons.hourly("age leads", { minuteUTC: 7 }, internal.marketplace.ageLeads, {});

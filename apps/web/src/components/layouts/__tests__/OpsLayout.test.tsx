@@ -27,6 +27,7 @@ async function render(page: ReactNode = <p>the page</p>, path = '/ops') {
         <Routes>
           <Route path="/ops" element={<OpsLayout>{page}</OpsLayout>} />
           <Route path="/ops/recruiting" element={<OpsLayout><p>recruiting jobs</p></OpsLayout>} />
+          <Route path="/ops/automations" element={<OpsLayout><p>workflow controls</p></OpsLayout>} />
           <Route path="/calls" element={<OpsLayout><p>calls</p></OpsLayout>} />
           <Route path="/leads" element={<p>company leads</p>} />
           <Route path="/profit-tracker" element={<p>old dashboard, sends staff back to Ops</p>} />
@@ -106,6 +107,9 @@ describe('the Ops frame', () => {
     user = { ...user, role: 'super_admin', organizationId: 'o1' };
     await render();
     expect(document.body.textContent).toContain('platform owner');
+    await act(async () => document.querySelector<HTMLAnchorElement>('a[href="/ops/automations"]')!.click());
+    expect(document.querySelector('nav [aria-current="page"]')?.textContent).toBe('Automations');
+    expect(document.body.textContent).toContain('workflow controls');
     await act(async () => (document.body.querySelector('[aria-haspopup="menu"]') as HTMLButtonElement).click());
     await act(async () => byText('Switch to my company')!.click());
     await flush();
