@@ -337,7 +337,7 @@ export async function undoBusinesses(ctx: MutationCtx, org: Org, id: string, too
     const list = c.listIds.length === 1 ? await ctx.db.get(c.listIds[0]) : null;
     if (!receipt.added || c.updatedAt !== receipt.at || c.email || c.leadId || c.clientId || c.status !== "new" ||
         !list || list.organizationId !== org || list.prospectTrade !== receipt.trade || list.removing || list.archivedAt ||
-        (phone && (!p || p.contactId !== c._id || p.importId !== id || p.status !== "to_call" || p.lastCalledAt || p.updatedAt !== receipt.at)) ||
+        (phone && (!p || p.contactId !== c._id || p.importId !== id || p.status !== "to_call" || p.lastCalledAt || p.webbDealId || p.updatedAt !== receipt.at)) ||
         await ctx.db.query("outreachQueue").withIndex("by_contact", q => q.eq("contactId", c._id)).first()) {
       await ctx.db.patch(c._id, { smartImport: { ...receipt, undo: undefined } });
       continue;

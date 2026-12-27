@@ -853,6 +853,10 @@ export const adScript = v.object({
 });
 
 /** Where a business we sell to stands, and how a call to it went (lib/prospects.ts). */
+export const webbSalesStage = v.union(
+  v.literal("discovery"), v.literal("qualified"), v.literal("pilot_proposed"), v.literal("pilot_paid"),
+  v.literal("pilot_active"), v.literal("retainer_proposed"), v.literal("active"), v.literal("closed"),
+);
 export const prospectStatus = v.union(...PROSPECT_STATUSES.map((s) => v.literal(s)));
 export const prospectOutcome = v.union(...PROSPECT_OUTCOMES.map((o) => v.literal(o)));
 
@@ -882,6 +886,7 @@ export default defineSchema({
   })
     .index("email", ["email"])
     .index("phone", ["phone"])
+    .index("by_role", ["role"])
     .index("by_mobile", ["mobile"]),
 
   organizations: defineTable({
@@ -946,7 +951,7 @@ export default defineSchema({
       }),
     ),
     ...timestamps,
-  }).index("by_slug", ["slug"]),
+  }).index("by_slug", ["slug"]).index("by_name_active", ["name", "isActive"]),
 
   // Lead Market inbox: leads the platform owns until they're sold to one company.
   marketplaceLeads: defineTable({
@@ -1330,6 +1335,8 @@ export default defineSchema({
     smartFilled: v.optional(v.literal(true)),
     // The same business in Outreach, where its email and owner are looked up.
     contactId: v.optional(v.id("outreachContacts")),
+    // A deal counts as work even when no call was logged. Keep it on import undo.
+    webbDealId: v.optional(v.id("webbSalesDeals")),
     status: prospectStatus,
     place: v.number(),
     lastCalledAt: v.optional(v.string()),
@@ -1345,6 +1352,21 @@ export default defineSchema({
     .index("by_import", ["organizationId", "importId", "lastCalledAt"])
     .index("by_business_email", ["organizationId", "email"])
     .searchIndex("search_company", { searchField: "company", filterFields: ["organizationId"] }),
+
+  // The platform owner's sales records. Financial fields never travel with ordinary prospect reads.
+  webbSalesDeals: defineTable({
+    organizationId: v.id("organizations"),
+    prospectId: v.id("prospects"),
+    stage: webbSalesStage,
+    nextAction: v.optional(v.string()),
+    nextAt: v.optional(v.string()),
+    pilotCents: v.number(),
+    pilotPaidAt: v.optional(v.string()),
+    monthlyCents: v.number(),
+    note: v.optional(v.string()),
+    updatedBy: v.id("users"),
+    updatedAt: v.string(),
+  }).index("by_organization", ["organizationId"]),
 
   // Every sales call to a prospect, and how it went.
   prospectCalls: defineTable({

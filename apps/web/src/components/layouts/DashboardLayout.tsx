@@ -1,9 +1,12 @@
-import React, { useState, useEffect, useRef, createContext, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, createContext, useCallback, useMemo, startTransition } from 'react';
 import { Outlet, useNavigate, useLocation, NavLink } from 'react-router-dom';
 import { titleForPath, useRouteTitle } from '../../lib/pageTitle';
 import { QuickCreateButton } from '../common/QuickCreateButton';
 import { QuickCreateMenu } from '../common/QuickCreateMenu';
 import { useAuth } from '../../contexts/AuthContext';
+import { isStaff } from '../../lib/roles';
+import { isWebbSales, WEBB_TODAY } from '../../lib/webbSales';
+import { WebbSalesLayout } from './WebbSalesLayout';
 import { industriesAPI, organizationsAPI } from '../../lib/api';
 import { TRADES_CHANGED } from '../settings/TradesEditor';
 import { orgTradeLabel } from './orgTradeLabel';
@@ -29,20 +32,20 @@ interface DashboardLayoutProps {
 }
 
 // Add types for organizations
-interface Organization {
+export interface DashboardOrganization {
   id: string;
   name: string;
   industry: string;
   industry_id?: string;
-  role?: string;
-  is_default?: boolean;
+  sales_mode?: boolean;
+  webbSales?: boolean;
 }
 
 
 // Context for selected organization
 export const OrganizationContext = createContext<{ 
-  selectedOrg: { id: string; name: string; industry: string; industry_id?: string; sales_mode?: boolean }; 
-  setSelectedOrg: (org: { id: string; name: string; industry: string; industry_id?: string; sales_mode?: boolean }) => void;
+  selectedOrg: DashboardOrganization;
+  setSelectedOrg: (org: DashboardOrganization) => void;
 }>({ 
   selectedOrg: { id: '', name: 'Loading...', industry: 'General Construction' }, 
   setSelectedOrg: () => {} 
@@ -130,27 +133,46 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
   const [availableContentWidth, setAvailableContentWidth] = useState<'full' | 'constrained' | 'minimal' | 'compact'>('full');
   
   // Real organizations state
-  const [organizations, setOrganizations] = useState<Array<{ id: string; name: string; industry: string; industry_id: string }>>([]);
-  const [selectedOrg, setSelectedOrg] = useState<{ id: string; name: string; industry: string; industry_id?: string; sales_mode?: boolean }>({ 
+  const [organizations, setOrganizations] = useState<DashboardOrganization[]>([]);
+  const [selectedOrg, setSelectedOrg] = useState<DashboardOrganization>({
     id: '', 
     name: 'Loading...', 
     industry: 'General Construction' 
   });
-  const [loadingOrgs, setLoadingOrgs] = useState(true);
+  const [loadedFor, setLoadedFor] = useState<string>();
+  const currentUserLoaded = loadedFor === user?.id;
+  const sales = currentUserLoaded && isStaff(user) && isWebbSales(selectedOrg);
+
+  // Switching from a list, drawer or notification must never carry that company's
+  // record ID into the sales workspace. Only the authenticated list sets the flag.
+  const chooseOrg = useCallback((next: DashboardOrganization) => {
+    const confirmed = organizations.find(o => o.id === next.id);
+    const webbSales = isStaff(user) && confirmed?.webbSales === true;
+    if (next.id !== selectedOrg.id && webbSales) {
+      localStorage.setItem('selectedOrgId', next.id);
+      setIsMobileMenuOpen(false);
+      setIsCreateMenuOpen(false);
+      setShowActivityPanel(false);
+      setIsProjectsSidebarOpen(false);
+      startTransition(() => {
+        setSelectedOrg({ ...next, webbSales });
+        navigate(WEBB_TODAY, { replace: true });
+      });
+    } else setSelectedOrg({ ...next, webbSales });
+  }, [organizations, user, selectedOrg.id, navigate]);
 
   // Load user's organizations
   useEffect(() => {
-    
+    let stale = false;
     const loadOrganizations = async () => {
       if (!user) {
         return;
       }
       
       try {
-        setLoadingOrgs(true);
-        
         // Organizations the signed-in user belongs to, and the trade names to label them with
         const [orgsData, tradeList] = await Promise.all([organizationsAPI.list(), industriesAPI.list().catch(() => [])]);
+        if (stale) return;
         const names = new Map<string, string>((tradeList as Array<{ id: string; name: string }>).map((t) => [t.id, t.name]));
         
         // Transform to match expected format
@@ -161,6 +183,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
           industry_id: org.industryId || 'general-construction',
           // Sales mode: red line, cap, pricing options and commission on estimates (Settings → General).
           sales_mode: org.salesMode === true,
+          webbSales: isStaff(user) && isWebbSales(org),
         }));
         
         
@@ -176,40 +199,48 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
         } else if (user.role === 'staff') {
           // Staff have no company: the Ops page is their whole app.
           setSelectedOrg({ id: '', name: 'Webb Leads Ops', industry: 'Lead Market', industry_id: '' });
+        } else {
+          setSelectedOrg({ id: '', name: 'No company', industry: '' });
         }
-        
-        setLoadingOrgs(false);
       } catch (error) {
+        if (stale) return;
         console.error('Error loading organizations:', error);
+        setOrganizations([]);
         setSelectedOrg({ 
           id: '', 
           name: 'Error Loading', 
           industry: 'General Construction',
           industry_id: ''
         });
-        setLoadingOrgs(false);
       }
+      setLoadedFor(user.id);
     };
     
     loadOrganizations();
+    return () => { stale = true; };
   }, [user]);
 
   // When a company's trades change, its label under the name follows without a reload.
   useEffect(() => {
+    let stale = false;
     const refresh = async () => {
       try {
         const [orgsData, tradeList] = await Promise.all([organizationsAPI.list(), industriesAPI.list().catch(() => [])]);
         const names = new Map<string, string>((tradeList as Array<{ id: string; name: string }>).map((t) => [t.id, t.name]));
-        const labels = new Map<string, string>(orgsData.map((org: any) => [org._id, orgTradeLabel(org, names)]));
-        setOrganizations((all) => all.map((o) => (labels.has(o.id) ? { ...o, industry: labels.get(o.id)! } : o)));
-        setSelectedOrg((cur) => (labels.has(cur.id) ? { ...cur, industry: labels.get(cur.id)! } : cur));
+        if (stale) return;
+        const labels = new Map<string, Pick<DashboardOrganization, 'industry' | 'webbSales'>>(orgsData.map((org: any) => [
+          org._id, { industry: orgTradeLabel(org, names), webbSales: isStaff(user) && isWebbSales(org) },
+        ]));
+        const updated = (o: DashboardOrganization) => ({ ...o, ...(labels.get(o.id) ?? { webbSales: false }) });
+        setOrganizations(all => all.map(updated));
+        setSelectedOrg(updated);
       } catch {
         // Keep the labels we have.
       }
     };
     window.addEventListener(TRADES_CHANGED, refresh);
-    return () => window.removeEventListener(TRADES_CHANGED, refresh);
-  }, []);
+    return () => { stale = true; window.removeEventListener(TRADES_CHANGED, refresh); };
+  }, [user]);
 
   // Save selected org to localStorage when it changes
   useEffect(() => {
@@ -314,7 +345,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
 
   // The org's real projects, for the sidebar shortcuts and the projects pane.
   const { projects: shortcutProjects, refresh: refreshShortcuts } = useProjectShortcuts(
-    FEATURES.projects && selectedOrg?.id && selectedOrg.name !== 'Loading...' ? selectedOrg.id : undefined,
+    currentUserLoaded && !sales && FEATURES.projects && selectedOrg?.id && selectedOrg.name !== 'Loading...' ? selectedOrg.id : undefined,
   );
   // Pick up projects and expenses added or changed elsewhere.
   useEffect(() => {
@@ -343,6 +374,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
 
   // Global keyboard shortcuts
   useEffect(() => {
+    if (sales) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       // Only handle shortcuts when no input is focused and no modal is open
       const activeElement = document.activeElement;
@@ -385,7 +417,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [navigate, isCreateMenuOpen, showLineItemDrawer]);
+  }, [navigate, isCreateMenuOpen, showLineItemDrawer, sales]);
 
   useEffect(() => {
     const mainContent = document.getElementById('main-content');
@@ -444,11 +476,21 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
   const isMinimal = availableContentWidth === 'minimal';
   const isCompact = availableContentWidth === 'compact';
 
-  if (isLoading) {
+  if (isLoading || (!currentUserLoaded && (isStaff(user) || loadedFor !== undefined))) {
     return (
       <div className="flex items-center justify-center h-screen">
         <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-indigo-500" />
       </div>
+    );
+  }
+
+  if (sales) {
+    return (
+      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg }}>
+        <WebbSalesLayout selectedOrg={selectedOrg} organizations={organizations} chooseOrg={chooseOrg}>
+          {children}
+        </WebbSalesLayout>
+      </OrganizationContext.Provider>
     );
   }
 
@@ -477,7 +519,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
   
   return (
     <>
-      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg }}>
+      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg }}>
         <MobileMenuContext.Provider value={{ isMobileMenuOpen, setIsMobileMenuOpen }}>
           <MobileCreateMenuContext.Provider value={{ isCreateMenuOpen, setIsCreateMenuOpen }}>
             <LayoutContext.Provider value={{ 
@@ -687,7 +729,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
                       orgDropdownOpen={orgDropdownOpen}
                       setOrgDropdownOpen={setOrgDropdownOpen}
                       selectedOrg={selectedOrg}
-                      setSelectedOrg={setSelectedOrg}
+                      setSelectedOrg={chooseOrg}
                       organizations={organizations}
                       isProjectsSidebarOpen={isProjectsSidebarOpen}
                       setIsProjectsSidebarOpen={setIsProjectsSidebarOpen}
@@ -784,7 +826,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
                     onClose={() => setIsMobileMenuOpen(false)}
                     selectedOrg={selectedOrg}
                     organizations={organizations}
-                    onOrgChange={setSelectedOrg}
+                    onOrgChange={chooseOrg}
                   />
 
                   <MobileCreateMenu
