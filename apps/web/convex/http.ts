@@ -7,6 +7,8 @@ import { verifyStripeSignature } from "./lib/stripe";
 import { twilioSignatureOk } from "./lib/sms";
 import { addOAuthRoutes } from "./lib/oauthRoutes";
 import { addMcpRoutes } from "./lib/mcpServer";
+import { addAgentImportRoutes } from "./lib/agentImportRoutes";
+import { agentSpec } from "./lib/agentSpec";
 import { addRecruitingRoutes } from "./recruiting/routes";
 import { addEmailRoutes } from "./lib/emailRoutes";
 import { WEBHOOK_EVENTS, webhookAuthOk } from "./lib/voiceActors";
@@ -20,6 +22,9 @@ auth.addHttpRoutes(http);
 addOAuthRoutes(http);
 // The connector itself: what a connected assistant calls.
 addMcpRoutes(http);
+// Separate credentials for importing sourced business lists only.
+addAgentImportRoutes(http);
+http.route({ path: "/agent-import/openapi.json", method: "GET", handler: agentSpec });
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

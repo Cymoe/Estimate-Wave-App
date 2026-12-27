@@ -3303,6 +3303,34 @@ export default defineSchema({
     updatedAt: v.string(),
   }),
 
+  // Separate from full assistant sign-in. A research agent can submit
+  // businesses for one trade. The raw bearer key never enters the database.
+  researchAgents: defineTable({
+    organizationId: v.id("organizations"),
+    owner: v.id("users"),
+    label: v.string(),
+    trade: v.string(),
+    digest: v.string(),
+    expiresAt: v.number(),
+    revokedAt: v.optional(v.number()),
+    day: v.string(),
+    submitted: v.number(),
+    last: v.optional(v.object({ at: v.number(), added: v.number(), filled: v.number(), skipped: v.number() })),
+  })
+    .index("by_digest", ["digest"])
+    .index("by_active", ["organizationId", "revokedAt", "expiresAt"]),
+
+  // No contact data. A retry returns the original counts, even if a staff
+  // member has subsequently changed or removed a submitted company.
+  researchImportReceipts: defineTable({
+    agentId: v.id("researchAgents"),
+    batchHash: v.string(),
+    bodyHash: v.string(),
+    added: v.number(),
+    filled: v.number(),
+    skippedRows: v.array(v.number()),
+  }).index("by_batch", ["agentId", "batchHash"]),
+
   // Assistants (Claude, ChatGPT) that may sign in to the connector. A client
   // either registered itself (dcr) or is known by the URL of its metadata
   // document (cimd), which is fetched and kept here.

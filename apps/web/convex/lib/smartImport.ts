@@ -1,6 +1,9 @@
 import { normalizePhone } from "./intake";
 
 export const SMART_CHUNK = 25;
+
+// Keep misplaced credentials out of both manual lists and agent submissions.
+export const containsImportKey = (value: string) => /wli_[a-zA-Z0-9_-]{43}/.test(value);
 export type SmartRow = {
   company: string; trade: string; phone?: string; email?: string;
   person?: string; title?: string; research?: string; notes?: string;
@@ -37,6 +40,7 @@ const lengths = {
 // discard an invalid supplied cell and then purchase a replacement for it.
 export function prepareSmartRow(raw: SmartRow): { row: SmartRow; issues: string[] } {
   const issues: string[] = [];
+  if (containsImportKey(JSON.stringify(raw))) issues.push("Remove the agent key before importing.");
   const row: SmartRow = { company: "", trade: "other" };
   for (const field of Object.keys(lengths) as (keyof typeof lengths)[]) {
     const text = raw[field]?.replace(/\s+/gu, " ").trim();
