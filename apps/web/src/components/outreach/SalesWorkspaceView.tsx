@@ -4,6 +4,7 @@ import { ArrowRight, Check, ExternalLink, Phone, Plus } from 'lucide-react';
 import { prospectsAPI, webbSalesAPI, type SalesRow, type SalesStage, type SalesWorkspace } from '../../lib/api';
 import { prospectGuide } from '../../lib/prospectGuide';
 import { afterCall, WEBB_PIPELINE, currency, stageLabels } from '../../lib/webbSales';
+import { centralDay } from '../../../convex/lib/emailOutreach';
 import { PROSPECT_OUTCOME_LABEL } from '../../../convex/lib/prospects';
 import { Dialog, Field, describeError, input, primary, secondary } from '../ops/ui';
 import { CallDialog } from './OutreachCalls';
@@ -65,13 +66,13 @@ function LogOutcome({ org, row, outcome, onClose, onSaved }: {
   );
 }
 
-function Detail({ row, show, view }: { row: SalesRow; show: (sheet: Sheet) => void; view: View }) {
+function Detail({ row, show, view, hours }: { row: SalesRow; show: (sheet: Sheet) => void; view: View; hours: SalesWorkspace['hours'] }) {
   const { prospect: p, deal, blocked, done } = row;
   const guide = prospectGuide(p.notes);
   const ask = [p.contactName, p.contactTitle].filter(Boolean).join(' · ') || guide?.ask;
   const at = due(row);
   const closed = ['do_not_call', 'wrong_number', 'not_interested'].includes(p.status) || deal?.stage === 'closed';
-  const canCall = !blocked && !closed && (!done || (p.status === 'callback' && p.lastOutcome === 'callback'));
+  const canCall = hours.open && !blocked && !closed && (!done || (p.status === 'callback' && p.lastOutcome === 'callback'));
   const website = p.website && /^https?:\/\//i.test(p.website) ? p.website : undefined;
   const source = guide?.detail?.match(/https:\/\/\S+/)?.[0];
   const details = guide ? guide.detail?.replace(/https:\/\/\S+/g, '').trim() : p.notes;
@@ -105,7 +106,7 @@ function Detail({ row, show, view }: { row: SalesRow; show: (sheet: Sheet) => vo
       </div>
       <div className="flex gap-2 flex-wrap items-center mt-2">
         {canCall ? <a className={`${primary} min-h-[44px] text-base`} href={`tel:+1${p.phone}`}><Phone className="w-4 h-4" aria-hidden /> Call {phone(p.phone)}</a> :
-          <p className="text-sm text-gray-300">{phone(p.phone)}{blocked && !done ? ` · ${blocked}` : ''}</p>}
+          <p className="text-sm text-gray-300">{phone(p.phone)}{blocked ? ` · ${blocked}` : ''}</p>}
         {(deal || !closed) && <button type="button" onClick={() => show({ kind: 'deal', row })} className={showDeal && !canCall ? `${primary} min-h-[44px]` : button}>
           {deal ? 'Update opportunity' : 'Add to pipeline'}
         </button>}
@@ -135,6 +136,8 @@ function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (
   const next = rows.find(r => !r.blocked && r.prospect.lastOutcome === 'callback' && r.prospect.status === 'callback')
     ?? rows.find(r => !r.done && !r.blocked) ?? rows.find(r => !r.done);
   const current = rows.find(r => r.prospect.id === selected) ?? (pipeline ? rows[0] : next || rows[0]);
+  const remaining = data.today.length - data.callsDone;
+  const blocked = data.today.filter(r => !r.done && r.blocked).length;
   return (
     <>
       <div className="flex items-center justify-between gap-2 flex-wrap my-3">
@@ -146,7 +149,12 @@ function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (
             {Object.entries(stageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <button type="button" className={`${primary} min-h-[44px]`} onClick={() => show({ kind: 'find' })}><Plus className="w-4 h-4" aria-hidden />Add opportunity</button>
-        </div> : <p className="text-sm text-gray-400">{data.callsDone >= 5 ? 'Daily goal reached' : `${5 - data.callsDone} to go · Central time`}</p>}
+        </div> : <p className="text-sm text-gray-400">
+          {remaining > 0 && `${remaining} remaining · `}
+          {blocked > 0 && `${blocked} unavailable · `}
+          {remaining === 0 && rows.length > 0 && 'Daily goal reached · '}
+          Central time
+        </p>}
       </div>
       {!pipeline && !data.hours.open && <p className="text-sm text-amber-200 mb-3">{data.hours.reason} Review your notes here in the meantime.</p>}
       {!current ? <div className="p-6 bg-[#151515] border border-[#333] rounded text-sm text-gray-300">
@@ -167,6 +175,7 @@ function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (
                   <span className="min-w-0 [overflow-wrap:anywhere]">
                     <span className="block font-medium text-sm">{r.prospect.company}</span>
                     <span className="mt-1 block text-xs text-gray-300">{[step(r), at ? when(at) : r.prospect.city].filter(Boolean).join(' · ')}</span>
+                    {!pipeline && r.blocked && !r.done && <span className="block mt-1 text-xs text-amber-200">Unavailable</span>}
                     {pipeline && <span className="mt-1 block text-sm text-gray-400">{r.deal?.nextAction || (r.deal ? 'Closed' : 'Set a next step')}</span>}
                   </span>
                 </button>
@@ -174,9 +183,11 @@ function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (
             })}
           </div>
           <div className="min-w-0">
-            <Detail row={current} view={view} show={show} />
+            <Detail row={current} view={view} show={show} hours={data.hours} />
             {!pipeline && current.done && current !== next && <div className="px-4 sm:px-6 pb-5">
-              {next ? <button type="button" className={button} onClick={() => setSelected(next.prospect.id)}>Next call <ArrowRight className="w-4 h-4" aria-hidden /></button>
+              {next ? <button type="button" className={button} onClick={() => setSelected(next.prospect.id)}>
+                {next.blocked || !data.hours.open ? 'Review next' : 'Next call'} <ArrowRight className="w-4 h-4" aria-hidden />
+              </button>
                 : <Link to={WEBB_PIPELINE} className={button}>Review pipeline</Link>}
             </div>}
           </div>
@@ -186,15 +197,38 @@ function Queue({ data, view, show }: { data: SalesWorkspace; view: View; show: (
 }
 
 export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
+  return <Workspace key={`${org}:${view}`} org={org} view={view} />;
+}
+
+function Workspace({ org, view }: { org: string; view: View }) {
   const [data, setData] = useState<SalesWorkspace>();
   const [sheet, setSheet] = useState<Sheet>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const seq = useRef(0);
+  const plan = useRef<{ day: string; ready: Promise<null> }>();
   const cancelReads = useCallback(() => { seq.current++; }, []);
   const load = useCallback(async () => {
     const id = ++seq.current;
     try {
+      // Await the same daily selection the morning brief uses, including on a
+      // tab left open overnight. Refreshes share an in-flight start.
+      if (view === 'today') {
+        const day = centralDay(Date.now());
+        if (plan.current?.day !== day) {
+          setData(undefined);
+          setSheet(undefined);
+          setMessage('');
+          plan.current = { day, ready: webbSalesAPI.startToday(org) };
+        }
+        try {
+          await plan.current.ready;
+        } catch (err) {
+          if (id === seq.current) plan.current = undefined;
+          throw err;
+        }
+        if (id !== seq.current) return;
+      }
       const workspace = await webbSalesAPI.workspace(org);
       if (id !== seq.current) return;
       setData(workspace);
@@ -205,9 +239,8 @@ export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
       setData(undefined);
       setSheet(undefined);
     }
-  }, [org]);
+  }, [org, view]);
   useEffect(() => {
-    setMessage('');
     void load();
     const refresh = () => { if (!document.hidden) void load(); };
     const interval = window.setInterval(refresh, 60_000);
@@ -217,7 +250,7 @@ export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [load, cancelReads, view]);
+  }, [load, cancelReads]);
   const close = () => setSheet(undefined);
   const saved = (summary: string) => {
     close();
@@ -234,14 +267,14 @@ export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
       </div> : !data ? <p role="status" className="py-8 text-gray-400">Loading your sales workspace…</p> :
         <>
           <dl className="grid grid-cols-3 divide-x divide-[#333] py-3 border-b border-[#333] tabular-nums">
-            {[['Calls done', `${data.callsDone} / 5`], ['Pilot cash', currency(data.pilotCash)], ['Active MRR', currency(data.activeMrr)]].map(([label, value]) => (
+            {[['Calls done', `${data.callsDone} / ${data.today.length}`], ['Pilot cash', currency(data.pilotCash)], ['Active MRR', currency(data.activeMrr)]].map(([label, value]) => (
               <div key={label} className="pl-2 first:pl-0 sm:pl-5 min-w-0 [overflow-wrap:anywhere]">
                 <dt className="text-xs sm:text-sm text-gray-400">{label}</dt>
                 <dd className="text-lg sm:text-2xl font-semibold mt-0.5 tracking-tight">{value}</dd>
               </div>
             ))}
           </dl>
-          <Queue key={view} data={data} view={view} show={s => { setMessage(''); setSheet(s); }} />
+          <Queue data={data} view={view} show={s => { setMessage(''); setSheet(s); }} />
           {sheet?.kind === 'find' && <FindOpportunity org={org} pipeline={data.pipeline} onClose={close} onSelect={row => setSheet({ kind: 'deal', row })} />}
           {sheet?.kind === 'history' && <CallDialog org={org} id={sheet.row.prospect.id} onClose={close} onDone={saved} />}
           {sheet && (sheet.kind === 'deal' || sheet.kind === 'progress') && <SalesDealDialog org={org} row={sheet.row} fromCall={sheet.kind === 'progress'} onClose={close} onSaved={saved} />}

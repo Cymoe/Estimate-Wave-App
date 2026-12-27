@@ -2,22 +2,20 @@
 // the source of truth. Opening Today never changes a contact or places a call.
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { listsState } from "./calls";
 import { fail } from "./lib/access";
-import { callingHours, centralMidnight, MAX_TRIES } from "./lib/calls";
+import { callingHours, centralMidnight } from "./lib/calls";
 import { centralDay } from "./lib/emailOutreach";
-import { normalizePhone } from "./lib/intake";
-import { prospectGuide } from "./lib/prospectGuide";
-import { requireWebbSales } from "./lib/webbLeads";
-import { callRestriction, callsOf, linkedBusiness, missesIn, recordProspectCall, shown } from "./prospects";
+import { checkOffice, HVAC, officeKey, remainingHvac, todayPlan, uncontacted } from "./lib/hvacPool";
+import { dailyAccount, requireWebbSales } from "./lib/webbLeads";
+import { linkedBusiness, recordProspectCall, shown } from "./prospects";
 import { webbSalesStage } from "./schema";
 
 type Office = Doc<"prospects">;
 type Deal = Doc<"webbSalesDeals">;
-type Lists = Awaited<ReturnType<typeof listsState>>;
+type Day = Doc<"webbSalesDays">;
 const TARGET = 5;
-const HVAC = "commercial hvac";
 // Bound the work even if a whole list becomes ineligible between imports.
 const SCREEN_LIMIT = 100;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -31,29 +29,6 @@ function businessDay(now: number) {
   return { date, start, end };
 }
 
-async function checkOffice(ctx: QueryCtx, p: Office, lists: Lists, now: number) {
-  const contact = await linkedBusiness(ctx, p);
-  let reason = await callRestriction(ctx, p.phone, p, lists, contact);
-  if (!reason && (p.status === "not_interested" || contact?.status === "not_interested" || contact?.email?.state === "opted_out"))
-    reason = "This company declined or opted out.";
-  if (!reason && !contact?.phones?.some(line => normalizePhone(line.number) === p.phone))
-    reason = "This number is no longer on the company record.";
-  if (!reason) {
-    let listed = false;
-    for (const id of contact?.listIds ?? []) {
-      const list = await ctx.db.get(id);
-      if (list?.organizationId === p.organizationId && list.prospectTrade === p.trade && !list.archivedAt && !list.removing) {
-        listed = true;
-        break;
-      }
-    }
-    if (!listed) reason = "This office is no longer on its Outreach list.";
-  }
-  if (!reason && p.lastCalledAt && missesIn(await callsOf(ctx, p._id, MAX_TRIES), now) >= MAX_TRIES)
-    reason = "This number has reached the unanswered call limit.";
-  return { contact, reason };
-}
-
 function dealView(d: Deal) {
   return {
     stage: d.stage, nextAction: d.nextAction, nextAt: d.nextAt, note: d.note, updatedAt: d.updatedAt,
@@ -61,82 +36,86 @@ function dealView(d: Deal) {
   };
 }
 
-// A newly imported morning brief wins over the undated backlog. Tomorrow
-// an uncalled office returns to the normal order instead of piling up.
-function priority(p: Office, date: string) {
-  const mark = prospectGuide(p.notes)?.priority;
-  if (mark && (mark.includes(date) || centralDay(Date.parse(p.createdAt)) === date)) return parseInt(mark, 10);
-  return 100;
-}
+// Only the initial selection is frozen. Calls, opt-outs, notes and next steps
+// stay current on every read. The same ordered IDs drive all three surfaces.
+async function readWorkspace(ctx: QueryCtx, organizationId: Id<"organizations">, callerId: Id<"users">, plan: Day | null) {
+  const now = Date.now();
+  const { start, end } = businessDay(now);
+  const hours = callingHours(now);
+  const [lists, deals, interested, callbacks, calls] = await Promise.all([
+    listsState(ctx),
+    ctx.db.query("webbSalesDeals").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect(),
+    ctx.db.query("prospects").withIndex("by_status_and_place", q => q.eq("organizationId", organizationId)
+      .eq("status", "interested")).filter(q => q.eq(q.field("webbDealId"), undefined)).collect(),
+    plan ? [] : ctx.db.query("prospects").withIndex("by_status_and_place", q => q.eq("organizationId", organizationId)
+      .eq("status", "callback").lt("place", end)).take(SCREEN_LIMIT),
+    ctx.db.query("prospectCalls").withIndex("by_organization_and_at", q => q.eq("organizationId", organizationId)
+      .gte("at", iso(start)).lte("at", iso(now))).collect(),
+  ]);
+  const called = new Set(calls.map(c => c.prospectId));
+  const myCalls = calls.filter(c => c.callerId === callerId);
+  const mine = new Set(myCalls.map(c => c.prospectId));
+  const byOffice = new Map(deals.map(d => [d.prospectId, d]));
+  const scheduled = (p: Office) => {
+    const d = byOffice.get(p._id);
+    return d?.nextAt ? Date.parse(d.nextAt) : p.status === "callback" ? p.place : undefined;
+  };
+  const read = async (p: Office) => {
+    const { contact, reason } = await checkOffice(ctx, p, lists, now);
+    const office = await shown(ctx, p, contact);
+    const contactTitle = office.contactName === contact?.person?.name ? contact?.person?.title : undefined;
+    const d = byOffice.get(p._id);
+    const at = scheduled(p);
+    const blocked = reason ?? (d?.stage === "closed" ? "This opportunity is closed."
+      : called.has(p._id) && !mine.has(p._id) ? "Already called today by a teammate."
+      : !hours.open ? hours.reason : at && at > now ? "This follow-up is scheduled for later." : undefined);
+    return {
+      reason,
+      row: {
+        prospect: { ...office, id: p._id, contactTitle },
+        deal: d && dealView(d), blocked, done: mine.has(p._id),
+      },
+    };
+  };
 
-/** The signed-in caller's five offices and the company's shared sales pipeline. */
-export const workspace = query({
-  args: { organizationId: v.id("organizations") },
-  handler: async (ctx, { organizationId }) => {
-    const { user } = await requireWebbSales(ctx, organizationId);
-    const now = Date.now();
-    const { date, start, end } = businessDay(now);
-    const hours = callingHours(now);
-    const [lists, deals, interested, callbacks, calls] = await Promise.all([
-      listsState(ctx),
-      ctx.db.query("webbSalesDeals").withIndex("by_organization", q => q.eq("organizationId", organizationId)).collect(),
-      ctx.db.query("prospects").withIndex("by_status_and_place", q => q.eq("organizationId", organizationId)
-        .eq("status", "interested")).filter(q => q.eq(q.field("webbDealId"), undefined)).collect(),
-      ctx.db.query("prospects").withIndex("by_status_and_place", q => q.eq("organizationId", organizationId)
-        .eq("status", "callback").lt("place", end)).take(SCREEN_LIMIT),
-      ctx.db.query("prospectCalls").withIndex("by_organization_and_at", q => q.eq("organizationId", organizationId)
-        .gte("at", iso(start)).lte("at", iso(now))).collect(),
-    ]);
-    const called = new Set(calls.map(c => c.prospectId));
-    const mine = new Set(calls.filter(c => c.callerId === user._id).map(c => c.prospectId));
-    const byOffice = new Map(deals.map(d => [d.prospectId, d]));
-    const scheduled = (p: Office) => {
-      const d = byOffice.get(p._id);
-      return d?.nextAt ? Date.parse(d.nextAt) : p.status === "callback" ? p.place : undefined;
-    };
-    const read = async (p: Office) => {
-      const { contact, reason } = await checkOffice(ctx, p, lists, now);
-      const office = await shown(ctx, p, contact);
-      const contactTitle = office.contactName === contact?.person?.name ? contact?.person?.title : undefined;
-      const d = byOffice.get(p._id);
-      const at = scheduled(p);
-      const blocked = reason ?? (d?.stage === "closed" ? "This opportunity is closed."
-        : !hours.open ? hours.reason : at && at > now ? "This follow-up is scheduled for later." : undefined);
-      return {
-        reason,
-        row: {
-          prospect: { ...office, id: p._id, contactTitle },
-          deal: d && dealView(d), blocked, done: mine.has(p._id),
-        },
-      };
-    };
-
-    // Only fetch each office once when it's also in the pipeline.
-    const cache = new Map<Id<"prospects">, ReturnType<typeof read>>();
-    const forOffice = (p: Office) => {
-      if (!cache.has(p._id)) cache.set(p._id, read(p));
-      return cache.get(p._id)!;
-    };
-    const saved = await Promise.all(deals.map(d => ctx.db.get(d.prospectId)));
-    const offices = saved.filter((p): p is Office => !!p && p.organizationId === organizationId && p.webbDealId === byOffice.get(p._id)?._id);
-    const pipeline = await Promise.all([...offices, ...interested].map(async p => (await forOffice(p)).row));
-    pipeline.sort((a, b) => (a.deal?.nextAt ?? "").localeCompare(b.deal?.nextAt ?? ""));
-    const today: typeof pipeline = [];
-    const taken = new Set(called);
-    // Even after five dials, keep a callback promised for today in the five.
-    const dueAgain = callbacks.filter(p => mine.has(p._id) && p.lastOutcome === "callback").map(p => p._id);
-    const doneIds = [...new Set([...dueAgain, ...mine])].slice(0, TARGET);
-    const done = await Promise.all(doneIds.map(id => ctx.db.get(id)));
-    for (const p of done) {
+  // Only fetch each office once when it's also in the pipeline.
+  const cache = new Map<Id<"prospects">, ReturnType<typeof read>>();
+  const forOffice = (p: Office) => {
+    if (!cache.has(p._id)) cache.set(p._id, read(p));
+    return cache.get(p._id)!;
+  };
+  const saved = await Promise.all(deals.map(d => ctx.db.get(d.prospectId)));
+  const offices = saved.filter((p): p is Office => !!p && p.organizationId === organizationId && p.webbDealId === byOffice.get(p._id)?._id);
+  const pipeline = await Promise.all([...offices, ...interested].map(async p => (await forOffice(p)).row));
+  pipeline.sort((a, b) => (a.deal?.nextAt ?? "").localeCompare(b.deal?.nextAt ?? ""));
+  const today: typeof pipeline = [];
+  if (plan) {
+    for (const id of plan.prospectIds) {
+      const p = await ctx.db.get(id);
+      // A removal shortens the list. Never silently substitute another company.
       if (p?.organizationId === organizationId) today.push((await forOffice(p)).row);
     }
-    const add = async (p: Office) => {
-      if (taken.has(p._id) || byOffice.get(p._id)?.stage === "closed") return;
-      taken.add(p._id);
+  } else {
+    const names = new Set<string>();
+    const phones = new Set<string>();
+    const add = async (p: Office, completed = false) => {
+      if (today.length >= TARGET || names.has(officeKey(p)) || phones.has(p.phone)) return;
+      if (!completed && (called.has(p._id) || byOffice.get(p._id)?.stage === "closed")) return;
       const { reason, row } = await forOffice(p);
-      // Keep today's scheduled work visible for preparation outside calling hours.
-      if (!reason) today.push(row);
+      if (!completed && reason) return;
+      names.add(officeKey(p));
+      phones.add(p.phone);
+      today.push(row);
     };
+    // Honor work done before the first open, including a promised callback.
+    const dueAgain = callbacks.filter(p => mine.has(p._id) && p.lastOutcome === "callback").map(p => p._id);
+    for (const id of new Set([...dueAgain, ...mine])) {
+      if (today.length === TARGET) break;
+      const p = await ctx.db.get(id);
+      if (p?.organizationId === organizationId && (p.trade === HVAC || p.webbDealId || p.status === "callback")) {
+        await add(p, true);
+      }
+    }
     const reminders = [...callbacks, ...offices].filter(p => (scheduled(p) ?? Infinity) < end);
     reminders.sort((a, b) => scheduled(a)! - scheduled(b)!);
     for (const p of reminders) {
@@ -144,36 +123,125 @@ export const workspace = query({
       await add(p);
     }
     if (today.length < TARGET) {
-      // Look at the head of the queue and today's newest untiered imports.
-      // The morning brief can arrive behind several hundred older offices.
-      const hvac = () => ctx.db.query("prospects");
-      const [first, latest] = await Promise.all([
-        hvac().withIndex("by_trade_and_place", q => q.eq("organizationId", organizationId).eq("trade", HVAC)
-          .eq("status", "to_call").lte("place", now)).take(SCREEN_LIMIT),
-        hvac().withIndex("by_trade_and_place", q => q.eq("organizationId", organizationId).eq("trade", HVAC)
-          .eq("status", "to_call").eq("place", -1)).order("desc").take(TARGET),
-      ]);
-      const eligible = [...first, ...latest].filter(p => !p.webbDealId);
-      eligible.sort((a, b) => priority(a, date) - priority(b, date));
-      for (const p of eligible) {
-        if (today.length === TARGET) break;
-        await add(p);
-      }
+      for (const p of await uncontacted(ctx, organizationId, TARGET - today.length, lists, names)) await add(p);
     }
+    // Retries only after untouched HVAC companies. Never use a different
+    // trade as filler or move a new import to the front of today's list.
     if (today.length < TARGET) {
-      const others = await ctx.db.query("prospects")
-        .withIndex("by_status_and_place", q => q.eq("organizationId", organizationId).eq("status", "to_call").lte("place", now))
-        .take(SCREEN_LIMIT);
-      for (const p of others) {
+      const retries = await ctx.db.query("prospects").withIndex("by_trade_and_place", q =>
+        q.eq("organizationId", organizationId).eq("trade", HVAC).eq("status", "to_call")
+          .gte("place", 0).lte("place", now)).take(SCREEN_LIMIT);
+      for (const p of retries) {
         if (today.length === TARGET) break;
-        if (!p.webbDealId && p.trade !== HVAC) await add(p);
+        if (p.lastCalledAt && !p.webbDealId) await add(p);
       }
     }
-    return {
-      today, pipeline, callsDone: mine.size, hours,
+  }
+  return {
+    myCalls,
+    view: {
+      today, pipeline, callsDone: today.filter(row => row.done).length, hours,
       pilotCash: deals.reduce((sum, d) => sum + (d.pilotPaidAt ? d.pilotCents : 0), 0) / 100,
       activeMrr: deals.reduce((sum, d) => sum + (d.stage === "active" ? d.monthlyCents : 0), 0) / 100,
+    },
+  };
+}
+
+// The indexed read and insert share a transaction. Racing opens or reruns
+// resolve to the first assignment, including an intentionally short list.
+async function ensurePlan(ctx: MutationCtx, organizationId: Id<"organizations">, callerId: Id<"users">, date: string) {
+  const existing = await todayPlan(ctx, organizationId, date);
+  if (existing) return existing;
+  const { view } = await readWorkspace(ctx, organizationId, callerId, null);
+  const id = await ctx.db.insert("webbSalesDays", {
+    organizationId, date, prospectIds: view.today.map(row => row.prospect.id), replenished: 0,
+  });
+  return (await ctx.db.get(id))!;
+}
+
+export const startToday = mutation({
+  args: { organizationId: v.id("organizations") },
+  returns: v.null(),
+  handler: async (ctx, { organizationId }) => {
+    await requireWebbSales(ctx, organizationId);
+    const { callerId } = await dailyAccount(ctx, "Webb Leads");
+    await ensurePlan(ctx, organizationId, callerId, centralDay(Date.now()));
+    return null;
+  },
+});
+
+export const workspace = query({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }) => {
+    const { user } = await requireWebbSales(ctx, organizationId);
+    const plan = await todayPlan(ctx, organizationId, centralDay(Date.now()));
+    return (await readWorkspace(ctx, organizationId, user._id, plan)).view;
+  },
+});
+
+const dailyArgs = { company: v.string(), date: v.string() };
+async function ownerForDate(ctx: QueryCtx, company: string, date: string) {
+  if (date !== centralDay(Date.now())) fail("INVALID", "Use today's Central date.");
+  const account = await dailyAccount(ctx, company);
+  if (!account.listsEnabled) fail("FORBIDDEN", "Outreach must be enabled.");
+  return account;
+}
+
+function publicSource(value?: string) {
+  if (!value || value.length > 400 || !/^https:\/\/[^/]/i.test(value) || /[\s\\]/.test(value)) return;
+  try {
+    const url = new URL(value);
+    if (!url.username && !url.password) return value;
+  } catch { return; }
+}
+
+const line = (value: string | undefined, max: number) =>
+  value?.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim().slice(0, max).trim() || undefined;
+
+// Narrow, sealed responses only. Never return other callers, internal IDs,
+// pipeline amounts, private call notes, or the full contact inventory.
+async function brief(ctx: QueryCtx, plan: Day, callerId: Id<"users">) {
+  const { organizationId, date, replenished } = plan;
+  const { view, myCalls } = await readWorkspace(ctx, organizationId, callerId, plan);
+  const rows = await Promise.all(view.today.map(async ({ prospect: p, deal, blocked }) => {
+    const attempts = myCalls.filter(c => c.prospectId === p.id);
+    const c = await linkedBusiness(ctx, p);
+    const source = (key: "person" | "email") =>
+      c?.enrichment?.[key]?.tries?.slice().reverse().find(t => t.source === "csv" && t.outcome === "hit")?.note;
+    const personNote = c?.person?.name === p.contactName ? source("person") : undefined;
+    const emailNote = c?.emails?.[0]?.email === p.email ? source("email") : undefined;
+    const emailSource = publicSource(emailNote?.match(/^(?:Company inbox|Work address) at (.+)$/)?.[1]);
+    const email = p.email && p.email.length <= 254 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(p.email) ? p.email : undefined;
+    return {
+      company: line(p.company, 160)!, phone: p.phone, city: line(p.city, 80), trade: line(p.trade, 40),
+      contactName: line(p.contactName, 160), contactTitle: line(p.contactTitle, 120),
+      notes: line(p.notes, 500), website: publicSource(p.website), blocked: line(blocked, 240),
+      personSource: publicSource(personNote?.match(/^Published role at (.+)$/)?.[1]),
+      email, emailSource: email && emailSource,
+      emailKind: email && emailSource ? (emailNote?.startsWith("Company inbox") ? "company" : "direct") : undefined,
+      nextAction: line(deal?.nextAction, 240), nextAt: deal?.nextAt,
+      callbackAt: p.status === "callback" ? iso(p.place) : undefined,
+      attempts: attempts.length, outcome: attempts.at(-1)?.outcome,
     };
+  }));
+  return { date, remaining: await remainingHvac(ctx, organizationId), replenished, rows };
+}
+
+export const dailyBrief = internalMutation({
+  args: dailyArgs,
+  handler: async (ctx, { company, date }) => {
+    const { organizationId, callerId } = await ownerForDate(ctx, company, date);
+    return brief(ctx, await ensurePlan(ctx, organizationId, callerId, date), callerId);
+  },
+});
+
+export const dailyCheck = internalQuery({
+  args: dailyArgs,
+  handler: async (ctx, { company, date }) => {
+    const { organizationId, callerId } = await ownerForDate(ctx, company, date);
+    const plan = await todayPlan(ctx, organizationId, date);
+    if (!plan) fail("NOT_FOUND", "Today has no assignment yet.");
+    return brief(ctx, plan, callerId);
   },
 });
 

@@ -1407,6 +1407,7 @@ type SalesEdit = Omit<SalesDeal, 'updatedAt' | 'pilotPaidAt'> & {
 };
 
 export const webbSalesAPI = {
+  startToday: (organizationId: string) => run<null>('mutation', api.webbSales.startToday, { organizationId }),
   workspace: (organizationId: string) => run<SalesWorkspace>('query', api.webbSales.workspace, { organizationId }),
   save: (organizationId: string, args: SalesEdit) => run<null>('mutation', api.webbSales.save, defined({ organizationId, ...args })),
 };
