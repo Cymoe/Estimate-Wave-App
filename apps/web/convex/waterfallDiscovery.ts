@@ -3,6 +3,7 @@
 import { v, type Infer, type ObjectType, type PropertyValidators } from "convex/values";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { internal } from "./_generated/api";
+import { savedBusinessFields } from "./lib/businessLookup";
 import { personalSource } from "./lib/fieldPlan";
 import { reserveUsage, workAttempt, personAttempt } from "./outreachCosts";
 import { isWorkFinder } from "./lib/workLookup";
@@ -60,6 +61,8 @@ export async function currentDiscovery(ctx: QueryCtx, { job, fields, identity }:
     return;
   const c = await ctx.db.get(row.contactId);
   if (!c || c.organizationId !== row.organizationId || (!isCompany(c) && !individual(c) && !trustPerson(c))) return;
+  const saved = await savedBusinessFields(ctx, c);
+  if (fields.some(field => saved?.[field])) return;
   const cells = { ...cellsOf(c) };
   const requestedBy = cellFor(cells, fields[0]).requestedBy;
   // Retry authorizations live on the queue. Putting staff in a contact's

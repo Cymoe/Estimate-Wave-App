@@ -3,6 +3,7 @@
 import { contactChannel, markReceiptSaved } from "./outreachReceipts";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
+import { savedBusinessFields } from "./lib/businessLookup";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { dncCandidates, dncResult } from "./schema";
@@ -32,6 +33,10 @@ export const stage = internalMutation({
     if (!c || c.organizationId !== row.organizationId) return;
     const cells = cellsOf(c);
     if (cells.phone.status !== "running" || cells.phone.at !== row.at) return;
+    if ((await savedBusinessFields(ctx, c))?.phone) {
+      await writeEnrichment(ctx, { contactId: c._id, field: "phone", queueId });
+      return;
+    }
     const phones = rankPhones(screen.phones).slice(0, CHECK_AT_MOST);
     if (!phones.length) {
       await writeEnrichment(ctx, { contactId: c._id, field: "phone", queueId, budgetId: row.budgetId, error: "No valid phone numbers to screen.", tries: screen.tries });
@@ -91,6 +96,11 @@ export const claim = internalMutation({
     for (const row of rows) {
       const owner = await ctx.db.get(row.contactId);
       if (!owner || owner.organizationId !== organizationId || cellsOf(owner).phone.status !== "running" || cellsOf(owner).phone.at !== row.at) {
+        await ctx.db.delete(row._id);
+        continue;
+      }
+      if ((await savedBusinessFields(ctx, owner))?.phone) {
+        await writeEnrichment(ctx, { contactId: owner._id, field: "phone", queueId: row._id });
         await ctx.db.delete(row._id);
         continue;
       }

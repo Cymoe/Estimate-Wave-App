@@ -21,6 +21,7 @@ import { prospectGuide } from "./lib/prospectGuide";
 import { ANSWERED, DEFAULT_SCRIPT, IMPORT_CHUNK, MAX_SCRIPT, MISSED, RETRY_MS, cleanProspect, freshPlace, listTitle, mailingOf, readProspects, searchable, siteOf, whyCall, type ProspectRow, type ProspectStatus } from "./lib/prospects";
 import { companyNameKey } from "./marketplace";
 import { prospectOutcome, prospectStatus } from "./schema";
+import { reviewBusinesses, saveBusinesses, smartChecks, smartRows, undoBusinesses } from "./lib/smartBusiness";
 
 type Ctx = QueryCtx | MutationCtx;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,6 +73,10 @@ async function outreachList(ctx: MutationCtx, organizationId: Id<"organizations"
   const lists = await ctx.db.query("outreachLists").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
   const here = lists.find((l) => l.prospectTrade === trade && !l.removing);
   if (here) return here._id;
+  return createTradeList(ctx, organizationId, trade, createdBy);
+}
+
+async function createTradeList(ctx: MutationCtx, organizationId: Id<"organizations">, trade: string, createdBy: Id<"users">) {
   return await ctx.db.insert("outreachLists", {
     organizationId,
     prospectTrade: trade,
@@ -169,6 +174,31 @@ async function callRestriction(ctx: QueryCtx, phone: string, p: Doc<"prospects">
 }
 
 // ---- Bringing a list in ----
+
+const smartArgs = { organizationId: v.id("organizations"), rows: smartRows };
+export const previewSmart = query({
+  args: smartArgs,
+  handler: async (ctx, { organizationId, rows }) => {
+    await requireSeller(ctx, organizationId);
+    const { plans } = await reviewBusinesses(ctx, organizationId, rows);
+    return plans.map(plan => plan.check);
+  },
+});
+
+function smartTools(ctx: MutationCtx, org: Id<"organizations">, by: Id<"users">) {
+  return {
+    by, createList: (trade: string) => createTradeList(ctx, org, trade, by),
+    count: (trade: string, delta: number) => count(ctx, org, trade, "to_call", delta),
+  };
+}
+
+export const saveSmart = mutation({
+  args: { ...smartArgs, importId: v.string(), checks: smartChecks },
+  handler: async (ctx, { organizationId, rows, checks, importId }) => {
+    const { user } = await requireSeller(ctx, organizationId);
+    return await saveBusinesses(ctx, organizationId, smartTools(ctx, organizationId, user._id), importId, rows, checks);
+  },
+});
 
 /** One part of a file. Companies already here (by phone) and numbers that asked not to be called are left out. */
 export const importRows = mutation({
@@ -704,10 +734,14 @@ async function unfile(ctx: MutationCtx, p: Doc<"prospects">) {
 export const undoImport = mutation({
   args: { organizationId: v.id("organizations"), importId: v.string() },
   handler: async (ctx, { organizationId, importId }) => {
-    await requireSeller(ctx, organizationId);
+    const { user } = await requireSeller(ctx, organizationId);
+    if (importId.startsWith("smart-")) {
+      return await undoBusinesses(ctx, organizationId, importId, smartTools(ctx, organizationId, user._id));
+    }
     const rows = await ctx.db
       .query("prospects")
       .withIndex("by_import", (q) => q.eq("organizationId", organizationId).eq("importId", importId).eq("lastCalledAt", undefined))
+      .filter(q => q.neq(q.field("smartFilled"), true))
       .take(IMPORT_CHUNK);
     const gone = new Map<string, { trade: string; status: ProspectStatus; by: number }>();
     for (const p of rows) {

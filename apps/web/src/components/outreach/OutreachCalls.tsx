@@ -7,7 +7,8 @@ import { prospectGuide } from '../../lib/prospectGuide';
 import { useAuth } from '../../contexts/AuthContext';
 import { Dialog, ErrorLine, Field, ago, describeError, input, primary, secondary } from '../ops/ui';
 import { prospectsAPI, type Prospect, type ProspectDetail, type ProspectOverview } from '../../lib/api';
-import { IMPORT_CHUNK, PROSPECT_OUTCOME_LABEL, fillScript, readProspects, type ProspectOutcome, type ProspectStatus } from '../../../convex/lib/prospects';
+import { SmartImport } from './SmartImport';
+import { PROSPECT_OUTCOME_LABEL, fillScript, type ProspectOutcome, type ProspectStatus } from '../../../convex/lib/prospects';
 
 type Tab = 'call' | 'callback' | 'interested' | 'done';
 
@@ -37,9 +38,6 @@ const pretty = (d: string) => (d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3
 const label = (trade: string) => (trade.charAt(0).toUpperCase() + trade.slice(1)).replace(/\bhvac\b/gi, 'HVAC');
 const when = (at: string | number) => new Date(at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
-const companies = (n: number) => plural(n, 'company', 'companies');
-const newImportId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
-
 const about = (p: Prospect) =>
   [label(p.trade), p.city, p.reviews !== undefined && `${p.rating ? `${p.rating}★ ` : ''}${plural(p.reviews, 'review', 'reviews')}`].filter(Boolean).join(' · ');
 
@@ -57,119 +55,6 @@ function CallPreview({ prospect }: { prospect: Prospect }) {
       )}
       {guide && <span className="block text-sm text-gray-200">{guide.question}</span>}
     </>
-  );
-}
-
-/** Choose a spreadsheet, see what's in it and which account it goes to, then add it. */
-function ImportDialog({ org, company, onClose, onChanged }: { org: string; company: string; onClose: () => void; onChanged: () => void }) {
-  const [file, setFile] = useState<{ name: string; read: ReturnType<typeof readProspects> }>();
-  const [progress, setProgress] = useState<number>();
-  const [done, setDone] = useState<{ importId: string; added: number; already: number; blocked: number }>();
-  const [undone, setUndone] = useState<number>();
-  const [error, setError] = useState<string | null>(null);
-  const importId = useRef('');
-  const busy = progress !== undefined;
-
-  const choose = async (picked?: File) => {
-    setError(null);
-    setFile(undefined);
-    if (!picked) return;
-    try {
-      if (picked.size > 5_000_000) throw new Error('Choose a file smaller than 5 MB.');
-      const read = readProspects(await picked.text());
-      if (read.rows.length === 0) throw new Error('No companies with a phone number were found in that file.');
-      importId.current = newImportId();
-      setFile({ name: picked.name, read });
-    } catch (err) {
-      setError(describeError(err, "That file couldn't be read."));
-    }
-  };
-
-  const add = async () => {
-    if (!file) return;
-    setError(null);
-    setProgress(0);
-    const total = { added: 0, already: 0, blocked: 0 };
-    try {
-      for (let i = 0; i < file.read.rows.length; i += IMPORT_CHUNK) {
-        const part = await prospectsAPI.importRows(org, importId.current, file.read.rows.slice(i, i + IMPORT_CHUNK));
-        total.added += part.added;
-        total.already += part.already;
-        total.blocked += part.blocked;
-        setProgress(Math.min(file.read.rows.length, i + IMPORT_CHUNK));
-      }
-      setDone({ importId: importId.current, ...total });
-    } catch (err) {
-      setError(`${describeError(err, 'The connection dropped.')} ${companies(total.added)} went in. Tap Add again to finish; none will be added twice.`);
-    } finally {
-      setProgress(undefined);
-      onChanged();
-    }
-  };
-
-  const undo = async () => {
-    if (!done) return;
-    setError(null);
-    setProgress(0);
-    let removed = 0;
-    try {
-      for (let more = true; more; ) {
-        const part = await prospectsAPI.undoImport(org, done.importId);
-        removed += part.removed;
-        more = part.more;
-      }
-      setUndone(removed);
-    } catch (err) {
-      setError(describeError(err, "The list couldn't be taken back. Try again."));
-    } finally {
-      setProgress(undefined);
-      onChanged();
-    }
-  };
-
-  return (
-    <Dialog title="Add a list" onClose={() => !busy && onClose()}>
-      <div className="space-y-4 text-sm text-gray-300">
-        {done ? (
-          <>
-            <p role="status">
-              {undone !== undefined
-                ? `Took back ${companies(undone)}.`
-                : `Added ${companies(done.added)} to ${company}.${done.already ? ` ${companies(done.already)} were already here.` : ''}${done.blocked ? ` ${companies(done.blocked)} left out: on a do-not-call list.` : ''}`}
-            </p>
-            <ErrorLine error={error} onDismiss={() => setError(null)} />
-            <div className="flex gap-2">
-              <button type="button" className={`${primary} flex-1 min-h-[44px]`} onClick={onClose} disabled={busy}>
-                Done
-              </button>
-              {undone === undefined && done.added > 0 && (
-                <button type="button" className={`${secondary} min-h-[44px]`} onClick={undo} disabled={busy}>
-                  {busy ? 'Taking back…' : 'Undo'}
-                </button>
-              )}
-            </div>
-          </>
-        ) : (
-          <>
-            <p>
-              Choose a spreadsheet saved as CSV, with a Company and a Phone column. These companies go into <strong className="text-white">{company}</strong>. Nobody is contacted.
-            </p>
-            <input type="file" accept=".csv,text/csv" aria-label="List file" disabled={busy} onChange={(e) => void choose(e.target.files?.[0])} className="block w-full text-sm text-gray-300 file:mr-3 file:min-h-[44px] file:px-4 file:rounded file:border-0 file:bg-[#333] file:text-white" />
-            {file && (
-              <p data-testid="import-preview">
-                {companies(file.read.rows.length)} to add.
-                {file.read.noPhone > 0 && ` ${plural(file.read.noPhone, 'row has', 'rows have')} no usable phone number.`}
-                {file.read.repeats > 0 && ` ${plural(file.read.repeats, 'repeat', 'repeats')} left out.`}
-              </p>
-            )}
-            <ErrorLine error={error} onDismiss={() => setError(null)} />
-            <button type="button" className={`${primary} w-full min-h-[44px]`} disabled={!file || busy} onClick={add}>
-              {busy ? `Adding ${progress?.toLocaleString()} of ${file?.read.rows.length.toLocaleString()}…` : file ? `Add ${companies(file.read.rows.length)} to ${company}` : 'Add'}
-            </button>
-          </>
-        )}
-      </div>
-    </Dialog>
   );
 }
 
@@ -565,7 +450,7 @@ function Workspace({ org }: { org: string }) {
       )}
 
       {open && <CallDialog key={open} org={org} id={open} overview={overview} onClose={() => setOpen('')} onDone={done} />}
-      {importing && <ImportDialog org={org} company={overview.company} onClose={() => setImporting(false)} onChanged={load} />}
+      {importing && <SmartImport key={org} org={org} company={overview.company} defaultTrade={trade} onClose={() => setImporting(false)} onChanged={load} />}
       {editing && <ScriptDialog org={org} script={overview.script} onClose={() => setEditing(false)} onSaved={load} />}
     </>
   );

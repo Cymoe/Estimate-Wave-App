@@ -7,6 +7,7 @@
  */
 
 import type { CashAgent, CashBuyer } from '../../convex/lib/cashSales';
+import type { SmartCheck, SmartRow } from '../../convex/lib/smartImport';
 import type { ProspectOutcome, ProspectRow, ProspectStatus } from '../../convex/lib/prospects';
 import { ConvexError } from 'convex/values';
 import { UNLISTED } from '../components/outreach/listsStore';
@@ -1378,6 +1379,10 @@ export type ProspectDetail = {
 
 /** The businesses a company sells to by phone (convex/prospects.ts). Staff only. */
 export const prospectsAPI = {
+  previewSmart: (organizationId: string, rows: SmartRow[]) =>
+    run<SmartCheck[]>('query', api.prospects.previewSmart, { organizationId, rows }),
+  saveSmart: (organizationId: string, importId: string, rows: SmartRow[], checks: SmartCheck[]) =>
+    run<{ added: number; filled: number; verified: number }>('mutation', api.prospects.saveSmart, { organizationId, importId, rows, checks }),
   overview: (organizationId: string) => run<ProspectOverview>('query', api.prospects.overview, { organizationId }),
   list: (organizationId: string, args: { tab: 'call' | 'callback' | 'interested' | 'done'; trade?: string; search?: string; limit?: number }) =>
     run<Prospect[]>('query', api.prospects.list, defined({ organizationId, ...args })),
