@@ -17,7 +17,7 @@ import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
-import { askingText, callOk, historyOnly, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
+import { askingText, callOk, historyOnly, tableBrief, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
 /** The column's short name for the kind of owner. */
@@ -470,7 +470,6 @@ const SORT_LABEL: Record<OwnerSort, string> = { list: 'List order', parcels: 'Mo
 
 export const ContactsTable: React.FC<{
   rows: OutreachContact[];
-  onCall?: CallHandler;
   coverage: OutreachContacts['coverage'];
   onOpen: (row: OutreachContact) => void;
   /** Run a failed field again, from the cell's Retry. */
@@ -493,12 +492,10 @@ export const ContactsTable: React.FC<{
   onSkipAll?: (op: Operator) => void;
   /** "Simulated" on each row that is. The page turns it off when every result is (it says so once, above the table). */
   markSimulated?: boolean;
-}> = ({ rows, coverage, onOpen, onCall, onRetry, sort = 'list', onSort, sortLabel, below = 0, placeOf, operators, openAll = false, onLeadAll, onSkipAll, markSimulated = true }) => {
+}> = ({ rows, coverage, onOpen, onRetry, sort = 'list', onSort, sortLabel, below = 0, placeOf, operators, openAll = false, onLeadAll, onSkipAll, markSimulated = true }) => {
   const lit = useJustFilled(rows);
   const { isOpen, toggle } = useOpened(openAll);
   const { drawn, tail } = useDrawn(ownerItems(rows, operators, isOpen));
-  const hasCallNotes = rows.some(r => r.prospectNotes);
-  const businessCalls = rows.length > 0 && rows.every(r => r.prospectId);
   /** Owners whose other numbers are showing under the first. */
   const [morePhones, setMorePhones] = useState<Set<string>>(() => new Set());
   const glow = (id: string, f: OutreachField) => (lit.has(`${id}:${f}`) ? ' cell-filled' : '');
@@ -526,7 +523,7 @@ export const ContactsTable: React.FC<{
 
   /** One owner: on its own, or (nested) one of a person's entities, set in under their line. */
   const ownerRow = (r: OutreachContact, nested: boolean) => {
-    const guide = r.prospectId && historyOnly(r) ? undefined : prospectGuide(r.prospectNotes);
+    const brief = tableBrief(r);
     const phone = r.phones[0];
     const email = r.emails[0];
     const more = morePhones.has(r.id);
@@ -536,8 +533,6 @@ export const ContactsTable: React.FC<{
       <tr key={r.id} onClick={() => onOpen(r)} className="group cursor-pointer hover:bg-[#1A1A1A]" data-testid="contact-row" data-nested={nested || undefined} data-quiet={quiet || undefined}>
         <td className={`${pinned} left-0 z-10 ${td} border-r border-[#333333] max-w-[16rem] truncate ${nested ? 'pl-8 shadow-[inset_2px_0_0_rgba(51,102,153,0.7)]' : ''} ${r.status === 'skip' ? 'text-gray-500' : quiet ? 'text-gray-400' : 'text-white'}`}>
           <span className={r.status === 'skip' ? 'line-through' : undefined}>{r.name}</span>
-          {guide?.priority && <span className="block text-xs text-gray-400 tabular-nums whitespace-normal">{guide.priority}</span>}
-          <LastCall row={r} />
           <AgeBadge age={r.ownerAge} hints={r.ageHints} />
           {/* The name on the sign, when the roll's name is only the LLC behind it ("KO Storage" for Kosf II Midland LLC). */}
           {r.brand && (
@@ -571,8 +566,11 @@ export const ContactsTable: React.FC<{
           )}
         </td>
         <td className={`${td} max-w-[14rem] truncate${glow(r.id, 'person')}`}>
-          {r.prospectContactName ? (
-            <span className="block whitespace-normal text-[#8dc2f7] [overflow-wrap:anywhere]">{r.prospectContactName}</span>
+          {brief?.name ? (
+            <>
+              <span className="text-white">{brief.name}</span>
+              {brief.title && <span className="block text-[11px] text-gray-500">{brief.title}</span>}
+            </>
           ) : r.person ? (
             <>
               <span className="text-white">{r.person.name}</span>
@@ -584,8 +582,8 @@ export const ContactsTable: React.FC<{
                 </span>
               ) : null}
             </>
-          ) : guide && r.enrichment.person.status === 'locked' ? (
-            <span className="block whitespace-normal text-[#8dc2f7] [overflow-wrap:anywhere]">Ask for {guide.ask}</span>
+          ) : brief?.role ? (
+            <span className="text-white">Ask for {brief.role}</span>
           ) : r.company ? (
             <Empty cell={r.enrichment.person} onRetry={() => onRetry(r, 'person')} noneText="No one in state filings" againNow />
           ) : (
@@ -633,7 +631,6 @@ export const ContactsTable: React.FC<{
           ) : (
             <Empty cell={r.enrichment.phone} onRetry={() => onRetry(r, 'phone')} />
           )}
-          {r.prospectId && onCall && <div className="mt-1"><ProspectAction row={r} onCall={onCall} /></div>}
         </td>
         <td className={`${td} max-w-[14rem] truncate${glow(r.id, 'email')}`}>
           {email ? (
@@ -649,13 +646,8 @@ export const ContactsTable: React.FC<{
         </td>
         {/* What research found, two lines of it (the whole answer and its sources are in the owner's sheet, a tap away); a lock when nobody has asked; "Nothing found" when it ran and the web had nothing. */}
         <td className={`${td}${glow(r.id, 'research')}`} data-testid="research-cell">
-          {r.research ? (
-            <span className="line-clamp-2 whitespace-normal text-gray-200">{r.research.answer}</span>
-          ) : guide && (!r.enrichment.research || r.enrichment.research.status === 'locked') ? (
-            <span className="block whitespace-normal text-xs text-gray-300 [overflow-wrap:anywhere]">
-              <span className="block text-[#8dc2f7]">Call opener</span>
-              {guide.question}
-            </span>
+          {r.research || brief?.note ? (
+            <span className="line-clamp-2 whitespace-normal text-gray-200">{r.research?.answer ?? brief?.note}</span>
           ) : (
             <Empty cell={r.enrichment.research ?? { status: 'locked' }} onRetry={() => onRetry(r, 'research')} noneText="Nothing found" />
           )}
@@ -813,8 +805,8 @@ export const ContactsTable: React.FC<{
                 )}
               </th>
               <th className={th}>
-                {businessCalls ? 'Who to ask for' : 'Decision maker'}
-                {!businessCalls && <Coverage c={coverage.person} of={hasCallNotes ? 'from lookups' : coverage.person.total === 1 ? 'company' : 'companies'} />}
+                Decision maker
+                <Coverage c={coverage.person} of={coverage.person.total === 1 ? 'company' : 'companies'} />
               </th>
               <th className={th}>
                 Phone
@@ -825,8 +817,8 @@ export const ContactsTable: React.FC<{
                 <Coverage c={coverage.email} />
               </th>
               <th className={th}>
-                {businessCalls ? 'Call notes' : 'Research'}
-                {!businessCalls && <Coverage c={coverage.research} of={hasCallNotes ? 'from lookups' : undefined} />}
+                Research
+                <Coverage c={coverage.research} />
               </th>
               <th className={th}>Mailing address</th>
               <th className={th}>Property</th>

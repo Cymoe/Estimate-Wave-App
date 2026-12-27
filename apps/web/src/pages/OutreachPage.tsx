@@ -428,7 +428,7 @@ const OutreachLists: React.FC = () => {
   });
   // A list already ordered by parcels skips "most parcels first", so every tap changes the order.
   const ownOrder = lists?.find((l) => l.id === listId);
-  const callList = Boolean(ownOrder?.prospectTrade || (data?.rows.length && data.rows.every(r => r.prospectId)));
+  const callList = view === 'cards' && Boolean(ownOrder?.prospectTrade || (data?.rows.length && data.rows.every(r => r.prospectId)));
   const parcelsFirst = ownOrder ? listOrder(ownOrder.definition).label === 'most properties first' : false;
   const sortNow: OwnerSort = sort === 'parcels' && (callList || parcelsFirst) ? 'list' : sort;
   const listLabel = callList ? 'Call list order' : ownOrder ? listOrder(ownOrder.definition).label.replace(/^\w/, (c) => c.toUpperCase()).replace('properties', 'parcels') : 'Newest first';
@@ -1448,7 +1448,7 @@ const OutreachLists: React.FC = () => {
       <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="sr-only">Outreach</h1>
-          {views && !data?.rows.length && <div className="mb-2">{views}</div>}
+          {views && (view === 'table' || !data?.rows.length) && <div className="mb-2">{views}</div>}
           {/* On a wide screen the open list's name is the page's title, a tap away from the others. */}
           {lists && lists.length > 0 && !narrow && <ListPicker lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
           {isStaff(user) && (
@@ -1717,7 +1717,7 @@ const OutreachLists: React.FC = () => {
           data-testid="filter-bar"
         >
           {/* Two lines on every screen: search and status on the first, on the left where the eye starts; the tabs have the second to themselves. On a phone the first line is the list, search and a filter menu. */}
-          {narrow && views && <div className="pt-1">{views}</div>}
+          {narrow && view === 'cards' && views && <div className="pt-1">{views}</div>}
           {narrow ? (
             <div className="flex w-full items-center gap-2 py-1.5">
               {lists && lists.length > 0 && !searching && (
@@ -1762,7 +1762,7 @@ const OutreachLists: React.FC = () => {
                 {(close) => countyItems(close)}
               </TextMenu>
             )}
-            {views && <div className="ml-auto pl-1">{views}</div>}
+            {view === 'cards' && views && <div className="ml-auto pl-1">{views}</div>}
           </div>
           )}
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
@@ -1873,7 +1873,6 @@ const OutreachLists: React.FC = () => {
           below={barHeight}
           onSort={nextSort}
           onOpen={setOpen}
-          onCall={openCall}
           onRetry={(row, field) => void lookupOne(row, [field]).catch(() => {})}
         />
       )}
