@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { replyKey, seal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
+import { validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -121,15 +122,20 @@ function prospectInput({ company, csv, ...rest }) {
   return { prospectList: { company, csv, importId } };
 }
 
+const privateProspectModes = new Map([
+  ["--prospect-activity", ["prospectActivity", validateActivityInput, validateActivityResult]],
+  ["--prospect-contacts", ["prospectContacts", validateContactInput, validateContactResult]],
+  ["--prospect-gaps", ["prospectGaps", validateGapInput, validateGapResult]],
+]);
+
 export async function researchRequest(raw, mode, send) {
-  if (mode === "--prospect-activity" || mode === "--prospect-contacts") {
-    const contacts = mode === "--prospect-contacts";
-    const checkInput = contacts ? validateContactInput : validateActivityInput;
-    const checkResult = contacts ? validateContactResult : validateActivityResult;
+  if (privateProspectModes.has(mode)) {
+    const [field, checkInput, checkResult] = privateProspectModes.get(mode);
     checkInput(raw);
     const reply = await replyKey();
+    const input = { [field]: raw, replyTo: reply.recipient };
+    if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
     const key = JSON.parse(readPacket(await send(), "Research key "));
-    const input = { [contacts ? "prospectContacts" : "prospectActivity"]: raw, replyTo: reply.recipient };
     const sealed = await send(await seal(key, input));
     const result = await reply.open(readPacket(sealed, "Research sealed "));
     checkResult(raw, result);
@@ -199,7 +205,7 @@ function trustedDispatch() {
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
-  const privateOutput = mode === "--weekly-due" || mode === "--prospect-activity" || mode === "--prospect-contacts";
+  const privateOutput = mode === "--weekly-due" || privateProspectModes.has(mode);
   const restricted = mode?.startsWith("--weekly-") || privateOutput;
   if (restricted) privateFile(0);
   if (privateOutput) privateFile(1);
