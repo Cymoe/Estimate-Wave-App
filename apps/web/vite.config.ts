@@ -24,6 +24,11 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: true,
     rollupOptions: {
+      // Keep the public commercial page independent of the signed-in app.
+      input: {
+        index: path.resolve(__dirname, 'index.html'),
+        commercial: path.resolve(__dirname, 'commercial.html'),
+      },
       output: {
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom'],
