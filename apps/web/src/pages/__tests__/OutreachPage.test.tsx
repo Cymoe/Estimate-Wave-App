@@ -358,7 +358,7 @@ describe('the Outreach page', () => {
       const link = page.querySelector<HTMLAnchorElement>('a[href="/outreach?view=' + view + '"]')!;
       await act(async () => link.click());
       await flush();
-      expect(page.querySelector('h1')?.textContent).toBe(view === 'today' ? 'Today' : 'Sales pipeline');
+      expect(page.querySelector('h1')?.textContent).toBe(view === 'today' ? 'Today' : 'Pipeline');
     }
     const companies = page.querySelector<HTMLAnchorElement>('a[href="/outreach"]')!;
     await act(async () => companies.click());

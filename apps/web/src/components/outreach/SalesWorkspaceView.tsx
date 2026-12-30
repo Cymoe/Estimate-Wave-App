@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check, ExternalLink, Phone, Plus } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowRight, Check, ExternalLink, Phone, Plus, X } from 'lucide-react';
 import { prospectsAPI, webbSalesAPI, type SalesDeal, type SalesRow, type SalesStage, type SalesWorkspace } from '../../lib/api';
 import { prospectGuide } from '../../lib/prospectGuide';
 import { afterCall, WEBB_PIPELINE, currency, stageLabels } from '../../lib/webbSales';
 import { centralDay } from '../../../convex/lib/emailOutreach';
 import { PROSPECT_OUTCOME_LABEL } from '../../../convex/lib/prospects';
-import { Dialog, Field, describeError, input, primary, secondary } from '../ops/ui';
+import { Dialog, Field, describeError, input, primary, secondary, tap, usePanel } from '../ops/ui';
 import { CallDialog } from './OutreachCalls';
 import { FindOpportunity, SalesDealDialog } from './SalesDealDialog';
 
@@ -84,7 +85,6 @@ function Detail({ row, show, view, hours, next }: { row: SalesRow; show: (sheet:
   const website = p.website && /^https?:\/\//i.test(p.website) ? p.website : undefined;
   const source = guide?.detail?.match(/https:\/\/\S+/)?.[0];
   const details = guide ? guide.detail?.replace(/https:\/\/\S+/g, '').trim() : p.notes;
-  const showDeal = Boolean(deal || view === 'pipeline' || done);
   const advance = deal ? afterCall[deal.stage] : 'discovery';
   const today = view === 'today';
   const callback = !deal && p.status === 'callback';
@@ -100,11 +100,12 @@ function Detail({ row, show, view, hours, next }: { row: SalesRow; show: (sheet:
   return (
     <article className="min-w-0 p-4 sm:p-6 [overflow-wrap:anywhere]" aria-label="Selected company">
       {today ? <Tag tone={done ? 'done' : at ? 'due' : 'plain'}>{done ? 'Called today' : [next && 'Up next', callback ? `Call back ${when(p.place)}` : step(row)].filter(Boolean).join(' · ')}</Tag>
-        : <p className="font-medium text-sm text-[#8dc2f7]">{[step(row), p.city, trade].filter(Boolean).join(' · ')}</p>}
-      <h2 className={`${today ? 'mt-2' : 'mt-1'} text-xl sm:text-2xl font-semibold tracking-tight`}>{p.company}</h2>
-      {today && <p className="text-sm text-gray-400">{[p.city, trade].filter(Boolean).join(' · ')}</p>}
+        : <Tag tone="plain">{step(row)}</Tag>}
+      <h2 className="mt-2 text-xl sm:text-2xl font-semibold tracking-tight">{p.company}</h2>
+      <p className="text-sm text-gray-400">{[p.city, trade].filter(Boolean).join(' · ')}</p>
       {ask && <p className="mt-3 text-base font-medium">{ask}</p>}
       {p.email && <p className="text-sm text-gray-400 select-text">{p.email}</p>}
+      {!today && deal?.stage !== 'closed' && <Progress row={row} />}
       {at && !(today && callback && !done) && <p className="mt-3 text-sm text-[#8dc2f7]">
         <span className="font-medium">{deal?.nextAction || 'Call back'}</span> · {when(at)}
       </p>}
@@ -118,16 +119,15 @@ function Detail({ row, show, view, hours, next }: { row: SalesRow; show: (sheet:
       </p>}
       {!closed && details && <p className="mt-3 text-sm text-gray-300">{details}</p>}
       {!closed && !deal && guide && <p className="mt-3 border-l-[3px] border-[#336699] pl-3 text-base leading-relaxed text-gray-100">{guide.question}</p>}
-      {!today && links}
-      <div className={`flex gap-2 flex-wrap items-center ${today ? 'mt-4' : 'mt-2'}`}>
+      <div className="flex gap-2 flex-wrap items-center mt-4">
         {canCall ? <a className={`${primary} min-h-[44px] text-base`} href={`tel:+1${p.phone}`}><Phone className="w-4 h-4" aria-hidden /> Call {phone(p.phone)}</a> :
           <p className="text-sm text-gray-300">{phone(p.phone)}{blocked ? ` · ${blocked}` : ''}</p>}
-        {(deal || !closed) && <button type="button" onClick={() => show({ kind: 'deal', row })} className={showDeal && !canCall ? `${primary} min-h-[44px]` : button}>
+        {(deal || !closed) && <button type="button" onClick={() => show({ kind: 'deal', row })} className={(deal || !today || done) && !canCall ? `${primary} min-h-[44px]` : button}>
           {deal ? 'Update opportunity' : 'Add to pipeline'}
         </button>}
       </div>
       {canCall && <div className="mt-4">
-        <h3 className="text-xs text-gray-400 font-semibold uppercase tracking-wider">{today ? 'How did it go?' : 'Call outcome'}</h3>
+        <h3 className="text-xs text-gray-400 font-semibold uppercase tracking-wider">How did it go?</h3>
         <div className="mt-2 flex flex-wrap gap-2">
           {advance && <button type="button" onClick={() => show({ kind: 'progress', row })} className={button}>
             {advance === 'discovery' ? 'Meeting booked' : advance === 'active' ? 'Retainer started' : stageLabels[advance]}
@@ -135,58 +135,11 @@ function Detail({ row, show, view, hours, next }: { row: SalesRow; show: (sheet:
           {(['callback', 'voicemail', 'no_answer'] as const).map(kind => (
             <button key={kind} type="button" onClick={() => show({ kind, row })} className={button}>{PROSPECT_OUTCOME_LABEL[kind]}</button>
           ))}
-          <button type="button" onClick={() => show({ kind: 'history', row })} className={button}>{today ? 'More' : 'Other outcomes'}</button>
+          <button type="button" onClick={() => show({ kind: 'history', row })} className={button}>More</button>
         </div>
       </div>}
-      {today && <div className="mt-2">{links}</div>}
+      <div className="mt-2">{links}</div>
     </article>
-  );
-}
-
-function Pipeline({ data, show }: { data: SalesWorkspace; show: (sheet: Sheet) => void }) {
-  const [stage, setStage] = useState<SalesStage | 'open' | 'interested'>('open');
-  const [selected, setSelected] = useState('');
-  const rows = data.pipeline.filter(r => stage === 'open' ? r.deal?.stage !== 'closed' : (r.deal?.stage ?? 'interested') === stage);
-  const current = rows.find(r => r.prospect.id === selected) ?? rows[0];
-  return (
-    <>
-      <div className="flex items-center justify-between gap-2 flex-wrap my-3">
-        <h1 className="text-lg font-semibold">Sales pipeline</h1>
-        <div className="flex flex-wrap gap-2">
-          <select aria-label="Filter by stage" value={stage} className={`${input} !w-auto min-h-[44px]`} onChange={e => { setSelected(''); setStage(e.target.value as typeof stage); }}>
-            <option value="open">All open</option>
-            <option value="interested">Interested</option>
-            {Object.entries(stageLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-          <button type="button" className={`${primary} min-h-[44px]`} onClick={() => show({ kind: 'find' })}><Plus className="w-4 h-4" aria-hidden />Add opportunity</button>
-        </div>
-      </div>
-      {!current ? <div className="p-6 bg-[#151515] border border-[#333] rounded text-sm text-gray-300">
-        {stage === 'open' ? 'No open opportunities. Add a company or mark a call as interested.' : 'No companies in this stage.'}
-      </div> :
-        <div className="rounded-lg overflow-hidden border border-[#333] bg-[#111] flex flex-col-reverse md:grid md:grid-cols-[minmax(235px,36%)_1fr]">
-          <div className="bg-[#161616] border-t md:border-t-0 md:border-r border-[#333] md:max-h-[72dvh] md:overflow-y-auto" role="group" aria-label="Opportunities">
-            {rows.map((r, i) => {
-              const active = r.prospect.id === current.prospect.id;
-              const at = due(r);
-              return (
-                <button type="button" key={r.prospect.id} aria-pressed={active} onClick={() => setSelected(r.prospect.id)}
-                  className={`w-full text-left flex items-center gap-3 px-3 sm:px-4 py-4 border-l-[3px] border-b border-b-[#333] ${active ? 'bg-[#336699]/20 border-l-[#8dc2f7]' : 'border-l-transparent hover:bg-[#222]'}`}>
-                  <span className={`w-7 h-7 shrink-0 flex items-center justify-center text-xs font-medium rounded-full ${active ? 'bg-[#336699] text-white' : 'bg-[#222] text-gray-300'}`}>{i + 1}</span>
-                  <span className="min-w-0 [overflow-wrap:anywhere]">
-                    <span className="block font-medium text-sm">{r.prospect.company}</span>
-                    <span className="mt-1 block text-xs text-gray-300">{[step(r), at ? when(at) : r.prospect.city].filter(Boolean).join(' · ')}</span>
-                    <span className="mt-1 block text-sm text-gray-400">{r.deal?.nextAction || (r.deal ? 'Closed' : 'Set a next step')}</span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <div className="min-w-0">
-            <Detail row={current} view="pipeline" show={show} hours={data.hours} />
-          </div>
-        </div>}
-    </>
   );
 }
 
@@ -226,6 +179,160 @@ function NextSteps({ title, empty, rows, detail, show }: {
 const offerText = (d: SalesDeal) => d.stage === 'pilot_proposed'
   ? `Pilot offer · ${currency(d.pilotAmount)}` : `Monthly offer · ${currency(d.monthlyAmount)} a month`;
 
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const isOffer = (r: SalesRow) => r.deal?.stage === 'pilot_proposed' || r.deal?.stage === 'retainer_proposed';
+
+/** A one-time pilot and a monthly fee are different money, so they're never added together. */
+function offerMoney(offers: SalesRow[]) {
+  const sum = (stage: SalesStage, amount: 'pilotAmount' | 'monthlyAmount') =>
+    offers.reduce((n, r) => n + (r.deal?.stage === stage ? r.deal[amount] : 0), 0);
+  const pilots = sum('pilot_proposed', 'pilotAmount');
+  const monthly = sum('retainer_proposed', 'monthlyAmount');
+  return {
+    value: pilots || !monthly ? currency(pilots) : `${currency(monthly)}/mo`,
+    note: [count(offers.length, 'offer'), pilots > 0 && monthly > 0 && `plus ${currency(monthly)} a month`].filter(Boolean).join(' · '),
+  };
+}
+
+/** Three numbers across the top. One without a note shows how far along the day is instead. */
+function Tiles({ tiles, progress = 0 }: { tiles: Array<[label: string, value: string, note?: string]>; progress?: number }) {
+  return (
+    <dl className="my-4 grid grid-cols-2 sm:grid-cols-3 gap-3 tabular-nums">
+      {tiles.map(([label, value, note]) => (
+        <div key={label} className={`${card} px-4 py-3 max-sm:first:col-span-2`}>
+          <dt className="text-sm text-gray-400">{label}</dt>
+          <dd className="mt-0.5 text-2xl font-semibold tracking-tight">{value}</dd>
+          {note ? <dd className="text-sm text-gray-400">{note}</dd> :
+            <dd className="mt-2.5 h-1.5 rounded-full overflow-hidden bg-[#336699]/20" aria-hidden>
+              <span className="block h-full rounded-full bg-[#336699]" style={{ width: `${progress * 100}%` }} />
+            </dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// Every stage sits in one of four columns. The card still names its exact stage.
+const columns: Array<{ title: string; short: string; stages: Array<SalesStage | undefined> }> = [
+  { title: 'Talking', short: 'Talking', stages: [undefined, 'discovery', 'qualified'] },
+  { title: 'Offer sent', short: 'Offer sent', stages: ['pilot_proposed', 'retainer_proposed'] },
+  { title: 'In a pilot', short: 'In a pilot', stages: ['pilot_paid', 'pilot_active'] },
+  { title: 'Monthly client', short: 'Monthly', stages: ['active'] },
+];
+const columnOf = (r: SalesRow) => columns.findIndex(c => c.stages.includes(r.deal?.stage));
+
+function Progress({ row }: { row: SalesRow }) {
+  const here = columnOf(row);
+  return (
+    <ol className="mt-4 grid grid-cols-4 gap-1.5" aria-label="How far along">
+      {columns.map((c, i) => (
+        <li key={c.title} aria-current={i === here ? 'step' : undefined}
+          className={`border-t-4 pt-1.5 text-xs ${i === here ? 'border-[#336699] font-semibold' : 'border-[#333] text-gray-400'}`}>{c.short}</li>
+      ))}
+    </ol>
+  );
+}
+
+const cardText = (r: SalesRow) => {
+  const d = r.deal;
+  if (!d) return 'Interested';
+  if (isOffer(r)) return offerText(d);
+  if (d.stage === 'active') return `${currency(d.monthlyAmount)} a month`;
+  return d.stage === 'pilot_paid' || d.stage === 'pilot_active' ? `${stageLabels[d.stage]} · ${currency(d.pilotAmount)}` : stageLabels[d.stage];
+};
+
+function CompanyCard({ row, open }: { row: SalesRow; open: (id: string) => void }) {
+  const closed = row.deal?.stage === 'closed';
+  return (
+    <button type="button" onClick={() => open(row.prospect.id)}
+      className={`${card} w-full p-3.5 text-left hover:bg-[#222] [overflow-wrap:anywhere]`}>
+      <span className="block font-medium">{row.prospect.company}</span>
+      <span className="block text-sm text-gray-400">{closed ? row.prospect.city : cardText(row)}</span>
+      {!closed && <>
+        <span className="block my-2 text-sm">{row.deal?.nextAction || 'Set a next step'}</span>
+        {row.deal?.nextAt ? <DueTag at={row.deal.nextAt} /> : <Tag tone="plain">No date yet</Tag>}
+      </>}
+    </button>
+  );
+}
+
+function CompanyPanel({ row, hours, show, onClose }: {
+  row: SalesRow; hours: SalesWorkspace['hours']; show: (sheet: Sheet) => void; onClose: () => void;
+}) {
+  const panel = usePanel<HTMLDivElement>(onClose);
+  return createPortal(
+    <div className="fixed inset-0 z-[10040] flex justify-end bg-black/40" onClick={onClose}>
+      <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={row.prospect.company} onClick={e => e.stopPropagation()}
+        className="relative w-full sm:w-[440px] h-full overflow-y-auto outline-none bg-[#121212] text-white sm:border-l border-[#333] shadow-2xl pt-2 pb-[env(safe-area-inset-bottom)]">
+        <button type="button" onClick={onClose} aria-label="Close" className={`${tap} absolute right-2 top-2 text-gray-400 hover:text-white`}>
+          <X className="w-5 h-5" />
+        </button>
+        <Detail row={row} view="pipeline" show={show} hours={hours} />
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function Pipeline({ data, show, selected, select, busy }: {
+  data: SalesWorkspace; show: (sheet: Sheet) => void; selected: string; select: (id: string) => void; busy: boolean;
+}) {
+  const [tab, setTab] = useState<number>();
+  const [closedOpen, setClosedOpen] = useState(false);
+  const closed = data.pipeline.filter(r => r.deal?.stage === 'closed');
+  const groups = columns.map((c, i) => ({ ...c, rows: data.pipeline.filter(r => columnOf(r) === i) }));
+  const active = tab ?? Math.max(0, groups.findIndex(g => g.rows.length));
+  const current = data.pipeline.find(r => r.prospect.id === selected);
+  const offers = offerMoney(data.pipeline.filter(isOffer));
+  return (
+    <>
+      <div className="mt-5 flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-[28px] font-semibold tracking-tight">Pipeline</h1>
+          <p className="text-gray-400 max-sm:text-sm">Everyone who might become a client</p>
+        </div>
+        <button type="button" className={`${primary} min-h-[44px] shrink-0`} onClick={() => show({ kind: 'find' })}>
+          <Plus className="w-4 h-4" aria-hidden /><span>Add<span className="max-sm:sr-only"> a company</span></span>
+        </button>
+      </div>
+      <Tiles tiles={[
+        ['Offers sent', offers.value, offers.note],
+        ['Pilot money received', currency(data.pilotCash), 'So far'],
+        ['Monthly income', currency(data.activeMrr), count(groups[3].rows.length, 'active client')],
+      ]} />
+      <div role="group" aria-label="Columns" className={`${card} lg:hidden grid grid-cols-4 gap-1 p-1 mb-3`}>
+        {groups.map((g, i) => (
+          <button key={g.title} type="button" aria-pressed={i === active} onClick={() => setTab(i)}
+            className={`rounded-lg min-h-[48px] text-xs sm:text-sm ${i === active ? 'bg-[#336699] text-white' : 'text-gray-400'}`}>
+            <span className="block text-base font-semibold">{g.rows.length}</span>{g.short}
+          </button>
+        ))}
+      </div>
+      <div className="lg:grid lg:grid-cols-4 lg:gap-3 lg:items-start">
+        {groups.map((g, i) => (
+          <section key={g.title} aria-label={g.title} className={`min-w-0 ${i === active ? '' : 'max-lg:hidden'}`}>
+            <h2 className="max-lg:sr-only flex justify-between px-0.5 pb-2 font-semibold">{g.title} <span className="font-normal text-gray-400">{g.rows.length}</span></h2>
+            <div className="grid gap-2.5 sm:max-lg:grid-cols-2">
+              {g.rows.map(row => <CompanyCard key={row.prospect.id} row={row} open={select} />)}
+              {g.rows.length === 0 && <p className="rounded-xl border border-dashed border-[#333] p-3.5 text-sm text-gray-400">No one here yet.</p>}
+            </div>
+          </section>
+        ))}
+      </div>
+      {closed.length > 0 && <section className="mt-4" aria-label="Closed">
+        <button type="button" aria-expanded={closedOpen} onClick={() => setClosedOpen(!closedOpen)} className="min-h-[44px] text-sm font-medium text-[#8dc2f7]">
+          {closedOpen ? 'Hide' : 'Show'} closed ({closed.length})
+        </button>
+        {closedOpen && <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {closed.map(row => <CompanyCard key={row.prospect.id} row={row} open={select} />)}
+        </div>}
+      </section>}
+      {/* A form opened from here sits on top, so Escape closes that first and leaves the company open. */}
+      {current && <CompanyPanel key={selected} row={current} hours={data.hours} show={show} onClose={() => { if (!busy) select(''); }} />}
+    </>
+  );
+}
+
 function Today({ data, show }: { data: SalesWorkspace; show: (sheet: Sheet) => void }) {
   const [selected, setSelected] = useState('');
   const top = useRef<HTMLElement>(null);
@@ -236,15 +343,10 @@ function Today({ data, show }: { data: SalesWorkspace; show: (sheet: Sheet) => v
   const remaining = rows.length - data.callsDone;
   const blocked = rows.filter(r => !r.done && r.blocked).length;
   const open = data.pipeline.filter(r => r.deal && r.deal.stage !== 'closed');
-  const offers = open.filter(r => r.deal!.stage === 'pilot_proposed' || r.deal!.stage === 'retainer_proposed');
+  const offers = open.filter(isOffer);
+  const money = offerMoney(offers);
   const coming = open.filter(r => !offers.includes(r) && r.deal!.nextAt);
   const clients = open.filter(r => r.deal!.stage === 'active').length;
-  const sum = (stage: SalesStage, amount: 'pilotAmount' | 'monthlyAmount') =>
-    offers.reduce((n, r) => n + (r.deal!.stage === stage ? r.deal![amount] : 0), 0);
-  // A one-time pilot and a monthly fee are different money, so they're never added together.
-  const pilots = sum('pilot_proposed', 'pilotAmount');
-  const monthly = sum('retainer_proposed', 'monthlyAmount');
-  const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const pick = (id: string) => {
     setSelected(id);
     top.current?.scrollIntoView?.({ block: 'nearest' });
@@ -253,23 +355,11 @@ function Today({ data, show }: { data: SalesWorkspace; show: (sheet: Sheet) => v
     <>
       <h1 className="mt-5 text-2xl sm:text-[28px] font-semibold tracking-tight">Today</h1>
       <p className="text-gray-400">{new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'America/Chicago' })}</p>
-      <dl className="my-4 grid grid-cols-2 sm:grid-cols-3 gap-3 tabular-nums">
-        {([
-          ['Calls today', `${data.callsDone} of ${rows.length}`, ''],
-          ['Waiting on an answer', pilots || !monthly ? currency(pilots) : `${currency(monthly)}/mo`,
-            [count(offers.length, 'offer'), pilots > 0 && monthly > 0 && `plus ${currency(monthly)} a month`].filter(Boolean).join(' · ')],
-          ['Monthly income', currency(data.activeMrr), count(clients, 'active client')],
-        ] as const).map(([label, value, note]) => (
-          <div key={label} className={`${card} px-4 py-3 max-sm:first:col-span-2`}>
-            <dt className="text-sm text-gray-400">{label}</dt>
-            <dd className="mt-0.5 text-2xl font-semibold tracking-tight">{value}</dd>
-            {note ? <dd className="text-sm text-gray-400">{note}</dd> :
-              <dd className="mt-2.5 h-1.5 rounded-full overflow-hidden bg-[#336699]/20" aria-hidden>
-                <span className="block h-full rounded-full bg-[#336699]" style={{ width: `${rows.length ? data.callsDone / rows.length * 100 : 0}%` }} />
-              </dd>}
-          </div>
-        ))}
-      </dl>
+      <Tiles progress={rows.length ? data.callsDone / rows.length : 0} tiles={[
+        ['Calls today', `${data.callsDone} of ${rows.length}`],
+        ['Waiting on an answer', money.value, money.note],
+        ['Monthly income', currency(data.activeMrr), count(clients, 'active client')],
+      ]} />
       {!data.hours.open && <p className="text-sm text-amber-200 mb-3">{data.hours.reason} Review your notes here in the meantime.</p>}
       <div className="grid gap-3 items-start lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
         <div className="grid gap-3 min-w-0">
@@ -327,6 +417,7 @@ export function SalesWorkspaceView({ org, view }: { org: string; view: View }) {
 function Workspace({ org, view }: { org: string; view: View }) {
   const [data, setData] = useState<SalesWorkspace>();
   const [sheet, setSheet] = useState<Sheet>();
+  const [company, setCompany] = useState('');
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const seq = useRef(0);
@@ -379,6 +470,7 @@ function Workspace({ org, view }: { org: string; view: View }) {
   const open = (next: Sheet) => { setMessage(''); setSheet(next); };
   const saved = (summary: string) => {
     close();
+    setCompany('');
     setMessage(summary);
     void load();
   };
@@ -390,15 +482,7 @@ function Workspace({ org, view }: { org: string; view: View }) {
         <button className={button} type="button" onClick={load}>Try again</button>
       </div> : !data ? <p role="status" className="py-8 text-gray-400">Loading your sales workspace…</p> :
         <>
-          {view === 'pipeline' && <dl className="grid grid-cols-3 divide-x divide-[#333] py-3 border-b border-[#333] tabular-nums">
-            {[['Calls done', `${data.callsDone} / ${data.today.length}`], ['Pilot cash', currency(data.pilotCash)], ['Active MRR', currency(data.activeMrr)]].map(([label, value]) => (
-              <div key={label} className="pl-2 first:pl-0 sm:pl-5 min-w-0 [overflow-wrap:anywhere]">
-                <dt className="text-xs sm:text-sm text-gray-400">{label}</dt>
-                <dd className="text-lg sm:text-2xl font-semibold mt-0.5 tracking-tight">{value}</dd>
-              </div>
-            ))}
-          </dl>}
-          {view === 'pipeline' ? <Pipeline data={data} show={open} /> : <Today data={data} show={open} />}
+          {view === 'pipeline' ? <Pipeline data={data} show={open} selected={company} select={setCompany} busy={Boolean(sheet)} /> : <Today data={data} show={open} />}
           {sheet?.kind === 'find' && <FindOpportunity org={org} pipeline={data.pipeline} onClose={close} onSelect={row => setSheet({ kind: 'deal', row })} />}
           {sheet?.kind === 'history' && <CallDialog org={org} id={sheet.row.prospect.id} onClose={close} onDone={saved} />}
           {sheet && (sheet.kind === 'deal' || sheet.kind === 'progress') && <SalesDealDialog org={org} row={sheet.row} fromCall={sheet.kind === 'progress'} onClose={close} onSaved={saved} />}

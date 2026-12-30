@@ -100,7 +100,7 @@ test('Pipeline only reads and a late Today response cannot replace it', async ()
   await act(async () => { finish(null); });
   expect(startToday).toHaveBeenCalledTimes(1);
   expect(workspace).toHaveBeenCalledTimes(2);
-  expect(text()).toContain('Sales pipeline');
+  expect(text()).toContain('Everyone who might become a client');
   await show();
   expect(startToday).toHaveBeenCalledTimes(2);
 });
@@ -203,6 +203,7 @@ test('edit a paid pilot without logging a call, keeping concurrency protection a
   save.mockRejectedValueOnce(new Error('Opportunity changed'));
   await show('pipeline');
   expect(text()).toContain('$2,500');
+  await click('Basin Mechanical');
   await click('Update opportunity');
   change(/Pipeline stage/, 'active');
   change(/Monthly fee/, '4300');
@@ -221,7 +222,7 @@ test('a record can enter Pipeline without any dial, including outside the mornin
   jest.mocked(prospectsAPI.list).mockResolvedValue([second.prospect]);
   await show('pipeline');
   jest.useFakeTimers();
-  await click('Add opportunity');
+  await click('Add a company');
   change(/Search companies/, 'Mesa');
   await act(async () => { jest.advanceTimersByTime(300); });
   await click('Mesa Air');
@@ -285,5 +286,55 @@ describe('the rest of Today', () => {
     expect(document.querySelector('[role=dialog]')?.textContent).toContain('Oak Mill');
     expect(save).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
+  });
+});
+
+describe('Pipeline columns', () => {
+  const stages = ['discovery', 'qualified', 'pilot_proposed', 'pilot_paid', 'pilot_active', 'retainer_proposed', 'active', 'closed'] as const;
+  const at = (stage: typeof stages[number]): SalesRow => ({ prospect: { ...office.prospect, id: stage, company: `Co ${stage}` }, deal: { ...deal, stage } });
+  const names = (label: string) => Array.from(section(label).querySelectorAll('button'), b => b.textContent!.match(/Co [a-z_]+/)?.[0]).filter(Boolean);
+  const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+  const dialogs = () => Array.from(document.querySelectorAll('[role=dialog]'), d => d.getAttribute('aria-label'));
+  beforeEach(() => {
+    workspace.mockResolvedValue({ ...base, pilotCash: 2500, pipeline: [
+      ...stages.map(at), { prospect: { ...office.prospect, id: 'new', company: 'Co interested', status: 'interested' } },
+    ] });
+  });
+
+  test('every company is in exactly one column, and closed ones are one tap away', async () => {
+    await show('pipeline');
+    expect(names('Talking')).toEqual(['Co discovery', 'Co qualified', 'Co interested']);
+    expect(names('Offer sent')).toEqual(['Co pilot_proposed', 'Co retainer_proposed']);
+    expect(names('In a pilot')).toEqual(['Co pilot_paid', 'Co pilot_active']);
+    expect(names('Monthly client')).toEqual(['Co active']);
+    expect(names('Closed')).toEqual([]);
+    await click('Show closed (1)');
+    expect(names('Closed')).toEqual(['Co closed']);
+    expect(tile('Pilot money received')).toBe('$2,500');
+  });
+
+  test('a tap opens the company and saves nothing; Escape closes a form first, then the company', async () => {
+    await show('pipeline');
+    await click('Co pilot_proposed');
+    expect(dialogs()).toEqual(['Co pilot_proposed']);
+    expect(document.querySelector('[role=dialog] a[href^="tel:"]')!.getAttribute('href')).toBe('tel:+14325550101');
+    expect(document.querySelector('[role=dialog] [aria-current="step"]')?.textContent).toBe('Offer sent');
+    await click('Pilot paid');
+    expect(dialogs()).toHaveLength(2);
+    await escape();
+    expect(dialogs()).toEqual(['Co pilot_proposed']);
+    await escape();
+    expect(dialogs()).toEqual([]);
+    expect(save).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  test('saving closes the company so its new column shows', async () => {
+    await show('pipeline');
+    await click('Co qualified');
+    await click('Left voicemail');
+    await click('Log call');
+    expect(log).toHaveBeenCalledWith('internal', expect.objectContaining({ id: 'qualified', outcome: 'voicemail' }));
+    expect(dialogs()).toEqual([]);
   });
 });
