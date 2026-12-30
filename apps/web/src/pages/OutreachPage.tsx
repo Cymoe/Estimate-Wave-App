@@ -1394,7 +1394,8 @@ const OutreachLists: React.FC = () => {
 
   if (!organizationId) return <p className="p-6 text-gray-400">Pick a company first.</p>;
 
-  const views = isStaff(user) && <OutreachViews sales={isWebbSales(selectedOrg)} org={organizationId} listId={listId} trade={list?.prospectTrade} />;
+  // Only Webb Leads phones businesses. Every other account's lists are owners, so there is no Calls to switch to.
+  const views = isStaff(user) && isWebbSales(selectedOrg) && <OutreachViews sales org={organizationId} listId={listId} trade={list?.prospectTrade} />;
   // One owner's sheet.
   const ownerSheet = (
     <ContactSheet
