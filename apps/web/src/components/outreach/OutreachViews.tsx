@@ -1,9 +1,10 @@
-import { LayoutList, Phone } from 'lucide-react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Building2, CalendarDays, Kanban, LayoutList, Phone } from 'lucide-react';
 import { Link, useLocation } from 'react-router-dom';
 import { WEBB_PIPELINE, WEBB_TODAY } from '../../lib/webbSales';
 import { OUTREACH_CALLS } from '../../lib/roles';
 
-/** Webb Leads' tabs on every Outreach view; on the calls view, any account's way back to its lists. */
+/** In Webb Leads, tells the menu which list this is; on the calls view, any account's way back to its lists. */
 export function OutreachViews({ calls, trade, listId, org, sales }: {
   sales?: boolean;
   calls?: boolean; trade?: string; listId?: string; org?: string;
@@ -12,7 +13,7 @@ export function OutreachViews({ calls, trade, listId, org, sales }: {
   const origin = calls && org && state?.outreachOrg === org ? state?.outreachList : listId;
   const listsUrl = typeof origin === 'string' && /^[a-zA-Z0-9_-]+$/.test(origin) ? `/outreach/${origin}` : '/outreach';
   const callsUrl = trade ? `${OUTREACH_CALLS}&trade=${encodeURIComponent(trade)}` : OUTREACH_CALLS;
-  if (sales) return <SalesNav active={calls ? 'calls' : 'companies'} listsUrl={listsUrl} callsUrl={callsUrl} state={{ outreachOrg: org, outreachList: listId }} />;
+  if (sales) return <SalesMenuLinks listsUrl={listsUrl} callsUrl={callsUrl} org={org} listId={listId} />;
   // Another account only gets here by an old link: the way back to its lists.
   const item = 'inline-flex items-center justify-center gap-2 px-3 min-h-[44px] text-sm font-medium';
   return (
@@ -23,17 +24,46 @@ export function OutreachViews({ calls, trade, listId, org, sales }: {
   );
 }
 
-export function SalesNav({ active, listsUrl = '/outreach', callsUrl = OUTREACH_CALLS, state }: {
-  active: 'today' | 'pipeline' | 'companies' | 'calls'; listsUrl?: string; callsUrl?: string; state?: unknown;
-}) {
+type MenuLinks = { listsUrl: string; callsUrl: string; org?: string; listId?: string };
+const SalesMenuContext = createContext<(links?: MenuLinks) => void>(() => {});
+
+function SalesMenuLinks({ listsUrl, callsUrl, org, listId }: MenuLinks) {
+  const report = useContext(SalesMenuContext);
+  useEffect(() => {
+    report({ listsUrl, callsUrl, org, listId });
+    return () => report(undefined);
+  }, [report, listsUrl, callsUrl, org, listId]);
+  return null;
+}
+
+/** Webb Leads' menu: down the left side, or along the bottom of a phone. It stays put while the page beside it changes. */
+export function SalesMenu({ children }: { children: ReactNode }) {
+  const { pathname, search } = useLocation();
+  const [links, setLinks] = useState<MenuLinks>();
+  const view = new URLSearchParams(search).get('view');
+  const home = /^\/outreach\/?$/.test(pathname);
+  const active = home ? view ?? 'companies' : /^\/outreach\/(?!sources\/?$)/.test(pathname) ? 'companies' : undefined;
+  const items = [
+    ['today', 'Today', WEBB_TODAY, CalendarDays],
+    ['pipeline', 'Pipeline', WEBB_PIPELINE, Kanban],
+    ['companies', 'Companies', links?.listsUrl ?? '/outreach', Building2],
+    ['calls', 'Calls', links?.callsUrl ?? OUTREACH_CALLS, Phone],
+  ] as const;
   return (
-    <nav aria-label="Outreach views" className="flex flex-wrap items-center gap-x-4 sm:gap-x-7 border-b border-[#333]">
-      {([['today', 'Today', WEBB_TODAY], ['pipeline', 'Pipeline', WEBB_PIPELINE], ['companies', 'Companies', listsUrl], ['calls', 'Calls', callsUrl]] as const).map(([key, label, to]) => (
-        <Link key={key} to={to} state={key === 'calls' ? state : undefined} aria-current={key === active ? 'page' : undefined}
-          className={`min-h-[44px] inline-flex items-center border-b-2 font-medium text-sm ${key === active ? 'text-[#8dc2f7] border-[#8dc2f7]' : 'border-transparent text-gray-300 hover:text-white'}`}>
-          {label}
-        </Link>
-      ))}
-    </nav>
+    <SalesMenuContext.Provider value={setLinks}>
+      <div className="flex flex-1 min-h-0 min-w-0">
+        <nav aria-label="Outreach views" data-sales-menu
+          className="sales-menu max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-30 max-md:border-t md:border-r border-[#333] flex md:flex-col justify-around md:justify-start gap-1 md:gap-2 shrink-0 md:w-[84px] p-2 max-md:pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:pt-4">
+          {items.map(([key, label, to, Icon]) => (
+            <Link key={key} to={to} state={key === 'calls' && links ? { outreachOrg: links.org, outreachList: links.listId } : undefined}
+              aria-current={key === active ? 'page' : undefined}
+              className={`flex flex-col items-center justify-center gap-1 rounded-lg h-12 md:h-[58px] max-md:flex-1 text-xs font-medium ${key === active ? 'bg-[#336699] text-white' : ''}`}>
+              <Icon className="w-5 h-5" aria-hidden />{label}
+            </Link>
+          ))}
+        </nav>
+        <main className="min-w-0 flex-1 md:overflow-y-auto max-md:pb-[calc(4rem+env(safe-area-inset-bottom))]">{children}</main>
+      </div>
+    </SalesMenuContext.Provider>
   );
 }

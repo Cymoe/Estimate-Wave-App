@@ -1395,6 +1395,7 @@ const OutreachLists: React.FC = () => {
   if (!organizationId) return <p className="p-6 text-gray-400">Pick a company first.</p>;
 
   // Only Webb Leads phones businesses. Every other account's lists are owners, so there is no Calls to switch to.
+  // Draws nothing itself: it tells the menu which list to come back to from Calls.
   const views = isStaff(user) && isWebbSales(selectedOrg) && <OutreachViews sales org={organizationId} listId={listId} trade={list?.prospectTrade} />;
   // One owner's sheet.
   const ownerSheet = (
@@ -1450,13 +1451,13 @@ const OutreachLists: React.FC = () => {
     // On a phone the page is a column whose filter bar (the list, search and tabs) comes first, before the buttons and the list's numbers.
     // Room after the last row: it can always be scrolled clear of the toast and the + button floating at the bottom.
     <div className="p-4 pb-24 md:p-6 md:pb-24 flex flex-col gap-4 md:block md:space-y-4" data-testid="outreach-page">
+      {views}
       {/* On a phone the top bar already says Outreach, and the staff lines fold behind one word; the actions become one row that slides sideways. */}
       {/* On a tablet held upright the list's box has a line of its own, above the buttons: beside them it would have
           whatever room they left, a different width for each list. From a tablet on its side up, they share a line. */}
       <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="sr-only">Outreach</h1>
-          {views && (view === 'table' || !data?.rows.length) && <div className="mb-2">{views}</div>}
           {/* On a wide screen the open list's name is the page's title, a tap away from the others. */}
           {lists && lists.length > 0 && !narrow && <ListPicker lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
           {isStaff(user) && (
@@ -1725,7 +1726,6 @@ const OutreachLists: React.FC = () => {
           data-testid="filter-bar"
         >
           {/* Two lines on every screen: search and status on the first, on the left where the eye starts; the tabs have the second to themselves. On a phone the first line is the list, search and a filter menu. */}
-          {narrow && view === 'cards' && views && <div className="pt-1">{views}</div>}
           {narrow ? (
             <div className="flex w-full items-center gap-2 py-1.5">
               {lists && lists.length > 0 && !searching && (
@@ -1770,7 +1770,6 @@ const OutreachLists: React.FC = () => {
                 {(close) => countyItems(close)}
               </TextMenu>
             )}
-            {view === 'cards' && views && <div className="ml-auto pl-1">{views}</div>}
           </div>
           )}
           {/* The quick filters as tabs, underlined in blue like the project and estimate drawers; when they don't fit, they slide sideways instead of wrapping. */}
@@ -1941,7 +1940,7 @@ const OutreachLists: React.FC = () => {
           scrolled clear of it. */}
       {createPortal(
         <div
-          className="fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100vw-2rem)] flex-col items-center gap-2 pointer-events-none [&>*]:pointer-events-auto [&>*]:max-w-full"
+          className="fixed bottom-[calc(1.5rem+var(--bottom-menu,0px)+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-20 flex w-max max-w-[calc(100vw-2rem)] flex-col items-center gap-2 pointer-events-none [&>*]:pointer-events-auto [&>*]:max-w-full"
           data-testid="status-toasts"
         >
           {data && !toastHidden && (

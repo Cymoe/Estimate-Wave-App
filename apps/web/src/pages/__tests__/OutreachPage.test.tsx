@@ -226,6 +226,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
   OrganizationContext: jest.requireActual<typeof import('react')>('react').createContext({ selectedOrg: { id: 'o1', name: 'Peak Roofing' } }),
 }));
 
+import { SalesMenu } from '../../components/outreach/OutreachViews';
 import OutreachPage from '../OutreachPage';
 import { OrganizationContext } from '../../components/layouts/DashboardLayout';
 import { setReadyCounties } from '../../components/outreach/county';
@@ -273,15 +274,18 @@ async function render(at = '/outreach', internal = false) {
       <OutreachPage />
     </OrganizationContext.Provider>
   ) : <OutreachPage />;
+  const routes = (
+    <Routes>
+      <Route path="/outreach" element={element} />
+      <Route path="/outreach/:listId" element={element} />
+      <Route path="/outreach/connections/:contactId" element={<ConnectionsPage />} />
+    </Routes>
+  );
   await act(async () =>
     root.render(
       <MemoryRouter initialEntries={[at]}>
         <Where />
-        <Routes>
-          <Route path="/outreach" element={element} />
-          <Route path="/outreach/:listId" element={element} />
-          <Route path="/outreach/connections/:contactId" element={<ConnectionsPage />} />
-        </Routes>
+        {internal ? <SalesMenu>{routes}</SalesMenu> : routes}
       </MemoryRouter>,
     ),
   );
@@ -354,7 +358,7 @@ describe('the Outreach page', () => {
       const link = page.querySelector<HTMLAnchorElement>('a[href="/outreach?view=' + view + '"]')!;
       await act(async () => link.click());
       await flush();
-      expect(page.querySelector('h1')?.textContent).toBe(view === 'today' ? 'Today’s calls' : 'Sales pipeline');
+      expect(page.querySelector('h1')?.textContent).toBe(view === 'today' ? 'Today' : 'Sales pipeline');
     }
     const companies = page.querySelector<HTMLAnchorElement>('a[href="/outreach"]')!;
     await act(async () => companies.click());

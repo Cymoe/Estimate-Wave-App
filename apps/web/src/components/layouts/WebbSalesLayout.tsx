@@ -6,6 +6,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { leadsAPI, organizationsAPI } from '../../lib/api';
 import { isWebbSales, WEBB_TODAY } from '../../lib/webbSales';
+import { SalesMenu } from '../outreach/OutreachViews';
 import type { DashboardOrganization } from './DashboardLayout';
 
 /** A normal staff sign-in still opens Ops unless the selected company is the sales workspace. */
@@ -135,7 +136,7 @@ export function WebbSalesLayout({ selectedOrg, organizations, chooseOrg, childre
         </div>
         <ProfileMenu />
       </header>
-      <main className="min-w-0 flex-1 md:min-h-0 md:overflow-y-auto pb-[env(safe-area-inset-bottom)]">{children}</main>
+      <SalesMenu>{children}</SalesMenu>
     </div>
   );
 }
