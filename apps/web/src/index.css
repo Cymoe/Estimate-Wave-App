@@ -415,3 +415,12 @@ html.light .table-fade {
 @media (prefers-reduced-motion: reduce) {
   .live-dot, .cell-filled { animation: none; }
 }
+
+/* The Webb Leads menu keeps its dark look in light mode too. */
+.sales-menu { background: #111; color: #b6bdc8; }
+.sales-menu a:hover { color: #fff; }
+html.light .sales-menu { background: #0f213c; color: #c4d0e2; border-color: #0f213c; }
+/* On a phone it sits along the bottom, so anything floating there moves up above it. */
+@media (max-width: 767px) {
+  body:has([data-sales-menu]) { --bottom-menu: 4rem; }
+}

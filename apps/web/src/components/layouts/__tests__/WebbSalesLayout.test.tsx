@@ -88,6 +88,15 @@ describe('Webb Leads company navigation', () => {
     expect(text()).toContain('org1 ' + path);
     expect(text()).not.toContain('Standard mobile header');
   });
+  it.each([
+    ['/outreach', 'Companies'], ['/outreach/list1', 'Companies'], ['/outreach?view=today', 'Today'],
+    ['/outreach?view=pipeline', 'Pipeline'], ['/outreach?view=calls', 'Calls'], ['/outreach/sources', undefined], ['/settings/organization', undefined],
+  ])('keeps the whole menu on %s and marks where you are', async (path, here) => {
+    await render(path);
+    const menu = document.querySelector('nav[aria-label="Outreach views"]')!;
+    expect(Array.from(menu.querySelectorAll('a'), a => a.textContent)).toEqual(['Today', 'Pipeline', 'Companies', 'Calls']);
+    expect(menu.querySelector('[aria-current="page"]')?.textContent).toBe(here);
+  });
   it('switches in and out without carrying a deep link or layout into the next company', async () => {
     localStorage.setItem('selectedOrgId', 'org2');
     await render('/outreach/list2?owner=other');

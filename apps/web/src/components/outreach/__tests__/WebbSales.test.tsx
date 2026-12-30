@@ -49,6 +49,8 @@ const change = (name: RegExp, value: string) => {
   });
 };
 const text = () => document.body.textContent;
+const tile = (label: string) => Array.from(document.querySelectorAll('dt')).find(d => d.textContent === label)?.nextElementSibling?.textContent;
+const section = (label: string) => document.querySelector(`section[aria-label="${label}"]`)!;
 async function show(view: 'today' | 'pipeline' = 'today') {
   await act(async () => root.render(<MemoryRouter><SalesWorkspaceView org="internal" view={view} /></MemoryRouter>));
 }
@@ -118,7 +120,7 @@ test.each(['2027-01-04T05:58:30Z', '2027-06-04T04:58:30Z'])('a tab left open at 
   await click('Try again');
   expect(startToday).toHaveBeenCalledTimes(3);
   expect(text()).toContain('Mesa Air');
-  expect(text()).toContain('0 / 1');
+  expect(text()).toContain('0 of 1');
 });
 
 test('uses saved company contacts and opening question, with no call merely from opening a record', async () => {
@@ -126,7 +128,6 @@ test('uses saved company contacts and opening question, with no call merely from
   expect(text()).toContain('Avery Lee · Owner');
   expect(text()).toContain('“Who follows your quotes?”');
   expect(document.querySelector('a[href^="tel:"]')!.getAttribute('href')).toBe('tel:+14325550101');
-  expect(document.querySelector('a[href="/outreach"]')!.getAttribute('href')).toBe('/outreach');
   await click('Call details & history');
   expect(text()).toContain('Full call history');
   expect(log).not.toHaveBeenCalled();
@@ -144,7 +145,7 @@ test('a meeting and its optional call share one save and no money is counted aut
     id: 'p', stage: 'discovery', logCall: true, nextAt: new Date(due).toISOString(), note: 'Call owner', pilotAmount: 2500, monthlyAmount: 5000,
   }));
   expect(log).not.toHaveBeenCalled();
-  expect(document.querySelectorAll('dd')[1].textContent).toBe('$0');
+  expect(tile('Monthly income')).toBe('$0');
 });
 
 test('callback saves a time and a note to the existing call record and reloads the queue', async () => {
@@ -155,7 +156,7 @@ test('callback saves a time and a note to the existing call record and reloads t
   change(/Call notes/, 'Try after ten');
   workspace.mockResolvedValue({ ...base, callsDone: 1, today: [{ ...office, done: true }, second] });
   await click('Log call');
-  expect(text()).toContain('1 / 2');
+  expect(text()).toContain('1 of 2');
   expect(startToday).toHaveBeenCalledTimes(1);
   expect(log).toHaveBeenCalledWith('internal', { id: 'p', outcome: 'callback', note: 'Try after ten', callbackAt: new Date(due).toISOString() });
   expect(document.querySelector('article h2')?.textContent).toBe('Mesa Air');
@@ -175,10 +176,10 @@ test('a restricted company keeps its position without a dial or a false completi
     { ...second, done: true },
   ] });
   await show();
-  expect(text()).toContain('1 / 2');
+  expect(text()).toContain('1 of 2');
   expect(text()).toContain('1 unavailable');
   expect(text()).toContain('unanswered call limit');
-  expect(text()).not.toContain('Daily goal reached');
+  expect(text()).not.toContain('All done');
   expect(document.querySelector('a[href^="tel:"]')).toBeNull();
   expect(text()).not.toContain('Meeting booked');
 });
@@ -250,4 +251,39 @@ test('the pilot shortcut suggests a two-week review and awaits confirmation', as
   expect(save).toHaveBeenCalledWith('internal', expect.objectContaining({
     stage: 'pilot_active', nextAction: 'Review the pilot results with the owner', logCall: true, expectedUpdatedAt: 'version-1',
   }));
+});
+
+describe('the rest of Today', () => {
+  const at = (id: string, company: string, over: Partial<NonNullable<SalesRow['deal']>>): SalesRow => ({
+    prospect: { ...office.prospect, id, company }, deal: { ...deal, ...over },
+  });
+  beforeEach(() => {
+    workspace.mockResolvedValue({ ...base, activeMrr: 5000, pipeline: [
+      at('a', 'Oak Mill', { stage: 'pilot_proposed', nextAction: 'Ask for a decision' }),
+      at('b', 'Juniper', { stage: 'retainer_proposed', monthlyAmount: 4000 }),
+      at('c', 'Verde', { stage: 'pilot_active', nextAction: 'Check in' }),
+      at('d', 'Prairie', { stage: 'active', nextAction: 'Monthly review' }),
+      at('e', 'Shut', { stage: 'closed' }),
+      { prospect: { ...office.prospect, id: 'f', company: 'Only interested', status: 'interested' } },
+    ] });
+  });
+
+  test('splits offers from other next steps, and never adds one-time and monthly money together', async () => {
+    await show();
+    expect(tile('Waiting on an answer')).toBe('$2,500');
+    expect(text()).toContain('2 offers · plus $4,000 a month');
+    expect(tile('Monthly income')).toBe('$5,000');
+    expect(text()).toContain('1 active client');
+    expect(section('Waiting on an answer').textContent).toMatch(/Oak Mill.*Pilot offer · \$2,500.*Juniper.*Monthly offer · \$4,000 a month/);
+    expect(section('Coming up').textContent).toMatch(/Verde.*Check in.*Prairie.*Monthly review/);
+    expect(section('Coming up').textContent).not.toMatch(/Oak Mill|Juniper|Shut/);
+  });
+
+  test('a tap on an offer opens it to update, and saves and logs nothing by itself', async () => {
+    await show();
+    await act(async () => { section('Waiting on an answer').querySelector('button')!.click(); });
+    expect(document.querySelector('[role=dialog]')?.textContent).toContain('Oak Mill');
+    expect(save).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+  });
 });
