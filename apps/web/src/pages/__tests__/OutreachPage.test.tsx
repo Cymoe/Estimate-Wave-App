@@ -403,17 +403,16 @@ describe('the Outreach page', () => {
     narrowScreen = mobile;
     authUser = { id: 'u1', role: 'staff' };
     businessList();
-    const page = await render('/outreach/l1');
-    const switchView = async () => {
-      const links = page.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Outreach views"] a');
-      expect(links).toHaveLength(1);
-      await act(async () => links[0].click());
+    const page = await render('/outreach/l1', true);
+    const switchView = async (name: string) => {
+      const link = Array.from(page.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Outreach views"] a')).find((a) => a.textContent === name)!;
+      await act(async () => link.click());
       await flush();
     };
-    await switchView();
+    await switchView('Calls');
     expect(mockCalls.list).toHaveBeenCalledWith('o1', expect.objectContaining({ tab: 'call', trade: 'commercial hvac' }));
     expect(page.querySelector('[data-testid="outreach-calls"]')).not.toBeNull();
-    await switchView();
+    await switchView('Companies');
     expect(path).toBe('/outreach/l1');
     expect(page.querySelector(mobile ? '[data-testid="prospect-call"]' : '[data-testid="contact-row"]')).not.toBeNull();
     expect(mockCalls.log).not.toHaveBeenCalled();
@@ -451,6 +450,20 @@ describe('the Outreach page', () => {
     await act(async () => type(page.querySelector<HTMLInputElement>('[data-testid="filter-controls"] input')!, 'lee'));
     await flush();
     expect(labels()).toEqual(['Next']);
+  });
+
+  it.each([false, true])('shows no Calls switch outside Webb Leads, and an old calls link still leads back to the lists (mobile %s)', async mobile => {
+    narrowScreen = mobile;
+    authUser = { id: 'u1', role: 'staff' };
+    lists = [list];
+    contacts = twoContacts();
+    const views = 'nav[aria-label="Outreach views"]';
+    const page = await render('/outreach');
+    expect(page.querySelector('[data-testid="outreach-page"]')).not.toBeNull();
+    expect(page.querySelector(views)).toBeNull();
+    const old = await render('/outreach?view=calls');
+    const back = old.querySelectorAll<HTMLAnchorElement>(`${views} a`);
+    expect(Array.from(back).map((a) => [a.textContent, a.getAttribute('href')])).toEqual([['Lists', '/outreach']]);
   });
 
   it('keeps ordinary Outreach users out of staff calling tools even with a calls URL', async () => {
