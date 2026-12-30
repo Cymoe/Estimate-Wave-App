@@ -9,8 +9,8 @@ export function isWebbSales(org?: { id: string; webbSales?: boolean } | null) {
 }
 
 export const stageLabels: Record<SalesStage, string> = {
-  discovery: 'Discovery booked',
-  qualified: 'Qualified',
+  discovery: 'Meeting booked',
+  qualified: 'Good fit',
   pilot_proposed: 'Pilot proposed',
   pilot_paid: 'Pilot paid',
   pilot_active: 'Pilot underway',
