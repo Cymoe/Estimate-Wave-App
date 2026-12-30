@@ -41,8 +41,8 @@ h3 + p { margin-top: 12px; }
 /* The photo and header share the full width of the page. */
 .hero, footer, .example { color: white; background: var(--ink); }
 .hero { position: relative; isolation: isolate; }
-.rooftop, .hero::after { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-.rooftop { object-fit: cover; object-position: 65% center; }
+.hero-photo, .hero::after { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.hero-photo { object-fit: cover; object-position: 65% center; }
 .hero::after {
   content: '';
   background: linear-gradient(90deg, rgb(7 15 24 / 77%), rgb(8 15 23 / 59%) 34%, transparent 69%),
@@ -78,12 +78,16 @@ h1 span { color: var(--orange); }
 .more svg { width: 18px; height: 18px; }
 nav a, .more, .office, .button, .contact-options a, summary { transition: color .18s, background-color .18s, border-color .18s; }
 
-/* Four ways a job goes quiet. */
+/* Four pillars of the service. */
 #problems { padding-top: clamp(54px, 4.5vw, 78px); }
 .problems { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: clamp(38px, 3.15vw, 60px); }
 .problems article { padding-inline: clamp(20px, 2.35vw, 40px); border-left: 1px solid var(--line); }
 .problems article:first-child { border: 0; padding-left: 0; }
 .problems article:last-child { padding-right: 0; }
+.problems h3 { text-wrap: balance; }
+@media (min-width: 1101px) {
+  .problems h3 span { display: block; }
+}
 .problems svg { width: 42px; height: 42px; stroke-width: 2.35; margin-bottom: 18px; display: block; }
 .accent { stroke: #ed5a18; }
 
@@ -97,8 +101,22 @@ nav a, .more, .office, .button, .contact-options a, summary { transition: color 
 .steps li + li { margin-top: 25px; }
 .steps h3 { color: var(--ink); font-size: 20px; }
 .steps p { margin-top: 6px; }
-.example { padding: clamp(28px, 3.2vw, 55px); border-radius: 12px; }
-.log-header { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--orange); border-bottom: 1px solid #ffffff3b; padding-bottom: 20px; }
+.example { min-width: 0; padding: clamp(28px, 3.2vw, 55px); border-radius: 12px; }
+.log-header { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--orange); margin-bottom: 16px; }
+/* Native radio controls keep the four examples operable with a keyboard and without JS. */
+.samples { display: grid; position: relative; grid-template-columns: repeat(4, 1fr); }
+.samples input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.samples label {
+  display: grid; place-items: center; min-height: 46px; padding: 6px 2px; cursor: pointer;
+  font-size: 14px; font-weight: 700; text-align: center; color: #c6ced6;
+  border-bottom: 2px solid #ffffff35;
+}
+.samples label:hover { color: white; background: #ffffff0c; }
+.samples input:focus-visible + label { outline: 2px solid white; outline-offset: -3px; }
+.samples input:checked + label { color: white; background: #ffffff0f; border-color: var(--orange); }
+/* Share a grid cell so the buttons stay put when the note changes. */
+.call-note { grid-column: 1 / -1; grid-row: 2; visibility: hidden; }
+.samples input:checked + label + .call-note { visibility: visible; }
 .example h3 { font-size: clamp(24px, 2vw, 32px); margin-top: 26px; }
 .example p { color: #d6dbe0; font-size: 18px; line-height: 1.5; }
 dl { margin-top: 28px; }
@@ -167,7 +185,7 @@ dialog .contact-options svg { color: var(--rust); }
   .problems article:nth-child(odd) { border: 0; padding: 0 8% 0 0; }
   .problems article:nth-child(even) { padding: 0 0 0 8%; }
   .summary { max-width: 24em; }
-  .rooftop { object-position: 69% center; }
+  .hero-photo { object-position: 69% center; }
 }
 @media (max-width: 930px) {
   .wrap { width: 90%; }
@@ -180,10 +198,11 @@ dialog .contact-options svg { color: var(--rust); }
   .intro { padding-block: 65px 75px; }
   h1 { font-size: 7.6vw; }
   .summary { max-width: 22em; font-size: 17px; }
-  .rooftop { object-position: 74% center; }
-  .hero::after { background: linear-gradient(90deg, #07101adb, #07101a95 40%, transparent 74%), linear-gradient(#07101aa6, transparent 25%); }
+  .hero-photo { object-position: 74% center; }
+  .hero::after { background: linear-gradient(90deg, #07101adb, #07101a99 54%, transparent 71%), linear-gradient(#07101aa6, transparent 25%); }
   .steps li { padding-left: 35px; }
   .steps li::before { content: counter(step, decimal-leading-zero); }
+  .samples label { font-size: 13px; }
   dl div { grid-template-columns: 1fr; gap: 4px; }
   .price span { display: block; }
   #faq { grid-template-columns: 1fr; gap: 48px; }
@@ -196,17 +215,17 @@ dialog .contact-options svg { color: var(--rust); }
   .masthead { min-height: 0; flex-wrap: wrap; gap: 0; padding-top: 12px; border: 0; }
   .masthead nav { width: 100%; order: 3; justify-content: space-between; gap: 4px; }
   .office { border: 0; padding-right: 0; font-size: 14px; }
-  .rooftop { object-position: 90% 10%; height: calc(98px + 57vw); top: 0; }
+  .hero-photo { object-position: 90% 10%; height: calc(98px + 57vw); top: 0; }
   .hero::after {
     height: calc(98px + 57vw);
-    background: linear-gradient(#0d1721e6, #0d1721b3 25%, transparent 48%, #0d172133 62%, #0d1721);
+    background: linear-gradient(#0d1721e6, #0d1721b3 25%, transparent 48%, #0d172133 59%, #0d1721cb 75%, #0d1721);
   }
   .intro { padding: clamp(113px, 34vw, 235px) 0 49px; }
   .label { font-size: 11px; gap: 10px; letter-spacing: .09em; }
   .label::before { width: 28px; height: 2px; }
   h1 { font-size: min(12.3vw, 75px); line-height: 1.055; margin-block: 14px 17px; }
   .summary { max-width: 29em; font-size: 17px; }
-  .actions { gap: 24px; margin-top: 25px; }
+  .actions { gap: 20px; margin-top: 25px; flex-wrap: wrap; }
   .button, .more { font-size: 15px; min-height: 50px; gap: 10px; }
   .button { padding: 14px 18px; }
   .more { gap: 7px; }
@@ -224,6 +243,10 @@ dialog .contact-options svg { color: var(--rust); }
   .closing { gap: 22px; }
   .contact-options p { font-size: 16px; }
   .footline { flex-wrap: wrap; row-gap: 8px; }
+}
+@media (min-width: 741px) and (max-width: 930px), (max-width: 424px) {
+  .samples { grid-template-columns: repeat(2, 1fr); }
+  .call-note { grid-row: 3; }
 }
 @media (max-width: 560px) {
   .problems { grid-template-columns: 1fr; }
