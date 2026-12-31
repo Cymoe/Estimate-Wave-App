@@ -194,6 +194,34 @@ it('pre-foreclosure is a list like the others: its next sale, a preview, and sav
   expect(create).toHaveBeenCalledWith('o1', definition, expect.stringContaining('Pre-foreclosure'));
 });
 
+it('says when a list is saved already: open that one, or save another copy anyway', async () => {
+  const definition = { county: 'Midland', who: 'wholesale', wholesale: 'pre_foreclosure' };
+  const mine = { id: 'mine', title: 'July auction', who: 'wholesale', rowCount: 27, done: 0, truncated: false, createdAt: '2026-12-22T12:00:00Z' };
+  // The same kind of list in another county, or of other records, is another list.
+  savedLists = [{ ...mine, id: 'odessa', definition: { ...definition, county: 'Ector' } }, { ...mine, id: 'tax', definition: { ...definition, wholesale: 'tax' } }];
+  const look = async () => {
+    await act(async () => at('wholesale-pre_foreclosure')!.click());
+    await click('Save list');
+  };
+  await show('/outreach?sellers=1&view=wholesale');
+  await look();
+  expect(create).toHaveBeenCalledTimes(1);
+  // Renamed or not, the one from the same filter is found.
+  savedLists = [{ ...mine, definition: { wholesale: 'pre_foreclosure', who: 'wholesale', county: 'Midland' } }];
+  await show('/outreach?sellers=1&view=wholesale');
+  await look();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(at('same-list')!.textContent).toContain('You already have this listJuly auction · 27 owners');
+  await click('Save another copy');
+  expect(create).toHaveBeenCalledTimes(2);
+  await show('/outreach?sellers=1&view=wholesale');
+  await look();
+  await click('Open it');
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(at('same-list')).toBeNull();
+  expect(document.body.textContent).toContain('July auction');
+});
+
 it('points to the Auction page when no homes are in yet', async () => {
   noneposted = true;
   await show('/outreach?sellers=1&view=wholesale');

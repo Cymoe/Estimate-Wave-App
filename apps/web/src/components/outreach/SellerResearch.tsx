@@ -137,6 +137,7 @@ export function SellerResearch() {
           organizationId={organizationId}
           start={start}
           onClose={() => setStart(null)}
+          onOpenList={(id) => navigate(`/outreach/${id}`)}
           onSave={async (definition, title) => {
             const made = await outreachAPI.create(organizationId, definition, title);
             rememberList(made.listId);

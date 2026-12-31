@@ -271,8 +271,9 @@ const Empty: React.FC<{ cell: OutreachCell; onRetry?: () => void; noneText?: str
         );
       const cut = foundNothing(cell);
       return (
-        <span className="flex items-start gap-2 min-w-0">
-          <span className="min-w-0 flex-1">
+        // The button goes under the words when the column is narrow, rather than over them.
+        <span className={cut ? 'flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0' : 'flex items-start gap-2 min-w-0'}>
+          <span className={cut ? 'min-w-0' : 'min-w-0 flex-1'}>
             {cut ? <span className="text-gray-500 whitespace-nowrap">{cutShort(cell) ? 'Nothing found yet' : 'Nothing found'}</span> : <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" /> <span className="truncate">Lookup failed</span>
             </span>}
