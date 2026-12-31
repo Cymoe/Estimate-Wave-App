@@ -9,6 +9,8 @@ import { countyOf, useCounty } from './county';
 import { CountySwitch } from './CountySwitch';
 import { LandFilters } from './LandFilters';
 import { landTotals } from './listsStore';
+import { AlreadyHaveList } from './AlreadyHaveList';
+import { findSameList, type Listed } from './sameList';
 
 const field = 'w-full bg-[#1A1A1A] border border-[#333333] px-3 text-white text-base md:text-sm focus:outline-none focus:border-[#336699]';
 const primary = 'px-4 py-2 text-sm font-medium bg-[#336699] hover:bg-[#2a5580] text-white disabled:opacity-50';
@@ -39,13 +41,15 @@ export const AskListSheet: React.FC<{
   onClose: () => void;
   /** Save the built list; the page closes the sheet and opens the list once it exists (its first owners in, the rest arriving live). */
   onSave: (definition: OutreachDefinition, title: string) => Promise<void>;
+  /** Close the sheet and open a list the company already has. */
+  onOpenList: (listId: string) => void;
   /** Jump to a preset preview. Staff seller filters use their own county and reopen in place for edits. */
   start?: { preset: Preset; sellerFilters?: boolean } | null;
   /** A saved land list opens the filters directly, in the list's own county. */
   savedLand?: OutreachDefinition | null;
   /** The company's working county, from the server. */
   savedCounty?: string;
-}> = ({ open, organizationId, onClose, onSave, start, savedLand, savedCounty }) => {
+}> = ({ open, organizationId, onClose, onSave, onOpenList, start, savedLand, savedCounty }) => {
   const [ask, setAsk] = useState('');
   /** Which county the lists are of: the company's working county, the same one the empty page's cards use. */
   const [workingCounty, setCounty] = useCounty(organizationId, savedCounty);
@@ -62,6 +66,9 @@ export const AskListSheet: React.FC<{
   const [built, setBuilt] = useState<Built | null>(null);
   const [cannot, setCannot] = useState<{ explanation: string; suggestion?: { definition: OutreachDefinition; title: string } } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The list the company already has from this same filter, shown in place of Save. */
+  const [twin, setTwin] = useState<Listed>();
+  useEffect(() => setTwin(undefined), [open, built?.definition]);
   /**
    * The choices or one list. A list picked (here or from a card on the page) takes the sheet at once, with
    * its name and empty rows filling in as the count arrives, instead of the choices flashing first.
@@ -217,11 +224,19 @@ export const AskListSheet: React.FC<{
     }
   };
 
-  const save = async () => {
+  const save = async (anotherCopy = false) => {
     if (!built) return;
+    const mine = asking.current;
     setBusy('save');
     setError(null);
     try {
+      const same = anotherCopy ? undefined : await findSameList(organizationId, built.definition);
+      if (mine !== asking.current) return;
+      if (same) {
+        setTwin(same);
+        setBusy(null);
+        return;
+      }
       await onSave(built.definition, built.title.trim() || defaultTitle(built.definition));
     } catch (err) {
       setError(err instanceof Error ? err.message : "The list couldn't be saved");
@@ -467,15 +482,21 @@ export const AskListSheet: React.FC<{
             )}
             {/* The name and Save sit at the very bottom of the sheet, and stay in view however long the first look is. */}
             <div className="sticky bottom-0 !mt-auto -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] flex items-end gap-3">
+              {twin ? (
+                <AlreadyHaveList list={twin} busy={busy !== null} onOpen={() => onOpenList(twin.id)} onSaveAnyway={() => void save(true)} />
+              ) : (
+                <>
               <div className="flex-1 min-w-0 space-y-1">
                 <label className="block text-xs font-medium text-gray-400 uppercase tracking-wider" htmlFor="outreach-title">
                   List title
                 </label>
                 <input id="outreach-title" value={built.title} onChange={(e) => setBuilt({ ...built, title: e.target.value })} className={`${field} min-h-[44px]`} maxLength={50} />
               </div>
-              <button type="button" onClick={save} disabled={busy !== null || built.count === 0} className={`${primary} min-h-[44px] shrink-0`}>
+              <button type="button" onClick={() => void save()} disabled={busy !== null || built.count === 0} className={`${primary} min-h-[44px] shrink-0`}>
                 {busy === 'save' ? 'Saving…' : savedLand ? 'Save as new list' : 'Save list'}
               </button>
+                </>
+              )}
             </div>
               </>
             )}

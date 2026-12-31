@@ -1,8 +1,10 @@
 import { useContext, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, ArrowUpRight, Building2, Copy, Compass, Globe2, Home, MapPin, Search, Store, X } from 'lucide-react';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { COUNTIES } from '../components/outreach/presets';
+import { AlreadyHaveList } from '../components/outreach/AlreadyHaveList';
+import { findSameList, type Listed } from '../components/outreach/sameList';
 import { Dictate } from '../components/scout/Dictate';
 import { ScoutLibrary } from '../components/scout/ScoutLibrary';
 import { WeeklyResearch } from '../components/scout/WeeklyResearch';
@@ -54,6 +56,9 @@ function Workspace({ org }: { org: string }) {
   const [busy, setBusy] = useState<'preview' | 'save'>();
   const [title, setTitle] = useState('');
   const [saved, setSaved] = useState('');
+  /** A list the company already has from this same search. */
+  const [twin, setTwin] = useState<Listed>();
+  const navigate = useNavigate();
   const [message, setMessage] = useState('');
   const [manual, setManual] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
@@ -79,7 +84,7 @@ function Workspace({ org }: { org: string }) {
   }, [org, restart]);
 
   function reset(text: string) {
-    setPrompt(text); setAnswer(undefined); setMessage(''); setManual(''); setSaved('');
+    setPrompt(text); setAnswer(undefined); setMessage(''); setManual(''); setSaved(''); setTwin(undefined);
   }
   function reuse(l: OutreachListSummary) {
     const brief = l.scout ?? l.scoutSearch;
@@ -115,11 +120,14 @@ function Workspace({ org }: { org: string }) {
       setMessage('Could not preview this search. Check your connection and try again.');
     } finally { setBusy(undefined); }
   }
-  async function save() {
+  async function save(anotherCopy = false) {
     if (!answer?.ok || !answer.count || !title.trim() || saved || saving.current) return;
     saving.current = true;
     setBusy('save'); setMessage('');
     try {
+      // A retry of a save that may have gone through sends the same request again, which can't make a second list.
+      const same = anotherCopy || token.current ? undefined : await findSameList(org, answer.definition);
+      if (same) { setTwin(same); return; }
       token.current ||= newRequestId();
       const result = await outreachAPI.create(org, answer.definition, title.trim(), {
         prompt, criteria: (answer.explanation.trim() || answer.title).slice(0, 2000), requestId: token.current,
@@ -185,10 +193,11 @@ function Workspace({ org }: { org: string }) {
           {answer.count > 0 ? <>
             <ul>{answer.preview.map(row => <li key={row.key}><strong>{row.name}</strong><span>{row.why}</span></li>)}</ul>
             <p>Saving adds the search and {answer.count.toLocaleString()} prospects to Outreach. No emails are created or sent.</p>
-            {saved ? <Link to={'/outreach/'+saved} className="sc-link" role="status">Saved · Open in Outreach <ArrowUpRight size={18}/></Link> :
+            {!saved && twin ? <AlreadyHaveList list={twin} busy={!!busy} onOpen={() => navigate('/outreach/'+twin.id)} onSaveAnyway={() => void save(true)}/> :
+              saved ? <Link to={'/outreach/'+saved} className="sc-link" role="status">Saved · Open in Outreach <ArrowUpRight size={18}/></Link> :
               <div className="sc-save">
                 <label>List name<input maxLength={100} disabled={!!busy} value={title} onChange={e => setTitle(e.target.value)}/></label>
-                <button disabled={!title.trim() || !!busy} className="sc-primary" onClick={save}>{busy === 'save' ? 'Saving…' : 'Save to Outreach'}<ArrowRight size={17}/></button>
+                <button disabled={!title.trim() || !!busy} className="sc-primary" onClick={() => void save()}>{busy === 'save' ? 'Saving…' : 'Save to Outreach'}<ArrowRight size={17}/></button>
               </div>}
           </> : <p>Try fewer filters or a different county.</p>}
         </>}

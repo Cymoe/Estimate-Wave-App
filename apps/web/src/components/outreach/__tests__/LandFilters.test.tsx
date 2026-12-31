@@ -13,7 +13,7 @@ const preview = jest.fn(async () => ({
   }],
 }));
 const save = jest.fn(async () => {});
-jest.mock('../../../lib/api', () => ({ outreachAPI: { preview: (...args: unknown[]) => preview(...(args as [])) } }));
+jest.mock('../../../lib/api', () => ({ outreachAPI: { lists: async () => [], preview: (...args: unknown[]) => preview(...(args as [])) } }));
 
 let root: Root;
 const button = (text: string) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim().startsWith(text))!;
@@ -21,7 +21,7 @@ const click = async (text: string) => act(async () => button(text).click());
 const field = (name: string) => document.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
 async function open(county = 'Midland') {
   root = createRoot(document.createElement('div'));
-  await act(async () => root.render(<AskListSheet open organizationId="o1" savedCounty={county} onClose={() => {}} onSave={save} />));
+  await act(async () => root.render(<AskListSheet open organizationId="o1" savedCounty={county} onClose={() => {}} onSave={save} onOpenList={() => {}} />));
   await click('Land');
 }
 afterEach(() => {

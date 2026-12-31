@@ -10,7 +10,7 @@ jest.mock('../../components/layouts/DashboardLayout', () => ({
   OrganizationContext: jest.requireActual<typeof import('react')>('react').createContext(null),
 }));
 jest.mock('../../lib/api', () => ({
-  outreachAPI: { watchLists: jest.fn(), scoutCounties: jest.fn(), interpret: jest.fn(), create: jest.fn(),
+  outreachAPI: { watchLists: jest.fn(), scoutCounties: jest.fn(), interpret: jest.fn(), create: jest.fn(), lists: jest.fn(),
     watchScoutWeekly: jest.fn(), configureScoutWeekly: jest.fn() },
 }));
 
@@ -37,6 +37,7 @@ beforeEach(() => {
   api.watchScoutWeekly.mockImplementation((_org, update) => { update(null); return jest.fn(); });
   api.scoutCounties.mockResolvedValue({ county: 'Midland', readyCounties: ['Ector'] });
   api.interpret.mockResolvedValue(result);
+  api.lists.mockResolvedValue([]);
   api.create.mockResolvedValue({ listId: 'new-list', rowCount: 2, added: 2, truncated: false });
 });
 
@@ -85,6 +86,17 @@ it('previews county matches and only creates an Outreach list after explicit sav
   });
   expect(document.querySelector('a[href="/outreach/new-list"]')?.textContent).toContain('Open in Outreach');
   expect(button('Save to Outreach')).toBeUndefined();
+});
+
+it('says when the same search is saved already, and saves another copy only when asked', async () => {
+  api.lists.mockResolvedValue([{ ...research, id: 'mine', title: 'My investors', definition: { who: 'investor', minRentals: 3, county: 'Midland' } }]);
+  await preview();
+  await click('Save to Outreach');
+  expect(api.create).not.toHaveBeenCalled();
+  expect(document.querySelector('[data-testid="same-list"]')?.textContent).toContain('You already have this listMy investors · 25 owners');
+  await click('Save another copy');
+  expect(api.create).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('a[href="/outreach/new-list"]')).not.toBeNull();
 });
 
 it('reuses the same request ID when retrying an unconfirmed save', async () => {

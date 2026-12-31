@@ -1960,6 +1960,12 @@ const OutreachLists: React.FC = () => {
           setStart(null);
         }}
         onSave={saveList}
+        onOpenList={(id) => {
+          setAsking(false);
+          setSavedLand(null);
+          setStart(null);
+          pickList(id);
+        }}
       />
       {lookupDialog}
       {confirmDialog}
