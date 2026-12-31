@@ -35,6 +35,10 @@ The script requests a temporary public key then submits a sealed batch. The owne
 
 For explicit edits to existing research drafts use the same trusted main command with `--edit-drafts`. Supply the exact original request including original CSV bytes and an additional `edits` array of objects containing only Prospect, Email, Subject and Body. Use the original names and recipients. This mode only updates matching first drafts in review. It checks the entire saved list against the original import or the requested result and refuses stale or scheduled records. On conflict stop for review. Never reimport as a workaround. The count verified includes unchanged rows. No approval or scheduling is part of editing drafts.
 
+## Making a real estate account
+
+Only on the owner's explicit request, and only after the backend is live, run `node apps/web/scripts/research-list.mjs --real-estate-account` on clean trusted main with a private 0600 JSON file on stdin holding only `company` (the display name). It makes the account for the platform owner, with Outreach on and an empty wallet, or confirms the one already there. It never changes another kind of company. The owner moves lists in the app: My lists → Bring lists over. Never put the account's name in this repository or a log.
+
 ## Loading a call list into Outreach
 
 Staff work from Outreach. The company list and Outreach → Calls share call records. Use the Prospects importer below once for both views. Never create a second Outreach list for the same batch.

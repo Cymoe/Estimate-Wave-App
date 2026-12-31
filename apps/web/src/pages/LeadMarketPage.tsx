@@ -343,6 +343,7 @@ function PermitsCard() {
 function NewCompanyDialog({ trades, onClose, onSaved }: { trades: Trade[]; onClose: () => void; onSaved: () => void }) {
   const [draft, setDraft] = useState({ name: '', ownerEmail: '', phone: '', city: '', state: '' });
   const [leadTrades, setLeadTrades] = useState<string[]>([]);
+  const [realEstate, setRealEstate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const set = (key: keyof typeof draft) => (e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, [key]: e.target.value });
@@ -351,7 +352,7 @@ function NewCompanyDialog({ trades, onClose, onSaved }: { trades: Trade[]; onClo
     setSaving(true);
     setError(null);
     try {
-      await marketplaceAPI.createCompany({ ...draft, leadTrades });
+      await marketplaceAPI.createCompany({ ...draft, ...(realEstate ? { accountType: 'real_estate' } : { leadTrades }) });
       onSaved();
       onClose();
     } catch (err) {
@@ -366,6 +367,15 @@ function NewCompanyDialog({ trades, onClose, onSaved }: { trades: Trade[]; onClo
         <Field label="Company name">
           <input value={draft.name} onChange={set('name')} className={input} autoFocus required />
         </Field>
+        <div className="mb-4">
+          <div role="group" aria-label="Kind of company" className="grid grid-cols-2 rounded border border-[#333] overflow-hidden">
+            {([[false, 'Construction'], [true, 'Real estate']] as const).map(([value, label]) => (
+              <button key={label} type="button" aria-pressed={realEstate === value} onClick={() => setRealEstate(value)}
+                className={`min-h-[44px] text-sm ${realEstate === value ? 'bg-[#336699] text-white' : 'text-gray-300 hover:bg-[#222]'}`}>{label}</button>
+            ))}
+          </div>
+          {realEstate && <p className="mt-2 text-xs text-gray-400">Finds owners to buy from. You can open it right away, with your own lists, deals and buyers.</p>}
+        </div>
         <Field label="Owner's email">
           <input
             type="email"
@@ -386,9 +396,9 @@ function NewCompanyDialog({ trades, onClose, onSaved }: { trades: Trade[]; onClo
             <input value={draft.state} onChange={set('state')} className={input} />
           </Field>
         </div>
-        <Field label="Buys leads for">
+        {!realEstate && <Field label="Buys leads for">
           <TradePicker trades={trades} value={leadTrades} onChange={setLeadTrades} />
-        </Field>
+        </Field>}
         {error && <p className="text-sm text-red-400 mb-3">{error}</p>}
         <button type="submit" disabled={saving || !draft.name.trim()} className={`${primary} w-full`}>
           {saving ? 'Adding…' : 'Add company'}

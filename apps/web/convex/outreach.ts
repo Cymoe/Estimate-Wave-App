@@ -3081,7 +3081,7 @@ export const setCounty = mutation({
 });
 
 /** A lookup someone asked for that hasn't landed yet: its answer (and its charge) is on the way. */
-const lookingUp = (c: Doc<"outreachContacts">) => Object.values(cellsOf(c)).some((cell) => cell?.status === "running" && cell.requestedBy !== undefined);
+export const lookingUp = (c: Doc<"outreachContacts">) => Object.values(cellsOf(c)).some((cell) => cell?.status === "running" && cell.requestedBy !== undefined);
 
 /**
  * An owner that stays whatever is deleted: now a lead (one still in Leads) or a client, tracked there; or one being

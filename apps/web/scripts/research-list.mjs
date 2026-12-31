@@ -147,6 +147,14 @@ export async function researchRequest(raw, mode, send) {
     if (!receipt || (raw.contacts && (receipt[1] !== String(raw.contacts.length) || receipt[2] !== receipt[1]))) throw Error();
     return result;
   }
+  if (mode === "--real-estate-account") {
+    const company = raw.company?.trim();
+    if (!company || company.length > 100 || Object.keys(raw).length !== 1) throw Error();
+    const key = JSON.parse(readPacket(await send(), "Research key "));
+    const result = await send(await seal(key, { realEstateAccount: { company } }));
+    if (!/^Research account (created|existing) verified$/.test(result)) throw Error();
+    return result;
+  }
   const weekly = mode?.startsWith("--weekly-");
   if (weekly) validateWeekly(mode, raw, true);
   const reply = mode === "--weekly-due" ? await replyKey() : null;
@@ -204,7 +212,7 @@ async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
   const privateOutput = mode === "--weekly-due" || privateProspectModes.has(mode);
-  const restricted = mode?.startsWith("--weekly-") || privateOutput;
+  const restricted = mode?.startsWith("--weekly-") || mode === "--real-estate-account" || privateOutput;
   if (restricted) privateFile(0);
   if (privateOutput) privateFile(1);
   const raw = JSON.parse(readFileSync(0, "utf8"));

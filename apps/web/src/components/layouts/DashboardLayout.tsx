@@ -6,6 +6,8 @@ import { QuickCreateMenu } from '../common/QuickCreateMenu';
 import { useAuth } from '../../contexts/AuthContext';
 import { isStaff } from '../../lib/roles';
 import { isWebbSales, WEBB_TODAY } from '../../lib/webbSales';
+import { isRealEstate, realEstateHome } from '../../lib/realEstate';
+import { RealEstateLayout } from './RealEstateLayout';
 import { WebbSalesLayout } from './WebbSalesLayout';
 import { industriesAPI, organizationsAPI } from '../../lib/api';
 import { TRADES_CHANGED } from '../settings/TradesEditor';
@@ -39,6 +41,8 @@ export interface DashboardOrganization {
   industry_id?: string;
   sales_mode?: boolean;
   webbSales?: boolean;
+  /** 'real_estate', or nothing for a construction company. */
+  accountType?: string;
 }
 
 
@@ -46,6 +50,8 @@ export interface DashboardOrganization {
 export const OrganizationContext = createContext<{ 
   selectedOrg: DashboardOrganization;
   setSelectedOrg: (org: DashboardOrganization) => void;
+  /** Their real estate account, once there is one: the pages about sellers live there and nowhere else. */
+  realEstate?: DashboardOrganization;
 }>({ 
   selectedOrg: { id: '', name: 'Loading...', industry: 'General Construction' }, 
   setSelectedOrg: () => {} 
@@ -142,24 +148,30 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
   const [loadedFor, setLoadedFor] = useState<string>();
   const currentUserLoaded = loadedFor === user?.id;
   const sales = currentUserLoaded && isStaff(user) && isWebbSales(selectedOrg);
+  const realEstate = currentUserLoaded && isRealEstate(selectedOrg);
+  const realEstateOrg = organizations.find(isRealEstate);
 
   // Switching from a list, drawer or notification must never carry that company's
-  // record ID into the sales workspace. Only the authenticated list sets the flag.
+  // record ID into the sales workspace or the real estate account. Only the authenticated list sets the flag.
   const chooseOrg = useCallback((next: DashboardOrganization) => {
     const confirmed = organizations.find(o => o.id === next.id);
     const webbSales = isStaff(user) && confirmed?.webbSales === true;
-    if (next.id !== selectedOrg.id && webbSales) {
+    const accountType = confirmed?.accountType;
+    // An alert about one of the real estate account's own leads opens that lead there.
+    const lead = location.pathname === '/leads' && new URLSearchParams(location.search).has('lead');
+    const home = webbSales ? WEBB_TODAY : isRealEstate(confirmed) && !lead ? realEstateHome(isStaff(user)) : null;
+    if (next.id !== selectedOrg.id && home) {
       localStorage.setItem('selectedOrgId', next.id);
       setIsMobileMenuOpen(false);
       setIsCreateMenuOpen(false);
       setShowActivityPanel(false);
       setIsProjectsSidebarOpen(false);
       startTransition(() => {
-        setSelectedOrg({ ...next, webbSales });
-        navigate(WEBB_TODAY, { replace: true });
+        setSelectedOrg({ ...next, webbSales, accountType });
+        navigate(home, { replace: true });
       });
-    } else setSelectedOrg({ ...next, webbSales });
-  }, [organizations, user, selectedOrg.id, navigate]);
+    } else setSelectedOrg({ ...next, webbSales, accountType });
+  }, [organizations, user, selectedOrg.id, navigate, location.pathname, location.search]);
 
   // Load user's organizations
   useEffect(() => {
@@ -184,6 +196,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
           // Sales mode: red line, cap, pricing options and commission on estimates (Settings → General).
           sales_mode: org.salesMode === true,
           webbSales: isStaff(user) && isWebbSales(org),
+          accountType: org.accountType,
         }));
         
         
@@ -345,7 +358,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
 
   // The org's real projects, for the sidebar shortcuts and the projects pane.
   const { projects: shortcutProjects, refresh: refreshShortcuts } = useProjectShortcuts(
-    currentUserLoaded && !sales && FEATURES.projects && selectedOrg?.id && selectedOrg.name !== 'Loading...' ? selectedOrg.id : undefined,
+    currentUserLoaded && !sales && !realEstate && FEATURES.projects && selectedOrg?.id && selectedOrg.name !== 'Loading...' ? selectedOrg.id : undefined,
   );
   // Pick up projects and expenses added or changed elsewhere.
   useEffect(() => {
@@ -486,10 +499,20 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
 
   if (sales) {
     return (
-      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg }}>
+      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg, realEstate: realEstateOrg }}>
         <WebbSalesLayout selectedOrg={selectedOrg} organizations={organizations} chooseOrg={chooseOrg}>
           {children}
         </WebbSalesLayout>
+      </OrganizationContext.Provider>
+    );
+  }
+
+  if (realEstate) {
+    return (
+      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg, realEstate: selectedOrg }}>
+        <RealEstateLayout selectedOrg={selectedOrg} organizations={organizations} chooseOrg={chooseOrg}>
+          {children}
+        </RealEstateLayout>
       </OrganizationContext.Provider>
     );
   }
@@ -519,7 +542,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({ children, full
   
   return (
     <>
-      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg }}>
+      <OrganizationContext.Provider value={{ selectedOrg, setSelectedOrg: chooseOrg, realEstate: realEstateOrg }}>
         <MobileMenuContext.Provider value={{ isMobileMenuOpen, setIsMobileMenuOpen }}>
           <MobileCreateMenuContext.Provider value={{ isCreateMenuOpen, setIsCreateMenuOpen }}>
             <LayoutContext.Provider value={{ 

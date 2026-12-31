@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
 import { prospectGuide } from '../lib/prospectGuide';
 import { isWebbSales } from '../lib/webbSales';
+import { isRealEstate, RE_BRING } from '../lib/realEstate';
+import { BringLists } from '../components/outreach/BringLists';
 import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
@@ -14,7 +16,7 @@ import { OrganizationContext } from '../components/layouts/DashboardLayout';
 import { outreachAPI, type OutreachChanges, type OutreachContact, type OutreachContacts, type OutreachDefinition, type OutreachField, type OutreachListSummary, type OutreachProgress, type OutreachRowStatus, type ProviderBudget, type SourceRetry } from '../lib/api';
 import { countyOf, setReadyCounties } from '../components/outreach/county';
 import { AskListSheet } from '../components/outreach/AskListSheet';
-import { LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
+import { LandDeals, LandWorkspace, type LandView } from '../components/outreach/LandWorkspace';
 import { ListStarter } from '../components/outreach/ListStarter';
 import type { Preset } from '../components/outreach/presets';
 import { SellerResearch } from '../components/outreach/SellerResearch';
@@ -338,11 +340,25 @@ const LoadingRows: React.FC<{ label: string; rows?: number }> = ({ label, rows =
 const OutreachPage: React.FC = () => {
   const { user } = useAuth();
   const location = useLocation();
-  const { selectedOrg } = useContext(OrganizationContext);
+  const { selectedOrg, setSelectedOrg, realEstate } = useContext(OrganizationContext);
   const view = new URLSearchParams(location.search).get('view');
   if (isWebbSales(selectedOrg) && isStaff(user) && /^\/outreach\/?$/.test(location.pathname) &&
       !isSellerResearch(user, location) && (view === 'today' || view === 'pipeline')) {
     return <SalesWorkspaceView key={selectedOrg.id} org={selectedOrg.id} view={view} />;
+  }
+  if (isRealEstate(selectedOrg) && /^\/outreach\/?$/.test(location.pathname) && !isSellerResearch(user, location)) {
+    if (view === 'deals') return <LandDeals key={selectedOrg.id} organizationId={selectedOrg.id} sender={user?.name} />;
+    if (view === 'bring' && user?.role === 'super_admin') return <BringLists key={selectedOrg.id} organizationId={selectedOrg.id} />;
+  }
+  // An older link to the seller pages, opened in another company: they live in the real estate account now.
+  if (isSellerResearch(user, location) && realEstate && !isRealEstate(selectedOrg)) {
+    return (
+      <div className="p-4 md:p-6 space-y-4 max-w-xl" data-testid="in-real-estate">
+        <h1 className="text-2xl font-semibold text-white">This is in your real estate account</h1>
+        <p className="text-sm text-gray-400">Seller lists, filters and cash buyers are kept in {realEstate.name}.</p>
+        <button type="button" onClick={() => setSelectedOrg(realEstate)} className="min-h-[44px] px-5 rounded bg-[#336699] hover:bg-[#2a5580] text-sm font-medium text-white">Open {realEstate.name}</button>
+      </div>
+    );
   }
   if (isOutreachCalls(user, location)) {
     return (
@@ -357,7 +373,7 @@ const OutreachPage: React.FC = () => {
 };
 
 const OutreachLists: React.FC = () => {
-  const { selectedOrg } = useContext(OrganizationContext);
+  const { selectedOrg, realEstate } = useContext(OrganizationContext);
   const organizationId = selectedOrg?.id || undefined;
   const { user } = useAuth();
   const { listId } = useParams<{ listId: string }>();
@@ -1466,6 +1482,13 @@ const OutreachLists: React.FC = () => {
                 Staff <ChevronDown className={`w-3.5 h-3.5 transition-transform ${staffOpen ? 'rotate-180' : ''}`} />
               </button>
               <div className={`${staffOpen ? 'flex' : 'hidden'} md:flex flex-wrap items-baseline gap-x-3`}>
+                {isRealEstate(selectedOrg) && user?.role === 'super_admin' && (
+                  <Link to={RE_BRING} className="text-[#7fb0e0] hover:text-white">
+                    Bring lists over
+                  </Link>
+                )}
+                {/* Until there's a real estate account to keep them in. */}
+                {!realEstate && <>
                 <Link to="/outreach?sellers=1&view=wholesale" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Wholesale lists
                 </Link>
@@ -1475,6 +1498,7 @@ const OutreachLists: React.FC = () => {
                 <Link to="/outreach?sellers=1" state={{ listId }} className="text-[#7fb0e0] hover:text-white">
                   Seller filters
                 </Link>
+                </>}
                 <Link to={`/outreach/sources${list ? `?list=${encodeURIComponent(list.id)}` : ''}`} className="text-[#7fb0e0] hover:text-white">
                   Data sources
                 </Link>
@@ -1823,6 +1847,10 @@ const OutreachLists: React.FC = () => {
       {data === null || lists === null ? (
         <LoadingRows label="Loading owners" />
       ) : lists.length === 0 && data.rows.length === 0 ? (
+        <>
+        {isRealEstate(selectedOrg) && user?.role === 'super_admin' && (
+          <Link to={RE_BRING} className="self-start inline-flex items-center min-h-[44px] px-5 rounded bg-[#336699] hover:bg-[#2a5580] text-sm font-medium text-white">Bring your lists over</Link>
+        )}
         <ListStarter
           organizationId={organizationId}
           savedCounty={data.county}
@@ -1831,6 +1859,7 @@ const OutreachLists: React.FC = () => {
             setAsking(true);
           }}
         />
+        </>
       ) : rows.length === 0 ? (
         <p className="text-sm text-gray-500" data-testid="nobody">
           {data.rows.length > 0 ? (

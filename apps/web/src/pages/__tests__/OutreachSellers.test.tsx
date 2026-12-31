@@ -37,6 +37,7 @@ jest.mock('../../hooks/useMediaQuery', () => ({ useMediaQuery: () => false }));
 jest.mock('../../components/layouts/DashboardLayout', () => ({
   OrganizationContext: jest.requireActual<typeof import('react')>('react').createContext({ selectedOrg: { id: 'o1' } }),
 }));
+const land = { id: 'land', name: 'Sample Land Co', industry: '', accountType: 'real_estate' };
 jest.mock('../../components/market/tools', () => ({ useTools: () => ({ unlocked }) }));
 jest.mock('../../components/market/WalletBar', () => ({}));
 jest.mock('../../lib/api', () => ({
@@ -55,17 +56,21 @@ jest.mock('../../lib/api', () => ({
 }));
 
 import OutreachPage from '../OutreachPage';
+import { OrganizationContext } from '../../components/layouts/DashboardLayout';
 
 let root: Root;
-async function show(path: string) {
+type Account = Parameters<typeof OrganizationContext.Provider>[0]['value'];
+async function show(path: string, account?: Account) {
   root = createRoot(document.body.appendChild(document.createElement('div')));
   await act(async () =>
     root.render(
       <MemoryRouter initialEntries={[path]}>
+        <OrganizationContext.Provider value={account ?? ({ selectedOrg: { id: 'o1' } } as Account)}>
         <Routes>
           <Route path="/outreach" element={<OutreachPage />} />
           <Route path="/outreach/:listId" element={<OutreachPage />} />
         </Routes>
+        </OrganizationContext.Provider>
       </MemoryRouter>
     )
   );
@@ -201,4 +206,41 @@ it('never shows the wholesale lists to a company admin', async () => {
   await show('/outreach?sellers=1&view=wholesale');
   expect(wholesaleLists).not.toHaveBeenCalled();
   expect(link('Wholesale lists')).toBeUndefined();
+});
+
+const inLand = { selectedOrg: land, setSelectedOrg: jest.fn(), realEstate: land };
+it('is the front page of a real estate account: the lists, best ones first, without the staff tabs', async () => {
+  await show('/outreach?sellers=1&view=wholesale', inLand);
+  expect(document.querySelector('h1')?.textContent).toBe('Find sellers');
+  expect(document.querySelector('nav[aria-label="Seller lists"]')).toBeNull();
+  const last = Array.from(document.querySelectorAll('[data-testid^="wholesale-"]')).pop()!;
+  expect(last.textContent).toContain('Divorce');
+  expect(last.querySelector('a')?.textContent).toBe('Ask the county for the list');
+  expect(link('Build my own filter')?.getAttribute('href')).toBe('/outreach?sellers=1');
+  await click('Land owners');
+  expect(preview).toHaveBeenCalledWith('land', expect.objectContaining({ who: 'land' }));
+});
+
+it('keeps seller pages out of the other companies once there is a real estate account, with a way to it', async () => {
+  const setSelectedOrg = jest.fn();
+  const other = { selectedOrg: { id: 'o1', name: 'Sample Roofing', industry: '' }, setSelectedOrg, realEstate: land };
+  await show('/outreach?sellers=1&view=cash', other);
+  expect(document.body.textContent).toContain('This is in your real estate account');
+  await click('Open Sample Land Co');
+  expect(setSelectedOrg).toHaveBeenCalledWith(land);
+  act(() => root.unmount());
+  await show('/outreach', other);
+  expect(link('Wholesale lists')).toBeUndefined();
+  expect(link('Data sources')).toBeTruthy();
+  expect(link('Bring lists over')).toBeUndefined();
+});
+
+it('offers to bring lists over to the owner only', async () => {
+  role = 'super_admin';
+  await show('/outreach', inLand);
+  expect(link('Bring lists over')?.getAttribute('href')).toBe('/outreach?view=bring');
+  act(() => root.unmount());
+  role = 'staff';
+  await show('/outreach', inLand);
+  expect(link('Bring lists over')).toBeUndefined();
 });

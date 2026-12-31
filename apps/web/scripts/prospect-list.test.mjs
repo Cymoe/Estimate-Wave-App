@@ -82,3 +82,16 @@ test("a failed readback, extra fields and oversized lists are refused", async ()
   await assert.rejects(researchRequest({ ...raw, sender: "x" }, "--prospects", channel(none)));
   await assert.rejects(researchRequest({ ...raw, csv: "x".repeat(44000) }, "--prospects", channel(none)));
 });
+
+test("a real estate account is made without its name showing anywhere public", async () => {
+  const calls = [], seen = [];
+  const make = ready => researchRequest({ company: "Private Land Co" }, "--real-estate-account", channel((name, input) => {
+    calls.push([name, input]);
+    return { state: "created", ready };
+  }, seen));
+  assert.equal(await make(true), "Research account created verified");
+  assert.deepEqual(calls, [["marketplace:realEstateAccount", { company: "Private Land Co" }]]);
+  assert(!seen.join().includes("Private Land"));
+  await assert.rejects(make(false));
+  await assert.rejects(researchRequest({ company: "X", ownerEmail: "a@b.example" }, "--real-estate-account", channel(() => ({ state: "created", ready: true }))));
+});

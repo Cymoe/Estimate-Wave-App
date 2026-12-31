@@ -59,6 +59,12 @@ export async function runResearch(key, envelope, invoke, { splitToday = false } 
     validateActivityResult(input.prospectActivity, result);
     return "sealed " + packet(await sealReply(replyTo, result));
   }
+  if (Object.hasOwn(input, "realEstateAccount")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || replyTo !== undefined) throw Error();
+    const { state, ready } = invoke("marketplace:realEstateAccount", input.realEstateAccount);
+    if (!["created", "existing"].includes(state) || ready !== true) throw Error();
+    return `account ${state} verified`;
+  }
   if (Object.hasOwn(input, "prospectList")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined || replyTo !== undefined) throw Error();
     const { importId, ...raw } = input.prospectList;
