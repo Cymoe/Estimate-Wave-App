@@ -195,6 +195,45 @@ describe("moving lists to it", () => {
     expect((await all()).map((c) => [c.name, c.here]).sort()).toEqual([["O0", false], ["O0", true], ["O1", false], ["O2", false]]);
   });
 
+  it("can be looked over again afterwards, and notices anything that didn't come along", async () => {
+    const { t, boss, old, list, owner, move, all } = await world();
+    const [a, b, roofs] = [await list("Land"), await list("Likely", "likely_seller"), await list("Roofs", "commercial")];
+    await owner("ALONE", [a, b], { phones: [phone("4325550101")], note: "Hi" });
+    const shared = await owner("SHARED", [b, roofs], { phones: [phone("4325550102", { dnc: true })], emails: [{ email: "no@owner.example", source: "x" }], status: "skip" });
+    await t.run(async (ctx) => {
+      await ctx.db.insert("emailOptOuts", { organizationId: old, email: "no@owner.example", at: AT, how: "reply" });
+      await ctx.db.insert("ownerTexts", { organizationId: old, contactId: shared, phone: "4325550102", userId: boss.userId, at: AT, outcome: "sent" });
+    });
+    await move([a, b]);
+    const look = async () => {
+      const pages = [];
+      let next: { at: number; cursor: string | null } | null = { at: 0, cursor: null };
+      while (next) {
+        const p: Awaited<ReturnType<typeof read>> = await read(next);
+        pages.push(p);
+        next = p.next;
+      }
+      const sum = (g: "seen" | "missing") => pages.reduce<Record<string, number>>((s, p) => { for (const [k, n] of Object.entries(p[g])) s[k] = (s[k] ?? 0) + n; return s; }, {});
+      return { progress: pages[0].progress, seen: sum("seen"), missing: sum("missing") };
+    };
+    const read = (at: { at: number; cursor: string | null }) => t.query(internal.moveLists.check, { company: "Sample Land Co", ...at });
+    const whole = { lists: 0, owners: 0, warnings: 0, skips: 0, texts: 0, deals: 0, optOuts: 0 };
+    expect(await look()).toEqual({ progress: { lists: 2, unfinished: 0, short: 0 }, seen: { owners: 2, phones: 2, emails: 1, notes: 1 }, missing: whole });
+    // Break each of them, and it says so.
+    const rows = await all();
+    await t.run(async (ctx) => {
+      const [copy, alone] = [rows.find((c) => c.name === "SHARED" && !c.here)!, rows.find((c) => c.name === "ALONE")!];
+      await ctx.db.patch(copy._id, { phones: [phone("4325550102")], status: "new" } as never);
+      await ctx.db.patch(alone._id, { organizationId: old });
+      await ctx.db.patch(a, { organizationId: old });
+      for (const x of await ctx.db.query("ownerTexts").collect()) if (x.contactId === copy._id) await ctx.db.delete(x._id);
+      for (const x of await ctx.db.query("emailOptOuts").collect()) if (x.organizationId !== old) await ctx.db.delete(x._id);
+    });
+    // The owner is missing from both of its lists.
+    expect((await look()).missing).toEqual({ ...whole, lists: 1, owners: 2, warnings: 1, skips: 1, texts: 1, optOuts: 1 });
+    await expect(t.query(internal.moveLists.check, { company: "Sample Builders", at: 0, cursor: null })).rejects.toThrow("No such");
+  });
+
   it("is only for the platform owner, and only into a real estate account", async () => {
     const { t, boss, old, land, list } = await world();
     const a = await list("Land");

@@ -10,6 +10,7 @@ import { validateActivityInput, validateActivityResult } from "./research-activi
 import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { todayReceipt, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { validateMovesInput, validateMovesResult } from "./research-moves.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 const repo = "Cymoe/Estimate-Wave-App";
@@ -122,6 +123,7 @@ const privateProspectModes = new Map([
   ["--replenish-hvac", ["replenishHvac", validateReplenishInput, validateReplenishResult]],
   ["--prospect-activity", ["prospectActivity", validateActivityInput, validateActivityResult]],
   ["--prospect-contacts", ["prospectContacts", validateContactInput, validateContactResult]],
+  ["--list-move-check", ["listMoveCheck", validateMovesInput, validateMovesResult]],
   ["--prospect-gaps", ["prospectGaps", validateGapInput, validateGapResult]],
 ]);
 

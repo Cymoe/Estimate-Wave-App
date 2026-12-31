@@ -5,6 +5,7 @@ import { validateActivityInput, validateActivityResult } from "./research-activi
 import { validateContactInput, validateContactReplyKey, validateContactResult, validateContactWrite } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { todayNotices, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { checkMoves, validateMovesInput, validateMovesResult } from "./research-moves.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -57,6 +58,14 @@ export async function runResearch(key, envelope, invoke, { splitToday = false } 
     validateActivityInput(input.prospectActivity);
     const result = invoke("prospects:dailyActivity", input.prospectActivity);
     validateActivityResult(input.prospectActivity, result);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
+  if (Object.hasOwn(input, "listMoveCheck")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
+    validateMovesInput(input.listMoveCheck);
+    validateContactReplyKey(replyTo);
+    const result = checkMoves(input.listMoveCheck, invoke);
+    validateMovesResult(null, result);
     return "sealed " + packet(await sealReply(replyTo, result));
   }
   if (Object.hasOwn(input, "realEstateAccount")) {

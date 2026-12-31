@@ -95,3 +95,21 @@ test("a real estate account is made without its name showing anywhere public", a
   await assert.rejects(make(false));
   await assert.rejects(researchRequest({ company: "X", ownerEmail: "a@b.example" }, "--real-estate-account", channel(() => ({ state: "created", ready: true }))));
 });
+
+test("a check of moved lists reads every page and seals its counts", async () => {
+  const calls = [], seen = [];
+  const counts = (owners, texts, next) => ({
+    progress: { lists: 2, unfinished: 0, short: 0 }, seen: { owners, phones: 1, emails: 0, notes: 0 },
+    missing: { lists: 0, owners: 0, warnings: 0, skips: 0, texts, deals: 0, optOuts: 0 }, next,
+  });
+  const pages = [counts(200, 0, { at: 0, cursor: "p2" }), counts(13, 1, { at: 1, cursor: null }), counts(4, 0, null)];
+  const result = JSON.parse(await researchRequest({ company: "Private Land Co" }, "--list-move-check", channel((name, input) => {
+    calls.push([name, input]);
+    return pages[calls.length - 1];
+  }, seen)));
+  assert.deepEqual(calls.map(c => c[1]), [{ at: 0, cursor: null }, { at: 0, cursor: "p2" }, { at: 1, cursor: null }].map(p => ({ company: "Private Land Co", ...p })));
+  assert(calls.every(c => c[0] === "moveLists:check"));
+  assert.deepEqual([result.seen.owners, result.seen.phones, result.missing.texts, result.progress.lists], [217, 3, 1, 2]);
+  assert(!seen.join().includes("Private Land"));
+  await assert.rejects(researchRequest({ company: "X", apply: true }, "--list-move-check", channel(() => pages[2])));
+});

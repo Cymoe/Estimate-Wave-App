@@ -39,6 +39,8 @@ For explicit edits to existing research drafts use the same trusted main command
 
 Only on the owner's explicit request, and only after the backend is live, run `node apps/web/scripts/research-list.mjs --real-estate-account` on clean trusted main with a private 0600 JSON file on stdin holding only `company` (the display name). It makes the account for the platform owner, with Outreach on and an empty wallet, or confirms the one already there. It never changes another kind of company. The owner moves lists in the app: My lists → Bring lists over. Never put the account's name in this repository or a log.
 
+When the owner asks whether moved lists arrived whole, use `--list-move-check` with the same private input and a new 0600 output file. It only reads, and returns counts; everything under `missing` should be 0.
+
 ## Loading a call list into Outreach
 
 Staff work from Outreach. The company list and Outreach → Calls share call records. Use the Prospects importer below once for both views. Never create a second Outreach list for the same batch.
