@@ -88,7 +88,7 @@ export const OpsLayout: React.FC<{ children: React.ReactNode }> = ({ children })
                     onClick={() => {
                       setOpen(false);
                       // The company side's home (Leads). The old dashboard is switched off and sends staff back to Ops.
-                      navigate(HOME_PATH);
+                      navigate(HOME_PATH, { state: { home: true } });
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2.5 text-sm text-gray-200 hover:bg-[#222] text-left"
                   >

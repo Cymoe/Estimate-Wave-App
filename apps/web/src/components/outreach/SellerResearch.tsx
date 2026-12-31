@@ -11,7 +11,11 @@ import { AskListSheet } from './AskListSheet';
 import { rememberList } from './listsStore';
 import { CashSales } from './CashSales';
 import { WholesaleLists } from './WholesaleLists';
-import type { Preset } from './presets';
+import { GROUPS, type Preset } from './presets';
+import { isRealEstate, RE_FILTER, RE_SELLERS } from '../../lib/realEstate';
+
+const ALL_LAND = GROUPS.find((g) => g.heading === 'Land')!.presets[0];
+const other = 'inline-flex items-center min-h-[44px] px-4 rounded border border-[#333] text-sm font-medium text-gray-200 [@media(hover:hover)]:hover:bg-[#222]';
 
 /** Staff research is per property. An Outreach list is a separate, company-owned list of eligible owners. */
 export function SellerResearch() {
@@ -24,7 +28,8 @@ export function SellerResearch() {
   // "preforeclosure" was a page of its own once: its list is one of these now.
   const wholesale = params.get('view') === 'wholesale' || params.get('view') === 'preforeclosure';
   const cash = params.get('view') === 'cash';
-  const [start, setStart] = useState<{ organizationId: string; preset: Preset; sellerFilters: true } | null>(null);
+  const [start, setStart] = useState<{ organizationId: string; preset: Preset; sellerFilters: boolean } | null>(null);
+  const home = isRealEstate(selectedOrg);
   const back = state?.listId ? `/outreach/${encodeURIComponent(state.listId)}` : '/outreach';
   const preview = (county: string, picked: ListKey[], minLists: number) => {
     if (!unlocked || !organizationId || picked.includes('pre_foreclosure')) return;
@@ -49,6 +54,13 @@ export function SellerResearch() {
   };
   return (
     <div className="p-4 md:p-6 space-y-5" data-testid="outreach-page">
+      {home ? !wholesale && (
+        <header className="space-y-1">
+          {!cash && <Link className="inline-flex items-center gap-2 min-h-10 text-sm text-[#7fb0e0] hover:text-white" to={RE_SELLERS}><ArrowLeft className="w-4 h-4" aria-hidden /> Find sellers</Link>}
+          <h1 className="text-2xl font-semibold text-white">{cash ? 'Buyers' : 'Build my own filter'}</h1>
+          <p className="text-sm text-gray-400">{cash ? 'People who look like they paid cash for a home. Look up the agent, then contact the agent or the buyer.' : 'Pick what matters. Tap a home to see its records.'}</p>
+        </header>
+      ) : (
       <header className="space-y-2">
         <nav className="flex items-center flex-wrap gap-x-4 text-sm text-[#7fb0e0]" aria-label="Seller research">
           <Link className="inline-flex items-center gap-2 min-h-10 hover:text-white" to={unlocked ? back : '/ops'}>
@@ -84,10 +96,15 @@ export function SellerResearch() {
           foreclosure have their own list under Wholesale lists.
         </p>}
       </header>
+      )}
       {cash ? (
         <CashSales organizationId={unlocked ? organizationId : undefined} />
       ) : wholesale ? (
         <WholesaleLists
+          heading={home && <header className="space-y-1">
+            <h1 className="text-2xl font-semibold text-white">Find sellers</h1>
+            <p className="text-sm text-gray-400">Owners who may be ready to sell. Tap a list to see them.</p>
+          </header>}
           onPick={
             unlocked && organizationId
               ? (county, list) =>
@@ -103,7 +120,14 @@ export function SellerResearch() {
                   })
               : undefined
           }
-        />
+        >
+          {home && (
+            <div className="flex flex-wrap gap-3 pt-1">
+              <Link to={RE_FILTER} className={other}>Build my own filter</Link>
+              {unlocked && organizationId && <button type="button" className={other} onClick={() => setStart({ organizationId, sellerFilters: false, preset: ALL_LAND })}>Land owners</button>}
+            </div>
+          )}
+        </WholesaleLists>
       ) : (
         <SellersCard onPreview={unlocked && organizationId ? preview : undefined} />
       )}

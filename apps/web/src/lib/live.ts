@@ -175,6 +175,8 @@ export const useLeadDestination = <T>(county?: string, jobType?: string) =>
 // Companies
 /** The company's lead balance, bids and plan. */
 export const useWallet = <T>(organizationId?: string) => useLive<T>(q('marketplace:wallet'), forOrg(organizationId));
+/** The newest move of lists to a real estate account, as it goes. */
+export const useListMove = <T>(toId?: string) => useLive<T>(q('moveLists:latest'), toId ? { toId } : 'skip');
 /** A company's leads, for its panel in Ops. */
 export const useCompanyLeads = <T>(organizationId?: string) => useLive<T>(q('leads:list'), forOrg(organizationId));
 /** Leads for sale right now, with their price schedules. */

@@ -10,7 +10,7 @@ import { LandLetter } from './LandLetter';
 import { LandMap, type LandMapData } from './LandMap';
 
 type Selection = { contactId: string; parcelId: string; listId?: string };
-export type LandView = { mode: 'owner'; selection: Selection } | { mode: 'deals' };
+export type LandView = { mode: 'owner'; selection: Selection } | { mode: 'deals'; /** One deal opened from the Deals page: closing it goes back there. */ selection?: Selection };
 const link = 'inline-flex min-h-[44px] items-center gap-1 text-sm text-[#7fb0e0] hover:text-white';
 const field = 'block min-h-[44px] w-full min-w-0 border border-[#333333] bg-[#1A1A1A] px-3 text-base md:text-sm text-white focus:border-[#336699] focus:outline-none';
 const money = (cents: number) => '$' + (cents / 100).toLocaleString('en-US');
@@ -176,11 +176,25 @@ function Tract({ target, fromOwner, sender, dirty, saving }: {
   );
 }
 
+/** The Deals page of a real estate account: every tract being worked, each opening in the drawer. */
+export function LandDeals({ organizationId, sender }: { organizationId: string; sender?: string }) {
+  const [open, setOpen] = useState<Selection | null>(null);
+  // Read again once a deal is closed: its stage or follow-up may have changed.
+  const [read, setRead] = useState(0);
+  return (
+    <div className="p-4 md:p-6 space-y-2 max-w-5xl" data-testid="land-deals">
+      <h1 className="text-2xl font-semibold text-white">Deals</h1>
+      <div className="-mx-4 sm:-mx-6"><DealList key={read} organizationId={organizationId} onPick={setOpen} /></div>
+      {open && <LandWorkspace organizationId={organizationId} sender={sender} view={{ mode: 'deals', selection: open }} onClose={() => { setOpen(null); setRead(read + 1); }} />}
+    </div>
+  );
+}
+
 /** One drawer, with each form scoped to one owner and one parcel. */
 export function LandWorkspace({ organizationId, sender, view, onClose }: {
   organizationId: string; sender?: string; view: LandView; onClose: () => void;
 }) {
-  const initial = view.mode === 'owner' ? view.selection : null;
+  const initial = view.selection ?? null;
   const [selection, setSelection] = useState<Selection | null>(initial);
   const [parcels, setParcels] = useState<OwnerProperties>();
   const [failed, setFailed] = useState(false);
@@ -207,6 +221,7 @@ export function LandWorkspace({ organizationId, sender, view, onClose }: {
     go();
   };
   const fromOwner = view.mode === 'owner';
+  const opened = Boolean(initial);
   const pick = (next: Selection | null) => {
     top.current?.scrollIntoView?.({ block: 'start' });
     setSelection(next);
@@ -217,7 +232,7 @@ export function LandWorkspace({ organizationId, sender, view, onClose }: {
       <div ref={top} />
       {selection ? (
         <div className="px-4 sm:px-6 space-y-4 text-sm text-gray-300">
-          <button type="button" className={link} onClick={() => void leave(() => fromOwner ? onClose() : pick(null))}>
+          <button type="button" className={link} onClick={() => void leave(() => opened ? onClose() : pick(null))}>
             <ChevronLeft className="w-4 h-4" /> {fromOwner ? 'Back to owner' : 'All land deals'}
           </button>
           {failed ? <p role="alert">Couldn’t load parcels. <button className={link} onClick={() => setAttempt(attempt + 1)}>Retry</button></p> :

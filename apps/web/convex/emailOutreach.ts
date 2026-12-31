@@ -1148,6 +1148,8 @@ export const optOut = internalMutation({
     }
     await stopFor(ctx, e.contactId);
     const c = await ctx.db.get(e.contactId);
+    // Their list has moved to another of the sender's accounts since: that one stops too.
+    if (c && c.organizationId !== e.organizationId) await optOutAddress(ctx, c.organizationId, e.to, how);
     if (c && c.email?.state !== "replied") await ctx.db.patch(e.contactId, { email: { state: "opted_out", at: nowIso() }, updatedAt: nowIso() });
     return { company: org?.name ?? "the sender" };
   },

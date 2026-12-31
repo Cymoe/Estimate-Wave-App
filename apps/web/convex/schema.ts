@@ -594,6 +594,8 @@ export const outreachProperty = v.object({
   owner: v.optional(v.string()),
 });
 /** The list's property at the time a campaign was drafted. */
+/** What a set of lists holds: its owners once each, and how many have a phone, an email or a note. */
+export const moveCounts = v.object({ owners: v.number(), phones: v.number(), emails: v.number(), notes: v.number() });
 export const outreachListContext = v.object({
   listId: v.id("outreachLists"),
   property: v.optional(outreachProperty),
@@ -911,6 +913,9 @@ export default defineSchema({
     outreachCounty: v.optional(v.string()),
     // How many of the company's free Outreach phone lookups (lib/outreach.ts FREE_LOOKUPS) it has used.
     outreachFreeUsed: v.optional(v.number()),
+    // What kind of account it is. Real estate: finds owners to buy from, with its own menu and none of the estimating pages.
+    // Absent: a construction company. Not a trade: bids, the Marketplace and the Price Book never see it.
+    accountType: v.optional(v.literal("real_estate")),
     // When owners were last removed from the company's Outreach (a list deleted, leftovers cleared): an open page reads its view again.
     outreachRemovedAt: v.optional(v.string()),
     // The old $99 monthly plan. Retired: nothing reads it (lib/tools.ts decides access); kept so old rows validate.
@@ -1956,6 +1961,28 @@ export default defineSchema({
   }).index("by_organization", ["organizationId"])
     .index("by_scout_request", ["organizationId", "createdBy", "scoutSearch.requestId"]),
 
+  /** Lists moved from one of the owner's companies to a real estate account (moveLists.ts), and how far a move is. */
+  listMoves: defineTable({
+    fromId: v.id("organizations"),
+    toId: v.id("organizations"),
+    listIds: v.array(v.id("outreachLists")),
+    by: v.id("users"),
+    /** checking: nothing has moved yet. stopped: it never started, `busy` says why. */
+    status: v.union(v.literal("checking"), v.literal("moving"), v.literal("confirming"), v.literal("done"), v.literal("stopped"), v.literal("short")),
+    /** Where the current pass is: which list, and the page after this. */
+    at: v.number(),
+    cursor: v.optional(v.string()),
+    /** Only the newest run of a move goes on. */
+    run: v.number(),
+    /** What the lists held before, and what the new account holds of them after. */
+    before: moveCounts,
+    after: moveCounts,
+    /** Owners that can't move yet: still being looked up, or with an email not sent yet. */
+    busy: v.object({ lookups: v.number(), emails: v.number() }),
+    startedAt: v.string(),
+    updatedAt: v.string(),
+  }).index("by_to", ["toId", "startedAt"]).index("by_from", ["fromId", "startedAt"]),
+
   // The lists' rows before contacts (outreach:migrateRows moves them over on deploy; drop the table once it has run clean).
   outreachRows: defineTable({
     listId: v.id("outreachLists"),
@@ -2239,6 +2266,7 @@ export default defineSchema({
     outcome: v.union(v.literal("sent"), v.literal("stop")),
   })
     .index("by_organization_and_phone", ["organizationId", "phone"])
+    .index("by_contact", ["contactId"])
     .index("by_organization_and_at", ["organizationId", "at"]),
 
   // A company's own message for those texts. {name}, {me} and {address} are filled in for each owner.

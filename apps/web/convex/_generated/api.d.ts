@@ -103,6 +103,7 @@ import type * as permits from "../permits.js";
 import type * as tracerfyBalance from "../tracerfyBalance.js";
 import type * as skipTrace from "../skipTrace.js";
 import type * as outreach from "../outreach.js";
+import type * as moveLists from "../moveLists.js";
 import type * as ownerTexts from "../ownerTexts.js";
 import type * as outreachRebuild from "../outreachRebuild.js";
 import type * as districtRoll from "../districtRoll.js";
@@ -224,6 +225,7 @@ declare const fullApi: ApiFromModules<{
   "lib/landHazards": typeof lib_landHazards;
   "lib/landMap": typeof lib_landMap;
   outreach: typeof outreach;
+  moveLists: typeof moveLists;
   ownerTexts: typeof ownerTexts;
   individualPass: typeof individualPass;
   ageChecks: typeof ageChecks;

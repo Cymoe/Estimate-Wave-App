@@ -547,6 +547,21 @@ export const createCompany = mutation({
   },
 });
 
+/** A real estate account by name, for the owner's private channel (scripts/research-runner.mjs). Asked again, it's the same account. */
+export const realEstateAccount = internalMutation({
+  args: { company: v.string() },
+  handler: async (ctx, { company }) => {
+    const owners = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "super_admin")).take(2);
+    if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
+    const key = companyNameKey(company);
+    const here = (await ctx.db.query("organizations").order("desc").take(500)).find((org) => org.isActive && companyNameKey(org.name) === key);
+    if (here && here.accountType !== "real_estate") fail("INVALID", "Another kind of company has that name");
+    const id = here?._id ?? (await createCompanyFor(ctx, owners[0], { name: company, accountType: "real_estate" }));
+    const saved = await ctx.db.get(id);
+    return { state: here ? "existing" : "created", ready: saved?.accountType === "real_estate" && saved.toolsUnlockedAt !== undefined };
+  },
+});
+
 /** The company a super admin sets up by hand, or approves from an application. */
 export async function createCompanyFor(
   ctx: MutationCtx,
@@ -561,6 +576,7 @@ export async function createCompanyFor(
     leadTrades?: unknown;
     leadCounty?: string;
     buyerOnly?: boolean;
+    accountType?: unknown;
   },
 ): Promise<Id<"organizations">> {
   const name = typeof data?.name === "string" ? data.name.trim() : "";
@@ -571,13 +587,14 @@ export async function createCompanyFor(
   const taken = (await ctx.db.query("organizations").order("desc").take(500)).find((org) => org.isActive && companyNameKey(org.name) === key);
   if (taken) fail("INVALID", `A company named ${taken.name} already exists`);
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+  const realEstate = data.accountType === "real_estate";
   const organizationId = await createOrganization(ctx, {
     name,
     email: text(data.email) ?? (ownerEmail || undefined),
     phone: text(data.phone),
     city: text(data.city),
     state: text(data.state),
-    leadTrades: Array.isArray(data.leadTrades)
+    leadTrades: Array.isArray(data.leadTrades) && !realEstate
       ? await knownTrades(
           ctx,
           data.leadTrades.filter((t: unknown): t is string => typeof t === "string"),
@@ -586,7 +603,11 @@ export async function createCompanyFor(
     walletBalanceCents: 0,
     ...(data.leadCounty ? { leadCounty: data.leadCounty } : {}),
     ...(data.buyerOnly ? { buyerOnly: true } : {}),
+    // It lives in Outreach, so the tools are on from the start.
+    ...(realEstate ? { accountType: "real_estate" as const, toolsUnlockedAt: nowIso(), toolsUnlockedBy: "owner" as const } : {}),
   });
+  // The platform owner's own account: theirs from the start.
+  if (realEstate) await ctx.db.insert("memberships", { organizationId, userId: user._id, role: "owner", createdAt: nowIso() });
   if (ownerEmail) await addOwner(ctx, organizationId, ownerEmail);
   await logActivity(ctx, {
     organizationId,

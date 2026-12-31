@@ -1581,6 +1581,16 @@ export const recordsAPI = {
   placed: (id: string, lines: number[]) => run('mutation', api.recordFiles.placed, { id, lines }),
 };
 
+/** Moving lists from another of the owner's companies to a real estate account (convex/moveLists.ts). */
+export type MoveSource = import('convex/server').FunctionReturnType<typeof api.moveLists.sources>[number];
+export type ListMove = NonNullable<import('convex/server').FunctionReturnType<typeof api.moveLists.latest>>;
+export const listMovesAPI = {
+  sources: (toId: string): Promise<MoveSource[]> => run('query', api.moveLists.sources, { toId }),
+  holds: (listId: string, cursor: string | null): Promise<{ phones: number; emails: number; cursor: string | null }> => run('query', api.moveLists.holds, { listId, cursor }),
+  start: (toId: string, fromId: string, listIds: string[]) => run('mutation', api.moveLists.start, { toId, fromId, listIds }),
+  resume: (toId: string) => run('mutation', api.moveLists.resume, { toId }),
+};
+
 /** Motivated-seller lists: Midland homes stacked by public-record signals (staff). */
 export const sellersAPI = {
   sellers: (args: { lists?: string[]; minLists?: number; limit?: number; county?: string }) => run('query', api.signals.sellers, defined(args)),

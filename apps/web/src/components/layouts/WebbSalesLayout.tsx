@@ -5,11 +5,12 @@ import { HOME_PATH } from '../../config/features';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { leadsAPI, organizationsAPI } from '../../lib/api';
+import { isRealEstate, RE_SELLERS } from '../../lib/realEstate';
 import { isWebbSales, WEBB_TODAY } from '../../lib/webbSales';
 import { SalesMenu } from '../outreach/OutreachViews';
 import type { DashboardOrganization } from './DashboardLayout';
 
-/** A normal staff sign-in still opens Ops unless the selected company is the sales workspace. */
+/** A normal staff sign-in still opens Ops unless the selected company is the sales workspace or a real estate account. */
 export function StaffHome() {
   const [destination, setDestination] = useState('');
   useEffect(() => {
@@ -19,7 +20,7 @@ export function StaffHome() {
         const companies = await organizationsAPI.list();
         const saved = localStorage.getItem('selectedOrgId');
         const selected = companies.find((o: { _id: string }) => o._id === saved) ?? companies[0];
-        if (!stale) setDestination(isWebbSales(selected) ? WEBB_TODAY : '/ops');
+        if (!stale) setDestination(isWebbSales(selected) ? WEBB_TODAY : isRealEstate(selected) ? RE_SELLERS : '/ops');
       } catch {
         if (!stale) setDestination('/ops');
       }
@@ -53,7 +54,9 @@ function LeadAlert({ id, organizations, chooseOrg }: Pick<Props, 'organizations'
   return unavailable ? <Navigate to={WEBB_TODAY} replace /> : null;
 }
 
-function ProfileMenu() {
+export const menuRow = 'w-full flex items-center gap-2 px-4 min-h-[44px] text-sm text-gray-200 hover:bg-[#222]';
+
+function ProfileMenu({ rows }: { rows?: (close: () => void) => ReactNode }) {
   const { user, signOut } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const menu = useRef<HTMLDivElement>(null);
@@ -68,7 +71,6 @@ function ProfileMenu() {
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
   }, [open]);
-  const row = 'w-full flex items-center gap-2 px-4 min-h-[44px] text-sm text-gray-200 hover:bg-[#222]';
   return (
     <div ref={menu} className="relative" onKeyDown={e => {
       if (e.key === 'Escape') { setOpen(false); trigger.current?.focus(); }
@@ -81,13 +83,14 @@ function ProfileMenu() {
       </button>
       {open && (
         <div className="absolute right-0 top-full mt-0.5 py-1 w-56 rounded border border-[#333] bg-[#161616] shadow-xl">
-          <Link to="/settings/organization" className={row} onClick={() => setOpen(false)}><Settings size={16} aria-hidden />Company settings</Link>
-          <Link to="/ops" className={row}><Shield size={16} aria-hidden />Platform Ops</Link>
-          <button type="button" className={row} onClick={() => { toggleTheme(); setOpen(false); }}>
+          {rows?.(() => setOpen(false))}
+          <Link to="/settings/organization" className={menuRow} onClick={() => setOpen(false)}><Settings size={16} aria-hidden />Company settings</Link>
+          <Link to="/ops" className={menuRow}><Shield size={16} aria-hidden />Platform Ops</Link>
+          <button type="button" className={menuRow} onClick={() => { toggleTheme(); setOpen(false); }}>
             {theme === 'dark' ? <Sun size={16} aria-hidden /> : <Moon size={16} aria-hidden />}
             {theme === 'dark' ? 'Light mode' : 'Dark mode'}
           </button>
-          <button type="button" className={row} onClick={() => signOut()}><LogOut size={16} aria-hidden />Sign out</button>
+          <button type="button" className={menuRow} onClick={() => signOut()}><LogOut size={16} aria-hidden />Sign out</button>
         </div>
       )}
     </div>
@@ -97,19 +100,34 @@ function ProfileMenu() {
 /** Company-side frame only. Public links and the platform's own Ops routes stay independent. */
 export function WebbSalesLayout({ selectedOrg, organizations, chooseOrg, children }: Props) {
   const { pathname, search } = useLocation();
-  const navigate = useNavigate();
   if (!/^\/outreach(?:\/|$)/.test(pathname) && !/^\/settings\/organization\/?$/.test(pathname)) {
     const lead = /^\/leads\/?$/.test(pathname) && new URLSearchParams(search).get('lead');
     if (lead) return <LeadAlert key={lead} id={lead} organizations={organizations} chooseOrg={chooseOrg} />;
     return <Navigate to={WEBB_TODAY} replace />;
   }
+  return (
+    <AccountFrame selectedOrg={selectedOrg} organizations={organizations} chooseOrg={chooseOrg} crumb={<>
+      <span className="text-gray-500" aria-hidden>/</span>
+      <Link to={WEBB_TODAY} className="flex items-center min-h-[44px] font-medium text-gray-200 hover:text-white">Outreach</Link>
+    </>}>
+      <SalesMenu>{children}</SalesMenu>
+    </AccountFrame>
+  );
+}
+
+/** The bar across the top of an account with a menu of its own: which company, a way to the others, and the person's menu. */
+export function AccountFrame({ selectedOrg, organizations, chooseOrg, crumb, under, rows, children }: Props & {
+  crumb?: ReactNode; under?: string; rows?: (close: () => void) => ReactNode;
+}) {
+  const navigate = useNavigate();
   const switchTo = (id: string) => {
     const target = organizations.find(org => org.id === id);
     if (!target || id === selectedOrg.id) return;
     localStorage.setItem('selectedOrgId', target.id);
     startTransition(() => {
       chooseOrg(target);
-      navigate(HOME_PATH, { replace: true });
+      // The sales workspace and real estate accounts have a home of their own, which choosing them opens.
+      if (!isWebbSales(target) && !isRealEstate(target)) navigate(HOME_PATH, { replace: true });
     });
   };
   return (
@@ -122,7 +140,10 @@ export function WebbSalesLayout({ selectedOrg, organizations, chooseOrg, childre
                 <path d="M2 6l5 13 5-11 5 11 5-13" stroke="currentColor" strokeWidth="2.7" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </span>
-            <span className="truncate">{selectedOrg.name}</span>
+            <span className="min-w-0">
+              <span className="block truncate">{selectedOrg.name}</span>
+              {under && <span className="block text-xs leading-tight font-normal text-gray-400">{under}</span>}
+            </span>
             {organizations.length > 1 && <>
               <ChevronDown className="h-4 w-4 shrink-0 text-gray-400" aria-hidden />
               <select aria-label="Switch company" value={selectedOrg.id} onChange={e => switchTo(e.target.value)}
@@ -131,12 +152,11 @@ export function WebbSalesLayout({ selectedOrg, organizations, chooseOrg, childre
               </select>
             </>}
           </label>
-          <span className="text-gray-500" aria-hidden>/</span>
-          <Link to={WEBB_TODAY} className="flex items-center min-h-[44px] font-medium text-gray-200 hover:text-white">Outreach</Link>
+          {crumb}
         </div>
-        <ProfileMenu />
+        <ProfileMenu rows={rows} />
       </header>
-      <SalesMenu>{children}</SalesMenu>
+      {children}
     </div>
   );
 }
