@@ -5,9 +5,10 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalMutation, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireSuperAdmin } from "./lib/access";
 import { normalizePhone } from "./lib/intake";
+import { companyNameKey } from "./marketplace";
 import { broughtByWholesale, kindsLeft } from "./lib/ownersSeen";
 import { toolsUnlocked } from "./lib/tools";
 import { optOutAddress } from "./emailOutreach";
@@ -212,6 +213,10 @@ const unsent = async (ctx: Ctx, contactId: Owner["_id"]) =>
 /** Whether the old company keeps them as well: on a list that stays, a lead or client there, or a business it imported. */
 const staysToo = (c: Owner, moving: Id<"outreachLists">[]) => Boolean(c.leadId || c.clientId || c.smartImport) || c.listIds.some((l) => !moving.includes(l));
 
+/** A saved row less some of its fields. */
+const without = <T extends object, K extends keyof T>(row: T, ...keys: K[]) =>
+  Object.fromEntries(Object.entries(row).filter(([k]) => !(keys as string[]).includes(k))) as Omit<T, K>;
+
 async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string, List>, moving: Map<string, List>) {
   const now = nowIso();
   const goes = c.listIds.filter((l) => m.listIds.includes(l));
@@ -242,7 +247,7 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
   }
 
   // Both accounts keep them: a full copy (or what the new account's own record is missing), less their place in the old company's Leads.
-  const { _id, _creationTime, leadId, clientId, sentAt, afterLookup, smartImport, ...rest } = c;
+  const rest = without(c, "_id", "_creationTime", "leadId", "clientId", "sentAt", "afterLookup", "smartImport");
   const copy = { ...rest, organizationId: m.toId, listIds: goes, kinds, status: ["lead", "client", "sent"].includes(c.status) ? ("new" as const) : c.status, hasLandDeal: deals.length > 0 || undefined };
   const next = there ? { ...copy, ...joined(there, copy) } : copy;
   const contactId = there?._id ?? (await ctx.db.insert("outreachContacts", { ...next, ...filing(next), updatedAt: now }));
@@ -254,8 +259,7 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
     else await ctx.db.patch(r._id, { organizationId: m.toId, contactId });
   }
   for (const t of await ctx.db.query("ownerTexts").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()) {
-    const { _id: _t, _creationTime: _at, ...text } = t;
-    await ctx.db.insert("ownerTexts", { ...text, organizationId: m.toId, contactId });
+    await ctx.db.insert("ownerTexts", { ...without(t, "_id", "_creationTime"), organizationId: m.toId, contactId });
   }
   let kept = 0;
   for (const d of deals) {
@@ -264,8 +268,7 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
     else await ctx.db.patch(d._id, { organizationId: m.toId, contactId });
   }
   if (candidate && !(await ctx.db.query("outreachFreeCandidates").withIndex("by_contact", (q) => q.eq("contactId", contactId)).first())) {
-    const { _id: _c, _creationTime: _at, ...found } = candidate;
-    await ctx.db.insert("outreachFreeCandidates", { ...found, organizationId: m.toId, contactId });
+    await ctx.db.insert("outreachFreeCandidates", { ...without(candidate, "_id", "_creationTime"), organizationId: m.toId, contactId });
   }
   const left = c.listIds.filter((l) => staying.has(l));
   await ctx.db.patch(c._id, { listIds: left, kinds: kindsLeft(c, whoOf(left, staying)), hasLandDeal: kept > 0 || undefined, ...filing({ ...c, listIds: left }), updatedAt: now });
@@ -313,3 +316,65 @@ function joined(a: Owner, b: Omit<Owner, "_id" | "_creationTime">): Partial<Owne
     email: a.email && b.email ? (EMAIL_STATE.indexOf(a.email.state) >= EMAIL_STATE.indexOf(b.email.state) ? a.email : b.email) : a.email ?? b.email,
   };
 }
+
+/**
+ * A second look at every list ever moved to an account, for the owner's private channel (scripts/research-runner.mjs):
+ * a page of owners at a time, reading only, and answering only with counts. Everything under `missing` should be 0.
+ */
+export const check = internalQuery({
+  args: { company: v.string(), at: v.number(), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { company, at, cursor }) => {
+    const key = companyNameKey(company);
+    const orgs = (await ctx.db.query("organizations").order("desc").take(500)).filter((o) => o.isActive && o.accountType === "real_estate" && companyNameKey(o.name) === key);
+    if (orgs.length !== 1) fail("NOT_FOUND", "No such real estate account");
+    const toId = orgs[0]._id;
+    const moves = (await ctx.db.query("listMoves").withIndex("by_to", (q) => q.eq("toId", toId)).collect()).filter((m) => m.status !== "stopped" && m.status !== "checking");
+    const from = new Map(moves.flatMap((m) => m.listIds.map((l) => [l, m.fromId] as const)));
+    const lists = [...from.keys()];
+    const seen = { ...none };
+    const missing = { lists: 0, owners: 0, warnings: 0, skips: 0, texts: 0, deals: 0, optOuts: 0 };
+    const progress = { lists: lists.length, unfinished: moves.filter(underWay).length, short: moves.filter((m) => m.status === "short").length };
+    const listId = lists[at];
+    if (!listId) return { progress, seen, missing, next: null };
+    const fromId = from.get(listId)!;
+    // A list deleted since the move is nobody's loss; one still in the old company is.
+    if (cursor === null) {
+      const list = await ctx.db.get(listId);
+      if (list && list.organizationId !== toId) missing.lists++;
+    }
+    const read = await ctx.db.query("outreachMembers").withIndex("by_list", (q) => q.eq("listId", listId)).paginate({ cursor, numItems: 200 });
+    for (const row of read.page) {
+      const c = await ctx.db.get(row.contactId);
+      if (!c || c.organizationId !== toId || row.organizationId !== toId || !c.listIds.includes(listId)) {
+        missing.owners++;
+        continue;
+      }
+      // An owner on several of the lists counts once, under the first of them.
+      if (lists.find((l) => c.listIds.includes(l)) !== listId) continue;
+      seen.owners++;
+      if (c.phones?.length) seen.phones++;
+      if (c.emails?.length) seen.emails++;
+      if (c.note?.trim()) seen.notes++;
+      // The record the old company kept, when it kept one: nothing on it may be missing here.
+      const kept = await ctx.db.query("outreachContacts").withIndex("by_organization_and_key", (q) => q.eq("organizationId", fromId).eq("key", c.key)).first();
+      const phones = new Map((c.phones ?? []).map((p) => [normalizePhone(p.number) ?? p.number, p] as const));
+      for (const p of kept?.phones ?? []) {
+        const here = phones.get(normalizePhone(p.number) ?? p.number);
+        if ((p.dnc && !here?.dnc) || (p.litigator && !here?.litigator) || (p.marked && !here?.marked)) missing.warnings++;
+      }
+      if (kept?.status === "skip" && c.status === "new") missing.skips++;
+      const texts = (id: Owner["_id"]) => ctx.db.query("ownerTexts").withIndex("by_contact", (q) => q.eq("contactId", id)).collect();
+      const mine = await texts(c._id);
+      missing.texts += mine.filter((t) => t.organizationId !== toId).length;
+      if (kept) missing.texts += Math.max(0, (await texts(kept._id)).length - mine.length);
+      for (const id of kept ? [c._id, kept._id] : [c._id])
+        for (const d of await ctx.db.query("landDeals").withIndex("by_owner_parcel", (q) => q.eq("organizationId", fromId).eq("contactId", id)).collect())
+          if (!(await ctx.db.query("landDeals").withIndex("by_owner_parcel", (q) => q.eq("organizationId", toId).eq("contactId", c._id).eq("parcelId", d.parcelId)).first())) missing.deals++;
+      for (const email of new Set((c.emails ?? []).map((e) => e.email.toLowerCase()))) {
+        const out = (organizationId: Org) => ctx.db.query("emailOptOuts").withIndex("by_organization_and_email", (q) => q.eq("organizationId", organizationId).eq("email", email)).first();
+        if ((await out(fromId)) && !(await out(toId))) missing.optOuts++;
+      }
+    }
+    return { progress, seen, missing, next: read.isDone ? (at + 1 < lists.length ? { at: at + 1, cursor: null } : null) : { at, cursor: read.continueCursor } };
+  },
+});
