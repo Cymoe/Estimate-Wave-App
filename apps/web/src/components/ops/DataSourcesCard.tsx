@@ -5,6 +5,7 @@ import { isStaff } from '../../lib/roles';
 import { permitsAPI, recordsAPI, sellersAPI, type OfficeAsks, type RecordFileRow } from '../../lib/api';
 import { AskOffices } from './AskOffices';
 import { AuctionCard } from './AuctionCard';
+import { McadSyncCard } from './McadSyncCard';
 import { RecordsInbox } from './RecordsInbox';
 import { RecordsUpload } from './RecordsUpload';
 import { secondary } from './ui';
@@ -89,10 +90,10 @@ function CountyRecords() {
     const timer = setInterval(load, working ? 2500 : 60_000);
     return () => clearInterval(timer);
   }, [working, load]);
-  const changed = () => {
+  const changed = useCallback(() => {
     load();
     setVersion((v) => v + 1);
-  };
+  }, [load]);
   return (
     <>
       {error && (
@@ -100,6 +101,7 @@ function CountyRecords() {
           The county lists couldn't be read: {error}
         </p>
       )}
+      <McadSyncCard onChange={changed} />
       <RecordsInbox files={files} onChange={changed} />
       {asks && <AskOffices asks={asks} onChange={changed} />}
       <RecordsUpload version={version} onAdded={changed} />

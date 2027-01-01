@@ -15,10 +15,14 @@ const list = { csv, county: "Midland", kind: "tax_delinquent", source: "cad", na
 const check = { rows: 3000, matched: 2900, unclear: 10, warnings: [] };
 const importId = countyImportId(list);
 
-function app(statuses) {
+function app(statuses, started = { ok: true }) {
   const parts = new Map(), calls = [], seen = [];
   const invoke = (name, args) => {
     calls.push(name);
+    if (name.startsWith("mcadSync:")) {
+      assert.deepEqual(args, {});
+      if (name === "mcadSync:agentStart") return started;
+    }
     if (name === "recordFiles:agentPart") { parts.set(args.part, args.data); return { received: parts.size }; }
     if (name === "recordFiles:agentSave") { calls.push(args); return { saving: true }; }
     return statuses.length > 1 ? statuses.shift() : statuses[0];
@@ -30,6 +34,38 @@ function app(statuses) {
   };
   return { parts, calls, seen, send };
 }
+
+test("MCAD starts once and a slow sealed reply only polls the status, without importing or saving", async () => {
+  const ready = {
+    state: "ready", enabled: true, nextAt: "2027-04-01T12:12:00.000Z", lastChecked: "2027-01-01T15:00:00.000Z",
+    year: 2025, fileDate: "2026-12-01", read: 10, matched: 8, excluded: 2, warnings: ["Review this file"],
+  };
+  const a = app([...Array(40).fill({ state: "checking", enabled: true }), ready]);
+  assert.deepEqual(JSON.parse(await researchRequest({ step: "mcadStart" }, mode, a.send)), ready);
+  assert.deepEqual(a.calls, ["mcadSync:agentStart", ...Array(41).fill("mcadSync:agentStatus")]);
+  assert.doesNotMatch(a.seen.join(" "), /mcadStart|mcadStatus|Review this file|2027-04-01/);
+});
+
+test("MCAD status is read-only even when off or waiting for a retry", async () => {
+  for (const state of ["off", "failed", "saved", "set_aside"]) {
+    const expected = { state, enabled: state !== "off", ...(state === "failed" && { error: "Download failed" }) };
+    const a = app([expected]);
+    assert.deepEqual(JSON.parse(await researchRequest({ step: "mcadStatus" }, mode, a.send)), expected);
+    assert.deepEqual(a.calls, ["mcadSync:agentStatus"]);
+  }
+});
+
+test("MCAD rejects extra arguments, unexpected receipts and private result fields", async () => {
+  const a = app([]);
+  for (const input of [{ step: "mcadStart", importId }, { step: "mcadStatus", name: "x" }, { step: "mcadStart", enabled: false }, { step: "mcadSave" }])
+    await assert.rejects(researchRequest(input, mode, a.send));
+  assert.deepEqual(a.seen, []);
+  const off = { state: "off", enabled: false };
+  for (const started of [{ ok: false }, { ok: true, owner: "x" }])
+    await assert.rejects(researchRequest({ step: "mcadStart" }, mode, app([off], started).send));
+  for (const invalid of [{ importId }, { state: "saving" }, { enabled: 0 }, { read: -1 }, { warnings: [{}] }, { fileDate: 2027 }, { owner: "x" }])
+    await assert.rejects(researchRequest({ step: "mcadStatus" }, mode, app([{ ...off, ...invalid }]).send));
+});
 
 test("a big list goes in sealed parts that come back together whole, and only counts return", async () => {
   const a = app([{ state: "waiting" }, { state: "checking" }, { state: "ready", check }]);

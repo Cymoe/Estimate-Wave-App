@@ -1629,6 +1629,8 @@ export default defineSchema({
     owedCents: v.optional(v.number()),
     yearsOwed: v.optional(v.number()),
     contactName: v.optional(v.string()),
+    // A direct balance must not follow a property to a different owner.
+    mcadOwnerKey: v.optional(v.string()),
     // The last file this record was in: a new tax roll drops the ones that weren't (signals.ts replaceRoll).
     uploadId: v.optional(v.id("sellerUploads")),
     // Midland's city, school, college and hospital taxes are billed by the appraisal district ("cad"), the county's by
@@ -1647,6 +1649,8 @@ export default defineSchema({
     county: v.string(),
     kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
     source: v.optional(v.literal("cad")),
+    // A direct residential subset can never replace a full appraisal district roll.
+    directMcad: v.optional(v.boolean()),
     // Rows the file has, and rows received so far.
     rows: v.number(),
     received: v.number(),
@@ -1657,6 +1661,24 @@ export default defineSchema({
     startedAt: v.string(),
     finishedAt: v.optional(v.string()),
   }).index("by_county_kind_and_start", ["county", "kind", "startedAt"]),
+
+  // One shared switch for the staff-only Midland source, like the shared county records inbox.
+  mcadSync: defineTable({
+    enabled: v.boolean(),
+    enabledBy: v.id("users"),
+    anchorDay: v.number(),
+    nextAt: v.optional(v.string()),
+    attempt: v.number(),
+    fetching: v.boolean(),
+    lastAttempt: v.optional(v.string()),
+    lastChecked: v.optional(v.string()),
+    error: v.optional(v.string()),
+    failures: v.number(),
+    retryAt: v.optional(v.string()),
+    unchanged: v.optional(v.boolean()),
+    latest: v.optional(v.id("recordFiles")),
+    lastSaved: v.optional(v.id("recordFiles")),
+  }),
 
   // A records request emailed to a county office (recordRequests.ts): one row each time it's asked.
   recordRequests: defineTable({
@@ -1710,6 +1732,10 @@ export default defineSchema({
     source: v.optional(v.literal("cad")),
     requestId: v.optional(v.id("recordRequests")),
     replyId: v.optional(v.id("recordReplies")),
+    mcad: v.optional(v.object({
+      url: v.string(), year: v.number(), digest: v.string(), attempt: v.number(),
+      fileDate: v.optional(v.string()), snapshot: v.optional(v.boolean()), excluded: v.optional(v.number()), layout: v.optional(v.string()),
+    })),
     // The email's own id for this attachment, so one read twice is one file.
     attachmentId: v.optional(v.string()),
     uploadedBy: v.optional(v.id("users")),
@@ -1745,6 +1771,7 @@ export default defineSchema({
     importId: v.optional(v.string()),
   })
     .index("by_received", ["receivedAt"])
+    .index("by_mcad_digest", ["mcad.digest"])
     .index("by_import", ["importId"])
     .index("by_reply", ["replyId"]),
 

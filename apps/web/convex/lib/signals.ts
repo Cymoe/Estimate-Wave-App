@@ -70,7 +70,7 @@ export type RecordKind = (typeof RECORD_KINDS)[number];
 
 export type SignalRow = {
   sourceId: string;
-  kind: "code_violation" | "dilapidated" | "demolition" | "stalled_permit" | RecordKind;
+  kind: "code_violation" | "dilapidated" | "demolition" | "stalled_permit";
   address: string;
   detail: string;
   status?: string;
@@ -161,7 +161,7 @@ export function stackFor(
     homesteadDroppedAt?: string;
     returnedMail?: boolean;
   },
-  signals: Array<Pick<SignalRow, "kind" | "detail" | "caseNumber" | "date" | "sourceId">>,
+  signals: Array<Pick<SignalRow, "detail" | "caseNumber" | "date" | "sourceId"> & { kind: SignalRow["kind"] | RecordKind }>,
   extra: { preForeclosure: boolean; landlord: boolean },
   now = Date.now(),
 ): Stack {

@@ -82,6 +82,9 @@ crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, 
 // A new key or a credit refill never authorizes an owner lookup. Retry runs
 // start from the staff review actions in Outreach, not a periodic scanner.
 
+// Check the local due date daily. Only fetch the ZIP on the enabled three-month schedule or a retry.
+crons.daily("Midland appraisal district delinquent taxes", { hourUTC: 12, minuteUTC: 12 }, internal.mcadSync.due, {});
+
 // County records asked for again, three months on: only where staff switched that on, and only once the office answered
 // the last time (recordRequests.ts).
 crons.daily("ask counties for records again", { hourUTC: 15, minuteUTC: 37 }, internal.recordRequests.repeatDue, {});

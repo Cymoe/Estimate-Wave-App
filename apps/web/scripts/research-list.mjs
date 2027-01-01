@@ -152,9 +152,11 @@ async function countyRequest(raw, send) {
     // The app has the whole list already, from an earlier try.
     if (result.state) break;
   }
-  for (let i = 0; i < 5 && countyBusy(result); i++) result = await privateRequest(mode, { step: "status", importId }, send);
+  // A slow start only needs a readback. Never repeat the activation.
+  const status = importId ? { step: "status", importId } : { step: "mcadStatus" };
+  for (let i = 0; i < 5 && countyBusy(result); i++) result = await privateRequest(mode, status, send);
   if (!result.state) throw Error();
-  return JSON.stringify({ importId, ...result });
+  return JSON.stringify(importId ? { importId, ...result } : result);
 }
 
 export async function researchRequest(raw, mode, send) {

@@ -1,11 +1,11 @@
 // The county lists that have come in, by email (recordRequests.ts) or picked by staff in Ops. Each is kept as it came,
-// read and checked against the roll without saving anything (recordFilesRun.ts), and goes on the lists only when staff
-// tap Save. A file that came from anyone but the office that was asked waits, unread, until staff say it's all right.
+// read and checked against the roll without saving anything (recordFilesRun.ts), and goes on the lists after staff
+// approval. Direct MCAD updates can follow a reviewed first file. Untrusted emails wait unread for staff review.
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, nowIso, requireStaff } from "./lib/access";
+import { fail, isStaff, nowIso, platformOwner, requireStaff } from "./lib/access";
 import { OFFICES, officeOf } from "./lib/recordOffices";
 import { SELLER_COUNTIES, isSellerCounty, type RecordLine } from "./lib/signals";
 
@@ -24,8 +24,14 @@ export const list = query({
   handler: async (ctx) => {
     await requireStaff(ctx);
     const files = await ctx.db.query("recordFiles").withIndex("by_received").order("desc").filter((q) => q.neq(q.field("status"), "set_aside")).take(30);
+    // A pending review must stay reachable even when many other files have arrived.
+    const schedule = await ctx.db.query("mcadSync").unique();
+    if (schedule?.latest && !files.some(f => f._id === schedule.latest)) {
+      const pending = await ctx.db.get(schedule.latest);
+      if (pending && !["set_aside", "saved"].includes(pending.status)) files.unshift(pending);
+    }
     return files.map((f) => ({
-      id: f._id, county: f.county, kind: f.kind, source: f.source, name: f.name, from: f.from, requestId: f.requestId, receivedAt: f.receivedAt,
+      id: f._id, directMcad: !!f.mcad, county: f.county, kind: f.kind, source: f.source, name: f.name, from: f.from, requestId: f.requestId, receivedAt: f.receivedAt,
       status: stuck(f) ? ("failed" as const) : f.status, error: stuck(f) ? "It stopped part way." : f.error, check: f.check, progress: f.progress, saved: f.saved, uploadId: f.uploadId, placed: f.placed ?? [],
     }));
   },
@@ -101,8 +107,15 @@ export const setAside = mutation({
 
 async function beginSave(ctx: MutationCtx, f: Doc<"recordFiles"> | null, startedBy: Id<"users">) {
   if (!f || f.status !== "ready" || !f.rowsId || !f.check) fail("INVALID", "That list isn't ready to save");
-  const uploadId: Id<"sellerUploads"> = await ctx.runMutation(internal.signals.startUpload, { county: f.county, kind: f.kind, rows: f.check.rows, source: f.source, startedBy });
-  await ctx.db.patch(f._id, { status: "saving", uploadId, progress: 0, updatedAt: nowIso() });
+  if (f.mcad) {
+    const schedule = await ctx.db.query("mcadSync").unique();
+    if (schedule?.latest !== f._id || schedule.fetching) fail("INVALID", "Check the latest MCAD file before saving.");
+    const prior = schedule.lastSaved && await ctx.db.get(schedule.lastSaved);
+    if (prior?.mcad?.fileDate && (!f.mcad.fileDate || f.mcad.fileDate < prior.mcad.fileDate))
+      fail("INVALID", "This MCAD posting is older than the saved file.");
+  }
+  const uploadId: Id<"sellerUploads"> = await ctx.runMutation(internal.signals.startUpload, { county: f.county, kind: f.kind, rows: f.check.rows, source: f.source, startedBy, ...(f.mcad ? { directMcad: true } : {}) });
+  await ctx.db.patch(f._id, { status: "saving", uploadId, progress: 0, error: undefined, updatedAt: nowIso() });
   await ctx.scheduler.runAfter(0, internal.recordFilesRun.save, { id: f._id, uploadId });
 }
 
@@ -167,9 +180,11 @@ export const working = internalMutation({
 });
 
 export const stopped = internalMutation({
-  args: { id: v.id("recordFiles"), status: v.union(v.literal("unreadable"), v.literal("failed"), v.literal("ready")), error: v.string() },
-  handler: async (ctx, { id, status, error }) => {
-    await ctx.db.patch(id, { status, error: error.slice(0, 300), updatedAt: nowIso() });
+  args: { id: v.id("recordFiles"), status: v.union(v.literal("unreadable"), v.literal("failed"), v.literal("ready")), error: v.string(), layout: v.optional(v.string()) },
+  handler: async (ctx, { id, status, error, layout }) => {
+    const f = layout ? await ctx.db.get(id) : null;
+    await ctx.db.patch(id, { status, error: error.slice(0, 300), updatedAt: nowIso(),
+      ...(f?.mcad && layout && status === "unreadable" ? { mcad: { ...f.mcad, layout } } : {}) });
   },
 });
 
@@ -177,11 +192,14 @@ export const stopped = internalMutation({
 export const checked = internalMutation({
   args: {
     id: v.id("recordFiles"), rowsId: v.id("_storage"),
+    mcad: v.optional(v.object({ fileDate: v.string(), snapshot: v.boolean(), excluded: v.number() })),
     found: v.object({ read: v.number(), rows: v.number(), matched: v.number(), unclear: v.number(), paid: v.number(), empty: v.number(), foreclosures: v.number(), newest: v.optional(v.string()), amounts: v.boolean() }),
   },
-  handler: async (ctx, { id, rowsId, found: { amounts, ...found } }) => {
+  handler: async (ctx, { id, rowsId, mcad, found: { amounts, ...found } }) => {
     const f = await ctx.db.get(id);
-    if (!f || f.status !== "checking") return;
+    if (!f || f.status !== "checking") return ctx.storage.delete(rowsId);
+    if (Boolean(mcad) !== Boolean(f.mcad)) fail("INVALID", "The file check did not match its source.");
+    let autoSaveBy: Id<"users"> | undefined;
     const warnings: string[] = [];
     if (found.matched < found.rows / 2) warnings.push(`Only ${n(found.matched)} of ${n(found.rows)} match a property here. It may be the wrong county or the wrong kind of list.`);
     if (f.kind === "tax_delinquent") {
@@ -189,12 +207,35 @@ export const checked = internalMutation({
         .filter((q) => q.and(q.eq(q.field("source"), f.source), q.neq(q.field("finishedAt"), undefined))).first();
       if (last && found.rows < last.rows / 2) warnings.push(`This list has ${n(found.rows)} on it. The last one had ${n(last.rows)}. It may be only part of the list.`);
       if (!amounts) warnings.push("It doesn't say how much anyone owes.");
+      if (f.mcad && mcad) {
+        const schedule = await ctx.db.query("mcadSync").unique();
+        const prior = schedule?.lastSaved && await ctx.db.get(schedule.lastSaved);
+        const when = prior?.mcad?.fileDate;
+        const previous = prior?.saved?.matched;
+        const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", q => q.eq("county", f.county).eq("kind", f.kind))
+          .order("desc").filter(q => q.eq(q.field("source"), "cad")).first();
+        if (!previous || !when) warnings.push("Review the first file. Saving it allows later checks to update these records automatically while turned on.");
+        if (newest && (newest._id !== prior?.uploadId || newest.status !== "done"))
+          warnings.push("There is another MCAD import. Compare the two before saving.");
+        if (when && mcad.fileDate <= when) warnings.push("This posting is no newer than the last one saved.");
+        if (!mcad.snapshot && previous) warnings.push("The ZIP date alone cannot confirm when these balances were checked.");
+        if (Date.now() - Date.parse(mcad.fileDate) > 120 * DAY_MS) warnings.push("The file is over 120 days old. Check for payments since then.");
+        if (previous && (found.rows < previous * 0.8 || found.rows > previous * 1.5))
+          warnings.push("The residential count changed substantially. Check coverage before saving.");
+        if (found.empty) warnings.push("Some real estate accounts lacked both owner and property address.");
+        if (!warnings.length && schedule?.enabled && schedule.latest === id && schedule.attempt === f.mcad.attempt) {
+          const by = await ctx.db.get(schedule.enabledBy);
+          if (by && isStaff(by)) autoSaveBy = by._id;
+        }
+        warnings.push(`${mcad.snapshot ? "Balance date" : "ZIP entry date"} ${mcad.fileDate}. Only residential matches are included. ${n(mcad.excluded)} other or uncertain accounts were left out. Verify balances before contact.`);
+      }
     } else if (found.newest && Date.now() - Date.parse(found.newest) > 120 * DAY_MS) {
       warnings.push(`The newest record is from ${new Date(`${found.newest}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. The list may be old.`);
     }
     if (found.foreclosures) warnings.push(`${n(found.foreclosures)} foreclosure ${found.foreclosures === 1 ? "notice was" : "notices were"} left out. Add those homes in Auction. Don't contact the owners.`);
     if (f.rowsId) await ctx.storage.delete(f.rowsId);
-    await ctx.db.patch(id, { status: "ready", rowsId, check: { ...found, warnings }, error: undefined, updatedAt: nowIso() });
+    await ctx.db.patch(id, { status: "ready", rowsId, ...(f.mcad && mcad ? { mcad: { ...f.mcad, ...mcad } } : {}), check: { ...found, warnings }, error: undefined, updatedAt: nowIso() });
+    if (autoSaveBy) await beginSave(ctx, await ctx.db.get(id), autoSaveBy);
   },
 });
 
@@ -205,6 +246,11 @@ export const saved = internalMutation({
     if (!f || f.uploadId !== uploadId) return;
     if (f.unclearId) await ctx.storage.delete(f.unclearId);
     await ctx.db.patch(id, { status: "saved", saved, unclearId, placed: [], error: undefined, updatedAt: nowIso() });
+    if (f.mcad) {
+      const schedule = await ctx.db.query("mcadSync").unique();
+      if (schedule?.latest === id && saved.matched) await ctx.db.patch(schedule._id, { lastSaved: id, unchanged: false });
+      return;
+    }
     // Picked by hand, but it answers what the office was asked: that ask is no longer waiting.
     if (f.requestId || !f.uploadedBy) return;
     const office = OFFICES.find((o) => o.county === f.county && o.kind === f.kind && o.source === f.source);
@@ -223,11 +269,6 @@ const PARTS_KEPT_MS = DAY_MS;
 const imported = (ctx: QueryCtx, importId: string) =>
   ctx.db.query("recordFiles").withIndex("by_import", (q) => q.eq("importId", importId)).order("desc").filter((q) => q.neq(q.field("status"), "set_aside")).first();
 const partsOf = (ctx: QueryCtx, importId: string) => ctx.db.query("recordParts").withIndex("by_import", (q) => q.eq("importId", importId)).collect();
-async function platformOwner(ctx: QueryCtx) {
-  const owners = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "super_admin")).take(2);
-  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
-  return owners[0];
-}
 
 /** One part of a list. Once the last is in, it's put together and checked. */
 export const agentPart = internalMutation({

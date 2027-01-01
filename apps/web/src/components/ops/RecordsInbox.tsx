@@ -123,7 +123,9 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
           <p role="status" data-testid="record-saved">
             Saved. {n(f.saved.matched)} are on your lists in a few minutes.
           </p>
-          {f.saved.missing > 0 && <Replace file={f as Saved} onReplaced={onChange} />}
+          {f.saved.missing > 0 && (f.directMcad
+            ? <p>This update covers residential matches only. Other MCAD records were kept.</p>
+            : <Replace file={f as Saved} onReplaced={onChange} />)}
           {f.saved.unclear + f.saved.notFound - f.placed.length > 0 && <Unplaced file={f as Saved} />}
         </>
       )}

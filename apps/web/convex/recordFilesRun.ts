@@ -8,6 +8,7 @@ import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { Unclear } from "./recordFiles";
 import { readRecordFile, type RecordLine } from "./lib/signals";
+import { attorneyLayout, readAttorneyZip } from "./lib/mcadAttorney";
 import { MAX_FILE_BYTES, Unreadable, fileText } from "./lib/sheet";
 
 /** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
@@ -39,32 +40,50 @@ export const check = internalAction({
   handler: async (ctx, { id }): Promise<void> => {
     const f = await ctx.runQuery(internal.recordFiles.get, { id });
     if (!f || f.status !== "checking") return;
+    let raw: Uint8Array | undefined;
     try {
       const blob = await ctx.storage.get(f.originalId);
       if (!blob) throw new Unreadable("The file is gone.");
-      const file = readRecordFile(fileText(new Uint8Array(await blob.arrayBuffer())), f.kind);
+      raw = new Uint8Array(await blob.arrayBuffer());
+      const direct = f.mcad ? readAttorneyZip(raw, f.mcad.year) : undefined;
+      const file = direct?.file ?? readRecordFile(fileText(raw), f.kind);
+      const today = new Date().toISOString().slice(0, 10);
+      let mcad;
+      if (direct) {
+        const fileDate = direct.snapshotDate ?? direct.fileDate;
+        if (!fileDate || fileDate > today) throw new Unreadable("MCAD did not supply a usable file date. No balances were updated.");
+        const homes: RecordLine[] = [];
+        for (let i = 0; i < file.rows.length; i += STEP) {
+          const rows = file.rows.slice(i, i + STEP);
+          const lines = new Set(await ctx.runQuery(internal.signals.directMatches, { rows }));
+          homes.push(...rows.filter(r => lines.has(r.line)));
+        }
+        if (!homes.length) throw new Unreadable("No residential accounts matched the Midland property roll. Check the file and the roll.");
+        mcad = { fileDate, snapshot: Boolean(direct.snapshotDate), excluded: file.rows.length - homes.length };
+        file.rows = homes;
+      }
       if (!file.rows.length)
         throw new Unreadable(
           file.foreclosures ? "Every row is a foreclosure notice. Add those homes in Auction, and don't contact the owners."
           : file.paid ? "Nobody on it owes anything."
           : "No names or addresses were found in it. It needs a heading row, such as Owner, Address or Case Number.",
         );
-      let matched = 0;
+      let matched = direct ? file.rows.length : 0;
       let unclear = 0;
-      for (let i = 0; i < file.rows.length; i += STEP) {
+      for (let i = 0; !direct && i < file.rows.length; i += STEP) {
         const r = await ctx.runQuery(internal.signals.previewRows, { county: f.county, kind: f.kind, source: f.source, rows: file.rows.slice(i, i + STEP) });
         matched += r.matched;
         unclear += r.unclear;
       }
       if (!matched && !unclear) throw new Unreadable(`None of the ${file.rows.length.toLocaleString("en-US")} rows match a property here. Check that it's the right county, and has a heading row such as Owner or Address.`);
-      const today = new Date().toISOString().slice(0, 10);
       const newest = file.rows.reduce<string | undefined>((a, r) => (r.date && r.date <= today && (!a || r.date > a) ? r.date : a), undefined);
       await ctx.runMutation(internal.recordFiles.checked, {
-        id, rowsId: await ctx.storage.store(json(file.rows)),
+        id, rowsId: await ctx.storage.store(json(file.rows)), mcad,
         found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
       });
     } catch (err) {
-      await ctx.runMutation(internal.recordFiles.stopped, { id, status: err instanceof Unreadable ? "unreadable" : "failed", error: why(err) });
+      const layout = f.mcad && raw && err instanceof Unreadable ? attorneyLayout(raw) : undefined;
+      await ctx.runMutation(internal.recordFiles.stopped, { id, layout, status: err instanceof Unreadable ? "unreadable" : "failed", error: f.mcad && !(err instanceof Unreadable) ? "Could not check the MCAD file. Try again." : why(err) });
     }
   },
 });
