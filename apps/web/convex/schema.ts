@@ -867,6 +867,29 @@ export const prospectStatus = v.union(...PROSPECT_STATUSES.map((s) => v.literal(
 export const prospectOutcome = v.union(...PROSPECT_OUTCOMES.map((o) => v.literal(o)));
 
 export default defineSchema({
+  // An internal log and review queue. Neither table is read by a delivery worker.
+  inboxEvents: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.optional(v.id("outreachContacts")),
+    providerId: v.optional(v.string()),
+    phone: v.optional(v.string()),
+    by: v.optional(v.id("users")),
+    channel: v.union(v.literal("call"), v.literal("text"), v.literal("email"), v.literal("note")),
+    direction: v.union(v.literal("in"), v.literal("out"), v.literal("internal")),
+    status: v.string(), body: v.string(), at: v.string(),
+    draft: v.optional(v.boolean()), stop: v.optional(v.boolean()),
+  })
+    .index("by_contact", ["organizationId", "contactId", "at"])
+    .index("by_provider", ["organizationId", "providerId"])
+    .index("by_stop", ["organizationId", "contactId", "stop"])
+    .index("by_phone_stop", ["organizationId", "phone", "stop"]),
+  inboxPlans: defineTable({
+    organizationId: v.id("organizations"), contactId: v.id("outreachContacts"),
+    revision: v.number(), paused: v.boolean(), done: v.boolean(),
+    due: v.optional(v.string()), task: v.optional(v.string()),
+    updatedAt: v.string(), by: v.optional(v.id("users")),
+  }).index("by_contact", ["organizationId", "contactId"]),
+
   ...authTables,
   // National Sales Registry's recruiting (recruiting/tables.ts): Jordan's clients, applicants and texts, and the recruiting ads.
   ...recruitTables,

@@ -7,6 +7,7 @@ import { convex } from "./lib/convex";
 import { guardNumberInputsFromWheel } from "./lib/numberInputs";
 import "./index.css";
 import "./styles/light-theme.css";
+import "./components/outreach/inbox.css";
 
 guardNumberInputsFromWheel();
 

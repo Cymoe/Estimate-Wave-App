@@ -5,6 +5,7 @@ import { prospectGuide } from '../lib/prospectGuide';
 import { isWebbSales } from '../lib/webbSales';
 import { isRealEstate, RE_BRING } from '../lib/realEstate';
 import { BringLists } from '../components/outreach/BringLists';
+import { InboxLink, InboxView } from '../components/outreach/InboxView';
 import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
@@ -343,6 +344,10 @@ const OutreachPage: React.FC = () => {
   const location = useLocation();
   const { selectedOrg, setSelectedOrg, realEstate } = useContext(OrganizationContext);
   const view = new URLSearchParams(location.search).get('view');
+  const { listId: conversationList } = useParams();
+  if (view === 'communications' && user?.role === 'super_admin' && selectedOrg?.id && !isSellerResearch(user, location)) {
+    return <InboxView key={selectedOrg.id + '/' + (conversationList || '')} org={selectedOrg.id} listId={conversationList} />;
+  }
   if (isWebbSales(selectedOrg) && isStaff(user) && /^\/outreach\/?$/.test(location.pathname) &&
       !isSellerResearch(user, location) && (view === 'today' || view === 'pipeline')) {
     return <SalesWorkspaceView key={selectedOrg.id} org={selectedOrg.id} view={view} />;
@@ -1477,6 +1482,7 @@ const OutreachLists: React.FC = () => {
     // Room after the last row: it can always be scrolled clear of the toast and the + button floating at the bottom.
     <div className="p-4 pb-24 md:p-6 md:pb-24 flex flex-col gap-4 md:block md:space-y-4" data-testid="outreach-page">
       {views}
+      {user?.role === 'super_admin' && organizationId && <InboxLink org={organizationId} key={organizationId} listId={savedListId} />}
       {/* On a phone the top bar already says Outreach, and the staff lines fold behind one word; the actions become one row that slides sideways. */}
       {/* On a tablet held upright the list's box has a line of its own, above the buttons: beside them it would have
           whatever room they left, a different width for each list. From a tablet on its side up, they share a line. */}

@@ -2482,3 +2482,17 @@ export type MetaLookup = {
   pages: Array<MetaPick & { forms: MetaPick[] }>;
   problems: string[];
 };
+
+// An isolated, owner-only review surface. No send, campaign or lookup API.
+type InboxPage = import('convex/server').FunctionReturnType<typeof api.inbox.page>;
+type InboxSummary = import('convex/server').FunctionReturnType<typeof api.inbox.overview>;
+export const inboxAPI = {
+  available: (organizationId: string) => run<boolean>('query', api.inbox.available, { organizationId }),
+  overview: (organizationId: string, update: (value: InboxSummary) => void, error: () => void) =>
+    watchOn(api.inbox.overview, { organizationId }, update, error),
+  page: (organizationId: string, listId: string | undefined, cursor: string | null, day: string,
+    update: (value: InboxPage) => void, error: () => void) =>
+    watchOn(api.inbox.page, defined({ organizationId, listId, cursor, day }), update, error),
+  manage: (organizationId: string, contactId: string, revision: number, edit: import('../components/outreach/Inbox').Edit) =>
+    run<void>('mutation', api.inbox.manage, { organizationId, contactId, revision, edit }),
+};
