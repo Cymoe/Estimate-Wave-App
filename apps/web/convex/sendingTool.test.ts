@@ -88,6 +88,9 @@ describe("the sending tool's rules", () => {
     expect(bare.custom_fields).toMatchObject({ property_address: "your property in Midland", opening_line: "I'm reaching out to property owners in Midland." });
     // A person on the roll is written surname first.
     expect(greetingName({ name: "VANCE ROBERT" })).toBe("Robert");
+    // Never the person who died; whoever speaks for the estate, once named.
+    expect(greetingName({ name: "GREEN SAM EST" })).toBe("there");
+    expect(greetingName({ name: "GREEN SAM EST", person: "Ann Green" })).toBe("Ann");
     // A written opening replaces the plain one.
     expect(leadFor({ email: "c@x.com", name: "X", city: "Midland", openingLine: "I saw the\n permit." }).custom_fields.opening_line).toBe("I saw the permit.");
   });
@@ -97,6 +100,20 @@ describe("the sending tool's rules", () => {
     expect(steps[0].subject).toBe("Question about {{property_address}}");
     expect(steps.every((step) => step.body.includes("{{property_address}}") && step.body.includes("1 Main St"))).toBe(true);
     expect(steps[0].body).not.toMatch(/tenant|building|contractor|painting/i);
+  });
+
+  test("a wholesale list's campaign is one email asking to buy, and never says why they were picked", () => {
+    const sender = { name: "Jo Webb", company: "Webb", trades: ["Roofing"], phone: "432-555-0100", city: "Midland", postal: "1 Main St" };
+    const [house, ...rest] = starterSequence(sender, false, "house");
+    expect(rest).toEqual([]);
+    expect(house.subject).toBe("{{property_address}}");
+    expect(house.body).toContain("I buy houses here in {{city}}. Would you consider selling {{property_address}}? You can sell it as is, with no repairs.");
+    expect(house.body).toContain("reply here or call me at 432-555-0100");
+    expect(house.body).toContain("1 Main St");
+    const [land] = starterSequence({ ...sender, phone: undefined }, false, "land");
+    expect(land.body).toContain("I buy land here");
+    expect(land.body).toContain("just reply here. If not");
+    expect(house.body + land.body).not.toMatch(/tax|roof|repairs, |undefined/i);
   });
 
   test("the starter emails: three steps, the fill-ins, the sender and the postal address", () => {

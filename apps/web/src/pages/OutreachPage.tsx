@@ -1413,6 +1413,8 @@ const OutreachLists: React.FC = () => {
   // Only Webb Leads phones businesses. Every other account's lists are owners, so there is no Calls to switch to.
   // Draws nothing itself: it tells the menu which list to come back to from Calls.
   const views = isStaff(user) && isWebbSales(selectedOrg) && <OutreachViews sales org={organizationId} listId={listId} trade={list?.prospectTrade} />;
+  // A wholesale list's owners are asked to sell: its land, or their house.
+  const buying = list?.definition.who === 'wholesale' ? (list.definition.wholesale === 'tax_land' ? 'land' : 'house') : undefined;
   // One owner's sheet.
   const ownerSheet = (
     <ContactSheet
@@ -1421,6 +1423,8 @@ const OutreachLists: React.FC = () => {
       onAge={(id,ownerAge)=>setData(d=>d && {...d,rows:d.rows.map(r=>r.id===id?{...r,ownerAge,ageHints:ownerAge?{seniorRoll:r.ageHints?.seniorRoll}:undefined}:r)})}
       listId={savedListId}
       isLand={list?.definition.who === 'land'}
+      buying={buying}
+      senderName={user?.name}
       onLand={(contactId, parcelId) => setLandView({ mode: 'owner', selection: { contactId, parcelId, listId: savedListId } })}
       operator={open ? operators.get(open.id) : undefined}
       oneLead={Boolean(open && sureOperators.get(open.id))}
@@ -1935,6 +1939,7 @@ const OutreachLists: React.FC = () => {
           companyName={selectedOrg?.name}
           listId={savedListId}
           isLand={list?.definition.who === 'land'}
+          buying={buying}
           senderName={user?.name}
           open={emailIds !== null}
           organizationId={organizationId}

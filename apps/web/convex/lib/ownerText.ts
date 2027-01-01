@@ -2,6 +2,7 @@
 // says. Pure functions, free of server imports: the page and the server use the same rules.
 import { tidyCase } from "./addressCase";
 import { individual } from "./ownerSearch";
+import { isEstateOwner } from "./parcels";
 
 type TextPhone = { number: string; type: string; dnc?: boolean; litigator?: boolean; unchecked?: boolean; marked?: string; matchedOfficer?: string };
 type Owner = { name: string; company?: string; kinds: string[]; person?: { name: string } };
@@ -50,7 +51,7 @@ export function firstLast(r: Pick<Owner, "name" | "company" | "person">): { firs
  * number found under someone else's name.
  */
 export function greetingName(r: Owner, phone?: { matchedOfficer?: string; marked?: string }): string {
-  if (phone?.matchedOfficer || phone?.marked?.includes("another name") || !individual(r) || /\b(?:TRUST|LIFE ESTATE|TR|ETUX|ETAL)\b/i.test(r.name)) return "";
+  if (phone?.matchedOfficer || phone?.marked?.includes("another name") || !individual(r) || (!r.person && isEstateOwner(r.name)) || /\b(?:TRUST|LIFE ESTATE|TR|ETUX|ETAL)\b/i.test(r.name)) return "";
   const { first, last } = firstLast(r);
   return last && /^[A-Za-z][A-Za-z'’-]+$/.test(first) ? first : "";
 }

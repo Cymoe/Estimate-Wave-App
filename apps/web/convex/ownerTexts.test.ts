@@ -193,6 +193,7 @@ describe("the words", () => {
     expect(who("COLE FAMILY TRUST")).toBe("");
     expect(who("COLE JANE ESTATE")).toBe("");
     expect(who("Cole Homes LLC", { company: "Cole Homes LLC" })).toBe("");
+    expect([who("GREEN SAM EST"), who("GREEN SAM DECD")]).toEqual(["", ""]);
     expect(greetingName({ name: "COLE JANE", kinds: ["homeowner"] }, { matchedOfficer: "Bo Diaz" })).toBe("");
     expect(greetingName({ name: "COLE JANE", kinds: ["homeowner"] }, { marked: "listed under another name, may be someone else" })).toBe("");
   });

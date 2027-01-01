@@ -18,7 +18,7 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { fail, isSuperAdmin, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
-import { FILL_INS, badFillIns, fill, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
+import { FILL_INS, badFillIns, fill, buyInquiry, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
   warmupFor,
   recordHealth,
@@ -247,7 +247,7 @@ export const template = query({
     const saved = await savedTemplate(ctx, organizationId);
     const sender = await senderOf(ctx, organization, user);
     const t = saved ?? starterTemplate(sender);
-    return { land: landInquiry(sender), subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
+    return { land: landInquiry(sender), buy: { house: buyInquiry(sender, "house"), land: buyInquiry(sender, "land") }, subject: t.subject, body: t.body, followUps: [t.followUps[0] ?? "", t.followUps[1] ?? ""], saved: Boolean(saved), fillIns: [...FILL_INS] };
   },
 });
 

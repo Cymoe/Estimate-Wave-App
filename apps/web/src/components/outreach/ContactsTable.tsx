@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { TregProviders } from './TregProviders';
+import { SellerLetter } from './LandLetter';
+import type { Buying } from '../../../convex/lib/fillIns';
 import { AgeBadge, OwnerAgeEditor } from './OwnerAge';
 import { individual } from '../../../convex/lib/ownerSearch';
 import { connectionsPath } from './ConnectionsMap';
@@ -16,7 +18,7 @@ import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
-import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
+import { isCommercialUse, isLandUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
 import { askingText, callOk, historyOnly, tableBrief, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
@@ -1256,6 +1258,9 @@ export const ContactSheet: React.FC<{
   listId?: string;
   isLand?: boolean;
   onLand?: (contactId: string, parcelId: string) => void;
+  /** A wholesale list's owner can be written a letter asking to buy; who it's from. */
+  buying?: Buying;
+  senderName?: string;
   unlockCents: number;
   researchCents: number;
   researchQuestion: string;
@@ -1280,7 +1285,7 @@ export const ContactSheet: React.FC<{
   oneLead?: boolean;
   /** Opens another of the person's entities. */
   onOpenOwner?: (row: OutreachContact) => void;
-}> = ({ row, listId, isLand, onLand, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onCall, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
+}> = ({ row, listId, isLand, onLand, buying, senderName, onAge, unlockCents, researchCents, researchQuestion, balanceCents, freeLookups = 0, atCost = false, onClose, onCall, onStatus, onEnrich, onAddFunds, onLead, county, organizationId, onEmail, operator, oneLead = false, onOpenOwner }) => {
   const [note, setNote] = useState('');
   const [question, setQuestion] = useState(researchQuestion);
   const [busy, setBusy] = useState(false);
@@ -1639,6 +1644,9 @@ export const ContactSheet: React.FC<{
                   : seller
                     ? 'They own nothing on the county roll now, so it has no address for them. The lookups work from the name.'
                     : 'No mailing address on the roll.'}</p>
+            )}
+            {buying && mailing && row.property && (
+              <SellerLetter owner={row} mailing={row.mailing} address={row.property.address} city={cityOf(county ?? 'Midland')} buying={isLandUse(row.property.useCode) ? 'land' : buying} sender={senderName} />
             )}
           </div>
           {row.property && property ? (

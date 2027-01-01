@@ -15,6 +15,7 @@ import { UNLISTED } from '../components/outreach/listsStore';
 import { coverageOfRows } from '../components/outreach/liveMerge';
 import { listOrder } from '../../convex/lib/outreach';
 import type { RecordKind, RecordLine } from '../../convex/lib/signals';
+import type { Buying } from '../../convex/lib/fillIns';
 import type { WholesaleKey } from '../../convex/lib/wholesale';
 import type { HazardRules, Hazards } from '../../convex/lib/landHazards';
 import type { LandDeal, LandDealInput, LandDealSummary } from '../../convex/lib/landDeals';
@@ -1985,7 +1986,7 @@ export type OwnerEmails = {
 };
 
 type CampaignTemplate = { subject: string; body: string; followUps: string[] };
-export type EmailTemplate = { land?: CampaignTemplate; subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
+export type EmailTemplate = { land?: CampaignTemplate; buy?: Record<Buying, CampaignTemplate>; subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
 
 /** Texts sent by hand from a person's own phone: who is next, and what happened. Nothing here sends one. */
 export const ownerTextsAPI = {
@@ -2041,7 +2042,7 @@ export type ToolPush = {
 export const sendingToolAPI = {
   status: (organizationId: string): Promise<ToolStatus> => run('query', api.sendingTool.status, { organizationId }),
   campaigns: (organizationId: string): Promise<ToolCampaign[]> => run('action', api.sendingTool.campaigns, { organizationId }),
-  newCampaign: (organizationId: string, name: string, land = false): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, defined({ organizationId, name, land: land || undefined })),
+  newCampaign: (organizationId: string, name: string, land = false, buying?: Buying): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, defined({ organizationId, name, land: land || undefined, buying })),
   check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
   push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean; listId?: string }): Promise<ToolPush> =>
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),

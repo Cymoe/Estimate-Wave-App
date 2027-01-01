@@ -3,6 +3,8 @@
 // by the company's own template (emailOutreach.ts) and the sending tool's
 // campaigns (lib/smartlead.ts). No database or network here.
 
+import { isEstateOwner } from "./parcels";
+
 /** The fill-ins an email can use, as {{name}}. */
 export const FILL_INS = ["first_name", "company_name", "property_address", "city", "opening_line", "why"] as const;
 export type FillIn = (typeof FILL_INS)[number];
@@ -27,7 +29,8 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
 export function greetingName(o: Pick<OwnerFacts, "name" | "company" | "person">): string {
   const words = (s: string) => s.trim().split(/\s+/).filter((w) => /^[A-Za-z][A-Za-z'’-]+$/.test(w));
   if (o.person) return words(o.person)[0] ? cap(words(o.person)[0]) : "there";
-  if (o.company) return "there";
+  // An estate's name is the person who died.
+  if (o.company || isEstateOwner(o.name)) return "there";
   const w = words(o.name);
   return w.length >= 2 ? cap(w[1]) : "there";
 }
@@ -94,6 +97,24 @@ export function landInquiry(s: Pick<Sender, "name" | "company" | "phone">): Temp
     followUps: [
       `Hi {{first_name}},\n\nJust following up about {{property_address}}. If someone else handles questions about the land, could you point me their way?\n\n${me}`,
       `Hi {{first_name}},\n\nI'll leave it here. If you'd like to talk about {{property_address}}, you can reply to this email.\n\n${me}`,
+    ],
+  };
+}
+
+/** What a wholesale list's owners are asked to sell. */
+export type Buying = "house" | "land";
+
+/** Asks an owner on a wholesale list to sell. Why they were picked (taxes, a divorce) is never said. */
+export function buyInquiry(s: Pick<Sender, "name" | "company" | "phone">, buying: Buying): Template {
+  const me = s.name.trim().split(/\s+/)[0];
+  const sign = [s.name, s.company !== s.name ? s.company : "", s.phone].filter(Boolean).join("\n");
+  const reach = s.phone ? `reply here or call me at ${s.phone}` : "just reply here";
+  return {
+    subject: "{{property_address}}",
+    body: `Hi {{first_name}},\n\nI buy ${buying === "land" ? "land" : "houses"} here in {{city}}. Would you consider selling {{property_address}}? You can sell it as is${buying === "land" ? "" : ", with no repairs"}.\n\nIf you're open to it, ${reach}. If not, let me know and I won't write again.\n\n${sign}`,
+    followUps: [
+      `Hi {{first_name}},\n\nJust following up on my note about {{property_address}}. Would you consider selling it? If not, let me know and I won't write again.\n\n${me}`,
+      `Hi {{first_name}},\n\nI'll leave it here. If you ever want to talk about selling {{property_address}}, you can reply to this email.\n\n${me}`,
     ],
   };
 }
