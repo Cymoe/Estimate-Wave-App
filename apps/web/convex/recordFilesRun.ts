@@ -8,7 +8,7 @@ import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { Unclear } from "./recordFiles";
 import { readRecordFile, type RecordLine } from "./lib/signals";
-import { readAttorneyZip } from "./lib/mcadAttorney";
+import { attorneyLayout, readAttorneyZip } from "./lib/mcadAttorney";
 import { MAX_FILE_BYTES, Unreadable, fileText } from "./lib/sheet";
 
 /** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
@@ -40,10 +40,11 @@ export const check = internalAction({
   handler: async (ctx, { id }): Promise<void> => {
     const f = await ctx.runQuery(internal.recordFiles.get, { id });
     if (!f || f.status !== "checking") return;
+    let raw: Uint8Array | undefined;
     try {
       const blob = await ctx.storage.get(f.originalId);
       if (!blob) throw new Unreadable("The file is gone.");
-      const raw = new Uint8Array(await blob.arrayBuffer());
+      raw = new Uint8Array(await blob.arrayBuffer());
       const direct = f.mcad ? readAttorneyZip(raw, f.mcad.year) : undefined;
       const file = direct?.file ?? readRecordFile(fileText(raw), f.kind);
       const today = new Date().toISOString().slice(0, 10);
@@ -81,7 +82,8 @@ export const check = internalAction({
         found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
       });
     } catch (err) {
-      await ctx.runMutation(internal.recordFiles.stopped, { id, status: err instanceof Unreadable ? "unreadable" : "failed", error: f.mcad && !(err instanceof Unreadable) ? "Could not check the MCAD file. Try again." : why(err) });
+      const layout = f.mcad && raw && err instanceof Unreadable ? attorneyLayout(raw) : undefined;
+      await ctx.runMutation(internal.recordFiles.stopped, { id, layout, status: err instanceof Unreadable ? "unreadable" : "failed", error: f.mcad && !(err instanceof Unreadable) ? "Could not check the MCAD file. Try again." : why(err) });
     }
   },
 });

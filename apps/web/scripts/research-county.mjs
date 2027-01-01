@@ -9,6 +9,7 @@ export const MAX_PARTS = 20;
 const KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction"];
 const BUSY = ["waiting", "checking", "saving"];
 const STATES = [...BUSY, "ready", "saved", "missing", "failed"];
+const mcad = step => step === "mcadStart" || step === "mcadStatus";
 
 const exact = (value, keys, optional = []) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error();
@@ -47,6 +48,7 @@ export function countySteps(raw) {
 }
 
 export function validateCountyInput(input) {
+  if (mcad(input?.step)) return exact(input, ["step"]);
   checkId(input?.importId);
   if (input.step === "part") {
     exact(input, ["step", "importId", "part", "of", "county", "kind", "name", "data"], ["source"]);
@@ -61,6 +63,16 @@ export function validateCountyInput(input) {
 }
 
 export function validateCountyResult(input, result) {
+  if (mcad(input.step)) {
+    exact(result, ["state", "enabled"], ["nextAt", "lastChecked", "year", "fileDate", "read", "matched", "excluded", "warnings", "error"]);
+    if (!["checking", "ready", "off", "failed", "saved", "set_aside"].includes(result.state) || typeof result.enabled !== "boolean") throw Error();
+    for (const key of ["nextAt", "lastChecked", "fileDate", "error"])
+      if (result[key] !== undefined && typeof result[key] !== "string") throw Error();
+    for (const key of ["year", "read", "matched", "excluded"])
+      if (result[key] !== undefined && !count(result[key])) throw Error();
+    if (result.warnings !== undefined && (!Array.isArray(result.warnings) || result.warnings.some(w => typeof w !== "string"))) throw Error();
+    return;
+  }
   if (Object.hasOwn(result ?? {}, "received")) {
     exact(result, ["received"]);
     if (input.step !== "part" || !count(result.received) || result.received < 1 || result.received >= input.of) throw Error();
@@ -84,12 +96,24 @@ export const countyBusy = result => BUSY.includes(result.state);
 
 /** The runner's side: one step, then it waits while the app reads or saves the list. */
 export async function runCounty({ step, ...args }, invoke, wait) {
-  if (step === "part") {
+  if (mcad(step)) {
+    exact(args, []);
+    if (step === "mcadStart") {
+      const started = invoke("mcadSync:agentStart", {});
+      exact(started, ["ok"]);
+      if (started.ok !== true) throw Error();
+    }
+  } else if (step === "part") {
     const { received } = invoke("recordFiles:agentPart", args);
     if (!count(received) || received > args.of) throw Error();
     if (received < args.of) return { received };
   } else if (step === "save" && invoke("recordFiles:agentSave", args)?.saving !== true) throw Error();
-  const status = () => invoke("recordFiles:agentStatus", { importId: args.importId });
+  const status = () => {
+    if (!mcad(step)) return invoke("recordFiles:agentStatus", { importId: args.importId });
+    const result = invoke("mcadSync:agentStatus", {});
+    validateCountyResult({ step }, result);
+    return result;
+  };
   let result = status();
   for (let i = 0; i < 30 && countyBusy(result); i++) {
     await wait(4000);

@@ -1734,7 +1734,7 @@ export default defineSchema({
     replyId: v.optional(v.id("recordReplies")),
     mcad: v.optional(v.object({
       url: v.string(), year: v.number(), digest: v.string(), attempt: v.number(),
-      fileDate: v.optional(v.string()), snapshot: v.optional(v.boolean()), excluded: v.optional(v.number()),
+      fileDate: v.optional(v.string()), snapshot: v.optional(v.boolean()), excluded: v.optional(v.number()), layout: v.optional(v.string()),
     })),
     // The email's own id for this attachment, so one read twice is one file.
     attachmentId: v.optional(v.string()),

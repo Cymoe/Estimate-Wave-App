@@ -192,3 +192,27 @@ export function readAttorneyZip(bytes: Uint8Array, year: number): { file: Record
   if (!file.rows.length) throw new Unreadable("No eligible real property accounts with balances found in the MCAD file.");
   return { file, fileDate, snapshotDate };
 }
+
+/** For a rejected archive, report the structure privately. Never return filenames, arbitrary headings or cell values. */
+export function attorneyLayout(bytes: Uint8Array): string {
+  const entries = zipEntries(bytes);
+  const types = entries.slice(0, 8).map(e => {
+    const type = e.name.match(/\.(xlsx?|dat|tsv|csv|txt|pdf|dbf|zip|docx?|rtf|xml)$/i)?.[1] ?? "other";
+    return type.toLowerCase() + " " + e.size;
+  });
+  const files = entries.length + " entries (bytes) " + types.join(", ");
+  try {
+    const { text, date } = tableOf(bytes);
+    const lines = text.slice(0, 65536).split(/\r?\n/).filter(Boolean).slice(0, 10);
+    const first = lines[0] ?? "";
+    const widths = lines.slice(0, 3).map(l => l.length).join("/");
+    const sep = first.includes("|") ? "|" : first.includes("\t") ? "tab" : first.includes(",") ? "comma" : "none";
+    const shape = files + ", " + (date ?? "undated") + ", widths " + widths + ", delimiter " + sep;
+    const header = lines.map(l => l.split(/[|,\t]/).map(normal)).find(cells => cells.some(c => accountHeader.test(c)) && cells.some(c => /^(?:taxyear|yr|year|owner|ownername|entity|taxyr|taxdue|balance|street|name)$/.test(c)));
+    if (!header) return shape;
+    const tokens = /^(?:account|acct|cad|prop|property|id|no|num|nbr|number|entity|name|tax|year|yr|unit|code|owner|street|str|dir|city|address|addr|situs|site|zip|state|total|due|delq|delinquent|amt|amount|owed|unpaid|base|levy|bal|balance|fees?|atty|attorney|pen|penalty|int|interest|cost|pandi|date|paid|pay|payment|last|asof|conf|confidential|flag|status|value|market|appr|type|parcel|[1234]){1,5}$/;
+    return (shape + ", " + header.length + " columns " + header.map(c => c.length < 40 && tokens.test(c) ? c : "?").join("|")).slice(0, 1050);
+  } catch {
+    return files;
+  }
+}

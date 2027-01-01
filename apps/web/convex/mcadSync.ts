@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, isStaff, nowIso, requireStaff } from "./lib/access";
+import { fail, isStaff, nowIso, platformOwner, requireStaff } from "./lib/access";
 
 type State = Doc<"mcadSync">;
 const DAY = 86_400_000;
@@ -69,10 +69,47 @@ export const setEnabled = mutation({
     }
     if (s && await busy(ctx, s))
       fail("INVALID", "Wait for the current MCAD file to finish.");
-    const fields = { enabled: true, enabledBy: user._id, anchorDay: new Date().getUTCDate(), failures: 0 };
-    if (s) await ctx.db.patch(s._id, fields);
-    const id = s?._id ?? await ctx.db.insert("mcadSync", { ...fields, attempt: 0, fetching: false });
-    await begin(ctx, (await ctx.db.get(id))!);
+    await enable(ctx, user, s);
+  },
+});
+
+async function enable(ctx: MutationCtx, user: Doc<"users">, s: State | null) {
+  const fields = { enabled: true, enabledBy: user._id, anchorDay: new Date().getUTCDate(), failures: 0 };
+  if (s) await ctx.db.patch(s._id, fields);
+  const id = s?._id ?? await ctx.db.insert("mcadSync", { ...fields, attempt: 0, fetching: false });
+  await begin(ctx, (await ctx.db.get(id))!);
+}
+
+// One-time activation through the same owner-only channel as county lists.
+// A repeated request can never override Turn off or request a second import.
+export const agentStart = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const owner = await platformOwner(ctx);
+    if (!await state(ctx)) await enable(ctx, owner, null);
+    return { ok: true };
+  },
+});
+
+/** Return the actual inbox state without exposing URLs, storage IDs or owner records. */
+export const agentStatus = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    await platformOwner(ctx);
+    const s = await state(ctx);
+    if (!s?.enabled) return { state: "off", enabled: false };
+    const f = await current(ctx, s);
+    const base = { enabled: true, nextAt: s.retryAt ?? s.nextAt, lastChecked: s.lastChecked };
+    if (s.error) return { ...base, state: "failed", error: s.error };
+    if (s.fetching || working(f)) return recent(s.fetching ? s.lastAttempt : f?.updatedAt)
+      ? { ...base, state: "checking" }
+      : { ...base, state: "failed", error: "Check stopped." };
+    if (!f?.mcad) return { ...base, state: "failed", error: "No MCAD file found." };
+    const file = { ...base, year: f.mcad.year, fileDate: f.mcad.fileDate };
+    if (f.status === "set_aside") return { ...file, state: "set_aside" };
+    if (!f.check || f.error || (f.status !== "ready" && f.status !== "saved"))
+      return { ...file, state: "failed", error: f.error || "File needs review.", warnings: f.mcad.layout ? [f.mcad.layout] : [] };
+    return { ...file, state: f.status, read: f.check.read, matched: f.check.matched, excluded: f.mcad.excluded, warnings: f.check.warnings };
   },
 });
 

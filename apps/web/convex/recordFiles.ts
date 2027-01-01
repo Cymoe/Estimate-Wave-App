@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, isStaff, nowIso, requireStaff } from "./lib/access";
+import { fail, isStaff, nowIso, platformOwner, requireStaff } from "./lib/access";
 import { OFFICES, officeOf } from "./lib/recordOffices";
 import { SELLER_COUNTIES, isSellerCounty, type RecordLine } from "./lib/signals";
 
@@ -180,9 +180,11 @@ export const working = internalMutation({
 });
 
 export const stopped = internalMutation({
-  args: { id: v.id("recordFiles"), status: v.union(v.literal("unreadable"), v.literal("failed"), v.literal("ready")), error: v.string() },
-  handler: async (ctx, { id, status, error }) => {
-    await ctx.db.patch(id, { status, error: error.slice(0, 300), updatedAt: nowIso() });
+  args: { id: v.id("recordFiles"), status: v.union(v.literal("unreadable"), v.literal("failed"), v.literal("ready")), error: v.string(), layout: v.optional(v.string()) },
+  handler: async (ctx, { id, status, error, layout }) => {
+    const f = layout ? await ctx.db.get(id) : null;
+    await ctx.db.patch(id, { status, error: error.slice(0, 300), updatedAt: nowIso(),
+      ...(f?.mcad && layout && status === "unreadable" ? { mcad: { ...f.mcad, layout } } : {}) });
   },
 });
 
@@ -267,11 +269,6 @@ const PARTS_KEPT_MS = DAY_MS;
 const imported = (ctx: QueryCtx, importId: string) =>
   ctx.db.query("recordFiles").withIndex("by_import", (q) => q.eq("importId", importId)).order("desc").filter((q) => q.neq(q.field("status"), "set_aside")).first();
 const partsOf = (ctx: QueryCtx, importId: string) => ctx.db.query("recordParts").withIndex("by_import", (q) => q.eq("importId", importId)).collect();
-async function platformOwner(ctx: QueryCtx) {
-  const owners = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "super_admin")).take(2);
-  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
-  return owners[0];
-}
 
 /** One part of a list. Once the last is in, it's put together and checked. */
 export const agentPart = internalMutation({

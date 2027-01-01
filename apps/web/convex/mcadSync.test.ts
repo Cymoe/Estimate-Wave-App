@@ -196,3 +196,51 @@ describe("quarterly Midland tax list", () => {
     expect((await t.run(ctx => ctx.db.query("mcadSync").unique()))?.enabled).toBe(false);
   });
 });
+
+describe("initial MCAD pull from the sealed county workflow", () => {
+  test("requires one platform owner, checks once, leaves matches in review and honors a staff stop", async () => {
+    const { t, as, request, settle, records, files } = await prepare();
+    const start = () => t.mutation(internal.mcadSync.agentStart, {});
+    const status = () => t.query(internal.mcadSync.agentStatus, {});
+    await expect(start()).rejects.toThrow(/single platform owner/);
+    await signUp(t, "admin@example.com", { role: "super_admin" });
+    expect(await status()).toEqual({ state: "off", enabled: false });
+    expect(await start()).toEqual({ ok: true });
+    expect(await status()).toMatchObject({ enabled: true, state: "checking" });
+    await start();
+    await settle();
+    const answer = await status();
+    expect(answer).toMatchObject({ state: "ready", enabled: true, year: 2025, read: 1, matched: 1, excluded: 0,
+      fileDate: "2027-01-10", nextAt: "2027-04-30T12:12:00.000Z" });
+    expect(JSON.stringify(answer)).not.toMatch(/ONE EXAMPLE|TEST ST|R000000001|http|98\.32/);
+    expect(await files()).toMatchObject([{ directMcad: true, status: "ready" }]);
+    expect(await records()).toEqual([]);
+    await as.mutation(api.mcadSync.setEnabled, { enabled: false });
+    await start();
+    expect(await status()).toEqual({ state: "off", enabled: false });
+    expect(request).toHaveBeenCalledTimes(2);
+    await signUp(t, "another@example.com", { role: "super_admin" });
+    await expect(status()).rejects.toThrow(/single platform owner/);
+  });
+
+  test("a download failure is not a successful import", async () => {
+    const { t, site, settle, records } = await prepare();
+    await signUp(t, "admin@example.com", { role: "super_admin" });
+    site.http = 500;
+    await t.mutation(internal.mcadSync.agentStart, {});
+    await settle();
+    expect(await t.query(internal.mcadSync.agentStatus, {})).toMatchObject({ state: "failed", enabled: true, error: expect.stringContaining("500") });
+    expect(await records()).toEqual([]);
+  });
+});
+
+test("an unfamiliar posting returns a private description of the layout without filename or record values", async () => {
+  const { t, site, settle } = await prepare();
+  await signUp(t, "admin@example.com", { role: "super_admin" });
+  site.zip = zip({ "private-name.csv": bytes("Account,Owner,Year,Base Tax,ExtraSecret\nR000000002,SECRET OWNER,2025,91.48,11 SECRET ST") });
+  await t.mutation(internal.mcadSync.agentStart, {});
+  await settle();
+  const result = await t.query(internal.mcadSync.agentStatus, {});
+  expect(result).toMatchObject({ state: "failed", warnings: [expect.stringContaining("account|owner|year|basetax|?")] });
+  expect(JSON.stringify(result)).not.toMatch(/private-name|SECRET|R000000002|91\.48/i);
+});

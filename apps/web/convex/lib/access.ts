@@ -36,6 +36,13 @@ export async function requireSuperAdmin(ctx: Ctx): Promise<Doc<"users">> {
   return user;
 }
 
+/** Match the single platform owner for internal county operations over the sealed owner workflow. */
+export async function platformOwner(ctx: QueryCtx) {
+  const owners = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "super_admin")).take(2);
+  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
+  return owners[0];
+}
+
 /** Staff run the Lead Market day to day; the owner is staff too. */
 export function isStaff(user: Doc<"users">): boolean {
   return user.role === "staff" || isSuperAdmin(user);
