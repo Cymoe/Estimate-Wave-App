@@ -181,6 +181,7 @@ const mockSales = jest.fn(async () => ({ today: [], pipeline: [], hours: { open:
 jest.mock('../../lib/api', () => ({
   webbSalesAPI: { startToday: async () => null, workspace: () => mockSales() },
   get prospectsAPI() { return mockCalls; },
+  letterMailAPI: { status: async () => ({ allowed: false, connected: false, orders: [] }) },
   ownerTextsAPI: {
     status: async () => ({ template: { sender: 'Sam', body: 'Hi {name}, {me} here. STOP' }, saved: true, sentToday: 0, recent: [] }),
     next: (...a: unknown[]) => mockTextNext(...a),

@@ -6,6 +6,8 @@ import { propertyWords } from '../sellerLetter';
 import type { OutreachContact } from '../../../lib/api';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// Somebody outside Webb Leads: only the PDF.
+jest.mock('../../../lib/api', () => ({ letterMailAPI: { status: () => Promise.resolve({ allowed: false, connected: false, orders: [] }) } }));
 const mockText = jest.fn();
 const mockSave = jest.fn();
 const mockPage = jest.fn();
@@ -138,7 +140,7 @@ test('letters to everyone: written once, one page each, the wrong people left ou
     seller('f', 'NO ZIP', { mailing: { address: '1 A ST' } }),
     seller('g', 'QUIT EMAIL', { email: { state: 'opted_out', at: '2026-12-01' } }),
   ];
-  const sheet = () => <LetterSheet organizationId="o1" owners={owners} buying="house" cityFor={() => 'Midland'} notLoaded={188} sender="Jo Webb" onClose={jest.fn()} />;
+  const sheet = () => <LetterSheet organizationId="o1" listId="l1" owners={owners} buying="house" cityFor={() => 'Midland'} notLoaded={188} sender="Jo Webb" onClose={jest.fn()} />;
   await act(async () => root.render(sheet()));
   expect(document.body.textContent).toContain('2 letters, one PDF');
   expect(document.body.textContent).toContain('188 more on this list');

@@ -494,6 +494,9 @@ export const landHazardPercents = v.object({
 const hazardRule = v.optional(v.union(v.literal("out"), v.literal("only")));
 
 /** What a saved list was built from: the facet, then filters over the owner rows. */
+/** The company's letter to owners, as lib/sellerLetter.ts has it. */
+export const mailingLetter = v.object({ house: v.string(), land: v.string(), small: v.string(), from: v.string(), phone: v.string(), back: v.string() });
+
 export const outreachDefinition = v.object({
   county: v.string(),
   who: outreachWho,
@@ -2306,6 +2309,34 @@ export default defineSchema({
     .index("by_organization_and_phone", ["organizationId", "phone"])
     .index("by_contact", ["contactId"])
     .index("by_organization_and_at", ["organizationId", "at"]),
+
+  // Letters mailed for a company through Thanks.io (letterMail.ts). `state` is ours; `status` is the service's own word.
+  letterOrders: defineTable({
+    organizationId: v.id("organizations"),
+    userId: v.id("users"),
+    at: v.string(),
+    count: v.number(),
+    cents: v.number(),
+    // placing: written down, not yet answered. unsure: the answer was lost, so it may have gone.
+    state: v.union(v.literal("placing"), v.literal("placed"), v.literal("unsure"), v.literal("cancelled"), v.literal("refused")),
+    status: v.optional(v.string()),
+    serviceId: v.optional(v.number()),
+    /** Letters that couldn't be mailed or came back. */
+    problems: v.optional(v.number()),
+  }).index("by_organization", ["organizationId"]),
+
+  // Who has been mailed a letter, so nobody gets two. `key` is the person at their address (one owner can be on many lists).
+  letterMails: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    key: v.string(),
+    orderId: v.id("letterOrders"),
+    at: v.string(),
+    problem: v.optional(v.string()),
+  })
+    .index("by_contact", ["contactId"])
+    .index("by_order", ["orderId"])
+    .index("by_organization_and_key", ["organizationId", "key"]),
 
   // A company's own message for those texts. {name}, {me} and {address} are filled in for each owner.
   textTemplates: defineTable({

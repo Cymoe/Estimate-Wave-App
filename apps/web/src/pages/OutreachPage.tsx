@@ -1964,8 +1964,8 @@ const OutreachLists: React.FC = () => {
           onScheduled={(text) => setEmailNote({ text, good: true })}
         />
       )}
-      {organizationId && lettersTo && lettersAbout && (
-        <LetterSheet key={`letters:${organizationId}:${savedListId}`} organizationId={organizationId} owners={lettersTo} buying={lettersAbout} cityFor={() => cityOf(list?.definition.county)} notLoaded={Math.max(0, (list?.total ?? 0) - (list?.rowCount ?? 0))} sender={user?.name} onClose={() => setLettersTo(null)} />
+      {organizationId && savedListId && lettersTo && lettersAbout && (
+        <LetterSheet key={`letters:${organizationId}:${savedListId}`} organizationId={organizationId} listId={savedListId} owners={lettersTo} buying={lettersAbout} cityFor={() => cityOf(list?.definition.county)} notLoaded={Math.max(0, (list?.total ?? 0) - (list?.rowCount ?? 0))} sender={user?.name} onClose={() => setLettersTo(null)} />
       )}
       {organizationId && textIds && (
         <TextSheet key={`text:${organizationId}`} open organizationId={organizationId} listId={savedListId} contactIds={textIds} onClose={() => setTextIds(null)} />
