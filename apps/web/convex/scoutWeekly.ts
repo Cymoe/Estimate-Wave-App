@@ -40,13 +40,21 @@ function eligible(list: Doc<"outreachLists"> | null, org: Id<"organizations">) {
   return list && list.organizationId === org && !list.removing && !list.archivedAt && list.research?.scout ? list : null;
 }
 
+// Reconnecting Gmail saves a new mailbox row, so the plan follows the address,
+// not the row. A different Gmail or a different person still stops the plan.
+async function sameSender(ctx: QueryCtx, plan: Plan, mailboxId: Id<"mailboxes"> | undefined) {
+  const live = mailboxId && await ctx.db.get(mailboxId);
+  if (!live || live.revokedAt || live.organizationId !== plan.organizationId || live.userId !== plan.userId) return false;
+  return live._id === plan.mailboxId || live.email === (await ctx.db.get(plan.mailboxId))?.email;
+}
+
 async function ownerState(ctx: QueryCtx, organizationId: Id<"organizations">) {
   const { user, organization } = await requireMember(ctx, organizationId, "admin");
   const plan = await weeklyPlan(ctx, organizationId);
   if (!plan || plan.userId !== user._id) return null;
-  const mailbox = await ctx.db.get(plan.mailboxId);
-  const available = mailbox && mailbox.organizationId === organizationId && mailbox.userId === user._id &&
-    !mailbox.revokedAt && organization.name === plan.company && organization.isActive && toolsUnlocked(organization);
+  const live = await ctx.db.query("mailboxes").withIndex("by_organization", q => q.eq("organizationId", organizationId))
+    .filter(q => q.eq(q.field("revokedAt"), undefined)).first();
+  const available = await sameSender(ctx, plan, live?._id) && organization.name === plan.company && organization.isActive && toolsUnlocked(organization);
   return { plan, available };
 }
 
@@ -111,7 +119,7 @@ export async function registerPlan(ctx: MutationCtx, scope: Scope, company: stri
   const current = await weeklyPlan(ctx, scope.organizationId);
   if (current) {
     // A repeated setup request can never undo a pause or overwrite edits.
-    if (current.mailboxId !== scope.mailboxId || current.userId !== scope.userId ||
+    if (!await sameSender(ctx, current, scope.mailboxId) || current.userId !== scope.userId ||
         current.sourceId !== source._id || current.active !== active || current.target !== target || current.company !== company)
       fail("INVALID", "The existing weekly plan must be managed in Scout.");
   } else {
@@ -126,7 +134,7 @@ export async function registerPlan(ctx: MutationCtx, scope: Scope, company: stri
 export async function currentRun(ctx: QueryCtx, scope: Scope, company: string) {
   const plan = await weeklyPlan(ctx, scope.organizationId);
   if (!plan) return { due: false, reason: "unregistered" } as const;
-  if (plan.userId !== scope.userId || plan.mailboxId !== scope.mailboxId || plan.company !== company)
+  if (plan.userId !== scope.userId || !await sameSender(ctx, plan, scope.mailboxId) || plan.company !== company)
     fail("FORBIDDEN", "Check the weekly connection.");
   if (!plan.active) return { due: false, reason: "paused" } as const;
   const date = centralDay(Date.now());

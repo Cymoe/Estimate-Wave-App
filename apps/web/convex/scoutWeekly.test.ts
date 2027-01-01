@@ -128,6 +128,35 @@ test("a weekly save checks the live mailbox and source again", async () => {
   await expect(t.mutation(worker.createWeeklyResearchList, input)).rejects.toThrow();
 });
 
+test("reconnecting the same Gmail keeps the weekly search going, and another Gmail stops it", async () => {
+  const { t, as, organizationId, mailboxId, sourceId, status, due, register, request } = await fixture();
+  await register();
+  const before = (await status())!;
+  const connect = (email: string) => t.run(async ctx => {
+    const { userId, refreshTokenEnc, dailyCap, connectedAt } = (await ctx.db.get(mailboxId))!;
+    return ctx.db.insert("mailboxes", { organizationId, userId, email, refreshTokenEnc, dailyCap, connectedAt });
+  });
+  await as.mutation(api.emailOutreach.disconnect, { organizationId });
+  expect((await status())!.issue).toBeTruthy();
+  await expect(due()).rejects.toThrow();
+  const again = await connect(owner.sender);
+  expect(await status()).toEqual(before);
+  await register();
+  expect(await status()).toEqual(before);
+  const input = await request();
+  expect(await t.mutation(worker.createWeeklyResearchList, input)).toMatchObject({ state: "created" });
+  // It can also be paused and resumed from Scout afterwards.
+  const change = { organizationId, sourceId, target: 2 };
+  await as.mutation(weekly.configure, { ...change, active: false, revision: before.revision });
+  await as.mutation(weekly.configure, { ...change, active: true, revision: before.revision + 1 });
+  expect((await status())!.issue).toBeUndefined();
+
+  await t.run(ctx => ctx.db.patch(again, { revokedAt: new Date().toISOString() }));
+  await connect("other@north.test");
+  expect((await status())!.issue).toBeTruthy();
+  await expect(t.query(worker.weeklyDue, { ...owner, sender: "other@north.test" })).rejects.toThrow();
+});
+
 test("ordinary members cannot change the search or complete a run after admin access is lost", async () => {
   const { t, as, organizationId, sourceId, register, request } = await fixture();
   await register();
