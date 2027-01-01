@@ -1,0 +1,160 @@
+// MCAD's posted list is a separate channel from the optional email requests to county offices.
+// One staff schedule for the source. Downloading runs in Node, saving uses the usual records inbox.
+import { v } from "convex/values";
+import { internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
+import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { fail, isStaff, nowIso, requireStaff } from "./lib/access";
+
+type State = Doc<"mcadSync">;
+const DAY = 86_400_000;
+const state = (ctx: QueryCtx) => ctx.db.query("mcadSync").unique();
+const recent = (at?: string) => at && Date.now() - Date.parse(at) < 30 * 60_000;
+const working = (f: Doc<"recordFiles"> | null) => f && (f.status === "checking" || f.status === "saving");
+const current = async (ctx: QueryCtx, s: State) => s.latest ? ctx.db.get(s.latest) : null;
+
+// Keep the activation day across short months, e.g. Jan 31 → Apr 30 → Jul 31.
+export function nextQuarter(iso: string, anchor: number) {
+  const d = new Date(iso);
+  const end = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 4, 0));
+  end.setUTCDate(Math.min(anchor, end.getUTCDate()));
+  end.setUTCHours(12, 12);
+  return end.toISOString();
+}
+
+export const status = query({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    const s = await state(ctx);
+    if (!s) return null;
+    const f = await current(ctx, s);
+    const checking = s.fetching || working(f);
+    const running = Boolean(checking && recent(s.fetching ? s.lastAttempt : f?.updatedAt));
+    const base = {
+      enabled: s.enabled, running, nextAt: s.retryAt ?? s.nextAt, lastAttempt: s.lastAttempt, lastChecked: s.lastChecked,
+      year: f?.mcad?.year, fileDate: f?.mcad?.fileDate, url: f?.mcad?.url, matched: f?.saved?.matched ?? f?.check?.matched,
+    };
+    if (running) return { ...base, outcome: "checking" as const, message: f?.status === "saving" ? "Saving matched homes…" : "Checking MCAD…" };
+    if (f?.status === "ready" && f.error) return { ...base, outcome: "review" as const, message: "Save stopped. Check the file and retry Save to my lists below." };
+    const error = s.error ?? (checking ? "The check stopped. Try again." : f?.status !== "set_aside" && f?.error);
+    if (error) return { ...base, outcome: "error" as const, message: error };
+    if (f?.status === "ready") return { ...base, outcome: "review" as const, message: "Review the MCAD file under Lists that came in." };
+    if (f?.status === "set_aside") return { ...base, outcome: "unchanged" as const, message: "Staff set this file aside. Waiting for a new posting." };
+    if (s.unchanged) return { ...base, outcome: "unchanged" as const, message: "MCAD still has the same file. Balances may have changed." };
+    if (f?.status === "saved") return { ...base, outcome: "saved" as const, message: "Saved residential matches. Check current balances before outreach." };
+    return { ...base, outcome: undefined, message: undefined };
+  },
+});
+
+async function begin(ctx: MutationCtx, s: State) {
+  const now = nowIso();
+  const attempt = s.attempt + 1;
+  let nextAt = s.nextAt ?? now;
+  while (nextAt <= now) nextAt = nextQuarter(nextAt, s.anchorDay);
+  await ctx.db.patch(s._id, { attempt, failures: s.retryAt ? s.failures : 0, nextAt, lastAttempt: now, fetching: true, error: undefined, unchanged: false, retryAt: undefined });
+  await ctx.scheduler.runAfter(0, internal.mcadSyncRun.pull, { attempt });
+}
+
+export const setEnabled = mutation({
+  args: { enabled: v.boolean() },
+  handler: async (ctx, { enabled }) => {
+    const user = await requireStaff(ctx);
+    const s = await state(ctx);
+    if ((s?.enabled ?? false) === enabled) return;
+    if (!enabled && s) {
+      // Invalidate any outstanding fetch. A save already in progress can finish.
+      await ctx.db.patch(s._id, { enabled: false, nextAt: undefined, retryAt: undefined, fetching: false, attempt: s.attempt + 1 });
+      return;
+    }
+    if (s && await busy(ctx, s))
+      fail("INVALID", "Wait for the current MCAD file to finish.");
+    const fields = { enabled: true, enabledBy: user._id, anchorDay: new Date().getUTCDate(), failures: 0 };
+    if (s) await ctx.db.patch(s._id, fields);
+    const id = s?._id ?? await ctx.db.insert("mcadSync", { ...fields, attempt: 0, fetching: false });
+    await begin(ctx, (await ctx.db.get(id))!);
+  },
+});
+
+const busy = async (ctx: QueryCtx, s: State) => {
+  const f = await current(ctx, s);
+  return (s.fetching && recent(s.lastAttempt)) || (working(f) && recent(f?.updatedAt));
+};
+
+export const checkNow = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await requireStaff(ctx);
+    const s = await state(ctx);
+    if (!s?.enabled) fail("INVALID", "Turn on the MCAD check first.");
+    if (await busy(ctx, s)) fail("INVALID", "MCAD is already being checked.");
+    await begin(ctx, s);
+  },
+});
+
+export const due = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const s = await state(ctx);
+    if (!s?.enabled || await busy(ctx, s)) return;
+    const now = nowIso();
+    if (!s.fetching && (!s.nextAt || now < s.nextAt) && (!s.retryAt || now < s.retryAt)) return;
+    const user = await ctx.db.get(s.enabledBy);
+    if (!user || !isStaff(user)) {
+      await ctx.db.patch(s._id, { enabled: false, fetching: false, nextAt: undefined, retryAt: undefined, error: "Staff access changed. Turn on the check again." });
+      return;
+    }
+    await begin(ctx, s);
+  },
+});
+
+async function active(ctx: QueryCtx, attempt: number) {
+  const s = await state(ctx);
+  return s?.enabled && s.fetching && s.attempt === attempt ? s : null;
+}
+export const pending = internalQuery({
+  args: { attempt: v.number() },
+  handler: async (ctx, { attempt }) => Boolean(await active(ctx, attempt)),
+});
+export const failed = internalMutation({
+  args: { attempt: v.number(), error: v.string() },
+  handler: async (ctx, { attempt, error }) => {
+    const s = await active(ctx, attempt);
+    if (!s) return;
+    const failures = s.failures + 1;
+    // Two daily retries for a temporary outage. Never advance the quarterly anchor on a retry.
+    const retryAt = failures <= 2 ? new Date(Date.parse(nowIso().slice(0, 10)) + DAY + 12 * 3600_000).toISOString() : undefined;
+    await ctx.db.patch(s._id, { fetching: false, error: error.slice(0, 240), failures, retryAt });
+  },
+});
+
+// Claim each version once, including link changes that serve the same ZIP.
+export const arrived = internalMutation({
+  args: { attempt: v.number(), originalId: v.id("_storage"), year: v.number(), url: v.string(), digest: v.string() },
+  handler: async (ctx, { originalId, ...mcad }) => {
+    const s = await active(ctx, mcad.attempt);
+    if (!s) return ctx.storage.delete(originalId);
+    const now = nowIso();
+    const prev = await current(ctx, s);
+    const duplicate = await ctx.db.query("recordFiles").withIndex("by_mcad_digest", q => q.eq("mcad.digest", mcad.digest)).first();
+    const done = { fetching: false, lastChecked: now, failures: 0, retryAt: undefined };
+    if (duplicate) await ctx.storage.delete(originalId);
+    if ((duplicate && duplicate._id !== s.latest) || (prev?.mcad && mcad.year < prev.mcad.year)) {
+      if (!duplicate) await ctx.storage.delete(originalId);
+      await ctx.db.patch(s._id, { ...done, error: "MCAD linked an older posting. The last list was kept." });
+      return;
+    }
+    if (duplicate && !["failed", "unreadable", "checking", "saving"].includes(duplicate.status)) {
+      await ctx.db.patch(s._id, { ...done, unchanged: true });
+      return;
+    }
+    const fields = { mcad, status: "checking" as const, updatedAt: now, error: undefined };
+    if (duplicate) await ctx.db.patch(duplicate._id, fields);
+    const id = duplicate?._id ?? await ctx.db.insert("recordFiles", {
+      ...fields, originalId, receivedAt: now, from: "MCAD Open Records", county: "Midland", kind: "tax_delinquent",
+      source: "cad", name: mcad.year + " and prior · Delinquent Attorney File.zip",
+    });
+    await ctx.db.patch(s._id, { ...done, latest: id });
+    await ctx.scheduler.runAfter(0, internal.recordFilesRun.check, { id });
+  },
+});

@@ -1520,12 +1520,13 @@ export type WholesaleCounts = {
   countedAt?: string;
 };
 
-/** A county list that has come in: checked, and on the lists only once staff save it. */
+/** A county list that has come in for checking or saving. */
 export type RecordFileRow = {
   id: string;
   county: string;
   kind: RecordKind;
   source?: 'cad';
+  directMcad?: boolean;
   name: string;
   from?: string;
   requestId?: string;
@@ -1555,9 +1556,13 @@ export type OfficeAsk = {
   replies: OfficeReply[];
 };
 export type OfficeAsks = { offices: Array<{ key: string; asked?: OfficeAsk }>; signature: { name: string; phone: string } };
+export type McadStatus = import('convex/server').FunctionReturnType<typeof api.mcadSync.status>;
 
 /** County records: asking the offices for them, and the lists that come back (staff). */
 export const recordsAPI = {
+  watchMcad: (update: (value: McadStatus) => void, error: (e: APIError) => void) => watchOn(api.mcadSync.status, {}, update, error),
+  setMcadEnabled: (enabled: boolean) => run('mutation', api.mcadSync.setEnabled, { enabled }),
+  checkMcad: () => run('mutation', api.mcadSync.checkNow, {}),
   offices: (): Promise<OfficeAsks> => run('query', api.recordRequests.offices, {}),
   send: (args: { office: string; email: string; name: string; phone: string; subject: string; body: string; repeat: boolean }): Promise<{ ok: boolean; error?: string }> =>
     run('action', api.recordRequests.send, args),

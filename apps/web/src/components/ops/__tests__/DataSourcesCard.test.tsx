@@ -24,6 +24,9 @@ let files: Array<Record<string, unknown>> = [];
 let asks: Record<string, unknown> = {};
 let unclearRows: unknown[] = [];
 const records = {
+  watchMcad: jest.fn<() => void, [(value: unknown) => void, (error: Error) => void]>(() => jest.fn()),
+  setMcadEnabled: jest.fn<Promise<null>, [boolean]>(async () => null),
+  checkMcad: jest.fn<Promise<null>, []>(async () => null),
   add: jest.fn<Promise<string>, [Record<string, unknown>]>(async () => 'f1'),
   send: jest.fn<Promise<{ ok: boolean; error?: string }>, [Record<string, unknown>]>(async () => ({ ok: true })),
   save: jest.fn<Promise<null>, [string]>(async () => null),
@@ -49,6 +52,9 @@ jest.mock('../../../lib/api', () => ({
     recordCounts: async () => recordCounts,
   },
   recordsAPI: {
+    watchMcad: (update: (state: unknown) => void, error: (problem: Error) => void) => records.watchMcad(update, error),
+    setMcadEnabled: (enabled: boolean) => records.setMcadEnabled(enabled),
+    checkMcad: () => records.checkMcad(),
     offices: async () => ({ offices: Object.entries(asks).map(([key, asked]) => ({ key, asked })), signature: { name: 'Sam Staff', phone: '' } }),
     files: async () => files,
     unclear: async () => unclearRows,
@@ -140,6 +146,7 @@ describe('Ops Data Sources', () => {
     await render('/ops?tab=sources');
     expect(document.body.textContent).toContain('The Ops page is only for Webb Leads staff.');
     expect(document.body.querySelector('[aria-label="Upload records"]')).toBeNull();
+    expect(records.watchMcad).not.toHaveBeenCalled();
   });
 
   it('Sources: the appraisal roll and the city records, each with a sync', async () => {
@@ -311,6 +318,69 @@ describe('Ops Data Sources', () => {
 
   const file = (over: Record<string, unknown>) => ({ id: 'f1', county: 'Midland', kind: 'tax_delinquent', name: 'roll.csv', from: 'tax101@co.midland.tx.us', requestId: 'q1', receivedAt: '2026-12-24T15:00:00.000Z', placed: [], ...over });
   const check = { read: 4300, rows: 4200, matched: 3900, unclear: 12, paid: 0, empty: 0, foreclosures: 0, warnings: [] };
+
+  it('starts quarterly MCAD checks, refreshes the inbox on completion and keeps other records', async () => {
+    const box = await render('/ops?tab=sources');
+    const card = box.querySelector('[aria-label="MCAD tax-delinquent list"]')!;
+    expect(card.textContent).toContain('Loading');
+    const [update] = records.watchMcad.mock.calls[0];
+    await act(async () => update(null));
+    expect(card.textContent).toContain('Residential matches only');
+    expect(card.querySelector('a')!.href).toBe('https://midcad.org/open-records/');
+    expect(records.setMcadEnabled).not.toHaveBeenCalled();
+    await press(card, 'Turn on quarterly checks');
+    expect(records.setMcadEnabled).toHaveBeenCalledWith(true);
+    await act(async () => update({ enabled: true, running: true, outcome: 'checking' }));
+    expect(find(card, 'Checking').disabled).toBe(true);
+    expect(find(card, 'Turn off').disabled).toBe(false);
+
+    const ready = { directMcad: true, source: 'cad', name: 'mcad.zip', from: 'MCAD Open Records', requestId: undefined, check };
+    files = [file({ ...ready, status: 'ready' })];
+    const result = { enabled: true, running: false, year: 2025, matched: 3900, fileDate: '2026-03-04', lastChecked: '2027-01-01T12:00:00Z', nextAt: '2027-04-01T12:00:00Z' };
+    await act(async () => update({ ...result, outcome: 'review', message: 'Check the first file.' }));
+    expect(card.textContent).toContain('File dated Mar 4, 2026');
+    expect(card.textContent).toContain('Next check Apr 1, 2027');
+    expect(card.textContent).toContain('3,900 matched');
+    expect(box.querySelector('[data-testid="record-file"]')!.textContent).toContain('From MCAD Open Records');
+    expect(records.save).not.toHaveBeenCalled();
+    await press(box, 'Save to my lists');
+    expect(records.save).toHaveBeenCalledWith('f1');
+    files = [file({ ...ready, status: 'saved', uploadId: 'up1', saved: { matched: 3900, unclear: 0, notFound: 0, missing: 300, partial: false } })];
+    await act(async () => update({ ...result, outcome: 'saved', message: 'Saved.' }));
+    expect(box.querySelector('[data-testid="records-replace"]')).toBeNull();
+    expect(box.textContent).toContain('Other MCAD records were kept');
+    await press(card, 'Check now');
+    expect(records.checkMcad).toHaveBeenCalledTimes(1);
+    await act(async () => update({ ...result, outcome: 'unchanged', message: 'Same file.' }));
+    expect(card.textContent).toContain('Same file.');
+    expect(card.textContent).toContain('Verify balances before outreach');
+    await press(card, 'Turn off');
+    expect(records.setMcadEnabled).toHaveBeenLastCalledWith(false);
+    expect(records.send).not.toHaveBeenCalled();
+    expect(records.setRepeat).not.toHaveBeenCalled();
+    expect(records.add).not.toHaveBeenCalled();
+    expect(records.watchMcad).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps uploads available on an older server, retries MCAD failures and avoids claiming an unconfirmed change', async () => {
+    const box = await render('/ops?tab=sources');
+    const card = box.querySelector('[aria-label="MCAD tax-delinquent list"]')!;
+    const [update, error] = records.watchMcad.mock.calls[0];
+    await act(async () => error(new Error("Could not find public function for 'mcadSync:status'")));
+    expect(card.textContent).toContain('after the server update');
+    expect(card.querySelector('button')).toBeNull();
+    expect(box.querySelector('[aria-label="Upload records"]')).not.toBeNull();
+    await act(async () => update({ enabled: true, running: false, outcome: 'error', message: 'No file was found.' }));
+    expect(card.textContent).toContain('No file was found.');
+    records.checkMcad.mockRejectedValueOnce(new Error('offline'));
+    await press(card, 'Try again');
+    expect(card.querySelector('[role="alert"]')!.textContent).toContain('confirm the change');
+    await press(card, 'Reload settings');
+    expect(records.watchMcad).toHaveBeenCalledTimes(2);
+    await act(async () => records.watchMcad.mock.calls[1][1](new Error('offline')));
+    expect(card.querySelector('[role="alert"]')!.textContent).toContain('load the MCAD settings');
+    expect(records.setMcadEnabled).not.toHaveBeenCalled();
+  });
 
   it('a list that came in: what was found, then Save', async () => {
     files = [file({ status: 'ready', check }), file({ id: 'f2', status: 'ready', check: { ...check, warnings: ['It may be only part of the list.'] } })];

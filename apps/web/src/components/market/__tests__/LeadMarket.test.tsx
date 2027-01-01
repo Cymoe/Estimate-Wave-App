@@ -166,6 +166,11 @@ const creditLead = jest.fn(async (): Promise<{ amountCents: number }> => ({ amou
 const approveApplication = jest.fn(async (): Promise<{ organizationId: string }> => ({ organizationId: 'o2' }));
 const declineApplication = jest.fn(async () => null);
 jest.mock('../../../lib/api', () => ({
+  recordsAPI: {
+    watchMcad: (update: (state: null) => void) => { update(null); return () => {}; },
+    files: async () => [],
+    offices: async () => ({ offices: [], signature: { name: '', phone: '' } }),
+  },
   applicationsAPI: {
     approve: (id: string) => approveApplication(id),
     decline: (id: string) => declineApplication(id),
