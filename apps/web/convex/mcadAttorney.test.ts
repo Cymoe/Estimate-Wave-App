@@ -1,6 +1,6 @@
 import { deflateRawSync } from "node:zlib";
 import { describe, expect, test } from "vitest";
-import { attorneyLink, readAttorneyZip } from "./lib/mcadAttorney";
+import { attorneyLink, readAttorneyArchive, readAttorneyZip } from "./lib/mcadAttorney";
 import { bytes, zip } from "./zip.fixture";
 
 const archive = (text: string) => zip({ "DELQ ATTORNEY.txt": bytes(text), "DELQ ATTORNEY_matrix.txt": bytes("field descriptions") }, "2026-03-13");
@@ -106,4 +106,61 @@ describe("MCAD attorney ZIP", () => {
     view.setUint32(view.getUint32(large.length - 6, true) + 24, 0x7fffffff, true);
     expect(() => readAttorneyZip(large, 2025)).toThrow(/large/);
   });
+});
+
+// Sized like an actual MCAD delivery: one compressed text table and its layout.
+function compressedTable(raw: string, declaredSize?: number, name = "list.csv") {
+  const data = bytes(raw);
+  const size = declaredSize ?? data.length;
+  const file = zip({ [name]: deflateRawSync(data), "layout.txt": bytes("Description of fields") }, "2026-03-03");
+  const view = new DataView(file.buffer);
+  const central = view.getUint32(file.length - 6, true);
+  view.setUint16(8, 8, true);
+  view.setUint16(central + 10, 8, true);
+  view.setUint32(22, size, true);
+  view.setUint32(central + 24, size, true);
+  return file;
+}
+
+describe("streaming MCAD tables", () => {
+  test("large deflated CSV keeps the last real row and deduplicates across chunks", async () => {
+    const filler = "N000000004,MINERAL," + "X".repeat(116) + ",2024,1.99\r\n";
+    const archive = compressedTable(csv + "\r\n" + account + "\r\n" + filler.repeat(151_000) + account + "\r\n" + account.replace("2025", "2024"));
+    expect(() => readAttorneyZip(archive, 2025)).toThrow(/too large/);
+    const { file, fileDate } = await readAttorneyArchive(archive, 2025);
+    expect(fileDate).toBe("2026-03-03");
+    expect(file.read).toBe(151_003);
+    expect(file.rows).toEqual([expect.objectContaining({ caseNumber: "R000000001", yearsOwed: 2, owedCents: 14466 })]);
+  }, 20_000);
+
+  test("stops before returning partial results on excess, cut-off or oversized data", async () => {
+    const prefix = csv + "\n" + account + "\n";
+    await expect(readAttorneyArchive(compressedTable(prefix, 193 * 1024 * 1024), 2025)).rejects.toThrow(/too large/);
+    await expect(readAttorneyArchive(compressedTable(prefix, 95_518_846), 2025)).rejects.toThrow(/incomplete/);
+    await expect(readAttorneyArchive(compressedTable(prefix + "X".repeat(40_000), 95_518_846), 2025)).rejects.toThrow(/line length/);
+    const bad = compressedTable(prefix + (" ".repeat(8000) + "\n").repeat(2700) + account.replace("72.33", "unknown"));
+    await expect(readAttorneyArchive(bad, 2025)).rejects.toThrow(/balance/);
+  }, 20_000);
+
+  test("the small-file path preserves prior behavior", async () => {
+    const small = archive(csv + "\n" + account);
+    expect(await readAttorneyArchive(small, 2025)).toEqual(readAttorneyZip(small, 2025));
+  });
+});
+
+test("the 57-column district format uses base tax less payments per year and unit and flags special cases", () => {
+  const names = "yr id code geoid ownerid owner_name owner_incareof owner_line1 owner_line2 owner_line3 owner_city owner_state owner_zip owner_interest legal stmtnum payplan examt txbl morate israte rate tax paid isnsf iswarrant warrantdt isinstall isquarter issplit isbankrupt bankruptnum bankruptdtstart bankruptdtend isdefer defdtstart defdtend issuit suitnum suitfiledt suitjdgdt returnmailcd situsstreet situsdir situsnum situssfx situssfx2 situsunitind situsunitnum situszip latecd latefee latepaid ispersonal pidt isinterestonly contractdt".split(" ");
+  const row = (id: number, extra: Record<string,string>={}) => {
+    const values: Record<string,string> = { yr:"2025",id:"R"+String(id).padStart(9,"0"),code:"CITY", owner_name:"TEST OWNER",ownerid:"1",
+      tax:"70.55",paid:"30.05",situsstreet:"TEST",situsnum:"8",latefee:"90.75",...extra };
+    return names.map(n => values[n] ?? (n.startsWith("is") ? "False" : "")).join(",");
+  };
+  const check = (...rows:string[]) => readAttorneyZip(archive([names.join(","),...rows].join("\n")),2025);
+  const r=check(row(1),row(1),row(1,{code:"COUNTY"}),row(1,{yr:"2024"}),row(1,{yr:"2026"}),row(2),row(2,{yr:"2023",isdefer:"True"}),
+    row(3,{payplan:"P"}),row(4,{paid:"-2.25"}),row(5,{paid:"70.55"}),row(6,{isbankrupt:"True"}),row(7),row(7,{ownerid:"2",yr:"2024"}));
+  expect(r.principal).toEqual({held:5,outside:1});
+  expect(r.file.rows).toHaveLength(1);
+  expect(r.file.rows[0]).toMatchObject({caseNumber:"R000000001",owedCents:12150,yearsOwed:2,address:"8 TEST"});
+  expect(r.file.paid).toBe(1);
+  expect(()=>check(row(1,{paid:"unknown"}))).toThrow(/payment/);
 });

@@ -91,6 +91,26 @@ export const agentStart = internalMutation({
   },
 });
 
+// Re-check just the first rejected archive after a reader fix. No URL or file ID comes from the caller.
+// It must still be in the active schedule and have no saved predecessor, so this can only stage a review.
+export const agentRetry = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const owner = await platformOwner(ctx);
+    const s = await state(ctx);
+    if (!s?.enabled || s.enabledBy !== owner._id || s.fetching || s.lastSaved || s.error)
+      fail("INVALID", "The initial MCAD check is not waiting for a repair.");
+    const f = await current(ctx, s);
+    if (!f?.mcad || f.uploadId || f.check || f.rowsId || f.mcad.attempt !== s.attempt)
+      fail("INVALID", "The first MCAD check is no longer pending.");
+    if (f.status === "checking") return { ok: true };
+    if (f.status !== "unreadable" && f.status !== "failed") fail("INVALID", "That file is not waiting for a repair.");
+    await ctx.db.patch(f._id, { status: "checking", error: undefined, updatedAt: nowIso() });
+    await ctx.scheduler.runAfter(0, internal.recordFilesRun.check, { id: f._id });
+    return { ok: true };
+  },
+});
+
 /** Return the actual inbox state without exposing URLs, storage IDs or owner records. */
 export const agentStatus = internalQuery({
   args: {},

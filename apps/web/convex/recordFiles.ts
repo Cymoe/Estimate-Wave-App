@@ -138,6 +138,26 @@ export const original = query({
   },
 });
 
+/** Page through only the matched homes while the first file waits for staff review. */
+type ReviewHome = { account: string; owner: string; address: string; years: string; baseCents?: number };
+export const reviewMcad = action({
+  args: { id: v.id("recordFiles"), offset: v.number() },
+  handler: async (ctx, { id, offset }): Promise<{ total: number; rows: ReviewHome[] }> => {
+    const f = await ctx.runQuery(internal.recordFiles.forStaff, { id });
+    if (!Number.isSafeInteger(offset) || offset < 0 || !f?.mcad || f.status !== "ready" || !f.rowsId || !f.check)
+      fail("INVALID", "This file is not waiting for MCAD review.");
+    const blob = await ctx.storage.get(f.rowsId);
+    if (!blob) fail("NOT_FOUND", "The checked homes are no longer available.");
+    const lines = JSON.parse(await blob.text()) as RecordLine[];
+    if (lines.length !== f.check.matched) fail("INVALID", "The matched count changed. Check the file again.");
+    const rows = lines.slice(offset, offset + 20).map(r => ({
+      account: r.caseNumber ?? "", owner: r.owner ?? "", address: r.address ?? "",
+      years: r.detail?.match(/^MCAD tax years ([0-9, ]+)/)?.[1].trim() ?? "", baseCents: r.owedCents,
+    }));
+    return { total: lines.length, rows };
+  },
+});
+
 /** Rows of a saved file that weren't put on a property: the ones staff can pick for, and the ones not on the roll. */
 export const unclear = action({
   args: { id: v.id("recordFiles") },
@@ -192,10 +212,11 @@ export const stopped = internalMutation({
 export const checked = internalMutation({
   args: {
     id: v.id("recordFiles"), rowsId: v.id("_storage"),
+    principal: v.optional(v.object({ held: v.number(), outside: v.number(), multi: v.number() })),
     mcad: v.optional(v.object({ fileDate: v.string(), snapshot: v.boolean(), excluded: v.number() })),
     found: v.object({ read: v.number(), rows: v.number(), matched: v.number(), unclear: v.number(), paid: v.number(), empty: v.number(), foreclosures: v.number(), newest: v.optional(v.string()), amounts: v.boolean() }),
   },
-  handler: async (ctx, { id, rowsId, mcad, found: { amounts, ...found } }) => {
+  handler: async (ctx, { id, rowsId, mcad, principal, found: { amounts, ...found } }) => {
     const f = await ctx.db.get(id);
     if (!f || f.status !== "checking") return ctx.storage.delete(rowsId);
     if (Boolean(mcad) !== Boolean(f.mcad)) fail("INVALID", "The file check did not match its source.");
@@ -226,6 +247,10 @@ export const checked = internalMutation({
         if (!warnings.length && schedule?.enabled && schedule.latest === id && schedule.attempt === f.mcad.attempt) {
           const by = await ctx.db.get(schedule.enabledBy);
           if (by && isStaff(by)) autoSaveBy = by._id;
+        }
+        if (principal) {
+          warnings.push(`${n(principal.multi)} homes show two or more unpaid tax years. These appear first. Estimated base tax equals tax less payments. Fees and interest are excluded.`);
+          warnings.push(`Held out ${n(principal.held)} accounts with payment arrangements, legal flags or uncertain details. Ignored ${n(principal.outside)} rows beyond the posted tax year.`);
         }
         warnings.push(`${mcad.snapshot ? "Balance date" : "ZIP entry date"} ${mcad.fileDate}. Only residential matches are included. ${n(mcad.excluded)} other or uncertain accounts were left out. Verify balances before contact.`);
       }

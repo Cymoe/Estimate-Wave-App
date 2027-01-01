@@ -150,7 +150,7 @@ async function parcelByAccount(ctx: QueryCtx, r: RecordLine, county: string): Pr
 
 // The direct MCAD feed names the exact account. Never carry its balance to another
 // property by name, a previous manual placement, or an address with a different owner.
-async function directHome(ctx: QueryCtx, row: RecordLine): Promise<Placed> {
+async function directHome(ctx: QueryCtx, row: RecordLine): Promise<Placed & { site?: string }> {
   const p = await parcelByAccount(ctx, row, "Midland");
   if (!p || !isResidentialUse(p.useCode) || p.cadId !== row.caseNumber) return NOWHERE;
   if (row.owner && !ownedBy(p, row.owner)) return NOWHERE;
@@ -159,7 +159,7 @@ async function directHome(ctx: QueryCtx, row: RecordLine): Promise<Placed> {
   const existing = await ctx.db.query("sellerRecords").withIndex("by_parcel", q => q.eq("parcelId", p._id)).collect();
   if (existing.some(x => x.source === "cad" && x.kind === "tax_delinquent" &&
       (x.caseNumber?.toUpperCase() !== row.caseNumber || !row.date || x.date > row.date))) return NOWHERE;
-  return { ids: [p._id], candidates: [] };
+  return { ids: [p._id], candidates: [], site: p.siteAddress };
 }
 
 function stillMatches(r: Doc<"sellerRecords">, p: Doc<"parcels"> | null) {
@@ -897,11 +897,12 @@ export const addRecords = mutation({
 export const directMatches = internalQuery({
   args: { rows: v.array(recordLine) },
   handler: async (ctx, { rows }) => {
-    const lines: number[] = [];
+    const matches: RecordLine[] = [];
     for (const row of rows) {
-      if ((await directHome(ctx, row)).ids.length) lines.push(row.line);
+      const hit = await directHome(ctx, row);
+      if (hit.ids.length) matches.push(hit.site ? { ...row, address: hit.site } : row);
     }
-    return lines;
+    return matches;
   },
 });
 

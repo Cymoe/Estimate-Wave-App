@@ -21,7 +21,7 @@ function app(statuses, started = { ok: true }) {
     calls.push(name);
     if (name.startsWith("mcadSync:")) {
       assert.deepEqual(args, {});
-      if (name === "mcadSync:agentStart") return started;
+      if (name === "mcadSync:agentStart" || name === "mcadSync:agentRetry") return started;
     }
     if (name === "recordFiles:agentPart") { parts.set(args.part, args.data); return { received: parts.size }; }
     if (name === "recordFiles:agentSave") { calls.push(args); return { saving: true }; }
@@ -103,4 +103,12 @@ test("the request and its answer stay in private files", () => {
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./research-list.mjs", import.meta.url)), mode], { input: JSON.stringify({ importId }), encoding: "utf8" });
   assert.equal(run.status, 1);
   assert.equal(run.stdout, "");
+});
+
+test("the sealed retry can recheck only the stored archive and cannot point at another file", async () => {
+  const reply = { state: "ready", matched: 1, enabled: true };
+  const a = app([reply]);
+  await assert.rejects(researchRequest({ step: "mcadRetry", importId }, mode, a.send));
+  assert.deepEqual(JSON.parse(await researchRequest({ step: "mcadRetry" }, mode, a.send)), reply);
+  assert.deepEqual(a.calls, ["mcadSync:agentRetry", "mcadSync:agentStatus"]);
 });

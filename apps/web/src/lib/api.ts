@@ -1558,12 +1558,17 @@ export type OfficeAsk = {
 };
 export type OfficeAsks = { offices: Array<{ key: string; asked?: OfficeAsk }>; signature: { name: string; phone: string } };
 export type McadStatus = import('convex/server').FunctionReturnType<typeof api.mcadSync.status>;
+export type McadReview = {
+  total: number;
+  rows: Array<{ account: string; owner: string; address: string; years: string; baseCents?: number }>;
+};
 
 /** County records: asking the offices for them, and the lists that come back (staff). */
 export const recordsAPI = {
   watchMcad: (update: (value: McadStatus) => void, error: (e: APIError) => void) => watchOn(api.mcadSync.status, {}, update, error),
   setMcadEnabled: (enabled: boolean) => run('mutation', api.mcadSync.setEnabled, { enabled }),
   checkMcad: () => run('mutation', api.mcadSync.checkNow, {}),
+  reviewMcad: (id: string, offset: number): Promise<McadReview> => run('action', api.recordFiles.reviewMcad, { id, offset }),
   offices: (): Promise<OfficeAsks> => run('query', api.recordRequests.offices, {}),
   send: (args: { office: string; email: string; name: string; phone: string; subject: string; body: string; repeat: boolean }): Promise<{ ok: boolean; error?: string }> =>
     run('action', api.recordRequests.send, args),
