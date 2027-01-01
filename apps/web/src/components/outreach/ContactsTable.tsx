@@ -18,7 +18,7 @@ import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { tidyCase } from '../../../convex/lib/addressCase';
 import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
-import { isCommercialUse, isLandUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
+import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
 import { askingText, callOk, historyOnly, tableBrief, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
 import { operatorBasis, operatorEmails, operatorHolding, operatorPhones, operatorWaiting, ownerItems, type Operator, type Operators } from './operators';
 
@@ -1646,7 +1646,7 @@ export const ContactSheet: React.FC<{
                     : 'No mailing address on the roll.'}</p>
             )}
             {buying && mailing && row.property && (
-              <SellerLetter owner={row} mailing={row.mailing} address={row.property.address} city={cityOf(county ?? 'Midland')} buying={isLandUse(row.property.useCode) ? 'land' : buying} sender={senderName} />
+              <SellerLetter key={row.id} owner={row} city={cityOf(county ?? 'Midland')} buying={buying} organizationId={organizationId} sender={senderName} />
             )}
           </div>
           {row.property && property ? (
