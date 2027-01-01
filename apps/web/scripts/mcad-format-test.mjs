@@ -25,5 +25,35 @@ if (schema) {
   const supported=header.map(s=>/^[a-z_][a-z0-9_]{0,48}$/.test(s) && schema.includes(s) ? s : '?');
   console.log('Dictionary matches',supported.join('|'));
 }
-assert(header.some(c=>/^(\w+_)?(id|account|acct|prop_id|account_number)$/.test(c)), 'Missing account column');
-assert(header.some(c=>/^(\w+_)?(balance|amount_due|total_due|tax_due)$/.test(c)), 'Missing explicit balance column');
+assert(header.length===57 && header[0]==="yr" && header[1]==="id" && header[2]==="code");
+assert(header[22]==="tax" && header[23]==="paid");
+if(schema) for(const def of schema.split(/[\n\r]+/)) {
+  if (/^\s*(?:\d+\s*)?(?:tax|paid|code|id|yr|is[A-Za-z]+|payplan|latefee|latepaid|owner_interest|pidt)\b/.test(def) && /^[a-z\s0-9\[\]\(\),.\-_$\/:=]+$/.test(def))
+    console.log('Schema definition',def.trim().slice(0,95));
+}
+const { parse } = await import('node:path');
+const tally = {}, accountSet = new Set(), chargeSet = new Set();
+const add = k=>tally[k]=(tally[k]||0)+1;
+for(let pos=raw.indexOf(10)+1; pos<raw.length;) {
+  let end=raw.indexOf(10,pos); if(end<0)end=raw.length;
+  const line=raw.subarray(pos,end).toString('latin1').trim();pos=end+1;
+  if(!line) continue;
+  const row=(line.match(/(?:^|,)(?:"(?:[^"]|"")*"|[^",]*)/g)||[]).map(c=>c.replace(/^,/,'').replace(/^"|"$/g,'').trim());
+  if(row.length!==57){add('wrongWidth');continue;}
+  const [year,id,code]=row;
+  if(!/^[A-Z]\d{9}$/.test(id)) {add('wrongId');continue;}
+  if(!id.startsWith('R'))continue;
+  accountSet.add(id); add('rowsR');
+  if(chargeSet.has([id,year,code].join()))add('duplicateCharge');
+  chargeSet.add([id,year,code].join());
+  for(const i of [16,24,25,27,28,29,30,34,37,53,55]) {
+    const val = row[i].toUpperCase();
+    add(header[i]+'_'+(['Y','N','0','1','F','T','TRUE','FALSE','-1',''].includes(val)?val:'other'));
+  }
+  for(const i of [22,23,51,52]) {
+    const val=row[i]; add(header[i]+'_'+(!val?'blank':Number(val)===0?'zero':Number(val)<0?'negative':/^\d+(?:\.\d{1,2}0*)?$/.test(val)?'dollars':'other'));
+  }
+  if(!code)add('emptyCode'); if(!year||!/^\d{4}$/.test(year)||Number(year)>2025||Number(year)<1900)add('wrongYear');
+  if(!row[5])add('noOwner'); if(!row[42])add('noSite');
+}
+console.log('test totals',JSON.stringify({accounts:accountSet.size,...tally}));
