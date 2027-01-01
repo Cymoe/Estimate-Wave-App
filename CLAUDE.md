@@ -41,6 +41,16 @@ Only on the owner's explicit request, and only after the backend is live, run `n
 
 When the owner asks whether moved lists arrived whole, use `--list-move-check` with the same private input and a new 0600 output file. It only reads, and returns counts; everything under `missing` should be 0.
 
+## Saving a county list to the wholesale lists
+
+Only when the owner asks for a county list (behind on taxes, probate, lis pendens, divorce or eviction) to be saved, and only after the backend is live, run `node apps/web/scripts/research-list.mjs --county-list < input.json > output.json` on clean trusted main with the same private file rules as the daily check. It is the same check and save as Ops → Sources, where the list shows too. It contacts nobody, looks nothing up and never drops anyone off a list.
+
+1. Check: `{"csv":"...","county":"Midland","kind":"tax_delinquent","source":"cad","name":"file.csv"}`. Use `source` only for a list from the Midland appraisal district. A big list goes in parts of a minute or two each. The result holds the `importId` and a `check` with rows, matched, unclear and warnings. Nothing is on a list yet.
+2. Tell the owner the counts and any warning. If under half match or there is a warning, stop and ask.
+3. Save: `{"importId":"...","rows":0,"matched":0}` with the counts the check gave. Report success only on state `saved`.
+
+To see where a list is, send only `importId`. After a failure send the identical request again: the same list is one file and nothing goes on twice. A list staff set aside can be sent afresh. Owners missing from a new tax list are only counted under `missing`. Removing them is the owner's choice in Ops, and never right for a filtered list. Never load homeowners as a call list. Keep county files and anything made from them out of this repository.
+
 ## Loading a call list into Outreach
 
 Staff work from Outreach. The company list and Outreach → Calls share call records. Use the Prospects importer below once for both views. Never create a second Outreach list for the same batch.

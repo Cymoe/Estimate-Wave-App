@@ -4,7 +4,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type MutationCtx } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { OFFICES, officeOf } from "./lib/recordOffices";
 import { SELLER_COUNTIES, isSellerCounty, type RecordLine } from "./lib/signals";
@@ -99,16 +99,19 @@ export const setAside = mutation({
   },
 });
 
+async function beginSave(ctx: MutationCtx, f: Doc<"recordFiles"> | null, startedBy: Id<"users">) {
+  if (!f || f.status !== "ready" || !f.rowsId || !f.check) fail("INVALID", "That list isn't ready to save");
+  const uploadId: Id<"sellerUploads"> = await ctx.runMutation(internal.signals.startUpload, { county: f.county, kind: f.kind, rows: f.check.rows, source: f.source, startedBy });
+  await ctx.db.patch(f._id, { status: "saving", uploadId, progress: 0, updatedAt: nowIso() });
+  await ctx.scheduler.runAfter(0, internal.recordFilesRun.save, { id: f._id, uploadId });
+}
+
 /** "Save to my lists". */
 export const save = mutation({
   args: { id: v.id("recordFiles") },
   handler: async (ctx, { id }) => {
     const user = await requireStaff(ctx);
-    const f = await ctx.db.get(id);
-    if (!f || f.status !== "ready" || !f.rowsId || !f.check) fail("INVALID", "That list isn't ready to save");
-    const uploadId: Id<"sellerUploads"> = await ctx.runMutation(internal.signals.startUpload, { county: f.county, kind: f.kind, rows: f.check.rows, source: f.source, startedBy: user._id });
-    await ctx.db.patch(id, { status: "saving", uploadId, progress: 0, updatedAt: nowIso() });
-    await ctx.scheduler.runAfter(0, internal.recordFilesRun.save, { id, uploadId });
+    await beginSave(ctx, await ctx.db.get(id), user._id);
   },
 });
 
@@ -207,5 +210,102 @@ export const saved = internalMutation({
     const office = OFFICES.find((o) => o.county === f.county && o.kind === f.kind && o.source === f.source);
     const asked = office && (await ctx.db.query("recordRequests").withIndex("by_office", (q) => q.eq("office", office.key)).order("desc").first());
     if (asked?.status === "sent" && !asked.answeredAt) await ctx.db.patch(asked._id, { answeredAt: nowIso() });
+  },
+});
+
+// ---- For the owner's agent (scripts/research-county.mjs), over the sealed owner workflow ----
+// The same check and save staff get in Ops, and the list shows there too. It never drops anyone off a list.
+
+const MAX_PARTS = 20;
+const PARTS_KEPT_MS = DAY_MS;
+
+/** The list this import became, unless staff set it aside. */
+const imported = (ctx: QueryCtx, importId: string) =>
+  ctx.db.query("recordFiles").withIndex("by_import", (q) => q.eq("importId", importId)).order("desc").filter((q) => q.neq(q.field("status"), "set_aside")).first();
+const partsOf = (ctx: QueryCtx, importId: string) => ctx.db.query("recordParts").withIndex("by_import", (q) => q.eq("importId", importId)).collect();
+async function platformOwner(ctx: QueryCtx) {
+  const owners = await ctx.db.query("users").withIndex("by_role", (q) => q.eq("role", "super_admin")).take(2);
+  if (owners.length !== 1) fail("INVALID", "Couldn't identify a single platform owner");
+  return owners[0];
+}
+
+/** One part of a list. Once the last is in, it's put together and checked. */
+export const agentPart = internalMutation({
+  args: { importId: v.string(), part: v.number(), of: v.number(), county: v.string(), kind: recordKind, source: v.optional(v.literal("cad")), name: v.string(), data: v.string() },
+  handler: async (ctx, { importId, part, of, data, ...list }) => {
+    await platformOwner(ctx);
+    if (!isSellerCounty(list.county) || (list.source && (list.kind !== "tax_delinquent" || list.county !== "Midland"))) fail("INVALID", "Seller lists aren't kept for that");
+    if (!Number.isInteger(of) || of < 1 || of > MAX_PARTS || !Number.isInteger(part) || part < 0 || part >= of) fail("INVALID", "That isn't a part of a list");
+    const f = await imported(ctx, importId);
+    if (f) {
+      if (f.status === "failed" || stuck(f)) await check(ctx, f._id);
+      return { received: of };
+    }
+    const had = await partsOf(ctx, importId);
+    if (had.some((p) => p.of !== of)) fail("INVALID", "That list was sent in other parts");
+    if (!had.length) await ctx.scheduler.runAfter(PARTS_KEPT_MS, internal.recordFiles.dropParts, { importId });
+    const same = had.find((p) => p.part === part);
+    if (same) await ctx.db.patch(same._id, { data });
+    else await ctx.db.insert("recordParts", { importId, part, of, data });
+    const received = had.length + (same ? 0 : 1);
+    if (received === of) await ctx.scheduler.runAfter(0, internal.recordFilesRun.assemble, { importId, ...list });
+    return { received };
+  },
+});
+
+export const agentParts = internalQuery({
+  args: { importId: v.string() },
+  handler: async (ctx, { importId }) => (await partsOf(ctx, importId)).map((p) => p.data),
+});
+
+export const dropParts = internalMutation({
+  args: { importId: v.string() },
+  handler: async (ctx, { importId }) => {
+    for (const p of await partsOf(ctx, importId)) await ctx.db.delete(p._id);
+  },
+});
+
+/** The list is whole: from here it's like one staff picked. */
+export const agentFile = internalMutation({
+  args: { importId: v.string(), storageId: v.id("_storage"), county: v.string(), kind: recordKind, source: v.optional(v.literal("cad")), name: v.string() },
+  handler: async (ctx, { importId, storageId, name, ...list }) => {
+    for (const p of await partsOf(ctx, importId)) await ctx.db.delete(p._id);
+    if (await imported(ctx, importId)) return void (await ctx.storage.delete(storageId));
+    const owner = await platformOwner(ctx);
+    const now = nowIso();
+    const id = await ctx.db.insert("recordFiles", { ...list, importId, uploadedBy: owner._id, name: name.slice(0, 120), receivedAt: now, updatedAt: now, originalId: storageId, status: "checking" });
+    await check(ctx, id);
+  },
+});
+
+/** Where a list is: counts and warnings only. */
+export const agentStatus = internalQuery({
+  args: { importId: v.string() },
+  handler: async (ctx, { importId }) => {
+    const f = await imported(ctx, importId);
+    if (!f) {
+      const parts = await partsOf(ctx, importId);
+      return { state: parts.length && parts.length === parts[0].of ? "waiting" : "missing" };
+    }
+    const { check: c, saved: s } = f;
+    return {
+      state: stuck(f) || f.status === "unreadable" || f.status === "held" ? "failed" : f.status,
+      ...(stuck(f) ? { error: "It stopped part way." } : f.error ? { error: f.error } : {}),
+      ...(c ? { check: { rows: c.rows, matched: c.matched, unclear: c.unclear, warnings: c.warnings } } : {}),
+      ...(s && f.status === "saved" ? { saved: { matched: s.matched, unclear: s.unclear, notFound: s.notFound, missing: s.missing } } : {}),
+    };
+  },
+});
+
+/** Saves a checked list, only when it's still the one whose counts were looked at. Asked again, it does nothing more. */
+export const agentSave = internalMutation({
+  args: { importId: v.string(), rows: v.number(), matched: v.number() },
+  handler: async (ctx, { importId, rows, matched }) => {
+    const owner = await platformOwner(ctx);
+    const f = await imported(ctx, importId);
+    if (f?.check?.rows !== rows || f.check.matched !== matched) fail("INVALID", "That isn't what the check found");
+    if (f.status === "saved" || (f.status === "saving" && !stuck(f))) return { saving: true };
+    await beginSave(ctx, f, owner._id);
+    return { saving: true };
   },
 });

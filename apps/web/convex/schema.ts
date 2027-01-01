@@ -1741,9 +1741,20 @@ export default defineSchema({
     saved: v.optional(v.object({ matched: v.number(), unclear: v.number(), notFound: v.number(), missing: v.number(), partial: v.boolean() })),
     // Lines staff have placed by hand since.
     placed: v.optional(v.array(v.number())),
+    // Sent by the owner's agent (agentPart): what the list says, as a hash, so one sent twice is one file.
+    importId: v.optional(v.string()),
   })
     .index("by_received", ["receivedAt"])
+    .index("by_import", ["importId"])
     .index("by_reply", ["replyId"]),
+
+  // A list the owner's agent is sending, packed and in parts. Gone once it's put together, or after a day.
+  recordParts: defineTable({
+    importId: v.string(),
+    part: v.number(),
+    of: v.number(),
+    data: v.string(),
+  }).index("by_import", ["importId", "part"]),
 
   // How many homes are on each list, refreshed after each sync.
   sellerCounts: defineTable({

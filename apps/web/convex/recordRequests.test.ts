@@ -1,4 +1,5 @@
-import { deflateRawSync } from "node:zlib";
+import { createHash } from "node:crypto";
+import { brotliCompressSync, deflateRawSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -432,5 +433,76 @@ describe("reading the file", () => {
     ] as const) expect(() => fileText(bytes)).toThrow(why);
     expect(fileText(Uint8Array.from([0x4d, 0x75, 0xf1, 0x6f, 0x7a]))).toBe("Muñoz");
     expect(fileText(Uint8Array.from([0xff, 0xfe, 0x41, 0, 0x2c, 0]))).toBe("A,");
+  });
+});
+
+describe("a list the owner's agent sends", () => {
+  const send = async (t: T, csv: string, over: { importId?: string; only?: number } = {}) => {
+    const list = { county: "Midland", kind: "tax_delinquent" as const, source: "cad" as const, name: "houses.csv" };
+    const importId = over.importId ?? createHash("sha256").update([list.county, list.kind, list.source, csv].join("\n")).digest("hex");
+    const data = brotliCompressSync(Buffer.from(csv)).toString("base64");
+    const half = Math.ceil(data.length / 2);
+    const received: number[] = [];
+    for (const [part, d] of [data.slice(0, half), data.slice(half)].entries())
+      if (over.only === undefined || over.only === part) received.push((await t.mutation(internal.recordFiles.agentPart, { importId, part, of: 2, ...list, data: d })).received);
+    return { importId, received };
+  };
+  const status = (t: T, importId: string) => t.query(internal.recordFiles.agentStatus, { importId });
+  const owner = async (t: T) => {
+    const co = await staff(t);
+    await t.run((ctx) => ctx.db.patch(co.userId, { role: "super_admin" }));
+    return co;
+  };
+  // Runs what's due now, not the clear-out a day on.
+  const soon = async (t: T) => {
+    for (let i = 0; i < 20; i++) {
+      vi.advanceTimersByTime(10);
+      await t.finishInProgressScheduledFunctions();
+    }
+  };
+
+  test("is put together, checked, and saved only on the counts that were looked at, once", async () => {
+    const t = setup();
+    const { as } = await owner(t);
+    await homes(t);
+    const { importId, received } = await send(t, ROLL);
+    expect(received).toEqual([1, 2]);
+    expect(await status(t, importId)).toEqual({ state: "waiting" });
+    await soon(t);
+    const ready = await status(t, importId);
+    expect(ready).toMatchObject({ state: "ready", check: { rows: expect.any(Number), matched: 2 } });
+    expect(await t.run(async (ctx) => [(await ctx.db.query("sellerRecords").collect()).length, (await ctx.db.query("recordParts").collect()).length])).toEqual([0, 0]);
+    // Staff see it in Ops like any other.
+    expect((await as.query(api.recordFiles.list, {}))[0]).toMatchObject({ name: "houses.csv", source: "cad", status: "ready" });
+    const { rows, matched } = ready.check!;
+    await expect(t.mutation(internal.recordFiles.agentSave, { importId, rows, matched: matched + 1 })).rejects.toThrow(/what the check found/);
+    await t.mutation(internal.recordFiles.agentSave, { importId, rows, matched });
+    await t.mutation(internal.recordFiles.agentSave, { importId, rows, matched });
+    await soon(t);
+    expect(await status(t, importId)).toMatchObject({ state: "saved", saved: { matched: 2 } });
+    // Sent and saved again: the same file, and nothing new.
+    expect((await send(t, ROLL)).received).toEqual([2, 2]);
+    await t.mutation(internal.recordFiles.agentSave, { importId, rows, matched });
+    await settle(t);
+    expect(await t.run(async (ctx) => [(await ctx.db.query("sellerRecords").collect()).length, (await ctx.db.query("recordFiles").collect()).length, (await ctx.db.query("sellerUploads").collect()).length])).toEqual([2, 1, 1]);
+  });
+
+  test("one that isn't what was sent, or never all comes, leaves nothing behind", async () => {
+    const t = setup();
+    await owner(t);
+    await homes(t);
+    const wrong = await send(t, ROLL, { importId: "a".repeat(64) });
+    await soon(t);
+    expect(await status(t, wrong.importId)).toEqual({ state: "missing" });
+    const half = await send(t, ROLL, { only: 0 });
+    expect(await status(t, half.importId)).toEqual({ state: "missing" });
+    await settle(t);
+    expect(await t.run(async (ctx) => [(await ctx.db.query("recordParts").collect()).length, (await ctx.db.query("recordFiles").collect()).length])).toEqual([0, 0]);
+  });
+
+  test("needs the one platform owner", async () => {
+    const t = setup();
+    await staff(t);
+    await expect(send(t, ROLL)).rejects.toThrow(/platform owner/);
   });
 });
