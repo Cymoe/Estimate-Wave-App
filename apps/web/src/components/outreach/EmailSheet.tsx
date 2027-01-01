@@ -1,4 +1,4 @@
-import { landInquiry } from '../../../convex/lib/fillIns';
+import { buyInquiry, landInquiry, type Buying } from '../../../convex/lib/fillIns';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
@@ -23,6 +23,8 @@ export const EmailSheet: React.FC<{
   senderName?: string;
   listId?: string;
   isLand?: boolean;
+  /** A wholesale list: what its owners are asked to sell. */
+  buying?: Buying;
   open: boolean;
   organizationId: string;
   companyName?: string;
@@ -32,12 +34,12 @@ export const EmailSheet: React.FC<{
   returnTo: string;
   onClose: () => void;
   onScheduled: (line: string) => void;
-}> = ({ open, importedId, senderName, listId, isLand = false, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
+}> = ({ open, importedId, senderName, listId, isLand = false, buying, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
   const [followUps, setFollowUps] = useState(true);
   // Who writes: the company's own template, filled in for each owner, or the AI, one email at a time.
-  const [mode, setMode] = useState<'template' | 'land' | 'ai'>('template');
+  const [mode, setMode] = useState<'template' | 'land' | 'buy' | 'ai'>('template');
   const [saved, setSaved] = useState<EmailTemplate | null>(null);
   const [companyTpl, setCompanyTpl] = useState<{ subject: string; body: string; first: string; second: string } | null>(null);
   const [campaignId, setCampaignId] = useState<string | null>(importedId ?? null);
@@ -47,7 +49,9 @@ export const EmailSheet: React.FC<{
   const [confirm, dialog] = useConfirm();
   // undefined while it's being asked; null when it couldn't be read (the Gmail route stands in).
   const [landTpl, setLandTpl] = useState<typeof companyTpl>(null);
-  const [tpl, setTpl] = mode === 'land' ? [landTpl, setLandTpl] as const : [companyTpl, setCompanyTpl] as const;
+  // An email kept to this batch: about the list's land, or asking to buy. The company's own template isn't touched.
+  const batchMode = isLand ? 'land' : buying ? 'buy' : null;
+  const [tpl, setTpl] = mode === 'land' || mode === 'buy' ? [landTpl, setLandTpl] as const : [companyTpl, setCompanyTpl] as const;
   const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
@@ -58,7 +62,9 @@ export const EmailSheet: React.FC<{
       setTool(null);
       return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
     }
-    setMode(isLand ? 'land' : 'template');
+    setMode(batchMode ?? 'template');
+    // Asking to buy goes once unless the person wants the follow-ups.
+    setFollowUps(!buying);
     setCompanyTpl(null);
     setLandTpl(null);
     setTool(undefined);
@@ -70,7 +76,8 @@ export const EmailSheet: React.FC<{
     return () => {
       live = false;
     };
-  }, [open, organizationId, listId, isLand, importedId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, organizationId, listId, isLand, buying, importedId]);
 
   const viaTool = tool === undefined ? undefined : Boolean(tool?.connected);
   useEffect(() => {
@@ -86,7 +93,8 @@ export const EmailSheet: React.FC<{
       (t) => {
         if (!live) return;
         setSaved(t);
-        const m = isLand ? (t.land ?? landInquiry({ name: senderName ?? '', company: '' })) : null;
+        const me = { name: senderName ?? '', company: '' };
+        const m = isLand ? (t.land ?? landInquiry(me)) : buying ? (t.buy?.[buying] ?? buyInquiry(me, buying)) : null;
         setLandTpl(m ? { subject: m.subject, body: m.body, first: m.followUps[0], second: m.followUps[1] } : null);
         setCompanyTpl({ subject: t.subject, body: t.body, first: t.followUps[0] ?? '', second: t.followUps[1] ?? '' });
       },
@@ -99,7 +107,7 @@ export const EmailSheet: React.FC<{
       stop();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, organizationId, listId, isLand, key, viaTool]);
+  }, [open, organizationId, listId, isLand, buying, key, viaTool]);
   useEffect(() => (campaignId ? emailAPI.watchCampaign(organizationId, campaignId, setCampaign, (err) => setError(errorText(err))) : undefined), [organizationId, campaignId]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -123,7 +131,7 @@ export const EmailSheet: React.FC<{
           setSaved({ ...(saved ?? { fillIns: [] }), subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second], saved: true });
         }
       }
-      const batch = mode === 'land' && tpl ? { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] } : undefined;
+      const batch = mode === batchMode && tpl ? { subject: tpl.subject, body: tpl.body, followUps: [tpl.first, tpl.second] } : undefined;
       const r = listId
         ? await emailAPI.start(organizationId, ids, followUps, mine || Boolean(batch), batch, listId)
         : batch ? await emailAPI.start(organizationId, ids, followUps, true, batch) : await emailAPI.start(organizationId, ids, followUps, mine);
@@ -164,6 +172,7 @@ export const EmailSheet: React.FC<{
             contactIds={ids}
             listId={listId}
             isLand={isLand}
+            buying={buying}
             tool={tool}
             onDone={(line) => {
               onScheduled(line);
@@ -230,18 +239,18 @@ export const EmailSheet: React.FC<{
               {checked.sample > 0 && <p className="text-sm text-gray-500">{checked.sample} have sample addresses: their emails go through the steps but aren&apos;t really sent.</p>}
               {checked.count > 0 && (
                 <>
-                  <div className={`grid ${isLand ? 'grid-cols-3' : 'grid-cols-2'} border border-[#333333]`} role="radiogroup" aria-label="Who writes the emails">
-                    {(isLand ? ['template', 'land', 'ai'] as const : ['template', 'ai'] as const).map((m) => (
+                  <div className={`grid ${batchMode ? 'grid-cols-3' : 'grid-cols-2'} border border-[#333333]`} role="radiogroup" aria-label="Who writes the emails">
+                    {(batchMode ? (['template', batchMode, 'ai'] as const) : (['template', 'ai'] as const)).map((m) => (
                       <button
                         key={m}
                         type="button"
                         role="radio"
                         aria-checked={mode === m}
-                        disabled={(m === 'template' && !companyTpl) || (m === 'land' && !landTpl)}
+                        disabled={(m === 'template' && !companyTpl) || (m === batchMode && !landTpl)}
                         onClick={() => setMode(m)}
                         className={`min-h-[44px] px-3 text-sm ${mode === m ? 'bg-[#336699] text-white font-medium' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'} disabled:opacity-40`}
                       >
-                        {m === 'template' ? 'Your template' : m === 'land' ? 'Land inquiry' : 'AI writes each one'}
+                        {m === 'template' ? 'Your template' : m === 'land' ? 'Land inquiry' : m === 'buy' ? 'Ask to buy' : 'AI writes each one'}
                       </button>
                     ))}
                   </div>
@@ -271,7 +280,7 @@ export const EmailSheet: React.FC<{
                     {busy ? 'Starting…' : `Write ${Math.min(checked.count, 100)} ${checked.count === 1 ? 'draft' : 'drafts'}`}
                   </button>
                   <p className="text-xs text-gray-500">
-                    {mode === 'land' ? 'Each draft uses a matching land parcel. Edits apply only to this batch. Review drafts before sending.' : mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
+                    {mode === 'buy' ? "Edits apply only to this batch. You'll read every draft before anything is sent." : mode === 'land' ? 'Each draft uses a matching land parcel. Edits apply only to this batch. Review drafts before sending.' : mode === 'template' ? "Your template is saved and filled in for each owner. You'll read every draft before anything is sent." : 'The AI writes each email from what you know about the owner. Nothing is sent until you approve it. Drafts are free.'}
                   </p>
                 </>
               )}
@@ -327,15 +336,17 @@ const NEW = 'new';
  * the rest can't, and send them with their fill-ins. The tool does the
  * sending once the campaign is started there.
  */
-const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand: boolean; contactIds: string[]; tool: ToolStatus; onDone: (line: string) => void }> = ({ organizationId, listId, isLand, contactIds, tool, onDone }) => {
+const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand: boolean; buying?: Buying; contactIds: string[]; tool: ToolStatus; onDone: (line: string) => void }> = ({ organizationId, listId, isLand, buying, contactIds, tool, onDone }) => {
   const [checked, setChecked] = useState<ToolCheck | null>(null);
   const [campaigns, setCampaigns] = useState<ToolCampaign[] | null>(null);
   const [picked, setPicked] = useState('');
   const [name, setName] = useState('');
   const [made, setMade] = useState<{ name: string; mailboxes: number; todo: string[] } | null>(null);
   const [includeUnsure, setIncludeUnsure] = useState(false);
-  // The land starter names the parcel directly and doesn't use an AI opening line.
-  const [openingLines, setOpeningLines] = useState(!isLand);
+  // These lists choose their campaign: the newest one may be a service pitch.
+  const own = isLand || Boolean(buying);
+  // Their starters name the property directly and don't use an AI opening line.
+  const [openingLines, setOpeningLines] = useState(!own);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const key = contactIds.join(',');
@@ -346,14 +357,14 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
       (list) => {
         if (!live) return;
         setCampaigns(list);
-        setPicked(isLand ? (list.length ? '' : NEW) : (list[0] ? String(list[0].id) : NEW));
+        setPicked(own ? (list.length ? '' : NEW) : (list[0] ? String(list[0].id) : NEW));
       },
       (err) => live && setError(errorText(err)),
     );
     return () => {
       live = false;
     };
-  }, [organizationId, isLand, listId]);
+  }, [organizationId, own, listId]);
   useEffect(() => {
     let live = true;
     setChecked(null);
@@ -380,7 +391,7 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
   };
   const create = () =>
     act(async () => {
-      const c = isLand ? await sendingToolAPI.newCampaign(organizationId, name, true) : await sendingToolAPI.newCampaign(organizationId, name);
+      const c = buying ? await sendingToolAPI.newCampaign(organizationId, name, false, buying) : isLand ? await sendingToolAPI.newCampaign(organizationId, name, true) : await sendingToolAPI.newCampaign(organizationId, name);
       setCampaigns((list) => [{ id: c.id, name: c.name, status: 'DRAFTED' }, ...(list ?? [])]);
       setPicked(String(c.id));
       setMade({ name: c.name, mailboxes: c.mailboxes, todo: c.todo ?? [] });
@@ -437,7 +448,7 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
           <p className="text-sm text-gray-500">Loading campaigns…</p>
         ) : (
           <select id="tool-campaign" value={picked} onChange={(e) => setPicked(e.target.value)} className={field} data-testid="tool-campaign">
-            {isLand && <option value="" disabled>Choose a land campaign</option>}
+            {own && <option value="" disabled>{buying ? 'Choose a campaign for sellers' : 'Choose a land campaign'}</option>}
             {campaigns.map((c) => (
               <option key={c.id} value={String(c.id)}>
                 {c.name}
@@ -449,16 +460,16 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
         )}
         {picked === NEW && campaigns !== null && (
           <div className="flex gap-2" data-testid="new-campaign">
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={isLand ? "Name, like Midland vacant lots" : "Name, like Midland shopping centers"} aria-label="Campaign name" className={field} />
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={buying ? "Name, like Midland tax sellers" : isLand ? "Name, like Midland vacant lots" : "Name, like Midland shopping centers"} aria-label="Campaign name" className={field} />
             <button type="button" disabled={busy || !name.trim()} onClick={() => void create()} className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40 whitespace-nowrap">
               {busy ? 'Creating…' : 'Create'}
             </button>
           </div>
         )}
-        {picked === NEW && <p className="text-xs text-gray-500">It starts as a draft with three starter emails. Edit them in {tool.tool}, then start it there.</p>}
+        {picked === NEW && <p className="text-xs text-gray-500">{buying ? `It starts as a draft with one email asking to buy. Edit it in ${tool.tool}, then start it there.` : `It starts as a draft with three starter emails. Edit them in ${tool.tool}, then start it there.`}</p>}
         {made && campaign?.name === made.name && (
           <p className="text-sm text-emerald-300" role="status">
-            Created with three starter emails{made.mailboxes > 0 ? ` and ${made.mailboxes} ${made.mailboxes === 1 ? 'mailbox' : 'mailboxes'}` : '. Connect a mailbox to it in ' + tool.tool}.
+            Created with {buying ? 'one email asking to buy' : 'three starter emails'}{made.mailboxes > 0 ? ` and ${made.mailboxes} ${made.mailboxes === 1 ? 'mailbox' : 'mailboxes'}` : '. Connect a mailbox to it in ' + tool.tool}.
           </p>
         )}
         {made && campaign?.name === made.name && made.todo.length > 0 && (

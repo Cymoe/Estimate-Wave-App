@@ -230,6 +230,18 @@ describe('emailing owners', () => {
     expect(api.start).toHaveBeenLastCalledWith('o1', ['r1', 'r2'], true, false, undefined, 'lots');
   });
 
+  it('a wholesale list opens on the email asking to buy, sent once, and leaves the company template alone', async () => {
+    mailbox = connected;
+    await show(<EmailSheet open organizationId="o1" senderName="Jo Webb" listId="tax" buying="house" contactIds={['r1', 'r2']} returnTo="/outreach/tax?email=1" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    expect(button('Ask to buy').getAttribute('aria-checked')).toBe('true');
+    await act(async () => button('Write 2 drafts').click());
+    expect(api.saveTemplate).not.toHaveBeenCalled();
+    expect(api.start).toHaveBeenCalledWith('o1', ['r1', 'r2'], false, true, expect.objectContaining({
+      subject: '{{property_address}}',
+      body: expect.stringContaining('I buy houses here in {{city}}. Would you consider selling {{property_address}}?'),
+    }), 'tax');
+  });
+
   it('without Gmail: Connect comes first, and Approve says what is missing', async () => {
     mailbox = { ...connected, connected: null };
     const assign = jest.fn();
@@ -421,6 +433,19 @@ describe('sending owners to a campaign in the sending tool', () => {
     expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland vacant lots', true);
     await act(async () => button('Send 2 to campaign').click());
     expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2'], expect.objectContaining({ id: 77 }), { includeUnsure: false, openingLines: false, listId: 'lots' });
+  });
+
+  it('a wholesale list makes a campaign that asks to buy, never the newest one by default', async () => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSheet open organizationId="o1" listId="tax" buying="land" contactIds={['r1']} returnTo="/outreach/tax" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    await pick(select, 'new');
+    await type(document.querySelector('[data-testid="new-campaign"] input')!, 'Midland sellers');
+    await act(async () => button('Create').click());
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland sellers', false, 'land');
+    expect(document.body.textContent).toContain('Created with one email asking to buy');
   });
 
   it('Settings says owners go out through the tool', async () => {

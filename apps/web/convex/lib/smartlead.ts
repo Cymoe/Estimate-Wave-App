@@ -6,7 +6,7 @@
 // The API (api.smartlead.ai, read Dec 2026): https://server.smartlead.ai/api/v1,
 // the key as ?api_key=. An error never carries the address, which holds the key.
 
-import { landInquiry, starterTemplate, valuesFor, type OwnerFacts, type Sender } from "./fillIns";
+import { buyInquiry, landInquiry, starterTemplate, valuesFor, type Buying, type OwnerFacts, type Sender } from "./fillIns";
 
 type Fetch = typeof fetch;
 const BASE = "https://server.smartlead.ai/api/v1";
@@ -134,13 +134,16 @@ const html = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").repla
  * The three emails a new campaign starts with, for the contractor to edit in
  * Smartlead: the starter template (lib/fillIns.ts), 3 and 7 days apart. The
  * company's postal address ends each one (the law asks for it); Smartlead
- * adds the unsubscribe line.
+ * adds the unsubscribe line. A wholesale list's campaign starts with one email
+ * asking to buy: follow-ups there are for the person to add.
  */
-export function starterSequence(s: Sender, land = false): Step[] {
-  const t = land ? landInquiry(s) : starterTemplate(s);
+export function starterSequence(s: Sender, land = false, buying?: Buying): Step[] {
+  const t = buying ? buyInquiry(s, buying) : land ? landInquiry(s) : starterTemplate(s);
   const foot = s.postal ? `\n\n${s.company} · ${s.postal}` : "";
+  const first = { subject: t.subject, delayDays: 0, body: html(t.body + foot) };
+  if (buying) return [first];
   return [
-    { subject: t.subject, delayDays: 0, body: html(t.body + foot) },
+    first,
     { subject: "", delayDays: 3, body: html(t.followUps[0] + foot) },
     { subject: "", delayDays: 7, body: html(t.followUps[1] + foot) },
   ];
