@@ -159,13 +159,13 @@ function attorneyReader(year: number, date: string | undefined, maxRows: number)
     const id = get(at.account).toUpperCase();
     if (/^[A-QS-Z]\d{9}$/.test(id)) return;
     if (!/^R\d{9}$/.test(id)) throw new Unreadable("An MCAD account number is missing or malformed.");
+    // Count later years even if this account was already held back.
+    if (at.standard && /^\d{4}$/.test(get(at.year)) && Number(get(at.year)) > year) { outside++; return; }
     const owner = get(at.owner);
     const address = get(at.site) || (get(at.number) && get(at.street) ? [get(at.number), get(at.direction), get(at.street)].filter(Boolean).join(" ") : "");
     if (!/^(?:N|NO|FALSE|0)?$/i.test(get(at.confidential)) || /\b(?:confidential|withheld|redacted)\b/i.test(owner + " " + address)) excluded.add(id);
     if (excluded.has(id)) return;
     if (at.standard) {
-      // Some postings include rows after the year advertised in the title.
-      if (/^\d{4}$/.test(get(at.year)) && Number(get(at.year)) > year) { outside++; return; }
       // Keep plans, contested bills and uncertain identities out of the first review.
       if (get(at.plan) || at.holds.some(i => !/^(?:false|0|no|n)$/i.test(get(i))) || !owner || !get(at.ownerId)) {
         excluded.add(id);
