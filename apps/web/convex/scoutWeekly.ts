@@ -54,8 +54,14 @@ async function ownerState(ctx: QueryCtx, organizationId: Id<"organizations">) {
   if (!plan || plan.userId !== user._id) return null;
   const live = await ctx.db.query("mailboxes").withIndex("by_organization", q => q.eq("organizationId", organizationId))
     .filter(q => q.eq(q.field("revokedAt"), undefined)).first();
-  const available = await sameSender(ctx, plan, live?._id) && organization.name === plan.company && organization.isActive && toolsUnlocked(organization);
-  return { plan, available };
+  // What stops the plan, in words its owner can act on. Only the plan's own owner gets here.
+  const blocked = !live ? "Connect Gmail in Settings first." :
+    live.userId !== user._id ? "Gmail was connected from a different login. Connect it again from this one." :
+    !organization.isActive || !toolsUnlocked(organization) ? "Outreach is not on for this company." : undefined;
+  const changed = blocked || !live ? undefined :
+    organization.name !== plan.company ? `This was set up when the company was called ${plan.company}.` :
+    !await sameSender(ctx, plan, live._id) ? `This was set up with ${(await ctx.db.get(plan.mailboxId))?.email ?? "another Gmail"}, and ${live.email} is connected now.` : undefined;
+  return { plan, live, company: organization.name, blocked, changed };
 }
 
 export const status = query({
@@ -63,19 +69,20 @@ export const status = query({
   handler: async (ctx, { organizationId }) => {
     const state = await ownerState(ctx, organizationId);
     if (!state) return null;
-    const { plan, available } = state;
+    const { plan, blocked, changed } = state;
     const { active, target, revision, sourceId, runs } = plan;
     const source = eligible(await ctx.db.get(sourceId), organizationId);
     const today = centralDay(Date.now());
     const nextDate = plan.startsOn > today ? plan.startsOn : monday(today, runs[0]?.date);
     const previous = new Date(Date.parse(nextDate) - 7 * 86400000).toISOString().slice(0, 10);
     const missed = previous < today && previous >= plan.startsOn && (!runs.length || runs[0].date < previous);
-    const issue = !available ? "Check the connected account with your agent before resuming." :
+    const issue = blocked ? blocked :
+      active && changed ? changed + " Pause it, then turn it back on to use the current one." :
       active && !source ? "The saved search is unavailable. Pause and select another search." :
       active && missed ? "No result was recorded last Monday. Check your agent task." : undefined;
     return {
       active, target, revision, sourceId, issue,
-      nextDate: active && available && source ? nextDate : undefined,
+      nextDate: active && !blocked && !changed && source ? nextDate : undefined,
       runs: await Promise.all(runs.slice(0, 6).map(async ({ date, count, title, listId }) => {
         const list = listId && await ctx.db.get(listId);
         return { date, count, title, listId: list && eligible(list, organizationId) ? list._id : undefined };
@@ -90,7 +97,7 @@ export const configure = mutation({
   handler: async (ctx, args) => {
     const state = await ownerState(ctx, args.organizationId);
     if (!state) fail("FORBIDDEN", "Connect the owner’s research task first.");
-    const { plan, available } = state;
+    const { plan, live, company, blocked } = state;
     if (plan.revision !== args.revision || plan.active === args.active)
       fail("INVALID", "The schedule changed. Refresh before trying again.");
     const revision = plan.revision + 1;
@@ -100,10 +107,11 @@ export const configure = mutation({
       return null;
     }
     checkTarget(args.target);
-    if (!available) fail("FORBIDDEN", "Check the connected account.");
+    if (blocked || !live) fail("FORBIDDEN", blocked ?? "Connect Gmail in Settings first.");
     if (!args.sourceId || !eligible(await ctx.db.get(args.sourceId), args.organizationId))
       fail("INVALID", "Choose an active agent research search.");
-    await ctx.db.patch(plan._id, { active: true, revision, sourceId: args.sourceId, target: args.target,
+    // Turning it on is the owner's say-so to use the Gmail and company name of today.
+    await ctx.db.patch(plan._id, { active: true, revision, mailboxId: live._id, company, sourceId: args.sourceId, target: args.target,
       startsOn: startsOn(plan.runs[0]?.date) });
     return null;
   },
