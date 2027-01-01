@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { ASK_FOR_SHEET, OFFICES } from '../../../convex/lib/recordOffices';
 import { shortMoney } from '../../../convex/lib/outreach';
 import { toCsv } from '../../../convex/lib/signals';
-import { recordsAPI, sellersAPI, type RecordFileRow, type UnplacedRecord } from '../../lib/api';
+import { recordsAPI, sellersAPI, type McadReview, type RecordFileRow, type UnplacedRecord } from '../../lib/api';
+import { formatCurrency } from '../../utils/format';
 import { download } from '../outreach/outreachCsv';
 import { countyName, day, errorText, kindName, n } from './records';
 import { primary, secondary } from './ui';
@@ -92,7 +93,7 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
             <span className="text-white">{n(c.rows)} on the list.</span> {n(c.matched)} matched to a property.
             {c.unclear > 0 && ` ${n(c.unclear)} ${c.unclear === 1 ? 'needs' : 'need'} your help after you save.`}
             {c.rows - c.matched - c.unclear > 0 && ` ${n(c.rows - c.matched - c.unclear)} not found.`}
-            {c.paid > 0 && ` ${n(c.paid)} owe nothing and were left off.`}
+            {c.paid > 0 && (f.directMcad ? ` ${n(c.paid)} had no positive tax balance in this file.` : ` ${n(c.paid)} owe nothing and were left off.`)}
           </p>
           {c.warnings.length > 0 ? (
             <ul className="border border-amber-400/40 rounded p-3 space-y-1 text-amber-300" data-testid="record-warnings">
@@ -104,6 +105,7 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
             <p className="text-green-400">Looks right.</p>
           )}
           {f.error && f.status === 'ready' && <p className="text-red-300">{f.error}</p>}
+          {f.directMcad && f.status === 'ready' && <ReviewHomes id={f.id} disabled={busy} />}
           {f.status === 'saving' ? (
             <p role="status">
               Saving {n(f.progress ?? 0)} of {n(c.rows)}…
@@ -149,6 +151,68 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
         </p>
       )}
     </li>
+  );
+}
+
+/** Staff can review the matched homes without opening the district's ZIP or saving the file. */
+function ReviewHomes({ id, disabled }: { id: string; disabled: boolean }) {
+  const [page, setPage] = useState<McadReview & { offset: number }>();
+  const [loading, setLoading] = useState(false);
+  const [retry, setRetry] = useState<number>();
+  const open = !!page || loading || retry !== undefined;
+  const load = async (offset: number) => {
+    setLoading(true);
+    setRetry(undefined);
+    try {
+      setPage({ ...await recordsAPI.reviewMcad(id, offset), offset });
+    } catch {
+      setRetry(offset);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const button = `${secondary} min-h-[44px]`;
+  const end = page ? page.offset + page.rows.length : 0;
+  return (
+    <div className="space-y-2">
+      <button type="button" className={button} disabled={disabled || loading} aria-expanded={open}
+        onClick={() => { if (open) { setPage(undefined); setRetry(undefined); } else load(0); }}>
+        {open ? 'Hide homes' : 'Review homes'}
+      </button>
+      {loading && <p role="status">Loading homes…</p>}
+      {retry !== undefined && (
+        <p role="alert" className="text-amber-300">
+          Couldn’t load these homes. <button type="button" className={button} disabled={disabled} onClick={() => load(retry)}>Retry</button>
+        </p>
+      )}
+      {page && (page.rows.length === 0 ? <p role="status">No homes available for review.</p> : (
+        <section className="rounded border border-[#333] p-3 space-y-2" aria-label="MCAD homes">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span role="status">Homes {n(page.offset + 1)}–{n(end)} of {n(page.total)}</span>
+            <div className="flex gap-2">
+              <button type="button" className={button} disabled={disabled || loading || page.offset === 0} onClick={() => load(Math.max(0, page.offset - 20))}>Previous</button>
+              <button type="button" className={button} disabled={disabled || loading || end >= page.total} onClick={() => load(end)}>Next</button>
+            </div>
+          </div>
+          <p className="text-xs text-amber-300">Unpaid base tax is an estimate only. Verify the current balance with MCAD before outreach.</p>
+          <ul key={page.offset} tabIndex={0} aria-label="Homes on this page" className="max-h-[45vh] overflow-y-auto divide-y divide-[#333]">
+            {page.rows.map((row) => (
+              <li key={row.account} className="py-3 pr-2 grid sm:grid-cols-2 gap-x-3 gap-y-1 break-words">
+                <div className="min-w-0">
+                  <span className="block text-white font-medium">{row.address}</span>
+                  <span className="block">{row.owner}</span>
+                  <span className="block text-xs text-gray-400">Account {row.account}</span>
+                </div>
+                <div className="min-w-0 sm:text-right">
+                  <span className="block">Tax years {row.years || 'unknown'}</span>
+                  <span className="block">Unpaid base tax {row.baseCents === undefined ? 'unknown' : formatCurrency(row.baseCents / 100)}</span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
   );
 }
 

@@ -244,3 +244,43 @@ test("an unfamiliar posting returns a private description of the layout without 
   expect(result).toMatchObject({ state: "failed", warnings: [expect.stringContaining("account|owner|year|basetax|?")] });
   expect(JSON.stringify(result)).not.toMatch(/private-name|SECRET|R000000002|91\.48/i);
 });
+
+test("staff review the corrected first file in pages without a second pull, a save or access for nonstaff", async () => {
+  const { t, as, site, settle, request, files, records, parcel } = await prepare();
+  await signUp(t, "admin@example.com", { role: "super_admin" });
+  const guest = (await signUp(t, "nonstaff@example.com")).as;
+  const retry = () => t.mutation(internal.mcadSync.agentRetry, {});
+  await expect(retry()).rejects.toThrow();
+  site.zip = zip({ "data.txt": bytes("old layout") });
+  await t.mutation(internal.mcadSync.agentStart, {});
+  await settle();
+  const id = (await files())[0].id;
+  expect((await files())[0].status).toBe("unreadable");
+  // Stand in for a previously unreadable posting without downloading anything again.
+  for (let i = 2; i <= 21; i++) await parcel(i, "HOME " + i);
+  const csv = ["Account,Owner,Year,Amount Due", "R000000001,ONE EXAMPLE,2025,100.79",
+    ...Array.from({length:20}, (_,i) => "R" + String(i + 2).padStart(9,"0") + ",HOME " + (i + 2) + ",2025,50"),
+    "R000000021,HOME 21,2024,20"];
+  const fixed = zip({ "data.csv": bytes(csv.join("\n")) }, "2027-01-10");
+  await t.run(async ctx => {
+    const originalId = await ctx.storage.store(new Blob([new Uint8Array(fixed)]));
+    await ctx.db.patch(id, { originalId });
+  });
+  await retry();
+  await settle();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(await t.query(internal.mcadSync.agentStatus, {})).toMatchObject({ state: "ready", matched: 21 });
+  const review = (offset: number) => as.action(api.recordFiles.reviewMcad, { id, offset });
+  await expect(guest.action(api.recordFiles.reviewMcad, { id, offset: 0 })).rejects.toThrow(/staff/);
+  await expect(review(-1)).rejects.toThrow();
+  const page = await review(0);
+  expect(page.total).toBe(21);
+  expect(page.rows).toHaveLength(20);
+  expect(page.rows[0]).toEqual({ account:"R000000021", address:"21 TEST ST", owner:"HOME 21", years:"2024, 2025", baseCents:7000 });
+  expect((await review(20)).rows).toHaveLength(1);
+  await expect(retry()).rejects.toThrow();
+  expect(await records()).toEqual([]);
+  expect((await files())[0].status).toBe("ready");
+  await as.mutation(api.recordFiles.setAside, { id });
+  await expect(review(0)).rejects.toThrow();
+});

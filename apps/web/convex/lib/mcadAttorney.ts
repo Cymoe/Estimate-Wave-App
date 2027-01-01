@@ -1,7 +1,8 @@
 "use node";
 // The attorney list is a dated snapshot. It has a different layout from the certified roll.
 // Only fields needed to check an account against the roll go into the records inbox.
-import { inflateRawSync } from "node:zlib";
+import { Readable } from "node:stream";
+import { createInflateRaw, inflateRawSync } from "node:zlib";
 import { parseCsv } from "./ads";
 import { DISTRICT_ROLL } from "./districtRoll";
 import { fileText, MAX_FILE_BYTES, Unreadable } from "./sheet";
@@ -38,12 +39,16 @@ export function attorneyLink(html: string): { url: string; year: number } {
   return { year, url: [...links][0] };
 }
 
-function tableOf(bytes: Uint8Array) {
+function tableEntry(bytes: Uint8Array) {
   if (bytes.length > MAX_FILE_BYTES) throw new Unreadable("The MCAD ZIP is too large.");
   const tables = zipEntries(bytes).filter(({ name }) =>
     /\.(csv|tsv|txt|dat|xlsx)$/i.test(name) && !/(^|\/)(__MACOSX\/|\._)|(?:^|[ _./-])(readme|layout|matrix|dictionary)(?:[ _.-]|$)/i.test(name));
   if (tables.length !== 1) throw new Unreadable("Expected one data table in the MCAD ZIP. Check the file layout.");
-  const { method, size, data, date } = tables[0];
+  return tables[0];
+}
+
+function tableOf(bytes: Uint8Array) {
+  const { method, size, data, date } = tableEntry(bytes);
   if (size > MAX_FILE_BYTES || (method !== 0 && method !== 8)) throw new Unreadable("The MCAD table is too large or uses unsupported compression.");
   let raw: Uint8Array;
   try {
@@ -72,15 +77,23 @@ function columns(header: string[]) {
     }
     return -1;
   };
+  // The district's 57-column attorney export lists base tax and payments separately.
+  // Require its documented fields together. A lone Tax column is never a balance.
+  const standard = names.length === 57 && new Set(names).size === 57 &&
+    "yr id code geoid ownerid ownername stmtnum payplan tax paid isnsf iswarrant isinstall isquarter issplit isbankrupt isdefer issuit situsstreet situsnum situsdir latefee latepaid ispersonal isinterestonly"
+      .split(" ").every(n => names.includes(n));
   const cols = {
+    standard,
+    paid: names.indexOf("paid"), plan: names.indexOf("payplan"), ownerId: names.indexOf("ownerid"),
+    holds: "isnsf iswarrant isinstall isquarter issplit isbankrupt isdefer issuit ispersonal isinterestonly".split(" ").map(n => names.indexOf(n)),
     account: pick(accountHeader),
     owner: pick(/^(?:owner(?:name)?1?|taxpayer(?:name)?)$/, /^name$/),
     // Generic "Address" may refer to the tax bill's mailing address.
     site: pick(/^(?:propertyaddress|situs(?:address)?|siteaddress|physicaladdress|propertylocation)$/),
-    number: pick(/^(?:strnum|streetnumber)$/), direction: pick(/^(?:strdir|streetdirection)$/), street: pick(/^street(?:name)?$/),
+    number: pick(/^(?:strnum|streetnumber|situsnum)$/), direction: pick(/^(?:strdir|streetdirection|situsdir)$/), street: pick(/^(?:street(?:name)?|situsstreet)$/),
     year: pick(/^(?:tax|delinquent|delq)?(?:years?|yr)$/),
-    unit: pick(/^(?:entity|jurisdiction|taxingunit|unit)(?:id|code)$/, /^(?:entity|jurisdiction|taxingunit|unit)(?:name)?$/),
-    amount: pick(/^total(?:amount|amt|tax|balance)?(?:due|owed|delinquent)$/, /^(?:amount|amt|balance)(?:due|owed)$/, /^(?:taxdue|(?:total)?balance|owed|due)$/),
+    unit: standard ? names.indexOf("code") : pick(/^(?:entity|jurisdiction|taxingunit|unit)(?:id|code)$/, /^(?:entity|jurisdiction|taxingunit|unit)(?:name)?$/),
+    amount: standard ? names.indexOf("tax") : pick(/^total(?:amount|amt|tax|balance)?(?:due|owed|delinquent)$/, /^(?:amount|amt|balance)(?:due|owed)$/, /^(?:taxdue|(?:total)?balance|owed|due)$/),
     snapshot: pick(/^(?:asof(?:date)?|snapshotdate|filedate|reportdate|extractdate)$/),
     confidential: pick(/^(?:confidential(?:ity)?|confid|conf)(?:flag|status)?$/),
   };
@@ -110,11 +123,14 @@ function yearsOf(text: string, latest: number) {
   return [...years].sort();
 }
 
-type Account = { row: RecordLine; charges: Map<string, number>; years: Set<number>; aggregate: boolean };
+type Account = { ownerId?: string; row: RecordLine; charges: Map<string, number>; years: Set<number>; aggregate: boolean };
+
+type AttorneyResult = { file: RecordFile; principal?: { held: number; outside: number }; fileDate?: string; snapshotDate?: string };
+const MAX_LINE = 16_384;
+const MAX_TABLE = 192 * 1024 * 1024;
 
 /** Require positive, explicit dollar amounts. A repeated unit and year counts once. */
-export function readAttorneyZip(bytes: Uint8Array, year: number): { file: RecordFile; fileDate?: string; snapshotDate?: string } {
-  const { text, date } = tableOf(bytes);
+function attorneyReader(year: number, date: string | undefined, maxRows: number) {
   const fileDate = date ? dateOf(date) : undefined;
   const file: RecordFile = { rows: [], read: 0, empty: 0, paid: 0, foreclosures: 0 };
   const accounts = new Map<string, Account>();
@@ -123,34 +139,43 @@ export function readAttorneyZip(bytes: Uint8Array, year: number): { file: Record
   let header: string[] | undefined;
   let at: ReturnType<typeof columns> | undefined;
   let sep = "";
-  let line = 0;
-  for (const [raw] of text.matchAll(/[^\r\n]+/g)) {
-    if (!raw.trim()) continue;
-    if (++line > 150_000 || raw.length > 16_384) throw new Unreadable("The MCAD table exceeds the row or line length limit.");
+  let line = 0, outside = 0;
+  function add(raw: string) {
+    if (!raw.trim()) return;
+    if (++line > maxRows + 10 || raw.length > MAX_LINE) throw new Unreadable("The MCAD table exceeds the row or line length limit.");
     if (!header) sep = raw.includes("|") ? "|" : raw.includes("\t") ? "\t" : ",";
     if (sep === "," && (raw.match(/"/g)?.length ?? 0) % 2) throw new Unreadable("The MCAD file has a broken CSV row.");
     const cells = (sep === "," ? parseCsv(raw)[0] ?? [] : raw.split(sep).map((v) => v.replace(/^"(.*)"$/, "$1"))).map((v) => v.trim());
     if (!at || !header) {
-      if (line < 10 && !cells.some((v) => accountHeader.test(normal(v)))) continue;
+      if (line < 10 && !cells.some((v) => accountHeader.test(normal(v)))) return;
       header = cells;
       at = columns(cells);
-      continue;
+      return;
     }
     if (cells.length !== header.length) throw new Unreadable("The MCAD columns changed part way through the file.");
-    if (cells[at.account] === header[at.account] && cells.every((c, i) => c === header![i])) continue;
-    file.read++;
+    if (cells[at.account] === header[at.account] && cells.every((c, i) => c === header![i])) return;
+    if (++file.read > maxRows) throw new Unreadable("The MCAD table exceeds the row limit.");
     const get = (i: number) => (cells[i] ?? "").replace(/\s+/g, " ").trim();
     const id = get(at.account).toUpperCase();
-    if (/^[A-QS-Z]\d{9}$/.test(id)) continue;
+    if (/^[A-QS-Z]\d{9}$/.test(id)) return;
     if (!/^R\d{9}$/.test(id)) throw new Unreadable("An MCAD account number is missing or malformed.");
+    // Count later years even if this account was already held back.
+    if (at.standard && /^\d{4}$/.test(get(at.year)) && Number(get(at.year)) > year) { outside++; return; }
     const owner = get(at.owner);
     const address = get(at.site) || (get(at.number) && get(at.street) ? [get(at.number), get(at.direction), get(at.street)].filter(Boolean).join(" ") : "");
     if (!/^(?:N|NO|FALSE|0)?$/i.test(get(at.confidential)) || /\b(?:confidential|withheld|redacted)\b/i.test(owner + " " + address)) excluded.add(id);
-    if (excluded.has(id)) continue;
+    if (excluded.has(id)) return;
+    if (at.standard) {
+      // Keep plans, contested bills and uncertain identities out of the first review.
+      if (get(at.plan) || at.holds.some(i => !/^(?:false|0|no|n)$/i.test(get(i))) || !owner || !get(at.ownerId)) {
+        excluded.add(id);
+        return;
+      }
+    }
     if (!owner && !address) {
       file.empty++;
       excluded.add(id);
-      continue;
+      return;
     }
     if (at.snapshot >= 0) {
       const stamp = dateOf(get(at.snapshot));
@@ -158,20 +183,32 @@ export function readAttorneyZip(bytes: Uint8Array, year: number): { file: Record
       snapshotDate = stamp;
     }
     const value = get(at.amount);
-    const amount = moneyCents(value);
+    let amount = moneyCents(value);
     if (amount === undefined || !Number.isSafeInteger(amount) || !/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2}0*)?$/.test(value))
       throw new Unreadable("An MCAD balance is missing or unclear.");
+    if (at.standard) {
+      const paid = get(at.paid);
+      const cents = moneyCents(paid);
+      if (!/^-?\d+(?:\.\d{1,2})?$/.test(paid) || cents === undefined || !Number.isSafeInteger(cents))
+        throw new Unreadable("An MCAD payment is missing or unclear.");
+      if (paid.startsWith("-") || cents > amount) { excluded.add(id); return; }
+      amount -= cents;
+    }
     const years = yearsOf(get(at.year), year);
     const unit = get(at.unit).toUpperCase();
     if (at.unit >= 0 && (!unit || /^(?:SUB)?TOTALS?$/.test(unit))) throw new Unreadable("An MCAD charge has no specific taxing unit.");
     let a = accounts.get(id);
     if (!a) {
-      a = { row: { line, caseNumber: id, ...(owner && { owner }), ...(address && { address }), owedCents: 0 }, charges: new Map(), years: new Set(), aggregate: years.length > 1 };
+      a = { ownerId: get(at.ownerId), row: { line, caseNumber: id, ...(owner && { owner }), ...(address && { address }), owedCents: 0 }, charges: new Map(), years: new Set(), aggregate: years.length > 1 };
       accounts.set(id, a);
     }
-    if ((a.row.owner ?? "") !== owner || (a.row.address ?? "") !== address) throw new Unreadable("Different properties or owners share an MCAD account number.");
+    if ((a.row.owner ?? "") !== owner || (a.row.address ?? "") !== address || (at.standard && a.ownerId !== get(at.ownerId))) {
+      if (!at.standard) throw new Unreadable("Different properties or owners share an MCAD account number.");
+      excluded.add(id);
+      return;
+    }
     const key = `${unit}|${years.join(",")}`;
-    if (a.charges.get(key) === amount) continue;
+    if (a.charges.get(key) === amount) return;
     // A total covering several years may already include other rows on the account.
     if (a.charges.has(key) || (a.charges.size && (a.aggregate || years.length > 1)))
       throw new Unreadable("An MCAD account has overlapping balances. Check the file before saving.");
@@ -182,15 +219,77 @@ export function readAttorneyZip(bytes: Uint8Array, year: number): { file: Record
       for (const y of years) a.years.add(y);
     }
   }
-  if (!header) throw new Unreadable("The MCAD file has no recognizable account header.");
-  const stamp = snapshotDate ?? fileDate;
-  for (const [id, { row, years }] of accounts) {
-    if (excluded.has(id)) continue;
-    if (!row.owedCents) { file.paid++; continue; }
-    file.rows.push({ ...row, yearsOwed: years.size, detail: `MCAD tax years ${[...years].sort().join(", ")}`, ...(stamp && { date: stamp }) });
+  function finish(): AttorneyResult {
+    if (!header) throw new Unreadable("The MCAD file has no recognizable account header.");
+    const stamp = snapshotDate ?? fileDate;
+    for (const [id, { row, years }] of accounts) {
+      if (excluded.has(id)) continue;
+      if (!row.owedCents) { file.paid++; continue; }
+      file.rows.push({ ...row, yearsOwed: years.size, detail: `MCAD tax years ${[...years].sort().join(", ")}${at?.standard ? " · Estimated base tax after payments, excluding fees and interest" : ""}`, ...(stamp && { date: stamp }) });
+    }
+    if (!file.rows.length) throw new Unreadable("No eligible real property accounts with balances found in the MCAD file.");
+    return { file, fileDate, snapshotDate, ...(at?.standard ? { principal: { held: excluded.size, outside } } : {}) };
   }
-  if (!file.rows.length) throw new Unreadable("No eligible real property accounts with balances found in the MCAD file.");
-  return { file, fileDate, snapshotDate };
+  return { add, finish };
+}
+
+export function readAttorneyZip(bytes: Uint8Array, year: number): AttorneyResult {
+  const { text, date } = tableOf(bytes);
+  const reader = attorneyReader(year, date, 150_000);
+  for (const [raw] of text.matchAll(/[^\r\n]+/g)) reader.add(raw);
+  return reader.finish();
+}
+
+/**
+ * MCAD's March posting expands to 95 MB. Keep only the current line and real
+ * accounts, even if a damaged member has no line breaks or lies about its size.
+ * Small files still use the county reader for Excel, UTF-16 and uncompressed ZIPs.
+ */
+export async function readAttorneyArchive(bytes: Uint8Array, year: number): Promise<AttorneyResult> {
+  const { size, name, method, data, date } = tableEntry(bytes);
+  if (size <= MAX_FILE_BYTES) return readAttorneyZip(bytes, year);
+  if (size > MAX_TABLE || method !== 8 || !/\.(csv|tsv|txt|dat)$/i.test(name))
+    throw new Unreadable("The MCAD table is too large or uses unsupported compression.");
+
+  const reader = attorneyReader(year, date, 700_000);
+  // Split on bytes so a character divided between two chunks is decoded once.
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  const latin = new TextDecoder("windows-1252");
+  const line = new Uint8Array(MAX_LINE + 1);
+  let used = 0;
+  let total = 0;
+  function emit() {
+    const raw = line.subarray(0, used - Number(line[used - 1] === 13));
+    if (raw.includes(0)) throw new Unreadable("The MCAD table is not plain text.");
+    let text: string;
+    try { text = utf8.decode(raw); } catch { text = latin.decode(raw); }
+    reader.add(text);
+    used = 0;
+  }
+  const stream = Readable.from([data]).pipe(createInflateRaw());
+  try {
+    for await (const chunk of stream) {
+      const piece = chunk as Uint8Array;
+      total += piece.length;
+      if (total > size) throw new Unreadable("The MCAD table exceeds its stated size.");
+      for (let from = 0; from < piece.length;) {
+        const end = piece.indexOf(10, from);
+        const part = piece.subarray(from, end < 0 ? piece.length : end);
+        if (used + part.length > line.length) throw new Unreadable("The MCAD table exceeds the line length limit.");
+        line.set(part, used);
+        used += part.length;
+        if (end < 0) break;
+        emit();
+        from = end + 1;
+      }
+    }
+    if (used) emit();
+    if (total !== size) throw new Unreadable("The MCAD download is incomplete.");
+    return reader.finish();
+  } catch (error) {
+    if (error instanceof Unreadable) throw error;
+    throw new Unreadable("The MCAD ZIP could not be unpacked.");
+  }
 }
 
 /** For a rejected archive, report the structure privately. Never return filenames, arbitrary headings or cell values. */

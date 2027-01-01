@@ -8,7 +8,7 @@ import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { Unclear } from "./recordFiles";
 import { readRecordFile, type RecordLine } from "./lib/signals";
-import { attorneyLayout, readAttorneyZip } from "./lib/mcadAttorney";
+import { attorneyLayout, readAttorneyArchive } from "./lib/mcadAttorney";
 import { MAX_FILE_BYTES, Unreadable, fileText } from "./lib/sheet";
 
 /** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
@@ -45,22 +45,22 @@ export const check = internalAction({
       const blob = await ctx.storage.get(f.originalId);
       if (!blob) throw new Unreadable("The file is gone.");
       raw = new Uint8Array(await blob.arrayBuffer());
-      const direct = f.mcad ? readAttorneyZip(raw, f.mcad.year) : undefined;
+      const direct = f.mcad ? await readAttorneyArchive(raw, f.mcad.year) : undefined;
       const file = direct?.file ?? readRecordFile(fileText(raw), f.kind);
       const today = new Date().toISOString().slice(0, 10);
-      let mcad;
+      let mcad, principal;
       if (direct) {
         const fileDate = direct.snapshotDate ?? direct.fileDate;
         if (!fileDate || fileDate > today) throw new Unreadable("MCAD did not supply a usable file date. No balances were updated.");
         const homes: RecordLine[] = [];
         for (let i = 0; i < file.rows.length; i += STEP) {
           const rows = file.rows.slice(i, i + STEP);
-          const lines = new Set(await ctx.runQuery(internal.signals.directMatches, { rows }));
-          homes.push(...rows.filter(r => lines.has(r.line)));
+          homes.push(...await ctx.runQuery(internal.signals.directMatches, { rows }));
         }
         if (!homes.length) throw new Unreadable("No residential accounts matched the Midland property roll. Check the file and the roll.");
         mcad = { fileDate, snapshot: Boolean(direct.snapshotDate), excluded: file.rows.length - homes.length };
-        file.rows = homes;
+        if (direct.principal) principal = { ...direct.principal, multi: homes.filter(r => (r.yearsOwed ?? 0) >= 2).length };
+        file.rows = homes.sort((a, b) => (b.yearsOwed ?? 0) - (a.yearsOwed ?? 0) || (b.owedCents ?? 0) - (a.owedCents ?? 0));
       }
       if (!file.rows.length)
         throw new Unreadable(
@@ -78,7 +78,7 @@ export const check = internalAction({
       if (!matched && !unclear) throw new Unreadable(`None of the ${file.rows.length.toLocaleString("en-US")} rows match a property here. Check that it's the right county, and has a heading row such as Owner or Address.`);
       const newest = file.rows.reduce<string | undefined>((a, r) => (r.date && r.date <= today && (!a || r.date > a) ? r.date : a), undefined);
       await ctx.runMutation(internal.recordFiles.checked, {
-        id, rowsId: await ctx.storage.store(json(file.rows)), mcad,
+        id, rowsId: await ctx.storage.store(json(file.rows)), mcad, principal,
         found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
       });
     } catch (err) {

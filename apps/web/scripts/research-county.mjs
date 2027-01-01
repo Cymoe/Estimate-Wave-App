@@ -9,7 +9,7 @@ export const MAX_PARTS = 20;
 const KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction"];
 const BUSY = ["waiting", "checking", "saving"];
 const STATES = [...BUSY, "ready", "saved", "missing", "failed"];
-const mcad = step => step === "mcadStart" || step === "mcadStatus";
+const mcad = step => step === "mcadStart" || step === "mcadStatus" || step === "mcadRetry";
 
 const exact = (value, keys, optional = []) => {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw Error();
@@ -98,8 +98,8 @@ export const countyBusy = result => BUSY.includes(result.state);
 export async function runCounty({ step, ...args }, invoke, wait) {
   if (mcad(step)) {
     exact(args, []);
-    if (step === "mcadStart") {
-      const started = invoke("mcadSync:agentStart", {});
+    if (step === "mcadStart" || step === "mcadRetry") {
+      const started = invoke(step === "mcadRetry" ? "mcadSync:agentRetry" : "mcadSync:agentStart", {});
       exact(started, ["ok"]);
       if (started.ok !== true) throw Error();
     }
