@@ -31,7 +31,7 @@ if(schema) for(const def of schema.split(/[\n\r]+/)) {
   if (/^\s*(?:\d+\s*)?(?:tax|paid|code|id|yr|is[A-Za-z]+|payplan|latefee|latepaid|owner_interest|pidt)\b/.test(def) && /^[a-z\s0-9\[\]\(\),.\-_$\/:=]+$/.test(def))
     console.log('Schema definition',def.trim().slice(0,95));
 }
-const { parse } = await import('node:path');
+const ownerChecks = new Map(), held = new Set(), positive = new Set(), age = new Map();
 const tally = {}, accountSet = new Set(), chargeSet = new Set();
 const add = k=>tally[k]=(tally[k]||0)+1;
 for(let pos=raw.indexOf(10)+1; pos<raw.length;) {
@@ -43,6 +43,18 @@ for(let pos=raw.indexOf(10)+1; pos<raw.length;) {
   const [year,id,code]=row;
   if(!/^[A-Z]\d{9}$/.test(id)) {add('wrongId');continue;}
   if(!id.startsWith('R'))continue;
+  if (!/^\d{4}$/.test(year))add("invalidYear");else if(+year>2025)add("future");else if(+year<1900)add("pre1900");
+  const n=row[5]; const first=ownerChecks.get(id);
+  if(first && first.owner!==n)add("differentName");
+  if(first && first.key!==row[4])add("differentOwnerID");
+  if(first && first.address!==row.slice(42,50).join())add("differentSite");
+  if(first && first.owner!==n)held.add(id);
+  ownerChecks.set(id,{owner:n,key:row[4],address:row.slice(42,50).join()});
+  if(row[16]||[24,25,27,28,29,30,34,37,53,55].some(i=>row[i]!=="False" && row[i]!=="FALSE" && row[i]!=="false"))held.add(id);
+  if(Number(row[22]) < Number(row[23]))add('overpaid');
+  if(Number(row[22]) > Number(row[23]) && +year>1900 && +year<=2025) {
+    positive.add(id);const years=age.get(id)??new Set();years.add(year);age.set(id,years);
+  }
   accountSet.add(id); add('rowsR');
   if(chargeSet.has([id,year,code].join()))add('duplicateCharge');
   chargeSet.add([id,year,code].join());
@@ -56,4 +68,4 @@ for(let pos=raw.indexOf(10)+1; pos<raw.length;) {
   if(!code)add('emptyCode'); if(!year||!/^\d{4}$/.test(year)||Number(year)>2025||Number(year)<1900)add('wrongYear');
   if(!row[5])add('noOwner'); if(!row[42])add('noSite');
 }
-console.log('test totals',JSON.stringify({accounts:accountSet.size,...tally}));
+console.log('test totals',JSON.stringify({accounts:accountSet.size,positive:positive.size,held:held.size,candidate:[...positive].filter(x=>!held.has(x)).length,older:[...positive].filter(x=>!held.has(x)&&age.get(x)?.size>1).length,...tally}));
