@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { issue, sealReply, unseal } from "./research-envelope.mjs";
 import { validateActivityInput, validateActivityResult } from "./research-activity.mjs";
 import { validateContactInput, validateContactReplyKey, validateContactResult, validateContactWrite } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { todayNotices, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { runCounty, validateCountyInput, validateCountyResult } from "./research-county.mjs";
 import { checkMoves, validateMovesInput, validateMovesResult } from "./research-moves.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
@@ -14,7 +16,7 @@ function packet(sealed) {
   return Buffer.from(sealed, "utf8").toString("base64url");
 }
 
-export async function runResearch(key, envelope, invoke, { splitToday = false } = {}) {
+export async function runResearch(key, envelope, invoke, { splitToday = false, wait = sleep } = {}) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
@@ -66,6 +68,15 @@ export async function runResearch(key, envelope, invoke, { splitToday = false } 
     validateContactReplyKey(replyTo);
     const result = checkMoves(input.listMoveCheck, invoke);
     validateMovesResult(null, result);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
+  if (Object.hasOwn(input, "countyList")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
+    validateCountyInput(input.countyList);
+    validateContactReplyKey(replyTo);
+    await sealReply(replyTo, {}); // Ensure a usable return channel before anything is kept.
+    const result = await runCounty(input.countyList, invoke, wait);
+    validateCountyResult(input.countyList, result);
     return "sealed " + packet(await sealReply(replyTo, result));
   }
   if (Object.hasOwn(input, "realEstateAccount")) {

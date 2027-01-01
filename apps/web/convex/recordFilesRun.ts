@@ -1,17 +1,37 @@
 "use node";
 // Reads a county list and checks it, then saves it once staff say so (recordFiles.ts), in Convex's Node runtime: a
 // whole county's file is held at once, which the default runtime's 64 MB doesn't allow for.
+import { createHash } from "node:crypto";
+import { brotliDecompressSync } from "node:zlib";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { Unclear } from "./recordFiles";
 import { readRecordFile, type RecordLine } from "./lib/signals";
-import { Unreadable, fileText } from "./lib/sheet";
+import { MAX_FILE_BYTES, Unreadable, fileText } from "./lib/sheet";
 
 /** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
 const STEP = 150;
 const json = (x: unknown) => new Blob([JSON.stringify(x)], { type: "application/json" });
 const why = (err: unknown) => (err instanceof Error ? err.message : "server error");
+
+/** Puts a list the owner's agent sent in parts back together (recordFiles.ts agentPart). One that isn't what was sent is dropped. */
+export const assemble = internalAction({
+  args: { importId: v.string(), county: v.string(), kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")), source: v.optional(v.literal("cad")), name: v.string() },
+  handler: async (ctx, { importId, ...list }): Promise<void> => {
+    try {
+      const parts = await ctx.runQuery(internal.recordFiles.agentParts, { importId });
+      // Put together already, by the same last part sent twice.
+      if (!parts.length) return;
+      const csv = brotliDecompressSync(Buffer.from(parts.join(""), "base64"), { maxOutputLength: MAX_FILE_BYTES }).toString("utf8");
+      if (createHash("sha256").update([list.county, list.kind, list.source ?? "", csv].join("\n")).digest("hex") !== importId) throw new Error("not the list that was sent");
+      const storageId = await ctx.storage.store(new Blob([csv], { type: "text/csv" }));
+      await ctx.runMutation(internal.recordFiles.agentFile, { importId, storageId, ...list });
+    } catch {
+      await ctx.runMutation(internal.recordFiles.dropParts, { importId });
+    }
+  },
+});
 
 /** Reads the file and says what saving it would do. Nothing goes on a list. */
 export const check = internalAction({

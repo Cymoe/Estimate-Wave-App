@@ -10,6 +10,7 @@ import { validateActivityInput, validateActivityResult } from "./research-activi
 import { validateContactInput, validateContactResult } from "./research-contacts.mjs";
 import { prospectList, validateGapInput, validateGapResult } from "./research-gaps.mjs";
 import { todayReceipt, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
+import { countyBusy, countySteps, validateCountyInput, validateCountyResult } from "./research-county.mjs";
 import { validateMovesInput, validateMovesResult } from "./research-moves.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
@@ -127,19 +128,38 @@ const privateProspectModes = new Map([
   ["--prospect-gaps", ["prospectGaps", validateGapInput, validateGapResult]],
 ]);
 
-export async function researchRequest(raw, mode, send) {
-  if (privateProspectModes.has(mode)) {
-    const [field, checkInput, checkResult] = privateProspectModes.get(mode);
-    checkInput(raw);
-    const reply = await replyKey();
-    const input = { [field]: raw, replyTo: reply.recipient };
-    if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
-    const key = JSON.parse(readPacket(await send(), "Research key "));
-    const sealed = await send(await seal(key, input));
-    const result = await reply.open(readPacket(sealed, "Research sealed "));
-    checkResult(raw, result);
-    return JSON.stringify(result);
+/** One sealed request, and its sealed answer. */
+async function privateRequest([field, checkInput, checkResult], raw, send) {
+  checkInput(raw);
+  const reply = await replyKey();
+  const input = { [field]: raw, replyTo: reply.recipient };
+  if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
+  const key = JSON.parse(readPacket(await send(), "Research key "));
+  const sealed = await send(await seal(key, input));
+  const result = await reply.open(readPacket(sealed, "Research sealed "));
+  checkResult(raw, result);
+  return result;
+}
+
+/** Sends a county list part by part, then waits for what the app made of it. */
+async function countyRequest(raw, send) {
+  const mode = ["countyList", validateCountyInput, validateCountyResult];
+  const steps = countySteps(raw);
+  const { importId } = steps[0];
+  let result;
+  for (const step of steps) {
+    result = await privateRequest(mode, step, send);
+    // The app has the whole list already, from an earlier try.
+    if (result.state) break;
   }
+  for (let i = 0; i < 5 && countyBusy(result); i++) result = await privateRequest(mode, { step: "status", importId }, send);
+  if (!result.state) throw Error();
+  return JSON.stringify({ importId, ...result });
+}
+
+export async function researchRequest(raw, mode, send) {
+  if (privateProspectModes.has(mode)) return JSON.stringify(await privateRequest(privateProspectModes.get(mode), raw, send));
+  if (mode === "--county-list") return countyRequest(raw, send);
   if (mode === "--prospects") {
     const input = { prospectList: prospectList(raw) };
     if (Buffer.byteLength(JSON.stringify(input)) > 44000) throw Error();
@@ -213,7 +233,7 @@ function trustedDispatch(mode) {
 async function main() {
   const mode = process.argv[2];
   if (process.argv.length > 3) throw Error();
-  const privateOutput = mode === "--weekly-due" || privateProspectModes.has(mode);
+  const privateOutput = mode === "--weekly-due" || mode === "--county-list" || privateProspectModes.has(mode);
   const restricted = mode?.startsWith("--weekly-") || mode === "--real-estate-account" || privateOutput;
   if (restricted) privateFile(0);
   if (privateOutput) privateFile(1);
