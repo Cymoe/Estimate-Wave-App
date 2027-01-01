@@ -19,3 +19,5 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Verify the ZIP and field names without printing record contents
         run: node --experimental-strip-types apps/web/scripts/mcad-format-test.mjs
+      - name: Verify the parser in isolation
+        run: npm run test:convex --workspace=apps/web -- mcadPublished.test.ts
