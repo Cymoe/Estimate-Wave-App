@@ -89,6 +89,8 @@ describe("moving lists to it", () => {
     for (let i = 0; i < 5; i++) ids.push(await owner(`OWNER ${i}`, i === 0 ? [a, b] : i < 4 ? [a] : [b], { phones: [phone(`432555010${i}`, i === 1 ? { dnc: true } : {})], enrichment: FOUND, note: i === 2 ? "Call after five" : undefined, status: i === 3 ? "skip" : "new" }));
     await t.run(async (ctx) => {
       await ctx.db.insert("ownerTexts", { organizationId: old, contactId: ids[0], phone: "4325550100", userId: boss.userId, at: AT, outcome: "sent" });
+      const orderId = await ctx.db.insert("letterOrders", { organizationId: old, userId: boss.userId, at: AT, count: 1, cents: 256, state: "placed" });
+      await ctx.db.insert("letterMails", { organizationId: old, contactId: ids[0], key: "OWNER 0|1 MAIN ST|79701", orderId, at: AT });
       const parcelId = await ctx.db.insert("parcels", { county: "Midland", cadId: "T1", useCode: "D1", siteAddress: "RURAL", addressKey: "RURAL", owner: "OWNER 0", mailing: {}, companyOwned: false, ownerOccupied: false, importedAt: AT } as never);
       await ctx.db.insert("landDeals", { organizationId: old, contactId: ids[0], parcelId, input: { stage: "offered", comps: [] }, version: 1, history: [], followUpOrder: "Y", updatedAt: AT, updatedBy: boss.userId } as never);
     });
@@ -103,7 +105,7 @@ describe("moving lists to it", () => {
       expect(c.note).toBe(was.note);
     }
     await t.run(async (ctx) => {
-      for (const table of ["outreachMembers", "ownerTexts", "landDeals", "outreachLists"] as const)
+      for (const table of ["outreachMembers", "ownerTexts", "letterMails", "landDeals", "outreachLists"] as const)
         for (const row of await ctx.db.query(table).collect()) expect(row.organizationId).toBe(land);
       // Nothing looked up, nothing charged.
       expect(await ctx.db.query("outreachQueue").collect()).toEqual([]);

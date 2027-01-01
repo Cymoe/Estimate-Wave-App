@@ -2053,6 +2053,28 @@ export const sendingToolAPI = {
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
 };
 
+export type LetterStyle = { id: number; name: string; sample: string };
+export type LetterOrder = { id: string; at: string; count: number; cents: number; state: 'placing' | 'placed' | 'unsure' | 'cancelled' | 'refused'; status?: string; problems: number };
+export type LetterMailStatus = { allowed: boolean; connected: boolean; orders: LetterOrder[] };
+export type LetterQuote = { contactIds: string[]; cents: number; balanceCents: number; covered: boolean; test: boolean; previews: string[]; skipped: Array<{ name: string; why: string }> };
+type LetterAsk = { listId: string; contactIds: string[]; letter: import('../../convex/lib/sellerLetter').Letter; style: number };
+
+/** Letters mailed for us through Thanks.io (convex/letterMail.ts). Only `order` costs money. */
+export const letterMailAPI = {
+  status: (organizationId: string): Promise<LetterMailStatus> => run('query', api.letterMail.status, { organizationId }),
+  /** Which of these owners have had a letter, and when. */
+  mailed: async (organizationId: string, contactIds: string[]): Promise<Array<{ owner: string; why: string }>> => {
+    const pages: string[][] = [];
+    for (let i = 0; i < contactIds.length; i += 500) pages.push(contactIds.slice(i, i + 500));
+    return (await Promise.all(pages.map((ids) => run('query', api.letterMail.mailed, { organizationId, contactIds: ids })))).flat();
+  },
+  styles: (organizationId: string): Promise<LetterStyle[]> => run('action', api.letterMail.styles, { organizationId }),
+  quote: (organizationId: string, ask: LetterAsk & { limit: number }): Promise<LetterQuote> => run('action', api.letterMail.quote, { organizationId, ...ask }),
+  order: (organizationId: string, ask: LetterAsk & { cents: number }): Promise<{ mailed: number; test: boolean; problem?: string }> => run('action', api.letterMail.order, { organizationId, ...ask }),
+  refresh: (organizationId: string, orderId: string): Promise<{ problem?: string }> => run('action', api.letterMail.refresh, { organizationId, orderId }),
+  cancel: (organizationId: string, orderId: string): Promise<{ cancelled: boolean; problem?: string }> => run('action', api.letterMail.cancel, { organizationId, orderId }),
+};
+
 export type LandTarget = { organizationId: string; contactId: string; parcelId: string };
 export type LandTract = {
   cadId: string; address: string; acres?: number; tractAcres?: number; deedDate?: string; legal?: string;

@@ -236,6 +236,7 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
       ...deals,
       ...(candidate ? [candidate] : []),
       ...(await ctx.db.query("ownerTexts").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
+      ...(await ctx.db.query("letterMails").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
       ...(await ctx.db.query("outreachProgress").withIndex("by_contact_and_field", (q) => q.eq("contactId", c._id)).collect()),
       ...(await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list", (q) => q.eq("contactId", c._id)).collect()),
     ];
@@ -260,6 +261,9 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
   }
   for (const t of await ctx.db.query("ownerTexts").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()) {
     await ctx.db.insert("ownerTexts", { ...without(t, "_id", "_creationTime"), organizationId: m.toId, contactId });
+  }
+  for (const l of await ctx.db.query("letterMails").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()) {
+    await ctx.db.insert("letterMails", { ...without(l, "_id", "_creationTime"), organizationId: m.toId, contactId });
   }
   let kept = 0;
   for (const d of deals) {
