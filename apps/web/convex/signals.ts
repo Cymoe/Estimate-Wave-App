@@ -1082,6 +1082,8 @@ export const wholesaleLists = query({
         lists.push({ key, label: WHOLESALE[key].label, blurb: WHOLESALE[key].blurb, count, saleDate: coming[0]?.saleDate ?? nextAuction(), empty: !coming.length });
         continue;
       }
+      // Land is on Midland's roll only (lib/parcels.ts isLandUse).
+      if (key === "tax_land" && county !== COUNTY) continue;
       const dates = (await Promise.all(WHOLESALE[key].lists.map(newestOf))).filter((d): d is string => Boolean(d)).sort();
       const uploads = WHOLESALE[key].lists.filter((l) => (RECORD_KINDS as readonly string[]).includes(l));
       lists.push({

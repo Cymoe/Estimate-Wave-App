@@ -311,7 +311,7 @@ describe("the wholesale lists", () => {
     expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
     expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
-    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1 });
+    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1 });
     expect(lists.lists.find((l) => l.key === "probate")!.newest).toBe("2026-12-01");
     expect(lists.lists.find((l) => l.key === "divorce")).toMatchObject({ empty: true });
     // Likely to sell is as it was: people's homes only.
@@ -450,6 +450,30 @@ describe("the wholesale lists", () => {
     await settle(t);
     expect(await scored()).not.toContain("pre_foreclosure");
     expect(await names(co, "pre_foreclosure")).toEqual(["Posted Pam"]);
+  });
+
+  test("land behind on taxes has a list of its own, and stays on the tax list; it isn't two kinds of record", async () => {
+    const t = setup();
+    const co = await staffCompany(t);
+    await parcel(t, "10 HOUSE ST", "HOUSE HANK");
+    await parcel(t, "20 LOT ST", "LOT LARRY", { useCode: "C1" });
+    await parcel(t, "30 RANCH RD", "RANCH RITA", { useCode: "E1" });
+    await parcel(t, "40 BOTH ST", "BOTH BETH");
+    await parcel(t, "50 BOTH ST", "BOTH BETH", { useCode: "C1", mailing: { address: "40 BOTH ST", city: "MIDLAND", state: "TX", zip: "79701" } });
+    await upload(co.as, "tax_delinquent", "Account,Owner,Property Address,Amount Due\n1,HOUSE HANK,10 HOUSE ST,900\n2,LOT LARRY,20 LOT ST,300\n3,RANCH RITA,30 RANCH RD,700\n4,BOTH BETH,40 BOTH ST,5000\n5,BOTH BETH,50 BOTH ST,400", "Midland", "cad");
+    await settle(t);
+    expect(await names(co, "tax_land")).toEqual(["Ranch Rita", "Both Beth", "Lot Larry"]);
+    expect(await names(co, "tax")).toEqual(["Both Beth", "House Hank", "Ranch Rita", "Lot Larry"]);
+    expect(await names(co, "best")).toEqual([]);
+    const both = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax_land") })).rows.find((r) => r.name === "Both Beth")!;
+    expect(both).toMatchObject({ properties: 1, property: { address: "50 Both St", useCode: "C1" }, why: expect.stringContaining("owes $400") });
+    const cards = async (countyName: string) => (await co.as.query(api.signals.wholesaleLists, { county: countyName })).lists.find((l) => l.key === "tax_land");
+    expect(await cards("Midland")).toMatchObject({ label: "Tax-delinquent land", count: 3, empty: false });
+    expect(await cards("Ector")).toBeUndefined();
+    await expect(co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax_land", "Ector") })).resolves.toMatchObject({ rows: [] });
+    const { listId } = await co.as.mutation(api.outreach.create, { organizationId: co.organizationId, definition: def("tax_land") });
+    await settle(t);
+    expect(await t.run(async (ctx) => (await ctx.db.query("outreachContacts").collect()).filter((c) => c.listIds.includes(listId)).length)).toBe(3);
   });
 
   test("private to staff: customers, their companies and connected assistants can't make, open or see one", async () => {
