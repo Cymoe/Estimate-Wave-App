@@ -1418,6 +1418,8 @@ const OutreachLists: React.FC = () => {
   const views = isStaff(user) && isWebbSales(selectedOrg) && <OutreachViews sales org={organizationId} listId={listId} trade={list?.prospectTrade} />;
   // A wholesale list's owners are asked to sell: its land, or their house.
   const buying = list?.definition.who === 'wholesale' ? (list.definition.wholesale === 'tax_land' ? 'land' : 'house') : undefined;
+  // Land lists can be written to as well, with the same land letter.
+  const lettersAbout = buying ?? (list?.definition.who === 'land' ? 'land' : undefined);
   // One owner's sheet.
   const ownerSheet = (
     <ContactSheet
@@ -1592,7 +1594,7 @@ const OutreachLists: React.FC = () => {
                       </span>
                     </button>
                   )}
-                  {rows.length > 0 && organizationId && buying && (
+                  {rows.length > 0 && organizationId && lettersAbout && (
                     <button type="button" role="menuitem" className={menuItem} disabled={data.partial || list?.filling} onClick={() => (close(), setLettersTo(rows))} data-testid="letters-these">
                       <FileText className="w-4 h-4 shrink-0" />
                       <span className="text-left leading-tight">
@@ -1962,8 +1964,8 @@ const OutreachLists: React.FC = () => {
           onScheduled={(text) => setEmailNote({ text, good: true })}
         />
       )}
-      {organizationId && lettersTo && buying && (
-        <LetterSheet key={`letters:${organizationId}:${savedListId}`} organizationId={organizationId} owners={lettersTo} buying={buying} cityFor={() => cityOf(list?.definition.county)} notLoaded={Math.max(0, (list?.total ?? 0) - (list?.rowCount ?? 0))} sender={user?.name} onClose={() => setLettersTo(null)} />
+      {organizationId && lettersTo && lettersAbout && (
+        <LetterSheet key={`letters:${organizationId}:${savedListId}`} organizationId={organizationId} owners={lettersTo} buying={lettersAbout} cityFor={() => cityOf(list?.definition.county)} notLoaded={Math.max(0, (list?.total ?? 0) - (list?.rowCount ?? 0))} sender={user?.name} onClose={() => setLettersTo(null)} />
       )}
       {organizationId && textIds && (
         <TextSheet key={`text:${organizationId}`} open organizationId={organizationId} listId={savedListId} contactIds={textIds} onClose={() => setTextIds(null)} />
