@@ -1822,16 +1822,19 @@ describe('the Outreach page', () => {
     expect(mockTextNext).toHaveBeenCalledWith(expect.any(String), ['r1', 'r2'], 'l1');
   });
 
-  it('a list that is not wholesale has no letters to send', async () => {
+  it('a list of buildings has no letters to send', async () => {
     contacts = { rows: [contact('r1'), contact('r2', { name: 'Garcia Maria' })], coverage: coverage(0, 2, 0, 2), ...money };
     await render('/outreach/l1');
     await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
     expect(document.body.querySelector('[data-testid="letters-these"]')).toBeNull();
   });
 
-  it('a wholesale list offers letters to everyone in one PDF', async () => {
+  it.each([
+    { county: 'Midland', who: 'wholesale', wholesale: 'tax_land' },
+    { county: 'Midland', who: 'land', land: 'lot' },
+  ])('a $who list offers letters to everyone in one PDF', async (definition) => {
     contacts = { rows: [contact('r1'), contact('r2', { name: 'Garcia Maria' })], coverage: coverage(0, 2, 0, 2), ...money };
-    lists = [{ ...list, who: 'wholesale', definition: { county: 'Midland', who: 'wholesale', wholesale: 'tax_land' } }];
+    lists = [{ ...list, who: definition.who, definition }];
     await render('/outreach/l1');
     await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
     await act(async () => (document.body.querySelector('[data-testid="letters-these"]') as HTMLButtonElement).click());
