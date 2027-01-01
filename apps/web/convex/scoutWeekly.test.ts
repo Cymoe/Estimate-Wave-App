@@ -157,6 +157,49 @@ test("reconnecting the same Gmail keeps the weekly search going, and another Gma
   await expect(t.query(worker.weeklyDue, { ...owner, sender: "other@north.test" })).rejects.toThrow();
 });
 
+test("after a new company name or Gmail the owner sees what changed, and turning it back on uses today's", async () => {
+  const { t, as, organizationId, mailboxId, sourceId, status, due, register } = await fixture();
+  await register();
+  const change = { organizationId, sourceId, target: 2 };
+  const restart = async () => {
+    await as.mutation(weekly.configure, { ...change, active: false, revision: (await status())!.revision });
+    const paused = (await status())!;
+    expect(paused.issue).toBeUndefined();
+    await as.mutation(weekly.configure, { ...change, active: true, revision: paused.revision });
+    const on = (await status())!;
+    expect(on.issue).toBeUndefined();
+    expect(on.nextDate).toBeTruthy();
+  };
+
+  await t.run(ctx => ctx.db.patch(organizationId, { name: "North Homes" }));
+  const renamed = (await status())!;
+  expect(renamed.issue).toContain("called North.");
+  expect(renamed.nextDate).toBeUndefined();
+  await expect(t.query(worker.weeklyDue, { ...owner, company: "North Homes" })).rejects.toThrow();
+  await restart();
+  expect(await t.query(worker.weeklyDue, { ...owner, company: "North Homes" })).toMatchObject({ due: true });
+  await expect(due()).rejects.toThrow();
+
+  await t.run(async ctx => {
+    await ctx.db.patch(mailboxId, { email: owner.sender, revokedAt: new Date().toISOString() });
+    const { userId, refreshTokenEnc, dailyCap, connectedAt } = (await ctx.db.get(mailboxId))!;
+    await ctx.db.insert("mailboxes", { organizationId, userId, email: "new@north.test", refreshTokenEnc, dailyCap, connectedAt });
+  });
+  expect((await status())!.issue).toContain(`${owner.sender}, and new@north.test is connected now`);
+  await restart();
+  expect(await t.query(worker.weeklyDue, { sender: "new@north.test", company: "North Homes" })).toMatchObject({ due: true });
+
+  // Gmail from another login, or none at all, can't be taken over.
+  const other = await signUp(t, "other@south.test");
+  await t.run(async ctx => {
+    for (const box of await ctx.db.query("mailboxes").collect()) await ctx.db.patch(box._id, { userId: other.userId });
+  });
+  const stuck = (await status())!;
+  expect(stuck.issue).toContain("different login");
+  await as.mutation(weekly.configure, { ...change, active: false, revision: stuck.revision });
+  await expect(as.mutation(weekly.configure, { ...change, active: true, revision: stuck.revision + 1 })).rejects.toThrow();
+});
+
 test("ordinary members cannot change the search or complete a run after admin access is lost", async () => {
   const { t, as, organizationId, sourceId, register, request } = await fixture();
   await register();
