@@ -9,7 +9,7 @@ import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CalendarDays, Check, ChevronDown, Download, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, Download, FileText, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -29,6 +29,7 @@ import { CampaignImport } from '../components/outreach/CampaignImport';
 import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { TextSheet } from '../components/outreach/TextSheet';
+import { LetterSheet } from '../components/outreach/LetterSheet';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -763,6 +764,8 @@ const OutreachLists: React.FC = () => {
   const [emailIds, setEmailIds] = useState<string[] | null>(null);
   // Text these: the same owners, one at a time from this person's own phone.
   const [textIds, setTextIds] = useState<string[] | null>(null);
+  // Letters to these (a wholesale list): one PDF for the owners the page shows.
+  const [lettersTo, setLettersTo] = useState<OutreachContact[] | null>(null);
   const [emailNote, setEmailNote] = useState<{ text: string; good: boolean } | null>(null);
   // Back from Google's Connect Gmail (?gmail=…&email=1): the result, and the drawer again.
   const backFromGmail = searchParams.get('gmail');
@@ -1589,6 +1592,15 @@ const OutreachLists: React.FC = () => {
                       </span>
                     </button>
                   )}
+                  {rows.length > 0 && organizationId && buying && (
+                    <button type="button" role="menuitem" className={menuItem} disabled={data.partial || list?.filling} onClick={() => (close(), setLettersTo(rows))} data-testid="letters-these">
+                      <FileText className="w-4 h-4 shrink-0" />
+                      <span className="text-left leading-tight">
+                        Letters to these owners
+                        <span className="block text-xs text-gray-500">All in one PDF to print</span>
+                      </span>
+                    </button>
+                  )}
                   {rows.length > 0 && (
                     <button type="button" role="menuitem" className={menuItem} disabled={busy || extending || data.partial || list?.filling}
                       onClick={() => (close(), setShowAges(true))}>
@@ -1949,6 +1961,9 @@ const OutreachLists: React.FC = () => {
           onClose={() => setEmailIds(null)}
           onScheduled={(text) => setEmailNote({ text, good: true })}
         />
+      )}
+      {organizationId && lettersTo && buying && (
+        <LetterSheet key={`letters:${organizationId}:${savedListId}`} organizationId={organizationId} owners={lettersTo} buying={buying} cityFor={() => cityOf(list?.definition.county)} notLoaded={Math.max(0, (list?.total ?? 0) - (list?.rowCount ?? 0))} sender={user?.name} onClose={() => setLettersTo(null)} />
       )}
       {organizationId && textIds && (
         <TextSheet key={`text:${organizationId}`} open organizationId={organizationId} listId={savedListId} contactIds={textIds} onClose={() => setTextIds(null)} />

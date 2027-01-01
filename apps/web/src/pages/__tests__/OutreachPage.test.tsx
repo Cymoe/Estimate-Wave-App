@@ -1822,6 +1822,22 @@ describe('the Outreach page', () => {
     expect(mockTextNext).toHaveBeenCalledWith(expect.any(String), ['r1', 'r2'], 'l1');
   });
 
+  it('a list that is not wholesale has no letters to send', async () => {
+    contacts = { rows: [contact('r1'), contact('r2', { name: 'Garcia Maria' })], coverage: coverage(0, 2, 0, 2), ...money };
+    await render('/outreach/l1');
+    await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
+    expect(document.body.querySelector('[data-testid="letters-these"]')).toBeNull();
+  });
+
+  it('a wholesale list offers letters to everyone in one PDF', async () => {
+    contacts = { rows: [contact('r1'), contact('r2', { name: 'Garcia Maria' })], coverage: coverage(0, 2, 0, 2), ...money };
+    lists = [{ ...list, who: 'wholesale', definition: { county: 'Midland', who: 'wholesale', wholesale: 'tax_land' } }];
+    await render('/outreach/l1');
+    await act(async () => (document.body.querySelector('button[aria-label="More"]') as HTMLButtonElement).click());
+    await act(async () => (document.body.querySelector('[data-testid="letters-these"]') as HTMLButtonElement).click());
+    expect(document.body.querySelector('[data-testid="letter-sheet"]')).not.toBeNull();
+  });
+
   it("an owner on an Odessa list: the property is in Odessa, and the deed link opens Ector's clerk to search the name", async () => {
     lists = [{ ...list, definition: { ...list.definition, county: 'Ector' } }];
     contacts = twoContacts();
