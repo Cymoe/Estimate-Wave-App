@@ -4,11 +4,13 @@
 // foreclosure sale is listed like any other.
 // Pure functions, free of server imports.
 import type { Property } from "./outreach";
+import { isLandUse } from "./parcels";
 
 /** Each list, what the page calls it, and the records (lib/signals.ts LISTS) that put a property on it. */
 export const WHOLESALE = {
   best: { label: "Best bets", blurb: "On two or more of these lists", lists: [] },
   tax: { label: "Tax-delinquent", blurb: "Behind on property taxes, most owed first", lists: ["tax_delinquent"] },
+  tax_land: { label: "Tax-delinquent land", blurb: "Empty lots and rural land behind on property taxes", lists: ["tax_delinquent"] },
   pre_foreclosure: { label: "Pre-foreclosure", blurb: "Posted for the courthouse foreclosure auction", lists: ["pre_foreclosure"] },
   probate: { label: "Probate and inherited", blurb: "Probate filed, or an estate or heirs on the deed", lists: ["probate", "inherited"] },
   lis_pendens: { label: "Lis pendens", blurb: "A lawsuit recorded against the property", lists: ["lis_pendens"] },
@@ -29,7 +31,8 @@ export const wholesaleKeyOf = (facet: string): WholesaleKey | undefined => {
 
 /** A house in bad shape: no list of its own, but it counts toward the best bets. */
 const CONDITION = ["dilapidated", "demolition", "serious_violation"];
-const KINDS: ReadonlyArray<readonly string[]> = [...WHOLESALE_KEYS.filter((k) => k !== "best").map((k) => WHOLESALE[k].lists), CONDITION];
+/** Kinds of record. Land behind on taxes is the tax list's own, not a second kind. */
+const KINDS: ReadonlyArray<readonly string[]> = [...WHOLESALE_KEYS.filter((k) => k !== "best" && k !== "tax_land").map((k) => WHOLESALE[k].lists), CONDITION];
 const SIGNS = new Set(KINDS.flat());
 
 /** One property with records, as the owners rebuild attaches it to its owner. */
@@ -51,16 +54,16 @@ export const WHOLESALE_KEEP = 20;
 export const wholesaleSigns = (lists: string[]) => [...SIGNS].filter((l) => lists.includes(l));
 /** How many different kinds of record a property has: probate and an estate on the deed are one kind. */
 export const kindsOn = (p: Pick<WholesaleProperty, "lists">) => KINDS.filter((k) => k.some((l) => p.lists.includes(l))).length;
-export const onWholesale = (p: Pick<WholesaleProperty, "lists">, key: WholesaleKey) =>
+export const onWholesale = (p: Pick<WholesaleProperty, "lists" | "useCode">, key: WholesaleKey) =>
   key === "best"
     ? kindsOn(p) >= 2
-    : (WHOLESALE[key].lists as readonly string[]).some((l) => p.lists.includes(l));
+    : (key !== "tax_land" || isLandUse(p.useCode)) && (WHOLESALE[key].lists as readonly string[]).some((l) => p.lists.includes(l));
 
 const DOLLAR_CAP = 1e12 - 1;
 /** What a property ranks by on a list: the most owed, the most kinds of record, else the newest record, then the value. */
 function rank(p: WholesaleProperty, key: WholesaleKey): number {
   const worth = Math.min(p.valueCents ?? 0, 1e11);
-  if (key === "tax") return Math.min(p.owedCents ?? 0, DOLLAR_CAP);
+  if (key === "tax" || key === "tax_land") return Math.min(p.owedCents ?? 0, DOLLAR_CAP);
   // The soonest sale first, the most valuable first within one.
   if (key === "pre_foreclosure") return 1e13 - (p.saleDate ? Date.parse(p.saleDate) : 9e12) + worth / 1e4;
   if (key === "best") return kindsOn(p) * 1e12 + Math.min((p.owedCents ?? 0) + worth, DOLLAR_CAP);
