@@ -1534,7 +1534,7 @@ export type RecordFileRow = {
   receivedAt: string;
   status: 'held' | 'checking' | 'ready' | 'saving' | 'saved' | 'unreadable' | 'failed' | 'set_aside';
   error?: string;
-  check?: { read: number; rows: number; matched: number; unclear: number; paid: number; empty: number; foreclosures: number; newest?: string; warnings: string[] };
+  check?: { read: number; rows: number; matched: number; unclear: number; paid: number; empty: number; foreclosures: number; skipped?: number; newest?: string; warnings: string[] };
   progress?: number;
   saved?: { matched: number; unclear: number; notFound: number; missing: number; partial: boolean };
   uploadId?: string;
@@ -1613,7 +1613,7 @@ export const sellersAPI = {
       defined({ lists: args.lists, minLists: args.minLists, county: args.county, paginationOpts: { numItems: 400, cursor: args.cursor } }),
     ),
   /** A court or tax list from a records request: matched to homes, the rest sent back. */
-  addRecords: (args: { county: string; kind: 'tax_delinquent' | 'probate' | 'lis_pendens' | 'divorce' | 'eviction'; text: string }) =>
+  addRecords: (args: { county: string; kind: RecordKind; text: string }) =>
     run('mutation', api.signals.addRecords, args),
   recordCounts: () => run('query', api.signals.recordCounts, {}),
   /** The accounts that weren't on this tax roll come off the lists: they've paid. */

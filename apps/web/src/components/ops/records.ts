@@ -7,6 +7,11 @@ export const RECORD_KINDS: Array<[RecordKind, string]> = [
   ['lis_pendens', 'Lis pendens'],
   ['divorce', 'Divorce'],
   ['eviction', 'Eviction'],
+  ['heirship', 'Heirship papers'],
+  ['tax_suit', 'Sued over back taxes'],
+  ['lien', 'Liens'],
+  ['fire', 'Fire damage'],
+  ['unsafe_building', 'Unsafe buildings'],
 ];
 export const COUNTY_NAMES: Array<['Midland' | 'Ector', string]> = [
   ['Midland', 'Midland'],

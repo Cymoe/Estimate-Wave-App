@@ -13,7 +13,7 @@ export function AskOffices({ asks, onChange }: { asks: OfficeAsks; onChange: () 
     <section className="border border-[#2A2A2A] rounded" aria-label="Ask the county" data-testid="ask-offices">
       <div className="p-4 pb-3 flex flex-wrap items-center justify-between gap-3">
         <span>
-          <h3 className="text-sm font-medium text-white">Ask the county for a list</h3>
+          <h3 className="text-sm font-medium text-white">Ask the county or city for a list</h3>
           <p className="text-xs text-gray-400 mt-0.5">The email is already written. You read it and send it.</p>
         </span>
         <div className="inline-flex rounded border border-[#333] overflow-hidden" role="group" aria-label="County to ask">
@@ -147,6 +147,7 @@ function AskForm({ office: o, asked, signature, onClose, onChange }: { office: O
   // The letter follows the name and phone until it's changed by hand.
   const [edited, setEdited] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const letter = letterFor(o, { name, phone });
   const body = edited ?? letter.body;
@@ -165,13 +166,36 @@ function AskForm({ office: o, asked, signature, onClose, onChange }: { office: O
     }
   };
   const label = 'block space-y-1 text-xs text-gray-400';
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(`${letter.subject}\n\n${body}`);
+      setCopied(true);
+      setError(null);
+    } catch {
+      setError("The app couldn't copy it. Press and hold the request below to copy it.");
+    }
+  };
   return (
     <div className="border border-[#333] rounded p-3 space-y-3" data-testid="ask-form">
+      {o.portal && (
+        <div className="space-y-2 text-gray-300">
+          <p>This office takes requests on its own website. Copy the request, open the site and paste it in. When the list comes, add it under "Have a list already?"</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={`${primary} min-h-[44px]`} disabled={busy} onClick={copy}>
+              {copied ? 'Copied' : 'Copy the request'}
+            </button>
+            <a href={o.portal} target="_blank" rel="noopener noreferrer" className={`${secondary} min-h-[44px] inline-flex items-center`}>
+              Open their website
+            </a>
+          </div>
+          <p className="text-xs text-gray-500">Or, if you have an email address for them, send it from here.</p>
+        </div>
+      )}
       <label className={label}>
         <span>To</span>
         <input type="email" aria-label="Office email" className={input} value={email} disabled={busy} onChange={(e) => setEmail(e.target.value)} />
       </label>
-      {!o.email && <p className="text-xs text-amber-300">{o.phone ? `Call ${o.phone} and ask, "What email do I use for a records request?"` : `Call the ${o.office} and ask, "What email do I use for a records request?"`}</p>}
+      {!o.email && !o.portal && <p className="text-xs text-amber-300">{o.phone ? `Call ${o.phone} and ask, "What email do I use for a records request?"` : `Call the ${o.office} and ask, "What email do I use for a records request?"`}</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <label className={label}>
           <span>Your name</span>

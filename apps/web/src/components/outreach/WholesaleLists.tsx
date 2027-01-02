@@ -8,6 +8,8 @@ const COUNTIES: Array<[string, string]> = [
   ['Midland', 'Midland'],
   ['Ector', 'Odessa (Ector)'],
 ];
+/** Lists a city keeps the records for, not the county. */
+const CITY: ReadonlySet<WholesaleKey> = new Set(['fire', 'rundown']);
 const day = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : 'server error');
 
@@ -65,7 +67,7 @@ export function WholesaleLists({ onPick, heading, children }: {
       )}
       {!onPick && <p className="text-sm text-amber-300">Switch to a company with Outreach turned on to open these lists.</p>}
       <ul className={`grid gap-3 sm:grid-cols-2 ${heading ? 'lg:grid-cols-3' : 'xl:grid-cols-3'}`} aria-busy={!counts && !error}>
-        {!counts && !error && Array.from({ length: 8 }, (_, i) => <li key={i} className="h-[116px] border border-[#2A2A2A] rounded bg-[#161616] animate-pulse" />)}
+        {!counts && !error && Array.from({ length: 12 }, (_, i) => <li key={i} className="h-[116px] border border-[#2A2A2A] rounded bg-[#161616] animate-pulse" />)}
         {lists?.map((l) => (
           <li key={l.key} className="flex">
             {l.empty ? (
@@ -75,7 +77,7 @@ export function WholesaleLists({ onPick, heading, children }: {
                 <p className="text-xs text-gray-400">
                   {(!heading || l.key === 'pre_foreclosure') && <>{l.key === 'pre_foreclosure' ? `No homes for ${l.saleDate ? saleLabel(l.saleDate) : 'the next sale'} yet.` : 'No records yet.'}{' '}</>}
                   <Link to={l.key === 'pre_foreclosure' ? '/ops?tab=sources&source=auction' : '/ops?tab=sources'} className={heading ? chip : 'inline-block py-1 text-[#7fb0e0] underline underline-offset-2'}>
-                    {l.key === 'pre_foreclosure' ? 'Add them in Auction' : heading ? 'Ask the county for the list' : "Upload the county's file"}
+                    {l.key === 'pre_foreclosure' ? 'Add them in Auction' : heading ? `Ask the ${CITY.has(l.key) ? 'city' : 'county'} for the list` : `Upload the ${CITY.has(l.key) ? 'city' : 'county'}'s file`}
                   </Link>
                 </p>
               </div>

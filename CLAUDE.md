@@ -43,9 +43,9 @@ When the owner asks whether moved lists arrived whole, use `--list-move-check` w
 
 ## Saving a county list to the wholesale lists
 
-Only when the owner asks for a county list (behind on taxes, probate, lis pendens, divorce or eviction) to be saved, and only after the backend is live, run `node apps/web/scripts/research-list.mjs --county-list < input.json > output.json` on clean trusted main with the same private file rules as the daily check. It is the same check and save as Ops → Sources, where the list shows too. It contacts nobody, looks nothing up and never drops anyone off a list.
+Only when the owner asks for a county list (behind on taxes, probate, lis pendens, divorce, eviction, heirship papers, tax suits, liens, building fires or unsafe buildings) to be saved, and only after the backend is live, run `node apps/web/scripts/research-list.mjs --county-list < input.json > output.json` on clean trusted main with the same private file rules as the daily check. It is the same check and save as Ops → Sources, where the list shows too. It contacts nobody, looks nothing up and never drops anyone off a list.
 
-1. Check: `{"csv":"...","county":"Midland","kind":"tax_delinquent","source":"cad","name":"file.csv"}`. Use `source` only for a list from the Midland appraisal district. A big list goes in parts of a minute or two each. The result holds the `importId` and a `check` with rows, matched, unclear and warnings. Nothing is on a list yet.
+1. Check: `{"csv":"...","county":"Midland","kind":"tax_delinquent","source":"cad","name":"file.csv"}`. `kind` is `tax_delinquent`, `probate`, `lis_pendens`, `divorce`, `eviction`, `heirship`, `tax_suit`, `lien`, `fire` or `unsafe_building`. A lien list needs a column naming who owes (Debtor), and an heirship list one naming who died (Decedent): never guess which of a grantor and grantee that is. Never load water shut-offs; Texas keeps them private. Use `source` only for a list from the Midland appraisal district. A big list goes in parts of a minute or two each. The result holds the `importId` and a `check` with rows, matched, unclear and warnings. Nothing is on a list yet.
 2. Tell the owner the counts and any warning. If under half match or there is a warning, stop and ask.
 3. Save: `{"importId":"...","rows":0,"matched":0}` with the counts the check gave. Report success only on state `saved`.
 

@@ -7,18 +7,24 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import type { Unclear } from "./recordFiles";
-import { readRecordFile, type RecordLine } from "./lib/signals";
+import { recordKind } from "./schema";
+import { readRecordFile, type RecordKind, type RecordLine } from "./lib/signals";
 import { attorneyLayout, readAttorneyArchive } from "./lib/mcadAttorney";
 import { MAX_FILE_BYTES, Unreadable, fileText } from "./lib/sheet";
 
 /** Rows matched in one step (signals.ts UPLOAD_CHUNK). */
 const STEP = 150;
 const json = (x: unknown) => new Blob([JSON.stringify(x)], { type: "application/json" });
+const SKIPPED_ALL: Partial<Record<RecordKind, string>> = {
+  lien: "Every lien on it has been released.",
+  fire: "None of these are fires at a building that can go on a list.",
+  tax_suit: "Every case on it was dismissed or paid.",
+};
 const why = (err: unknown) => (err instanceof Error ? err.message : "server error");
 
 /** Puts a list the owner's agent sent in parts back together (recordFiles.ts agentPart). One that isn't what was sent is dropped. */
 export const assemble = internalAction({
-  args: { importId: v.string(), county: v.string(), kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")), source: v.optional(v.literal("cad")), name: v.string() },
+  args: { importId: v.string(), county: v.string(), kind: recordKind, source: v.optional(v.literal("cad")), name: v.string() },
   handler: async (ctx, { importId, ...list }): Promise<void> => {
     try {
       const parts = await ctx.runQuery(internal.recordFiles.agentParts, { importId });
@@ -65,7 +71,10 @@ export const check = internalAction({
       if (!file.rows.length)
         throw new Unreadable(
           file.foreclosures ? "Every row is a foreclosure notice. Add those homes in Auction, and don't contact the owners."
+          : file.skipped ? SKIPPED_ALL[f.kind] ?? "Every row was left out."
           : file.paid ? "Nobody on it owes anything."
+          : f.kind === "lien" ? "It doesn't say who owes. It needs a heading such as Debtor or Property Address."
+          : f.kind === "heirship" ? "It doesn't say who died. It needs a heading such as Decedent."
           : "No names or addresses were found in it. It needs a heading row, such as Owner, Address or Case Number.",
         );
       let matched = direct ? file.rows.length : 0;
@@ -79,7 +88,7 @@ export const check = internalAction({
       const newest = file.rows.reduce<string | undefined>((a, r) => (r.date && r.date <= today && (!a || r.date > a) ? r.date : a), undefined);
       await ctx.runMutation(internal.recordFiles.checked, {
         id, rowsId: await ctx.storage.store(json(file.rows)), mcad, principal,
-        found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
+        found: { read: file.read, rows: file.rows.length, matched, unclear, paid: file.paid, empty: file.empty, foreclosures: file.foreclosures, ...(file.skipped ? { skipped: file.skipped } : {}), ...(newest ? { newest } : {}), amounts: file.rows.some((r) => r.owedCents !== undefined) },
       });
     } catch (err) {
       const layout = f.mcad && raw && err instanceof Unreadable ? attorneyLayout(raw) : undefined;

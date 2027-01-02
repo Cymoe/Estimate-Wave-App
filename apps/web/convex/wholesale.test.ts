@@ -118,6 +118,37 @@ describe("reading what the county offices send", () => {
     expect(file.rows.map((r) => r.owner)).toEqual(["DOE JOHN"]);
   });
 
+  test("a lien is on whoever owes, never whoever is owed; released ones are left out, and a grantor isn't guessed at", () => {
+    const file = readRecordFile("Document,Type,Creditor,Creditor Address,Debtor,Date Recorded\n1,ABSTRACT OF JUDGMENT,FIRST BANK,9 BANK ST,DOE JOHN,12/1/2026\n2,RELEASE OF LIEN,FIRST BANK,9 BANK ST,ROE ANN,12/2/2026", "lien");
+    expect(file).toMatchObject({ read: 2, skipped: 1, empty: 0 });
+    expect(file.rows).toMatchObject([{ owner: "DOE JOHN", date: "2026-12-01" }]);
+    expect(file.rows[0].address).toBeUndefined();
+    for (const kind of ["lien", "heirship"] as const) expect(readRecordFile("Instrument,Grantor,Grantee,Recorded\n1,DOE JOHN,FIRST BANK,12/1/2026", kind).rows).toEqual([]);
+  });
+
+  test("only building fires, none that may have been set; streets and owners named Brush or Car are fine", () => {
+    const text = [
+      "Incident Number,Alarm Date,Address,Incident Type,Cause,Property Use",
+      "F1,12/1/2026,1 BRUSH ST,Building fire,Cooking,1 or 2 family dwelling",
+      "F7,12/1/2026,7 MAIN ST,Building fire confined to room of origin,Cooking,Apartment",
+      "F8,12/1/2026,8 MAIN ST,Cooking fire confined to container,Cooking,Apartment",
+      "F2,12/1/2026,2 MAIN ST,Passenger vehicle fire,Electrical,1 or 2 family dwelling",
+      "F3,12/1/2026,3 MAIN ST,Brush or brush-and-grass mixture fire,,Open land",
+      "F4,12/1/2026,4 MAIN ST,Building fire,Intentional,1 or 2 family dwelling",
+      "F5,12/1/2026,5 MAIN ST,Building fire,Under investigation,Warehouse",
+      "F6,12/1/2026,6 MAIN ST,Medical assist,,Apartment",
+    ].join("\n");
+    const file = readRecordFile(text, "fire");
+    expect(file).toMatchObject({ read: 8, skipped: 6 });
+    expect(file.rows).toMatchObject([{ caseNumber: "F1", address: "1 BRUSH ST", date: "2026-12-01" }, { caseNumber: "F7" }]);
+  });
+
+  test("heirship papers go by who died, not the heir; a tax suit by who was sued, unless it's over", () => {
+    expect(readRecordFile("Document,Decedent,Heir Name,Date Recorded\n1,DOE JOHN,DOE ANN,12/1/2026", "heirship").rows).toMatchObject([{ owner: "DOE JOHN" }]);
+    const suits = readRecordFile("Cause Number,Style,File Date,Status\nT1,MIDLAND COUNTY VS. JOHN DOE ET AL,12/1/2026,Open\nT2,MIDLAND COUNTY VS. ANN ROE,12/1/2026,Dismissed", "tax_suit");
+    expect(suits).toMatchObject({ skipped: 1, rows: [{ owner: "JOHN DOE", caseNumber: "T1" }] });
+  });
+
   test("money as offices write it", () => {
     expect(["$1,234.56", "0", "(12.00)", ".5", "n/a", ""].map(moneyCents)).toEqual([123_456, 0, -1200, 50, undefined, undefined]);
   });
@@ -311,12 +342,49 @@ describe("the wholesale lists", () => {
     expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
     expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
-    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1 });
+    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0 });
     expect(lists.lists.find((l) => l.key === "probate")!.newest).toBe("2026-12-01");
     expect(lists.lists.find((l) => l.key === "divorce")).toMatchObject({ empty: true });
     // Likely to sell is as it was: people's homes only.
     const likely = await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: { county: "Midland", who: "likely_seller" } });
     expect(likely.rows.map((r) => r.name).sort()).toEqual(["Jones Mary", "Moved Max"]);
+  });
+
+  test("fires, liens, tax suits, heirship, run-down and far-away owners each have a list; a tax suit isn't a second kind", async () => {
+    const t = setup();
+    const co = await staffCompany(t);
+    const far = { address: "1 PALM AVE", city: "MIAMI", state: "FL", zip: "33101" };
+    await parcel(t, "1 MAIN ST", "BURNS BILL");
+    await parcel(t, "2 MAIN ST", "OWEN DEBTS");
+    const rented = await parcel(t, "3 MAIN ST", "RENTALS LLC", { companyOwned: true });
+    await parcel(t, "4 MAIN ST", "SUED SUE");
+    await parcel(t, "5 MAIN ST", "GONE GUS");
+    const shabby = await parcel(t, "6 MAIN ST", "SHABBY SAM");
+    await parcel(t, "7 MAIN ST", "FAR FRAN", { ownerOccupied: false, mailing: far, deedDate: "1999-01-01" });
+    await parcel(t, "8 MAIN ST", "NEWER NED", { ownerOccupied: false, mailing: { ...far, address: "2 PALM AVE" } });
+    await t.run((ctx) => ctx.db.insert("signals", { county: "Midland", parcelId: shabby, sourceId: "dilapidated:1", kind: "dilapidated", address: "6 MAIN ST", detail: "Zone 1", date: "2026-06-01T00:00:00.000Z", importedAt: "2026-12-01T00:00:00.000Z" }));
+    await upload(co.as, "fire", "Incident Number,Date,Address,Type\nF1,12/1/2026,1 MAIN ST,Building fire\nF2,12/1/2026,6 MAIN ST,Building fire");
+    // The debtor rents 3 Main: the lien is on their own home, and never on their landlord.
+    await upload(co.as, "lien", "Document,Debtor,Debtor Address,Creditor,Date Recorded\nL1,OWEN DEBTS,3 MAIN ST,RENTALS LLC,12/1/2026");
+    await upload(co.as, "tax_suit", "Cause Number,Defendant,Property Address,Date Filed\nT1,SUED SUE,4 MAIN ST,12/1/2026");
+    await upload(co.as, "tax_delinquent", "Account,Owner,Property Address,Amount Due\nA4,SUED SUE,4 MAIN ST,900");
+    await upload(co.as, "heirship", "Document,Decedent,Date Recorded\nH1,Gus Gone,12/1/2026");
+    await t.mutation(internal.signals.recomputePage, { county: "Midland" });
+    await settle(t);
+    expect((await names(co, "fire")).sort()).toEqual(["Burns Bill", "Shabby Sam"]);
+    expect(await names(co, "lien")).toEqual(["Owen Debts"]);
+    expect((await t.run((ctx) => ctx.db.query("sellerRecords").collect())).some((r) => r.parcelId === rented)).toBe(false);
+    expect(await names(co, "tax_suit")).toEqual(["Sued Sue"]);
+    expect(await names(co, "probate")).toEqual(["Gone Gus"]);
+    expect(await names(co, "rundown")).toEqual(["Shabby Sam"]);
+    expect(await names(co, "out_of_state")).toEqual(["Far Fran"]);
+    expect(await names(co, "best")).toEqual(["Shabby Sam"]);
+    const why = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("out_of_state") })).rows[0].why;
+    expect(why).toBe("7 Main St: Owner out of state, owned 20+ years");
+    // Odessa's run-down houses have to be asked for; Midland's are read by the app, so nobody is told to.
+    const empty = async (county: string) => (await co.as.query(api.signals.wholesaleLists, { county })).lists.find((l) => l.key === "rundown")!.empty;
+    expect([await empty("Midland"), await empty("Ector")]).toEqual([false, true]);
+    expect((await co.as.query(api.signals.recordsDue, {})).records.some((r) => r.county === "Midland" && r.kind === "unsafe_building")).toBe(false);
   });
 
   test("saved: an estate comes with its executor, and an owner who paid comes off while a worked one stays", async () => {
@@ -563,12 +631,12 @@ describe("what's due", () => {
       const r = await as.query(api.signals.recordsDue, {});
       return { records: r.records.filter((x) => x.due).map((x) => `${x.county} ${x.kind}`), auction: r.auction };
     };
-    expect((await due()).records).toEqual(["Midland tax_delinquent", "Midland probate", "Midland lis_pendens", "Midland divorce", "Midland eviction"]);
+    expect((await due()).records).toEqual(["Midland tax_delinquent", "Midland probate", "Midland lis_pendens", "Midland divorce", "Midland eviction", "Midland heirship", "Midland tax_suit", "Midland lien", "Midland fire"]);
     expect((await due()).auction).toEqual({ saleDate: "2027-01-05", homes: 0, due: true });
     await upload(as, "tax_delinquent", "Account,Property Address\nA1,1 MAIN ST");
     await upload(as, "probate", "Cause,Decedent\nP1,JONES MARY");
     await as.mutation(api.foreclosures.addMany, { saleDate: "2027-01-05", kind: "mortgage", addresses: "6 Fir St" });
-    expect((await due()).records).toEqual(["Midland lis_pendens", "Midland divorce", "Midland eviction"]);
+    expect((await due()).records).toEqual(["Midland lis_pendens", "Midland divorce", "Midland eviction", "Midland heirship", "Midland tax_suit", "Midland lien", "Midland fire"]);
     expect((await due()).auction.due).toBe(false);
     vi.setSystemTime(NOW + 40 * 24 * 3600_000);
     expect((await due()).records).toContain("Midland probate");

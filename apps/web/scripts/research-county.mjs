@@ -6,7 +6,7 @@ import { brotliCompressSync } from "node:zlib";
 
 export const PART_CHARS = 40000;
 export const MAX_PARTS = 20;
-const KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction"];
+const KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction", "heirship", "tax_suit", "lien", "fire", "unsafe_building"];
 const BUSY = ["waiting", "checking", "saving"];
 const STATES = [...BUSY, "ready", "saved", "missing", "failed"];
 const mcad = step => step === "mcadStart" || step === "mcadStatus" || step === "mcadRetry";

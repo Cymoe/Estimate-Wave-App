@@ -7,9 +7,9 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isStaff, nowIso, platformOwner, requireStaff } from "./lib/access";
 import { OFFICES, officeOf } from "./lib/recordOffices";
+import { recordKind } from "./schema";
 import { SELLER_COUNTIES, isSellerCounty, type RecordLine } from "./lib/signals";
 
-const recordKind = v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"));
 /** A check or a save that never said how it ended. */
 const STUCK_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -214,7 +214,7 @@ export const checked = internalMutation({
     id: v.id("recordFiles"), rowsId: v.id("_storage"),
     principal: v.optional(v.object({ held: v.number(), outside: v.number(), multi: v.number() })),
     mcad: v.optional(v.object({ fileDate: v.string(), snapshot: v.boolean(), excluded: v.number() })),
-    found: v.object({ read: v.number(), rows: v.number(), matched: v.number(), unclear: v.number(), paid: v.number(), empty: v.number(), foreclosures: v.number(), newest: v.optional(v.string()), amounts: v.boolean() }),
+    found: v.object({ read: v.number(), rows: v.number(), matched: v.number(), unclear: v.number(), paid: v.number(), empty: v.number(), foreclosures: v.number(), skipped: v.optional(v.number()), newest: v.optional(v.string()), amounts: v.boolean() }),
   },
   handler: async (ctx, { id, rowsId, mcad, principal, found: { amounts, ...found } }) => {
     const f = await ctx.db.get(id);
@@ -256,6 +256,12 @@ export const checked = internalMutation({
       }
     } else if (found.newest && Date.now() - Date.parse(found.newest) > 120 * DAY_MS) {
       warnings.push(`The newest record is from ${new Date(`${found.newest}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. The list may be old.`);
+    }
+    if (found.skipped) {
+      const one = found.skipped === 1;
+      if (f.kind === "lien") warnings.push(`${n(found.skipped)} released ${one ? "lien was" : "liens were"} left out.`);
+      else if (f.kind === "tax_suit") warnings.push(`${n(found.skipped)} dismissed or paid ${one ? "case was" : "cases were"} left out.`);
+      else warnings.push(`${n(found.skipped)} ${one ? "row was" : "rows were"} left out: not a building fire, or the fire may have been set.`);
     }
     if (found.foreclosures) warnings.push(`${n(found.foreclosures)} foreclosure ${found.foreclosures === 1 ? "notice was" : "notices were"} left out. Add those homes in Auction. Don't contact the owners.`);
     if (f.rowsId) await ctx.storage.delete(f.rowsId);
