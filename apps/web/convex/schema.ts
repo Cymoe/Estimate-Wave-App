@@ -493,6 +493,9 @@ export const landHazardPercents = v.object({
 });
 const hazardRule = v.optional(v.union(v.literal("out"), v.literal("only")));
 
+/** The records staff upload, each a list of its own (lib/signals.ts RECORD_KINDS). */
+export const recordKind = v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("heirship"), v.literal("tax_suit"), v.literal("lien"), v.literal("fire"), v.literal("unsafe_building"));
+
 /** What a saved list was built from: the facet, then filters over the owner rows. */
 /** The company's letter to owners, as lib/sellerLetter.ts has it. */
 export const mailingLetter = v.object({ house: v.string(), land: v.string(), small: v.string(), from: v.string(), phone: v.string(), back: v.string() });
@@ -517,7 +520,7 @@ export const outreachDefinition = v.object({
   minAcres: v.optional(v.number()),
   sellerLists: v.optional(v.array(v.string())),
   minSellerLists: v.optional(v.number()),
-  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("tax_land"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"))),
+  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("tax_land"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"), v.literal("rundown"), v.literal("fire"), v.literal("lien"), v.literal("tax_suit"), v.literal("out_of_state"))),
   minParcelAcres: v.optional(v.number()),
   maxParcelAcres: v.optional(v.number()),
   maxParcels: v.optional(v.number()),
@@ -1636,11 +1639,11 @@ export default defineSchema({
     .index("by_list_and_score", ["county", "list", "score"]),
 
   // Court and tax records staff upload from records requests (signals.ts addRecords): tax-delinquent, probate, lis
-  // pendens, divorce, eviction. Kept apart from the city's records (signals), which Outreach shows contractors: these
+  // pendens, divorce, eviction, heirship, tax suits, liens, fires, unsafe buildings. Kept apart from the city's records (signals), which Outreach shows contractors: these
   // only ever count toward a home's seller score. parcelId is the home it was matched to, by address or by owner name.
   sellerRecords: defineTable({
     county: v.string(),
-    kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    kind: recordKind,
     parcelId: v.optional(v.id("parcels")),
     address: v.optional(v.string()),
     owner: v.optional(v.string()),
@@ -1673,7 +1676,7 @@ export default defineSchema({
   // one before only once every row has arrived and staff confirmed how many owners drop off.
   sellerUploads: defineTable({
     county: v.string(),
-    kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    kind: recordKind,
     source: v.optional(v.literal("cad")),
     // A direct residential subset can never replace a full appraisal district roll.
     directMcad: v.optional(v.boolean()),
@@ -1754,7 +1757,7 @@ export default defineSchema({
   // say so (recordFiles.ts). The rows themselves are in private storage, not here.
   recordFiles: defineTable({
     county: v.string(),
-    kind: v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction")),
+    kind: recordKind,
     source: v.optional(v.literal("cad")),
     requestId: v.optional(v.id("recordRequests")),
     replyId: v.optional(v.id("recordReplies")),
@@ -1784,6 +1787,8 @@ export default defineSchema({
       paid: v.number(),
       empty: v.number(),
       foreclosures: v.number(),
+      // Left out as not about a property in trouble: lien releases, car fires, dropped suits.
+      skipped: v.optional(v.number()),
       newest: v.optional(v.string()),
       warnings: v.array(v.string()),
     })),

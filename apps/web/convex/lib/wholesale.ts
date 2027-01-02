@@ -12,11 +12,16 @@ export const WHOLESALE = {
   tax: { label: "Tax-delinquent", blurb: "Behind on property taxes, most owed first", lists: ["tax_delinquent"] },
   tax_land: { label: "Tax-delinquent land", blurb: "Empty lots and rural land behind on property taxes", lists: ["tax_delinquent"] },
   pre_foreclosure: { label: "Pre-foreclosure", blurb: "Posted for the courthouse foreclosure auction", lists: ["pre_foreclosure"] },
-  probate: { label: "Probate and inherited", blurb: "Probate filed, or an estate or heirs on the deed", lists: ["probate", "inherited"] },
+  probate: { label: "Probate and inherited", blurb: "Probate or heirship papers filed, or an estate or heirs on the deed", lists: ["probate", "heirship", "inherited"] },
   lis_pendens: { label: "Lis pendens", blurb: "A lawsuit recorded against the property", lists: ["lis_pendens"] },
   divorce: { label: "Divorce", blurb: "A divorce filed by or against the owner", lists: ["divorce"] },
   eviction: { label: "Evictions (landlords)", blurb: "Landlords who filed to evict a tenant", lists: ["eviction"] },
   vacant: { label: "Vacant or moved out", blurb: "Homestead dropped, or the district's mail came back", lists: ["homestead_dropped", "mail_returned"] },
+  rundown: { label: "Run-down houses", blurb: "Dilapidated, a demolition order, or serious or repeat code violations", lists: ["dilapidated", "demolition", "unsafe_building", "serious_violation", "repeat_violations"] },
+  fire: { label: "Fire damage", blurb: "A building fire at the property", lists: ["fire"] },
+  lien: { label: "Liens", blurb: "A debt recorded against the owner or the property", lists: ["lien"] },
+  tax_suit: { label: "Sued over back taxes", blurb: "A lawsuit filed to collect property taxes", lists: ["tax_suit"] },
+  out_of_state: { label: "Out-of-state, owned 20+ years", blurb: "Long-time home owners who live outside Texas", lists: ["far_long_owned"] },
 } as const satisfies Record<string, { label: string; blurb: string; lists: readonly string[] }>;
 export type WholesaleKey = keyof typeof WHOLESALE;
 export const WHOLESALE_KEYS = Object.keys(WHOLESALE) as WholesaleKey[];
@@ -29,11 +34,12 @@ export const wholesaleKeyOf = (facet: string): WholesaleKey | undefined => {
   return isWholesaleKey(key) ? key : undefined;
 };
 
-/** A house in bad shape: no list of its own, but it counts toward the best bets. */
-const CONDITION = ["dilapidated", "demolition", "serious_violation"];
-/** Kinds of record. Land behind on taxes is the tax list's own, not a second kind. */
-const KINDS: ReadonlyArray<readonly string[]> = [...WHOLESALE_KEYS.filter((k) => k !== "best" && k !== "tax_land").map((k) => WHOLESALE[k].lists), CONDITION];
-const SIGNS = new Set(KINDS.flat());
+/** Lists that aren't a kind of record of their own: a tax suit is the same debt, and living far away is no record at all. */
+const NOT_A_KIND: ReadonlySet<WholesaleKey> = new Set(["best", "tax", "tax_land", "tax_suit", "out_of_state"]);
+const KINDS: ReadonlyArray<readonly string[]> = [["tax_delinquent", "tax_suit"], ...WHOLESALE_KEYS.filter((k) => !NOT_A_KIND.has(k)).map((k) => WHOLESALE[k].lists)];
+const SIGNS = new Set<string>(WHOLESALE_KEYS.flatMap((k) => [...WHOLESALE[k].lists]));
+/** Ranked by value: these go by the roll or the city's standing lists, not by a dated filing. */
+const UNDATED: ReadonlySet<WholesaleKey> = new Set(["vacant", "rundown", "out_of_state"]);
 
 /** One property with records, as the owners rebuild attaches it to its owner. */
 export type WholesaleProperty = Property & {
@@ -50,9 +56,10 @@ export type WholesaleProperty = Property & {
 /** How many of an owner's properties with records a row keeps. */
 export const WHOLESALE_KEEP = 20;
 
-/** Only the records these lists go by, in a fixed order. */
-export const wholesaleSigns = (lists: string[]) => [...SIGNS].filter((l) => lists.includes(l));
-/** How many different kinds of record a property has: probate and an estate on the deed are one kind. */
+/** Only the records these lists go by, in a fixed order. Out of state and owned 20+ years count only together. */
+export const wholesaleSigns = (lists: string[]) =>
+  [...SIGNS].filter((l) => lists.includes(l) || (l === "far_long_owned" && lists.includes("out_of_state") && lists.includes("long_owned")));
+/** How many different kinds of record a property has: probate and an estate on the deed are one kind, as are back taxes and a suit for them. */
 export const kindsOn = (p: Pick<WholesaleProperty, "lists">) => KINDS.filter((k) => k.some((l) => p.lists.includes(l))).length;
 export const onWholesale = (p: Pick<WholesaleProperty, "lists" | "useCode">, key: WholesaleKey) =>
   key === "best"
@@ -68,7 +75,7 @@ function rank(p: WholesaleProperty, key: WholesaleKey): number {
   if (key === "pre_foreclosure") return 1e13 - (p.saleDate ? Date.parse(p.saleDate) : 9e12) + worth / 1e4;
   if (key === "best") return kindsOn(p) * 1e12 + Math.min((p.owedCents ?? 0) + worth, DOLLAR_CAP);
   // A dated court record outranks what the roll alone says (an estate's name on the deed).
-  const at = p.date && !(key === "probate" && !p.lists.includes("probate")) && key !== "vacant" ? Date.parse(p.date) : NaN;
+  const at = p.date && !(key === "probate" && !p.lists.includes("probate") && !p.lists.includes("heirship")) && !UNDATED.has(key) ? Date.parse(p.date) : NaN;
   return Number.isFinite(at) ? at : worth;
 }
 

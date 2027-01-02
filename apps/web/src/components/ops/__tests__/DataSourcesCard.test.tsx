@@ -298,6 +298,22 @@ describe('Ops Data Sources', () => {
     expect(divorce.textContent).toContain("Add the office's email address");
   });
 
+  it('a city that takes requests on its own website: the request is copied, and its site is one tap away', async () => {
+    const writeText = jest.fn<Promise<void>, [string]>(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    await render('/ops?tab=sources');
+    const row = document.body.querySelector('[data-testid="office-midland_fire"]') as HTMLElement;
+    await press(row, 'Ask');
+    expect(row.querySelector('a[target="_blank"]')!.getAttribute('href')).toContain('midlandtx.mycusthelp.com');
+    await press(row, 'Copy the request');
+    expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/^Public information request: building fires, City of Midland\n\nHello,/));
+    expect(find(row, 'Copied')).toBeDefined();
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    await press(row, 'Copied');
+    expect(row.querySelector('[role="alert"]')!.textContent).toContain("couldn't copy it");
+    expect(records.send).not.toHaveBeenCalled();
+  });
+
   it('shows what an office said, warns of a stranger, and only repeats when told to', async () => {
     const asked = { id: 'q1', email: 'a@b.gov', subject: 's', body: 'b', repeat: false, repliesHere: true, status: 'sent', sentAt: '2026-12-01T15:00:00.000Z', late: true, replies: [
       { id: 'm1', from: 'x@evil.example', subject: '', text: 'Pay here', trusted: false, auto: false, receivedAt: '2026-12-05T15:00:00.000Z', files: 0, stuck: false },

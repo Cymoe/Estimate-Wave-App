@@ -28,6 +28,7 @@ const wholesaleLists = jest.fn(async (county: string) => ({
     { key: 'tax', label: 'Tax-delinquent', blurb: 'Behind on property taxes, most owed first', count: 212, newest: '2026-12-20', empty: false },
     { key: 'pre_foreclosure', label: 'Pre-foreclosure', blurb: 'Posted for the courthouse foreclosure auction', count: noneposted ? 0 : 27, saleDate: '2027-01-05', empty: noneposted },
     { key: 'divorce', label: 'Divorce', blurb: 'A divorce filed by or against the owner', count: 0, empty: true },
+    { key: 'fire', label: 'Fire damage', blurb: 'A building fire at the property', count: 0, empty: true },
     { key: 'vacant', label: 'Vacant or moved out', blurb: 'Mail came back', count: 40, empty: false },
   ],
 }));
@@ -241,7 +242,9 @@ it('is the front page of a real estate account: the lists, best ones first, with
   await show('/outreach?sellers=1&view=wholesale', inLand);
   expect(document.querySelector('h1')?.textContent).toBe('Find sellers');
   expect(document.querySelector('nav[aria-label="Seller lists"]')).toBeNull();
-  const last = Array.from(document.querySelectorAll('[data-testid^="wholesale-"]')).pop()!;
+  const [last, fire] = Array.from(document.querySelectorAll('[data-testid^="wholesale-"]')).slice(-2);
+  expect(fire.textContent).toContain('Fire damage');
+  expect(fire.querySelector('a')?.textContent).toBe('Ask the city for the list');
   expect(last.textContent).toContain('Divorce');
   expect(last.querySelector('a')?.textContent).toBe('Ask the county for the list');
   expect(link('Build my own filter')?.getAttribute('href')).toBe('/outreach?sellers=1');

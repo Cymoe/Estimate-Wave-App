@@ -23,6 +23,8 @@ import { fail, nowIso, requireStaff } from "./lib/access";
 import { foreclosuresOn } from "./lib/foreclosuresAt";
 import { syncContactSignals } from "./lib/contactSignals";
 import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
+import { OFFICES } from "./lib/recordOffices";
+import { recordKind } from "./schema";
 import { ownerKey, ownersSource } from "./lib/outreach";
 import { WHOLESALE, WHOLESALE_KEYS, wholesaleFacet } from "./lib/wholesale";
 import { centralToday, nextAuction } from "./lib/foreclosures";
@@ -167,6 +169,8 @@ function stillMatches(r: Doc<"sellerRecords">, p: Doc<"parcels"> | null) {
     r.mcadOwnerKey === ownerKey(p.owner) && (!p.deedDate || p.deedDate <= r.date));
 }
 
+const ONE_PROPERTY: ReadonlySet<RecordKind> = new Set(["tax_delinquent", "tax_suit", "fire", "unsafe_building"]);
+
 /** Which properties an uploaded row is about: by account, then address, then the owner's name. */
 async function place(ctx: QueryCtx, r: RecordLine, county: string, kind: RecordKind): Promise<Placed> {
   if (kind === "tax_delinquent") {
@@ -174,7 +178,9 @@ async function place(ctx: QueryCtx, r: RecordLine, county: string, kind: RecordK
     if (p) return { ids: [p._id], candidates: [] };
   }
   if (r.address) {
-    const here = await parcelsAtAddress(ctx, r.address, county);
+    const at = await parcelsAtAddress(ctx, r.address, county);
+    // A debt is the person's: the address beside it can be a home they rent, whose owner owes nothing.
+    const here = kind === "lien" && r.owner ? at.filter((p) => ownedBy(p, r.owner!)) : at;
     if (here.length === 1) return { ids: [here[0]._id], candidates: [] };
     // Several accounts at one address (a duplex, a split lot): the one under the owner's name.
     const theirs = r.owner ? here.filter((p) => ownedBy(p, r.owner!)) : [];
@@ -183,8 +189,8 @@ async function place(ctx: QueryCtx, r: RecordLine, county: string, kind: RecordK
   }
   if (!r.owner) return NOWHERE;
   const named = await placeByOwner(ctx, r.owner, county);
-  // A tax bill is for the property at that address, not for whatever else its owner has: asked about, never assumed.
-  if (kind !== "tax_delinquent" || !r.address || !named.ids.length) return named;
+  // These are about the property at that address, not whatever else its owner has: asked about, never assumed.
+  if (!ONE_PROPERTY.has(kind) || !r.address || !named.ids.length) return named;
   const docs = await Promise.all(named.ids.slice(0, CANDIDATES_MAX).map((id) => ctx.db.get(id)));
   return { ids: [], candidates: docs.flatMap((p) => (p ? [candidate(p)] : [])) };
 }
@@ -769,7 +775,6 @@ const MISSING_MAX = 8000;
 /** A new roll that would drop more than this share of the last one is likely only part of the file. */
 const PARTIAL_SHARE = 0.5;
 
-const recordKind = v.union(v.literal("tax_delinquent"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"));
 const recordLine = v.object({
   line: v.number(),
   address: v.optional(v.string()),
@@ -1063,7 +1068,7 @@ export const recordCounts = query({
 });
 
 /** The county sends a new delinquent roll each quarter; the courts' and the clerk's records are asked for each month. */
-const DUE_DAYS: Record<RecordKind, number> = { tax_delinquent: 92, probate: 31, lis_pendens: 31, divorce: 31, eviction: 31 };
+const DUE_DAYS: Record<RecordKind, number> = { tax_delinquent: 92, probate: 31, lis_pendens: 31, divorce: 31, eviction: 31, heirship: 31, tax_suit: 31, lien: 31, fire: 31, unsafe_building: 92 };
 /** Notices must be up 21 days before a sale, so by then the next sale's homes can be looked up. */
 const NOTICE_DAYS = 21;
 
@@ -1079,6 +1084,8 @@ export const recordsDue = query({
     const records: Array<{ county: string; kind: RecordKind; last?: string; due: boolean }> = [];
     for (const county of SELLER_COUNTIES)
       for (const kind of RECORD_KINDS) {
+        // Nobody is asked for what the app reads by itself (Midland's unsafe buildings).
+        if (!OFFICES.some((o) => o.county === county && o.kind === kind)) continue;
         const uploads = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", county).eq("kind", kind)).order("desc").take(10);
         const last =
           uploads.find((u) => u.finishedAt && u.matched)?.finishedAt ??
@@ -1127,8 +1134,8 @@ export const wholesaleLists = query({
         blurb: WHOLESALE[key].blurb,
         count: owners?.facetCounts?.[wholesaleFacet(key)] ?? 0,
         ...(dates.length ? { newest: dates[dates.length - 1] } : {}),
-        /** Goes only by records staff upload, and none are on file. */
-        empty: uploads.length > 0 && uploads.length === WHOLESALE[key].lists.length && !dates.length,
+        /** Goes only by records staff upload, and none are on file. The city's own building records are Midland's only. */
+        empty: uploads.length > 0 && (uploads.length === WHOLESALE[key].lists.length || (key === "rundown" && county !== COUNTY)) && !dates.length,
       });
     }
     return { county, lists, countedAt: owners?.syncedAt };

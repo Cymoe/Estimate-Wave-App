@@ -172,7 +172,7 @@ describe("texting owners one by one", () => {
     expect(await co.as.query(api.ownerTexts.status, { organizationId: co.organizationId })).toMatchObject({ saved: true, template: { sender: "Sam", body: TEXT_BODY } });
     await expect(save("", TEXT_BODY)).rejects.toThrow(/name/);
     await expect(save("Sam", "Hi {name}, {me} here")).rejects.toThrow(/STOP/);
-    await expect(save("Sam", `${TEXT_BODY} I saw the foreclosure.`)).rejects.toThrow(/private/);
+    for (const why of ["I saw the foreclosure.", "I saw the fire.", "I saw the lien on it.", "I heard you were sued.", "Did you inherit it?"]) await expect(save("Sam", `${TEXT_BODY} ${why}`)).rejects.toThrow(/private/);
     await expect(save("Sam", `${TEXT_BODY} {why}`)).rejects.toThrow(/Only/);
     await expect(save("Sam", `${TEXT_BODY} ${"x".repeat(200)}`)).rejects.toThrow(/320/);
   });

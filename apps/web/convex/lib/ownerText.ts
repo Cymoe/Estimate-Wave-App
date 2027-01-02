@@ -69,14 +69,14 @@ export const fillText = (t: TextTemplate, to: { first?: string; address?: string
     .trim();
 
 // Why someone was picked is never written to them.
-const PRIVATE = /foreclos|auction|delinquen|(?:back|unpaid|owed?|behind on) (?:your )?tax|probate|passed away|deceased|divorce|evict/i;
+const PRIVATE = /foreclos|auction|delinquen|(?:back|unpaid|owed?|behind on) (?:your )?tax|probate|passed away|deceased|divorce|evict|inherit|\bheirs?\b|heirship|\bliens?\b|lawsuit|\bsued\b|\bfires?\b|\bburn(?:ed|t)\b|code violation|condemned|unsafe/i;
 
 /** What's wrong with a message, or nothing. */
 export function textProblem(t: TextTemplate): string | undefined {
   if (!t.sender.trim()) return "Add your name, so they know who is texting.";
   if (!t.body.includes("{me}")) return "Keep {me} in the message. It puts in your name.";
   if (!/\bSTOP\b/.test(t.body)) return "Keep the line that says to reply STOP.";
-  if (PRIVATE.test(t.body)) return "Leave out the foreclosure, taxes, probate or anything else private about why you picked them.";
+  if (PRIVATE.test(t.body)) return "Leave out the foreclosure, taxes, probate, liens, a fire or anything else private about why you picked them.";
   const rest = t.body.replace(/\{(?:name|me|address)\}/g, "");
   if (/[{}]/.test(rest)) return "Only {name}, {me} and {address} can be filled in.";
   if (fillText(t, { first: "Christopher", address: "12345 W County Road 1234" }).length > TEXT_MAX) return `Shorten it to ${TEXT_MAX} characters.`;

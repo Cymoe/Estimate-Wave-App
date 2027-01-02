@@ -121,15 +121,18 @@ const homes = async (t: T) => {
 
 describe("asking an office", () => {
   test("every list has an office and a letter with nothing left to fill in; emails that are listed are real ones", () => {
-    for (const county of ["Midland", "Ector"]) expect(new Set(OFFICES.filter((o) => o.county === county).map((o) => o.kind))).toEqual(new Set(RECORD_KINDS));
+    const asked = (county: string) => new Set(OFFICES.filter((o) => o.county === county).map((o) => o.kind));
+    expect(asked("Ector")).toEqual(new Set(RECORD_KINDS));
+    // Midland's unsafe buildings are read from the city's map.
+    expect(asked("Midland")).toEqual(new Set(RECORD_KINDS.filter((k) => k !== "unsafe_building")));
     for (const o of OFFICES) {
       const { subject, body } = letterFor(o, { name: "Sam Staff", phone: "432-555-0100" }, NOW);
-      expect(subject).toContain(`${o.county} County`);
+      expect(subject).toContain(o.city ? `City of ${o.city}` : `${o.county} County`);
       expect(body).toMatch(/Sam Staff\n432-555-0100$/);
       expect(body).not.toMatch(/\[|undefined/);
       if (o.email) expect(isEmail(o.email)).toBe(true);
       // Court records aren't under the public information act.
-      expect(body.includes("Chapter 552")).toBe(o.kind === "tax_delinquent" || o.kind === "lis_pendens");
+      expect(body.includes("Chapter 552")).toBe(!["probate", "divorce", "eviction", "tax_suit"].includes(o.kind));
     }
     expect(letterFor(officeOf("midland_probate")!, { name: "a", phone: "b" }, NOW).body).toContain("since December 24, 2025");
   });

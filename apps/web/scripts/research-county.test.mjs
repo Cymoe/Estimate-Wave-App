@@ -112,3 +112,8 @@ test("the sealed retry can recheck only the stored archive and cannot point at a
   assert.deepEqual(JSON.parse(await researchRequest({ step: "mcadRetry" }, mode, a.send)), reply);
   assert.deepEqual(a.calls, ["mcadSync:agentRetry", "mcadSync:agentStatus"]);
 });
+
+test("every kind of list the app keeps can be sent", () => {
+  for (const kind of ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction", "heirship", "tax_suit", "lien", "fire", "unsafe_building"])
+    assert.equal(countySteps({ csv, county: "Midland", kind, name: "list.csv" })[0].kind, kind);
+});

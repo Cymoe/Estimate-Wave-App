@@ -6,7 +6,7 @@
 //
 // Besides the city's records: what the rolls say (an estate or heirs on the deed, the district's mail coming back,
 // the owner's homestead gone, an over-65 owner of many years) and court and tax lists staff upload from records
-// requests (tax-delinquent, probate, lis pendens, divorce, eviction). Midland and Ector (Odessa) are scored.
+// requests (tax-delinquent, probate, lis pendens, divorce, eviction, heirship, tax suits, liens, fires, unsafe buildings). Midland and Ector (Odessa) are scored.
 import { parseCsv } from "./ads";
 
 export const SIGNAL_LAYERS = {
@@ -30,10 +30,15 @@ export const LISTS = {
   tax_delinquent: { label: "Tax-delinquent", weight: 3 },
   probate: { label: "Probate", weight: 3 },
   inherited: { label: "Inherited (estate or heirs)", weight: 3 },
+  heirship: { label: "Heirship papers", weight: 3 },
   lis_pendens: { label: "Lis pendens", weight: 3 },
+  tax_suit: { label: "Sued over back taxes", weight: 3 },
+  fire: { label: "Fire damage", weight: 3 },
+  unsafe_building: { label: "Unsafe building", weight: 3 },
   dilapidated: { label: "Dilapidated", weight: 3 },
   demolition: { label: "Demolition order", weight: 3 },
   serious_violation: { label: "Serious violation", weight: 3 },
+  lien: { label: "Lien", weight: 2 },
   divorce: { label: "Divorce", weight: 2 },
   homestead_dropped: { label: "Moved out (homestead dropped)", weight: 2 },
   mail_returned: { label: "Mail returned", weight: 2 },
@@ -65,7 +70,7 @@ export const SENIOR_YEARS = 15;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The records staff upload from records requests, each a list of its own. */
-export const RECORD_KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction"] as const;
+export const RECORD_KINDS = ["tax_delinquent", "probate", "lis_pendens", "divorce", "eviction", "heirship", "tax_suit", "lien", "fire", "unsafe_building"] as const;
 export type RecordKind = (typeof RECORD_KINDS)[number];
 
 export type SignalRow = {
@@ -256,7 +261,7 @@ const COLUMNS: Record<ColumnKey, Column> = {
   owed: { want: [/\b(total|amount|amt|balance)\b.*\b(due|owed|owing|delinquent)\b/i, /\b(balance|owed|amount|amt|total)\b/i, /\b(due|levy|taxes)\b/i], not: /\b(dates?|years?|value|by|market|appraised)\b/i },
   address: {
     want: [/\b(property address|situs|site address|physical address|premises|property location)\b/i, /^(address|property|location|street|street address)$/i, /\b(address|location)\b/i],
-    not: /\b(mail(ing)?|owner'?s?|executor|executrix|administrator|representative|applicant|attorney|plaintiff|e-?mail|city|state|zip)\b/i,
+    not: /\b(mail(ing)?|owner'?s?|executor|executrix|administrator|representative|applicant|attorney|plaintiff|creditor|claimant|lienholder|e-?mail|city|state|zip)\b/i,
   },
   owner: { want: [/^owner'?s?( ?name)?( ?1)?$/i, /\b(owner|decedent|deceased|taxpayer|grantor)\b/i, /\b(defendant|respondent|petitioner|name)\b/i], not: OWNER_NOT },
   date: { want: [/\b(filed|filing date|date filed|file date|recorded|recording date)\b/i, /\bdate\b/i], not: /\b(birth|death|dob|due|paid|printed)\b/i },
@@ -264,6 +269,21 @@ const COLUMNS: Record<ColumnKey, Column> = {
 };
 /** In an eviction the owner is whoever filed it; the defendant is the tenant, who must never be taken for the owner. */
 const EVICTION_OWNER: Column = { want: [/\b(plaintiff|landlord)\b/i, /\bowner\b/i], not: /\b(address|attorney|phone|city|state|zip|tenant|defendant)\b/i };
+
+/** Columns read differently on some lists: each names more than one person, and only one of them is the owner. */
+const KIND_COLUMNS: Partial<Record<RecordKind, Partial<Record<ColumnKey, Column>>>> = {
+  eviction: { owner: EVICTION_OWNER },
+  // Whoever owes, never whoever is owed. Clerks don't agree on which of the two is the grantor, so that isn't guessed.
+  lien: { owner: { want: [/\b(debtor|defendant|taxpayer)\b/i, /\bowner\b/i], not: /\b(creditor|claimant|lienholder|plaintiff|address|attorney|phone|city|state|zip|id|number|no)\b/i } },
+  // Who died, never the heir or witness who signed.
+  heirship: { owner: { want: [/\b(decedent|deceased)\b/i, /\bowner\b/i], not: /\b(heirs?|affiant|witness|address|phone|city|state|zip|id|number|no|date)\b/i } },
+  // "Name" on a fire report can be whoever called it in, and its "Cause" is how the fire started, not a case number.
+  fire: {
+    owner: { want: [/\bowner\b/i], not: OWNER_NOT },
+    caseNumber: { want: [/\b(incident|case|run|report|alarm)\b.*(\b(number|num|no|id)\b|#)/i, /(\b(number|no|id)\b|#)/i, /^(incident|case)$/i], not: /\b(cause|phone|street|zip|type|status|station|unit)\b/i },
+  },
+  unsafe_building: { owner: { want: [/\bowner\b/i], not: OWNER_NOT } },
+};
 
 /** "5/8/2025", "2025-05-08", "May 8, 2025" → "2025-05-08", or nothing. */
 export function recordDate(value: string | undefined): string | undefined {
@@ -296,7 +316,7 @@ function taxYears(value: string | undefined): string[] {
   return [...years];
 }
 
-type ReadLine = RecordLine & { years?: string[]; raw: string };
+type ReadLine = RecordLine & { years?: string[]; raw: string; /** The cells that aren't the address, owner, date or number. */ cells: string[] };
 
 /** Rows of cells: commas or, when copied out of a spreadsheet, tabs. */
 const cellsOfText = (text: string) => {
@@ -316,7 +336,7 @@ export function namesInStyle(style: string, kind: RecordKind): string[] {
   const s = style.replace(/\s+/g, " ").trim();
   const sides = s.split(/\s+v(?:s|ersus)?\.?\s+/i);
   let names: string[] = [];
-  if (kind === "probate") {
+  if (kind === "probate" || kind === "heirship") {
     const m = s.match(/\bestate of:?\s+(.+)$/i);
     if (m && !/\b(incapacitated|ward|minor|guardianship)\b/i.test(s)) names = [m[1].replace(/[,(]?\s*\b(deceased|decedent|dec'?d)\b.*$/i, "")];
   } else if (kind === "divorce") {
@@ -325,12 +345,26 @@ export function namesInStyle(style: string, kind: RecordKind): string[] {
     else if (sides.length === 2) names = sides;
     if (names.length !== 2) names = [];
   } else if (kind === "eviction" && sides.length === 2) names = [sides[0]];
-  else if (kind === "lis_pendens" && sides.length === 2) names = [sides[1]];
+  else if ((kind === "lis_pendens" || kind === "tax_suit" || kind === "lien") && sides.length === 2) names = [sides[1]];
   return names.map(caseName).filter((n) => n.includes(" ") && n.length <= 120);
 }
 
 /** A notice of a foreclosure sale, filed among other records: its home goes in the auction list, and its owner isn't contacted. */
 const FORECLOSURE_NOTICE = /\b(trustee'?s'? sale|pre-?foreclosure|foreclosure (sale|notice)|notice of (foreclosure|default|(substitute )?trustee|sale))\b/i;
+
+/** A fire that isn't a building's, or a call that wasn't a fire. */
+const OTHER_FIRE = /\b(vehicle|automobile|car|truck|grass|brush|wildland|vegetation|crop|trash|rubbish|refuse|dumpster)\b.*\bfire\b|^(vehicle|automobile|car|truck|grass|brush|trash|rubbish|dumpster)$|\bconfined to (container|cooking|chimney|flue|object)|\b(medical|ems call|false alarm|false call|good intent|smoke scare|accident|collision)\b/i;
+const A_BUILDING = /\b(building|structure|house|home|dwelling|apartment)\b/i;
+/** Its owner may be the victim of a crime, whom Texas doesn't let anyone solicit from these reports (Bus. & Com. Code 504.002). */
+const SET_FIRE = /\b(arson|incendiary|intentional(ly)?|suspicious|under investigation)\b/i;
+const LIEN_GONE = /\b(releases?|released|satisfaction|satisfied|discharged?|withdrawn|withdrawal|cancell?ed|cancellation)\b/i;
+const SUIT_OVER = /\b(dismiss(ed|al)|non-?suit(ed)?|paid in full)\b/i;
+/** A row that doesn't put a property on the list, though the office sent it. */
+function skips(r: ReadLine, kind: RecordKind): boolean {
+  if (kind === "lien") return r.cells.some((c) => LIEN_GONE.test(c));
+  if (kind === "tax_suit") return r.cells.some((c) => SUIT_OVER.test(c));
+  return kind === "fire" && (SET_FIRE.test(r.raw) || r.cells.some((c) => OTHER_FIRE.test(c) && !(A_BUILDING.test(c) && !/\bconfined to (container|cooking|chimney|flue|object)/i.test(c))));
+}
 
 /** Which column is which, by its name in the header; undefined when this row isn't a header. */
 function columnsOf(row: string[], kind?: RecordKind): Partial<Record<ColumnKey, number>> | undefined {
@@ -340,7 +374,7 @@ function columnsOf(row: string[], kind?: RecordKind): Partial<Record<ColumnKey, 
   for (const key of Object.keys(COLUMNS) as ColumnKey[]) {
     if (key === "style" && kind === "tax_delinquent") continue;
     if ((key === "contactName" && kind && kind !== "probate") || ((key === "owed" || key === "year" || key === "yearsOwed") && kind && kind !== "tax_delinquent")) continue;
-    const { want, not } = key === "owner" && kind === "eviction" ? EVICTION_OWNER : COLUMNS[key];
+    const { want, not } = (kind && KIND_COLUMNS[kind]?.[key]) ?? COLUMNS[key];
     for (const re of want) {
       // A heading has no house number in it: "100 MAIN STREET" is a row, not the heading "Street".
       const i = heads.findIndex((h, n) => !taken.has(n) && h.length <= 60 && !/^\d/.test(h) && re.test(h) && !not?.test(h));
@@ -360,11 +394,13 @@ function readLines(text: string, kind?: RecordKind): ReadLine[] {
   let head = rows.slice(0, 10).findIndex((r) => r.cells.filter((c) => c.trim()).length > 1 && columnsOf(r.cells, kind));
   if (head < 0 && columnsOf(rows[0].cells, kind)) head = 0;
   const at = head >= 0 ? columnsOf(rows[head].cells, kind)! : undefined;
+  // Names and no word on whose: said, rather than each line read as an address.
+  if (!at && (kind === "lien" || kind === "heirship") && rows.slice(0, 10).some((r) => r.cells.some((c) => /^\W*(grantors?|grantees?)\b/i.test(c)))) return [];
   const cell = (r: string[], i: number | undefined) => (i === undefined ? undefined : r[i]?.replace(/\s+/g, " ").trim() || undefined);
   const heading = head >= 0 ? rows[head].cells.join("|") : undefined;
   return rows.slice(head + 1).flatMap(({ cells: r, line }): ReadLine[] => {
     const raw = r.join("|");
-    if (!at) return [{ line, raw, address: r.join(" ").replace(/\s+/g, " ").trim() || undefined }];
+    if (!at) return [{ line, raw, cells: [], address: r.join(" ").replace(/\s+/g, " ").trim() || undefined }];
     // The heading repeated on each printed page, and the totals line at the end.
     if (raw === heading || /^(grand |sub ?|report )?totals?\b/i.test(r.find((c) => c.trim())?.trim() ?? "")) return [];
     const taken = new Set(Object.values(at));
@@ -378,6 +414,7 @@ function readLines(text: string, kind?: RecordKind): ReadLine[] {
     return (owners.length ? owners : [undefined]).map((owner) => ({
       line,
       raw,
+      cells: rest,
       address: cell(r, at.address),
       owner,
       date: recordDate(cell(r, at.date)),
@@ -395,6 +432,7 @@ function readLines(text: string, kind?: RecordKind): ReadLine[] {
 function asRecord(line: ReadLine): RecordLine {
   const r: RecordLine & Partial<ReadLine> = { ...line };
   delete r.raw;
+  delete r.cells;
   delete r.years;
   return r;
 }
@@ -417,6 +455,8 @@ export type RecordFile = {
   paid: number;
   /** Notices of a foreclosure sale among the lis pendens: left out, since those owners are never contacted. */
   foreclosures: number;
+  /** Rows that don't put a property on the list: released liens, car fires, dropped suits. */
+  skipped?: number;
 };
 
 /**
@@ -427,10 +467,12 @@ export function readRecordFile(text: string, kind: RecordKind): RecordFile {
   const all = readLines(text, kind);
   const lines = kind === "lis_pendens" ? all.filter((r) => !FORECLOSURE_NOTICE.test(r.raw)) : all;
   const foreclosures = all.length - lines.length;
+  const kept = lines.filter((r) => !skips(r, kind));
+  const skipped = lines.length - kept.length;
   const read = new Set(all.map((r) => r.line)).size;
-  const usable = lines.filter((r) => r.address || r.owner || (kind === "tax_delinquent" && r.caseNumber));
-  const empty = lines.length - usable.length;
-  if (kind !== "tax_delinquent") return { rows: usable.map(asRecord), read, empty, paid: 0, foreclosures };
+  const usable = kept.filter((r) => r.address || (r.owner && kind !== "fire" && kind !== "unsafe_building") || (kind === "tax_delinquent" && r.caseNumber));
+  const empty = kept.length - usable.length;
+  if (kind !== "tax_delinquent") return { rows: usable.map(asRecord), read, empty, paid: 0, foreclosures, ...(skipped ? { skipped } : {}) };
   const accounts = new Map<string, ReadLine & { allYears: Set<string> }>();
   const seen = new Set<string>();
   for (const r of usable) {
