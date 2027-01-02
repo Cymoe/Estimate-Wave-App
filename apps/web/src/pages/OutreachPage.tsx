@@ -5,7 +5,7 @@ import { prospectGuide } from '../lib/prospectGuide';
 import { isWebbSales } from '../lib/webbSales';
 import { isRealEstate, RE_BRING } from '../lib/realEstate';
 import { BringLists } from '../components/outreach/BringLists';
-import { InboxLink, InboxView } from '../components/outreach/InboxView';
+import { CampaignRoute, InboxLink, InboxView } from '../components/outreach/InboxView';
 import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
@@ -345,6 +345,9 @@ const OutreachPage: React.FC = () => {
   const { selectedOrg, setSelectedOrg, realEstate } = useContext(OrganizationContext);
   const view = new URLSearchParams(location.search).get('view');
   const { listId: conversationList } = useParams();
+  if (view === 'campaigns' && user?.role === 'super_admin' && selectedOrg?.id && !isSellerResearch(user, location)) {
+    return <CampaignRoute key={selectedOrg.id + '/' + (conversationList || '')} org={selectedOrg.id} listId={conversationList} sender={user.name || ''} />;
+  }
   if (view === 'communications' && user?.role === 'super_admin' && selectedOrg?.id && !isSellerResearch(user, location)) {
     return <InboxView key={selectedOrg.id + '/' + (conversationList || '')} org={selectedOrg.id} listId={conversationList} />;
   }

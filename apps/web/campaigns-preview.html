@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101c2d" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'" />
+    <link rel="icon" href="data:," />
+    <title>Outreach · Campaigns preview</title>
+    <style>
+      #preview { --header-height:44px; height:100vh; height:100dvh; overflow:auto; background:#0d141e; }
+      #demo-bar { min-height:44px; padding:0 16px; display:flex; align-items:center; justify-content:space-between; gap:10px; background:#15283f; color:#c5dbf4; border-bottom:1px solid #2d415a; font:500 13px system-ui; }
+      #demo-bar button { min-height:44px; color:#cae3ff; font-weight:600; text-decoration:underline; text-underline-offset:3px; }
+      #demo-bar button:disabled { color:#80dcc0; text-decoration:none; }
+      @media(max-width:520px){#demo-bar {padding:0 10px;font-size:12px} #demo-bar span span{display:none}}
+    </style>
+  </head>
+  <body style="margin:0">
+    <div id="preview"></div>
+    <script type="module" src="/src/preview/campaignsPreview.tsx"></script>
+  </body>
+</html>

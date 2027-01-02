@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type QueryCtx } from "./_generated/server";
 import { connectionOwner, requireInbox } from "./lib/inboxAccess";
-import { dedicatedLine, separateLine, setupOrigin, validCredentials, type PhoneSetup } from "./lib/inboxPhone";
+import { availableNumbers, dedicatedLine, separateLine, setupOrigin, validCredentials, type PhoneSetup } from "./lib/inboxPhone";
 import { hasKey, seal } from "./lib/secretBox";
 
 const target = {
@@ -72,6 +72,40 @@ type Result = { ok: boolean; message: string };
 const unavailable = { ok: false, message: "Check the selected account, connected mailbox and dedicated line settings." };
 const pending = { ok: false, message: "Setup is unconfirmed. Check Twilio and retry the same number and destination in two minutes." };
 const connected = { ok: true, message: "Incoming call and text routes verified. No test call or message was sent." };
+
+// No credential material is included in the access query result. A line
+// already being activated also closes the search, including during a retry.
+const inventoryScope = { organizationId: v.id("organizations"), accountSid: v.string() };
+export const canSearch = internalQuery({
+  args: inventoryScope,
+  handler: async (ctx, { organizationId, accountSid }) => {
+    const user = await requireInbox(ctx, organizationId);
+    const owner = await connectionOwner(ctx, organizationId);
+    if (!owner || owner._id !== user._id || !setupOrigin() || !hasKey()) return false;
+    if (await ctx.db.query("inboxPhoneConnections").first()) return false;
+    const platform = await ctx.db.query("platformKeys").first();
+    return platform?.twilioSid?.toLowerCase() !== accountSid.toLowerCase();
+  },
+});
+
+type Inventory = Result & { numbers: string[] };
+export const findNumbers = action({
+  args: { ...inventoryScope, token: v.string() },
+  handler: async (ctx, { token, ...input }): Promise<Inventory> => {
+    const denied = { ...unavailable, numbers: [] };
+    try {
+      if (!(await ctx.runQuery(internal.inboxPhone.canSearch, input))) return denied;
+      const numbers = await availableNumbers({ accountSid: input.accountSid, token });
+      if (!numbers) return { ok: false, numbers: [], message: "Use an active paid Twilio subaccount with no numbers or Messaging Services." };
+      if (!(await ctx.runQuery(internal.inboxPhone.canSearch, input))) return denied;
+      return { ok: true, numbers, message: numbers.length
+        ? "Available at last check. Nothing purchased or reserved."
+        : "Twilio returned no local 432 numbers with both voice and SMS. Check again later." };
+    } catch {
+      return { ok: false, numbers: [], message: "Could not check availability. Check the subaccount credentials and try again." };
+    }
+  },
+});
 
 export const connect = action({
   args: { ...target, token: v.string() },

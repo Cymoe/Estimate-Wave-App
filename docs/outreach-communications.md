@@ -2,9 +2,15 @@
 
 The Communications link sits above an existing Outreach list. The same contact has one timeline across lists. The owner can return to the list or switch to the full book. The table, filters, column order, campaign approval and contact records are unchanged.
 
+## Draft campaigns
+
+The same owner and company pin control Campaigns beside Communications. Start at /outreach?view=campaigns or open Campaigns from an existing list. Choose up to 100 contacts and one to six steps across 30 days. Select a contact to review the personalized call, email or text, compare an existing email draft and open the conversation. Text previews require separate documented permission before any future use.
+
+Save draft stores the list, contact references and editable wording only. The days describe a proposed sequence. Nothing is scheduled, sent, enrolled or approved. The same conversation rules apply on screen and on save. Review incoming replies and remove blocked, paused, completed or incomplete histories before saving. Loading more contacts does not add them to the selection. Concurrent edits require reopening the latest version. No existing contact, email or table layout changes.
+
 ## Test without a live account
 
-Build the web workspace with INBOX_DEMO=1 or use a Vercel preview build. Open /communications-preview.html. The examples are fictional. Changes only live in memory. Reset demo starts over. This separate entry never initializes the main application or a provider client. A normal production build omits it. Other preview routes still use the shared live backend.
+Build the web workspace with INBOX_DEMO=1 or use a Vercel preview build. Open /communications-preview.html or /campaigns-preview.html. In Campaigns, choose Save draft then Simulate reply to review the hold and open the matching conversation. The examples are fictional. Changes only live in memory. Reset demo starts over. This separate entry never initializes the main application or a provider client. A normal production build omits it. Other preview routes still use the shared live backend.
 
 ## Private activation after release approval
 
@@ -16,6 +22,8 @@ Build the web workspace with INBOX_DEMO=1 or use a Vercel preview build. Open /c
 - Revoking the single organization setting disables the view and ingress. If a live number has already been connected, restore its previous safe routing before revoking the setting. No data migration or table deletion is needed.
 
 ## Optional dedicated line
+
+Communications → 432 line → Find a 432 number checks up to five US local numbers supporting both voice and SMS. Use an empty active subaccount of a paid Twilio account, without Messaging Services. Enter only the dedicated subaccount credentials in the signed-in setup form. Never share them in chat. This lookup makes read-only requests and does not store credentials, configure a number, reserve inventory or place an order. Verify availability and fees in Twilio before purchase. Leave shared numbers and credentials alone.
 
 Only after separate authorization for the line, usage fees and routing, confirm an available US local 432 number with voice and SMS support. Use its own account or subaccount. Complete applicable registration and consent controls before any future outbound messaging work. No outbound messaging is implemented in this center.
 

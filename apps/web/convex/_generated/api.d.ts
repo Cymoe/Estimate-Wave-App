@@ -14,6 +14,7 @@ import type {
   FunctionReference,
 } from "convex/server";
 import type * as inbox from "../inbox.js";
+import type * as inboxCampaigns from "../inboxCampaigns.js";
 import type * as inboxGmail from "../inboxGmail.js";
 import type * as inboxGmailSync from "../inboxGmailSync.js";
 import type * as inboxPhone from "../inboxPhone.js";
@@ -162,6 +163,7 @@ import type * as users from "../users.js";
  */
 declare const fullApi: ApiFromModules<{
   inbox: typeof inbox;
+  inboxCampaigns: typeof inboxCampaigns;
   inboxGmail: typeof inboxGmail;
   inboxGmailSync: typeof inboxGmailSync;
   inboxPhone: typeof inboxPhone;

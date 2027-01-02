@@ -139,3 +139,45 @@ test('disconnection is explicit and scoped to the read-only reply connection', a
   expect(actions.startReplies).not.toHaveBeenCalled();
   expect(actions.connectLine).not.toHaveBeenCalled();
 });
+
+test('the owner chooses a read-only search before any check and can return to a blank attachment form', async () => {
+  const findNumbers = jest.fn();
+  await render(overview, { ...actions, findNumbers });
+  await click('432 line');
+  await click('Find a 432 number');
+  expect(host.querySelector('input[name="number"]')).toBeNull();
+  expect(host.textContent).not.toContain('Connect and forward calls');
+  expect(findNumbers).not.toHaveBeenCalled();
+  const field = (key: string) => host.querySelector<HTMLInputElement>('input[name="' + key + '"]')!;
+  const accountSid = 'AC' + 'a'.repeat(32);
+  const token = 'e'.repeat(32);
+  field('accountSid').value = accountSid;
+  field('token').value = token;
+  findNumbers.mockImplementationOnce(async () => {
+    expect(field('token').value).toBe('');
+    expect(field('accountSid').value).toBe('');
+    return { ok: true, numbers: ['+14325550101'], message: 'Available now.' };
+  });
+  await click('Check 432 availability');
+  expect(findNumbers).toHaveBeenCalledWith({ accountSid, token });
+  expect(host.textContent).toContain('(432) 555-0101');
+  expect(host.textContent).toContain('Prices are unverified');
+  expect(host.innerHTML).not.toContain(token);
+  expect(host.innerHTML).not.toContain(accountSid);
+  await click('I already own a 432 number');
+  expect(field('number').value).toBe('');
+  expect(host.textContent).not.toContain('(432) 555-0101');
+  expect(actions.connectLine).not.toHaveBeenCalled();
+  expect(findNumbers).toHaveBeenCalledTimes(1);
+});
+
+test('no inventory control for missing access, setup in progress, or an existing line', async () => {
+  const findNumbers = jest.fn();
+  for (const changes of [{ canConnect: false }, { phone: 'pending' as const }, { phone: 'connected' as const }]) {
+    await render({ ...overview, setup: { ...overview.setup!, ...changes } }, { ...actions, findNumbers });
+    await click('432 line');
+    expect(host.textContent).not.toContain('Find a 432 number');
+    await click('Close setup');
+  }
+  expect(findNumbers).not.toHaveBeenCalled();
+});

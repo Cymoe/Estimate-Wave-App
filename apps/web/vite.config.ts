@@ -27,7 +27,7 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       ...(inboxDemo && {
-        input: [path.resolve(__dirname, 'index.html'), path.resolve(__dirname, 'communications-preview.html')],
+        input: [path.resolve(__dirname, 'index.html'), path.resolve(__dirname, 'communications-preview.html'), path.resolve(__dirname, 'campaigns-preview.html')],
       }),
       output: {
         manualChunks: {

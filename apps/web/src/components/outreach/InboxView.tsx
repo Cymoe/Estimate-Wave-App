@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { ChevronLeft, MessagesSquare } from 'lucide-react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { ChevronLeft, MessagesSquare, Megaphone } from 'lucide-react';
 import { centralDay } from '../../../convex/lib/emailOutreach';
-import { inboxAPI } from '../../lib/api';
+import { inboxAPI, outreachAPI } from '../../lib/api';
 import { Inbox, type Thread, type Overview } from './Inbox';
+
+import { Campaigns } from './Campaigns';
+import type { Book, Plan } from './campaignPlan';
+
+const basePath = (id?: string) => (id ? '/outreach/' + encodeURIComponent(id) : '/outreach');
 
 export function InboxLink({ org, listId }: { org: string; listId?: string }) {
   const [allowed, setAllowed] = useState('');
@@ -20,26 +25,32 @@ export function InboxLink({ org, listId }: { org: string; listId?: string }) {
     };
   }, [org]);
   return allowed === org && org ? (
-    <Link
-      className="inline-flex min-h-[40px] items-center gap-2 text-sm font-medium text-[#7fb0e0] hover:underline"
-      to={(listId ? '/outreach/' + encodeURIComponent(listId) : '/outreach') + '?view=communications'}
-    >
-      <MessagesSquare size={18} />
-      Communications
-    </Link>
+    <nav className="inline-flex items-center gap-5 min-h-[40px] text-sm font-medium text-[#7fb0e0]" aria-label="Outreach tools">
+      <Link className="inline-flex min-h-[40px] items-center gap-2 hover:underline" to={basePath(listId) + '?view=communications'}>
+        <MessagesSquare size={18} /> Communications
+      </Link>
+      <Link className="inline-flex min-h-[40px] items-center gap-2 hover:underline" to={basePath(listId) + '?view=campaigns'}>
+        <Megaphone size={18} /> Campaigns
+      </Link>
+    </nav>
   ) : null;
 }
 
 // Watch each bounded page separately, dropping any dependent subscriptions
 // when a page boundary changes. No inbox rows are cached across accounts.
 type Page = { rows: Thread[]; cursor: string | null; title?: string; business: string };
-export function InboxView({ org, listId }: { org: string; listId?: string }) {
+type CampaignContext = { books: Book[]; sender: string; listId: string; plans: Plan[] };
+export function InboxView({ org, listId, campaign }: { org: string; listId?: string; campaign?: CampaignContext }) {
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const requested =
+    !campaign && state?.campaignList === listId && typeof state?.campaignContact === 'string' ? state.campaignContact : undefined;
   const [params, setParams] = useSearchParams();
   const [summary, setSummary] = useState<Overview>();
   const [pages, setPages] = useState<Page[]>([]);
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
-  const [limit, setLimit] = useState(5);
+  const [limit, setLimit] = useState(requested && Number.isInteger(state?.loadedPages) ? Math.max(5, Math.min(100, state.loadedPages)) : 5);
   const [day, setDay] = useState(() => centralDay(Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setDay(centralDay(Date.now())), 30_000);
@@ -100,6 +111,7 @@ export function InboxView({ org, listId }: { org: string; listId?: string }) {
         {listId ? 'Back to list' : 'Outreach'}
       </Link>
       {listId && <Link to="/outreach?view=communications">All conversations</Link>}
+      {summary && <Link to={back + '?view=campaigns'}>Campaigns</Link>}
     </>
   );
   if (failed)
@@ -127,14 +139,54 @@ export function InboxView({ org, listId }: { org: string; listId?: string }) {
       </div>
     );
   const rows = Array.from(new Map(pages.flatMap((p) => p.rows).map((r) => [r.id, r])).values());
+  const more =
+    pages[pages.length - 1].cursor &&
+    (pages.length >= limit ? (
+      <button onClick={() => setLimit((n) => n + 5)}>Load more · {rows.length} loaded</button>
+    ) : (
+      <p className="wi-muted">Loading more…</p>
+    ));
+  if (campaign) {
+    const book = campaign.books.find((b) => b.id === campaign.listId)!;
+    return (
+      <Campaigns
+        rows={rows}
+        overview={summary}
+        business={pages[0].business}
+        sender={campaign.sender}
+        book={book}
+        books={campaign.books}
+        plans={campaign.plans}
+        more={more}
+        onBack={() => navigate(back)}
+        onList={(id) => navigate(basePath(id) + '?view=campaigns')}
+        onSave={(plan) => inboxAPI.savePlan(org, campaign.listId, plan)}
+        onOpen={(row) =>
+          navigate(back + '?view=communications', {
+            state: row ? { campaignList: listId, campaignContact: row.id, loadedPages: pages.length } : null,
+          })
+        }
+      />
+    );
+  }
+  if (requested && !rows.some((row) => row.id === requested))
+    return (
+      <div className="p-6 space-y-4">
+        {nav}
+        <p role="status">{more ? 'Looking for the selected conversation…' : 'This contact is no longer in this list.'}</p>
+        {more}
+      </div>
+    );
   return (
     <Inbox
+      initialContact={requested}
       rows={rows}
       overview={summary}
       connections={{
         startReplies: () => inboxAPI.startReplies(org),
         disconnectReplies: () => inboxAPI.disconnectReplies(org),
         connectLine: (data) => inboxAPI.connectLine(org, data),
+        findNumbers: (data) => inboxAPI.findNumbers(org, data),
         replyResult: params.get('replies'),
         clearResult: () => {
           const next = new URLSearchParams(params);
@@ -144,15 +196,96 @@ export function InboxView({ org, listId }: { org: string; listId?: string }) {
       }}
       navigation={nav}
       business={[pages[0].business, pages[0].title].filter(Boolean).join(' · ')}
-      more={
-        pages[pages.length - 1].cursor &&
-        (pages.length >= limit ? (
-          <button onClick={() => setLimit((n) => n + 5)}>Load more · {rows.length} loaded</button>
-        ) : (
-          <p className="wi-muted">Loading more…</p>
-        ))
-      }
+      more={more}
       onSave={(row, edit) => inboxAPI.manage(org, row.id, row.revision, edit)}
     />
   );
+}
+
+// Recheck access before reading even the list names. The server also enforces
+// the private company pin, owner role and list membership on every save.
+export function CampaignRoute({ org, listId, sender }: { org: string; listId?: string; sender: string }) {
+  const [books, setBooks] = useState<Book[]>();
+  const [plans, setPlans] = useState<Plan[]>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    const failure = () => {
+      if (live) {
+        setFailed(true);
+        setBooks(undefined);
+        setPlans(undefined);
+      }
+    };
+    async function start() {
+      const ok = await inboxAPI.available(org);
+      if (!live) return;
+      if (!ok) return failure();
+      const choices = (await outreachAPI.lists(org)).filter((b) => !b.archived).map(({ id, title }) => ({ id, title }));
+      if (!live) return;
+      if (listId && !choices.some((b) => b.id === listId)) return failure();
+      setBooks(choices);
+      if (listId)
+        stop = inboxAPI.plans(
+          org,
+          listId,
+          (items) => {
+            if (live) setPlans(items);
+          },
+          failure,
+        );
+    }
+    void start().catch(failure);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [org, listId, attempt]);
+  if (failed)
+    return (
+      <div className="p-6 space-y-4">
+        <Link to="/outreach">Back to Outreach</Link>
+        <p role="alert">Campaigns could not open. Check the selected account and active list.</p>
+        <button
+          className="p-3 border rounded"
+          onClick={() => {
+            setFailed(false);
+            setAttempt((a) => a + 1);
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  if (!books || (listId && !plans))
+    return (
+      <p role="status" className="p-6">
+        Loading campaigns…
+      </p>
+    );
+  if (!listId || !plans)
+    return (
+      <div className="wc-campaign wc-picker">
+        <nav>
+          <Link to="/outreach">← Outreach</Link>
+          <Link className="wc-comms" to="/outreach?view=communications">
+            Communications
+          </Link>
+        </nav>
+        <h1>Campaigns</h1>
+        <p>
+          {books.length
+            ? 'Choose an Outreach list to review its campaigns or start a draft.'
+            : 'Save a list in Outreach to start a campaign.'}
+        </p>
+        {books.map((book) => (
+          <Link key={book.id} className="wc-btn" to={basePath(book.id) + '?view=campaigns'}>
+            {book.title} →
+          </Link>
+        ))}
+      </div>
+    );
+  return <InboxView org={org} listId={listId} campaign={{ books, sender, listId, plans }} />;
 }

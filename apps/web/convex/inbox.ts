@@ -25,7 +25,7 @@ export const available = query({
   },
 });
 
-async function thread(ctx: QueryCtx, c: Doc<"outreachContacts">, sender: string, business: string) {
+export async function thread(ctx: QueryCtx, c: Doc<"outreachContacts">, sender: string, business: string) {
   const org = c.organizationId,
     id = c._id;
   const [history, entries, saved, stopped] = await Promise.all([
