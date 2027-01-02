@@ -229,6 +229,7 @@ export const settle = internalMutation({
     else for (const p of problems ?? []) {
       for (const m of mails) if (m.key === p.key && m.problem !== p.why) await ctx.db.patch(m._id, { problem: p.why.slice(0, 200) });
     }
+    if (order.state !== state || problems?.length) await ctx.scheduler.runAfter(0, internal.conversations.file, { contactIds: mails.map((m) => m.contactId) });
   },
 });
 

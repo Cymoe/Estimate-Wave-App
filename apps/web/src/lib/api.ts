@@ -1988,12 +1988,6 @@ export type EmailCampaign = {
   footer: string;
   schedule: { first: number; last: number; days: number } | null;
 };
-export type OwnerEmails = {
-  state?: OwnerEmailState;
-  replyText?: string;
-  repliedAt?: string;
-  emails: Array<{ id: string; step: number; to: string; subject: string; body: string; status: EmailStatus; sendAt?: number; sentAt?: string; sample: boolean; error?: string }>;
-};
 
 type CampaignTemplate = { subject: string; body: string; followUps: string[] };
 export type EmailTemplate = { land?: CampaignTemplate; buy?: Record<Buying, CampaignTemplate>; subject: string; body: string; followUps: string[]; saved: boolean; fillIns: string[] };
@@ -2004,7 +1998,7 @@ export const ownerTextsAPI = {
   saveTemplate: (organizationId: string, t: { sender: string; body: string }): Promise<null> => run('mutation', api.ownerTexts.saveTemplate, { organizationId, ...t }),
   next: (organizationId: string, contactIds: string[], listId?: string): Promise<TextQueue> => run('query', api.ownerTexts.next, defined({ organizationId, contactIds, listId })),
   check: (organizationId: string, contactId: string, phone: string): Promise<{ blocked?: string }> => run('query', api.ownerTexts.check, { organizationId, contactId, phone }),
-  sent: (organizationId: string, contactId: string, phone: string): Promise<string> => run('mutation', api.ownerTexts.sent, { organizationId, contactId, phone }),
+  sent: (organizationId: string, contactId: string, phone: string, words?: string): Promise<string> => run('mutation', api.ownerTexts.sent, defined({ organizationId, contactId, phone, words })),
   undoSent: (organizationId: string, id: string): Promise<null> => run('mutation', api.ownerTexts.undoSent, { organizationId, id }),
   stop: (organizationId: string, phone: string): Promise<{ name: string }> => run('mutation', api.ownerTexts.stop, { organizationId, phone }),
 };
@@ -2033,8 +2027,6 @@ export const emailAPI = {
   removeOwner: (organizationId: string, campaignId: string, contactId: string): Promise<null> => run('mutation', api.emailOutreach.removeOwner, { organizationId, campaignId, contactId }),
   discard: (organizationId: string, campaignId: string): Promise<null> => run('mutation', api.emailOutreach.discard, { organizationId, campaignId }),
   approve: (organizationId: string, campaignId: string): Promise<{ count: number; first: number; last: number }> => run('mutation', api.emailOutreach.approve, { organizationId, campaignId }),
-  watchOwner: (organizationId: string, contactId: string, onUpdate: (e: OwnerEmails | null) => void, onError?: (e: APIError) => void) =>
-    watchOn(api.emailOutreach.ofOwner, { organizationId, contactId }, onUpdate, onError),
 };
 
 export type ToolStatus = { connected: boolean; tool: string; fillIns: string[] };
@@ -2056,6 +2048,32 @@ export const sendingToolAPI = {
   check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
   push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean; listId?: string }): Promise<ToolPush> =>
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
+};
+
+export type OwnerMoment = { id: string; at: string; kind: 'email' | 'reply' | 'text' | 'text_in' | 'call' | 'letter' | 'note'; what: string; words?: string; log?: string; text?: string };
+export type OwnerThread = {
+  name: string; person?: string; address?: string; note?: string; lead?: string;
+  phones: Array<{ number: string; mobile: boolean }>;
+  email?: string;
+  stopped: boolean;
+  optedOut: boolean;
+  dueAt?: string;
+  dueWhy?: 'reply' | 'callback';
+  coming: Array<{ id: string; subject: string; status: EmailStatus; sendAt?: number; error?: string }>;
+  moments: OwnerMoment[];
+};
+export type ConversationList = { people: Array<{ owner: string; name: string; person?: string; lastAt: string; kind: OwnerMoment['kind']; line: string; dueAt?: string; dueWhy?: 'reply' | 'callback' }>; more: boolean };
+export type NewMoment = { kind: 'call' | 'text_in' | 'note'; words: string; outcome?: 'answered' | 'voicemail' | 'no_answer'; callBackAt?: string; stop?: boolean };
+
+/** Everyone a company has been in touch with from Outreach (convex/conversations.ts). Nothing here sends anything. */
+export const conversationsAPI = {
+  watchList: (organizationId: string, ask: { waiting: boolean; now: string; limit: number }, onUpdate: (l: ConversationList) => void, onError?: (e: APIError) => void) =>
+    watchOn(api.conversations.list, { organizationId, ...ask }, onUpdate, onError),
+  watchThread: (organizationId: string, contactId: string, onUpdate: (t: OwnerThread | null) => void, onError?: (e: APIError) => void) =>
+    watchOn(api.conversations.thread, { organizationId, contactId }, onUpdate, onError),
+  add: (organizationId: string, contactId: string, m: NewMoment): Promise<{ stillInCampaign: boolean }> => run('mutation', api.conversations.add, { organizationId, contactId, ...m }),
+  remove: (organizationId: string, id: string): Promise<null> => run('mutation', api.conversations.remove, { organizationId, id }),
+  done: (organizationId: string, contactId: string): Promise<null> => run('mutation', api.conversations.done, { organizationId, contactId }),
 };
 
 export type LetterStyle = { id: number; name: string; sample: string };

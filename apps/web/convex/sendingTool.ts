@@ -24,6 +24,7 @@ import { FILL_INS, LEADS_PER_CALL, leadFor, newWebhookSecret, sendingTool, start
 import { draftContexts, draftFacts, leftOut, optOutAddress, ownerReplied, senderOf, skippedText, sortOut, type LeftOut } from "./emailOutreach";
 import { requirePro } from "./outreach";
 import { seenIds } from "./lib/ownersSeen";
+import { fileThread, logReply } from "./lib/ownerThread";
 import { outreachListContext } from "./schema";
 
 /** How many owners one push takes: what fits in one action with an opening sentence written for each. */
@@ -325,11 +326,18 @@ export const event = internalMutation({
     if (e.type === "sent") {
       await ctx.db.patch(row._id, { state: row.state === "queued" ? "sent" : row.state, sent: (row.sent ?? 0) + 1, at: now });
       if (!settled && contact.email?.state !== "emailed") await ctx.db.patch(contact._id, { email: { state: "emailed", at: now }, updatedAt: now });
+      await fileThread(ctx, contact._id);
       return { ok: true as const };
     }
     if (e.type === "reply") {
-      if (row.state === "replied") return { ok: false as const, why: "already replied" };
       if (isAutoReply(e.subject)) return { ok: false as const, why: "auto-reply" };
+      if (row.state === "replied") {
+        // They're in Leads already. What they wrote this time is kept, once, and waits for an answer.
+        const words = replyText(e.text ?? "");
+        const [last] = await ctx.db.query("ownerLog").withIndex("by_contact", (q) => q.eq("contactId", contact._id)).order("desc").take(1);
+        if (words && last?.words !== words.slice(0, 4000)) await logReply(ctx, contact, words, now);
+        return { ok: false as const, why: "already replied" };
+      }
       const campaign = await rowOf(ctx, e.campaignId);
       if (!campaign) return { ok: false as const, why: "unknown campaign" };
       const leadId = await ownerReplied(ctx, { contact, listContext: row.listContext, to: e.email, by: campaign.createdBy, from: e.email, subject: e.subject ?? "your email", words: replyText(e.text ?? "") || "(no text)" });
@@ -341,11 +349,13 @@ export const event = internalMutation({
       // Not reached: their email state is cleared, so another address of theirs can still be tried.
       await ctx.db.patch(contact._id, { emails, ...(settled ? {} : { email: undefined }), updatedAt: now });
       await ctx.db.patch(row._id, { state: "bounced", at: now });
+      await fileThread(ctx, contact._id);
       return { ok: true as const };
     }
     await optOutAddress(ctx, contact.organizationId, e.email);
     if (contact.email?.state !== "replied") await ctx.db.patch(contact._id, { email: { state: "opted_out", at: now }, updatedAt: now });
     await ctx.db.patch(row._id, { state: "unsubscribed", at: now });
+    await fileThread(ctx, contact._id);
     return { ok: true as const };
   },
 });

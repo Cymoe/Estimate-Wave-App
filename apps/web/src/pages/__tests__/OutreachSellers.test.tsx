@@ -42,6 +42,7 @@ const land = { id: 'land', name: 'Sample Land Co', industry: '', accountType: 'r
 jest.mock('../../components/market/tools', () => ({ useTools: () => ({ unlocked }) }));
 jest.mock('../../components/market/WalletBar', () => ({}));
 jest.mock('../../lib/api', () => ({
+  conversationsAPI: { watchList: () => () => {}, watchThread: () => () => {} },
   outreachAPI: {
     watchCosts: jest.fn(() => () => {}),
     lists: async () => savedLists,
