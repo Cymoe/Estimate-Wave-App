@@ -108,7 +108,7 @@ export const campaignRow = internalQuery({
   args: { campaignId: v.number() },
   handler: async (ctx, { campaignId }) => {
     const row = await rowOf(ctx, campaignId);
-    return row ? { organizationId: row.organizationId, hooked: Boolean(row.secretEnc), secretEnc: row.secretEnc } : null;
+    return row ? { organizationId: row.organizationId, hooked: Boolean(row.secretEnc), secretEnc: row.secretEnc, personal: row.personal !== undefined } : null;
   },
 });
 
@@ -125,6 +125,12 @@ export const takenElsewhere = internalQuery({
   },
 });
 
+export const personalOnes = internalQuery({
+  args: { organizationId: v.id("organizations") },
+  handler: async (ctx, { organizationId }): Promise<number[]> =>
+    (await ctx.db.query("sendCampaigns").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect()).filter((c) => c.personal !== undefined).map((c) => c.campaignId),
+});
+
 export const saveCampaign = internalMutation({
   args: { organizationId: v.id("organizations"), campaignId: v.number(), name: v.string(), createdBy: v.id("users"), webhookId: v.number(), secretEnc: v.string() },
   handler: async (ctx, a) => {
@@ -138,7 +144,7 @@ export const saveCampaign = internalMutation({
 type Tool = ReturnType<typeof sendingTool>;
 
 /** Makes a campaign this company's and points its webhook here, signed with a secret of our own. Once per campaign. */
-async function adopt(ctx: ActionCtx, tool: Tool, organizationId: Id<"organizations">, userId: Id<"users">, campaignId: number, name: string) {
+export async function adopt(ctx: ActionCtx, tool: Tool, organizationId: Id<"organizations">, userId: Id<"users">, campaignId: number, name: string) {
   const row: { organizationId: Id<"organizations">; hooked: boolean } | null = await ctx.runQuery(internal.sendingTool.campaignRow, { campaignId });
   if (row && row.organizationId !== organizationId) throw new Error("That campaign belongs to another company");
   if (row?.hooked) return;
@@ -155,18 +161,21 @@ export const campaigns = action({
     await ctx.runQuery(internal.sendingTool.gate, { organizationId });
     const all = (await sendingTool().campaigns()).filter((c) => c.status !== "ARCHIVED");
     const taken = new Set<number>(await ctx.runQuery(internal.sendingTool.takenElsewhere, { organizationId, campaignIds: all.map((c) => c.id).slice(0, 200) }));
-    return all.filter((c) => !taken.has(c.id)).map((c) => ({ id: c.id, name: c.name, status: c.status }));
+    // One made for emails written here has no words of its own: only those go to it (toolCampaigns.ts).
+    const personal = new Set<number>(await ctx.runQuery(internal.sendingTool.personalOnes, { organizationId }));
+    return all.filter((c) => !taken.has(c.id) && !personal.has(c.id)).map((c) => ({ id: c.id, name: c.name, status: c.status }));
   },
 });
 
 /**
  * A new campaign, as a draft, with three starter emails to edit in Smartlead,
- * weekday working hours, plain text, and every connected mailbox on it.
+ * weekday working hours, plain text, and the mailboxes picked (or those the
+ * company already uses): never another company's.
  * Nothing is sent until it's started there.
  */
 export const newCampaign = action({
-  args: { organizationId: v.id("organizations"), name: v.string(), land: v.optional(v.boolean()), buying: v.optional(v.union(v.literal("house"), v.literal("land"))) },
-  handler: async (ctx, { organizationId, name, land, buying }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
+  args: { organizationId: v.id("organizations"), name: v.string(), land: v.optional(v.boolean()), buying: v.optional(v.union(v.literal("house"), v.literal("land"))), mailboxIds: v.optional(v.array(v.number())), warm: v.optional(v.boolean()) },
+  handler: async (ctx, { organizationId, name, land, buying, mailboxIds, warm = false }): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => {
     const { userId, sender }: { userId: Id<"users">; sender: Sender } = await ctx.runQuery(internal.sendingTool.gate, { organizationId });
     const title = name.trim().slice(0, 120);
     if (!title) throw new Error("Give the campaign a name");
@@ -188,9 +197,15 @@ export const newCampaign = action({
     await attempt("Check its settings (plain text, stop on reply, unsubscribe link)", () => tool.saveSettings(id));
     let mailboxes = 0;
     await attempt("Add your mailboxes to it", async () => {
-      const all = await tool.emailAccounts();
-      if (all.length) await tool.addEmailAccounts(id, all.map((m) => m.id));
-      mailboxes = all.length;
+      const ids: number[] = mailboxIds ?? (await ctx.runQuery(internal.toolCampaigns.claimed, { organizationId }));
+      const picked = (await tool.emailAccounts()).filter((m) => ids.includes(m.id));
+      if (!picked.length) throw new Error("no mailboxes picked");
+      await ctx.runMutation(internal.toolCampaigns.claim, { organizationId, mailboxes: picked, warm });
+      if (await ctx.runAction(internal.toolRamp.apply, { organizationId })) throw new Error("the daily limits weren't set");
+      await adopt(ctx, tool, organizationId, userId, id, title);
+      const sending: number[] = await ctx.runMutation(internal.toolCampaigns.picked, { organizationId, campaignId: id, mailboxIds: picked.map((m) => m.id) });
+      if (sending.length) await tool.addEmailAccounts(id, sending);
+      mailboxes = picked.length;
     });
     // Without this, replies wouldn't come back; sending owners to the campaign tries it again.
     await attempt("Replies aren't connected yet: sending owners to it will try again", () => adopt(ctx, tool, organizationId, userId, id, title));
@@ -275,6 +290,7 @@ export const push = action({
     const plan: { owners: Planned[]; skipped: string[]; more: number } = await ctx.runQuery(internal.sendingTool.pushPlan, { organizationId, contactIds, listId, includeUnsure });
     const added: Added = { uploaded: 0, already: 0, invalid: 0, blocked: 0, unsubscribed: 0, bounced: 0, limit: false };
     if (plan.owners.length === 0) return { sent: 0, added, skipped: plan.skipped, more: plan.more };
+    if ((await ctx.runQuery(internal.sendingTool.campaignRow, { campaignId }))?.personal) fail("INVALID", "That campaign only carries emails written one by one. Pick another.");
     const tool = sendingTool();
     await adopt(ctx, tool, organizationId, userId, campaignId, campaignName.trim().slice(0, 120) || `Campaign ${campaignId}`);
     if (openingLines) {
@@ -324,7 +340,7 @@ export const event = internalMutation({
     const now = nowIso();
     const settled = contact.email?.state === "replied" || contact.email?.state === "opted_out";
     if (e.type === "sent") {
-      await ctx.db.patch(row._id, { state: row.state === "queued" ? "sent" : row.state, sent: (row.sent ?? 0) + 1, at: now });
+      await ctx.db.patch(row._id, { state: row.state === "queued" ? "sent" : row.state, sent: (row.sent ?? 0) + 1, unconfirmed: undefined, at: now });
       if (!settled && contact.email?.state !== "emailed") await ctx.db.patch(contact._id, { email: { state: "emailed", at: now }, updatedAt: now });
       await fileThread(ctx, contact._id);
       return { ok: true as const };

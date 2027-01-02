@@ -16,10 +16,24 @@ export const LEADS_PER_CALL = 500;
 export type Step = { subject: string; body: string; delayDays: number };
 export type ToolCampaign = { id: number; name: string; status: string; createdAt?: string };
 export type ToolLead = { email: string; first_name?: string; last_name?: string; company_name?: string; custom_fields: Record<string, string> };
+/** The tool answered and said no: nothing was done. Any other failure may have gone through. */
+export class ToolRefused extends Error {}
+/** What a batch of owners came to, naming who is in the campaign when the tool says. */
+export type Handed = Added & { leadIds?: Record<string, number>; problem?: string };
 export type Added = { uploaded: number; already: number; invalid: number; blocked: number; unsubscribed: number; bounced: number; limit: boolean };
 
 const num = (x: unknown) => (typeof x === "number" ? x : typeof x === "string" && x.trim() !== "" && Number.isFinite(Number(x)) ? Number(x) : 0);
 const text = (x: unknown) => (typeof x === "string" && x.trim() ? x.trim() : undefined);
+
+const addedOf = (r: Record<string, unknown>): Added => ({
+  uploaded: num(r.upload_count),
+  already: num(r.already_added_to_campaign) + num(r.duplicate_count) + num(r.skipped_in_other_campaign_count),
+  invalid: num(r.invalid_email_count),
+  blocked: num(r.block_count),
+  unsubscribed: num(r.unsubscribed_leads),
+  bounced: num(r.bounce_count),
+  limit: r.is_lead_limit_exhausted === true,
+});
 
 export function smartlead(key: string | undefined, fetchFn: Fetch = fetch, base = BASE) {
   async function call<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
@@ -32,7 +46,8 @@ export function smartlead(key: string | undefined, fetchFn: Fetch = fetch, base 
     if (!response.ok) {
       const said = (await response.json().catch(() => ({}))) as { message?: unknown; error?: unknown };
       const detail = text(said.message) ?? text(said.error) ?? (typeof said.error === "object" && said.error ? text((said.error as { message?: unknown }).message) : undefined);
-      throw new Error(`Smartlead: HTTP ${response.status}${detail ? ` (${detail.slice(0, 200)})` : ""}`);
+      const message = `Smartlead: HTTP ${response.status}${detail ? ` (${detail.slice(0, 200)})` : ""}`;
+      throw response.status >= 400 && response.status < 500 && response.status !== 408 ? new ToolRefused(message) : new Error(message);
     }
     return (await response.json()) as T;
   }
@@ -70,23 +85,50 @@ export function smartlead(key: string | undefined, fetchFn: Fetch = fetch, base 
       }),
     /** The mailboxes connected in Smartlead. */
     emailAccounts: async (): Promise<Array<{ id: number; email: string }>> => {
-      const rows = await call<Array<{ id?: unknown; from_email?: unknown }>>("GET", "/email-accounts/?limit=100");
-      return (Array.isArray(rows) ? rows : []).filter((r) => typeof r.id === "number").map((r) => ({ id: r.id as number, email: text(r.from_email) ?? "" }));
+      const all: Array<{ id: number; email: string }> = [];
+      for (let offset = 0; offset < 1000; offset += 100) {
+        const rows = await call<Array<{ id?: unknown; from_email?: unknown }>>("GET", `/email-accounts/?limit=100${offset ? `&offset=${offset}` : ""}`);
+        if (!Array.isArray(rows)) break;
+        for (const r of rows) if (typeof r.id === "number") all.push({ id: r.id, email: text(r.from_email) ?? "" });
+        if (rows.length < 100) break;
+      }
+      return all;
+    },
+    /** The most a mailbox sends a day, warm-up emails included. */
+    setDailyLimit: (mailboxId: number, perDay: number) => call<unknown>("POST", `/email-accounts/${mailboxId}`, { max_email_per_day: perDay }),
+    /** Warm-up emails, going up to this many a day. */
+    setWarmup: (mailboxId: number, perDay: number) =>
+      call<unknown>("POST", `/email-accounts/${mailboxId}/warmup`, { warmup_enabled: true, total_warmup_per_day: perDay, daily_rampup: 5, is_rampup_enabled: true }),
+    /** Stops sending on these campaigns until they're started again in Smartlead. Returns how many it couldn't pause. */
+    pauseCampaigns: async (ids: number[]): Promise<number> => {
+      const r = await call<{ updated?: unknown }>("POST", "/campaigns/bulk-status", { campaign_ids: ids, status: "PAUSED" });
+      return ids.length - (Array.isArray(r.updated) ? r.updated.length : 0);
+    },
+    /** Nothing more goes to one person in one campaign. */
+    pauseLead: (campaignId: number, leadId: number) => call<unknown>("POST", `/campaigns/${campaignId}/leads/${leadId}/pause`),
+    /** A person's id in Smartlead, by address. */
+    leadId: async (email: string): Promise<number | undefined> => {
+      const r = await call<{ id?: unknown }>("GET", `/leads/?email=${encodeURIComponent(email)}`);
+      return num(r?.id) || undefined;
+    },
+    /**
+     * Owners whose whole emails were written here. Adding the same ones to the same campaign again is safe: Smartlead
+     * keeps one of each. It names who is in the campaign; `problem` is its reason for not taking them all.
+     */
+    handOver: async (campaignId: number, leads: ToolLead[]): Promise<Handed> => {
+      const r = await call<Record<string, unknown>>("POST", `/campaigns/${campaignId}/leads`, { lead_list: leads, settings: { ignore_duplicate_leads_in_other_campaign: false, return_lead_ids: true } });
+      const map = r.emailToLeadIdMap as Record<string, Record<string, unknown>> | undefined;
+      const leadIds = map && typeof map === "object" ? Object.fromEntries(["newlyAddedLeads", "existingLeads"].flatMap((k) => Object.entries(map[k] ?? {})).map(([email, id]) => [email.trim().toLowerCase(), num(id)])) : undefined;
+      const problem = r.ok === false ? (text(r.error) ?? text(r.message) ?? "it didn't take them all").slice(0, 200) : undefined;
+      if (problem && !leadIds) throw num(r.upload_count) ? new Error(`Smartlead: ${problem}`) : new ToolRefused(`Smartlead: ${problem}`);
+      return { ...addedOf(r), ...(leadIds ? { leadIds } : {}), ...(problem ? { problem } : {}) };
     },
     addEmailAccounts: (campaignId: number, ids: number[]) => call<unknown>("POST", `/campaigns/${campaignId}/email-accounts`, { email_account_ids: ids }),
     /** Up to LEADS_PER_CALL owners into a campaign. Smartlead leaves out its own blocked, bounced and unsubscribed addresses and says how many. */
     addLeads: async (campaignId: number, leads: ToolLead[]): Promise<Added> => {
       const r = await call<Record<string, unknown>>("POST", `/campaigns/${campaignId}/leads`, { lead_list: leads, settings: { ignore_duplicate_leads_in_other_campaign: false } });
       if (r.ok === false) throw new Error(`Smartlead: ${text(r.error) ?? text(r.message) ?? "the owners weren't added"}`.slice(0, 240));
-      return {
-        uploaded: num(r.upload_count),
-        already: num(r.already_added_to_campaign) + num(r.duplicate_count) + num(r.skipped_in_other_campaign_count),
-        invalid: num(r.invalid_email_count),
-        blocked: num(r.block_count),
-        unsubscribed: num(r.unsubscribed_leads),
-        bounced: num(r.bounce_count),
-        limit: r.is_lead_limit_exhausted === true,
-      };
+      return addedOf(r);
     },
     /** Tells the app about sends, replies, bounces and unsubscribes on a campaign. Returns the webhook's id. */
     saveWebhook: async (campaignId: number, url: string): Promise<number> => {
@@ -148,6 +190,23 @@ export function starterSequence(s: Sender, land = false, buying?: Buying): Step[
     { subject: "", delayDays: 7, body: html(t.followUps[1] + foot) },
   ];
 }
+
+/**
+ * A campaign for emails written here in full, one person at a time: each step is only that person's own subject and
+ * words, with the company's address under them. `days` are counted from the first email, as the app's own follow-ups are;
+ * Smartlead counts each from the one before.
+ */
+export const personalSequence = (footer: string, days: number[]): Step[] =>
+  [0, ...days].map((day, i, all) => ({ subject: i ? "" : "{{subject_1}}", body: `{{body_${i + 1}}}${html(`\n\n${footer}`)}`, delayDays: i ? day - all[i - 1] : 0 }));
+
+/** One person with their own emails, the first one first. */
+export const personalLead = (email: string, name: { first?: string; last?: string; company?: string }, emails: Array<{ subject: string; body: string }>): ToolLead => ({
+  email: email.trim().toLowerCase(),
+  ...(name.first ? { first_name: name.first } : {}),
+  ...(name.last ? { last_name: name.last } : {}),
+  ...(name.company ? { company_name: name.company } : {}),
+  custom_fields: { subject_1: emails[0].subject, ...Object.fromEntries(emails.map((e, i) => [`body_${i + 1}`, html(e.body.trim())])) },
+});
 
 // ---- Webhook events ----
 

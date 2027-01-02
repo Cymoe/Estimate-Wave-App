@@ -2485,7 +2485,7 @@ export default defineSchema({
     /** Being written: the card shows a placeholder until the draft lands. */
     writing: v.optional(v.boolean()),
     by: v.optional(v.union(v.literal("claude"), v.literal("template"))),
-    status: v.union(v.literal("draft"), v.literal("waiting"), v.literal("scheduled"), v.literal("sending"), v.literal("sent"), v.literal("failed"), v.literal("cancelled"), v.literal("paused")),
+    status: v.union(v.literal("draft"), v.literal("waiting"), v.literal("scheduled"), v.literal("sending"), v.literal("sent"), v.literal("failed"), v.literal("cancelled"), v.literal("paused"), v.literal("handed")),
     sendAt: v.optional(v.number()),
     sentAt: v.optional(v.string()),
     tries: v.optional(v.number()),
@@ -2515,8 +2515,29 @@ export default defineSchema({
     createdAt: v.string(),
     webhookId: v.optional(v.number()),
     secretEnc: v.optional(v.string()),
+    /** Carries emails written here in full, with this many follow-ups. Absent for one shared email with fill-ins. */
+    personal: v.optional(v.number()),
+    /** The mailboxes picked for it. One still warming up joins it there only when it may send (toolRamp.ts). */
+    mailboxIds: v.optional(v.array(v.number())),
   })
     .index("by_campaign", ["campaignId"])
+    .index("by_organization", ["organizationId"]),
+
+  // A mailbox in the sending tool: the one company it sends for, and how much it may send a day (toolRamp.ts).
+  toolMailboxes: defineTable({
+    organizationId: v.id("organizations"),
+    mailboxId: v.number(),
+    email: v.string(),
+    /** Its place in lib/toolRamp.ts RAMP, and since when. */
+    step: v.number(),
+    stepAt: v.string(),
+    held: v.optional(v.boolean()),
+    /** What the tool last agreed to, so a change that failed is tried again. */
+    limit: v.optional(v.number()),
+    note: v.optional(v.string()),
+    createdAt: v.string(),
+  })
+    .index("by_mailbox", ["mailboxId"])
     .index("by_organization", ["organizationId"]),
 
   // One owner sent to a campaign in the sending tool, and how far they've got: what its webhook events are matched to.
@@ -2530,6 +2551,13 @@ export default defineSchema({
     at: v.string(),
     /** How many of the campaign's emails have gone to them. */
     sent: v.optional(v.number()),
+    /** Their own emails, written here (outreachEmails of this batch). */
+    batchId: v.optional(v.id("emailCampaigns")),
+    /** The tool never answered when they were handed over: it may have them or not. */
+    unconfirmed: v.optional(v.boolean()),
+    leadId: v.optional(v.number()),
+    /** Taken out of the campaign there after asking to be left alone. */
+    pausedAt: v.optional(v.string()),
   })
     .index("by_campaign_and_email", ["campaignId", "email"])
     .index("by_contact", ["contactId"]),

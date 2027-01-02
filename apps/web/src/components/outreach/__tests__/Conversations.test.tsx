@@ -83,7 +83,7 @@ test('adds a call with a day to call back, and a stop says what it turned off', 
   await act(async () => (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click());
   await click('Save');
   expect(mockAPI.add).toHaveBeenLastCalledWith('o1', 'c1', { kind: 'text_in', words: '', stop: true });
-  expect(text()).toContain('take them out there too');
+  expect(text()).toContain('being taken out of Smartlead too');
 });
 
 test('a text of mine is kept with the texts marked sent, and can be taken back', async () => {

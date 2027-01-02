@@ -28,7 +28,21 @@ const toolApi = {
   check: jest.fn(async () => ({ count: 2, sample: 0, skipped: [], left: [{ why: "1 hasn't had their address checked yet", count: 1, owners: [{ id: 'r3', name: 'Oak Plaza LLC', note: 'u@oak.com' }] }], unsure: 1 })),
   push: jest.fn(async () => ({ sent: 2, added: { uploaded: 1, already: 1, invalid: 0, blocked: 0, unsubscribed: 0, bounced: 0, limit: false }, skipped: [], more: 0 })),
 };
+const handApi = {
+  check: jest.fn(async () => ({ count: 1, left: ['1 has an address not confirmed as working'], unchecked: 1, unconfirmed: null as { campaignId: number; count: number } | null })),
+  campaigns: jest.fn(async () => [] as Array<{ id: number; name: string }>),
+  create: jest.fn(async () => ({ id: 88, name: 'Apartments' })),
+  handOver: jest.fn(async () => ({ sent: 1, refused: 0 })),
+};
 jest.mock('../../../lib/api', () => ({
+  toolCampaignsAPI: {
+    mailboxes: async () => [{ id: 1, email: 'jo@send.example', mine: true }, { id: 2, email: 'new@send.example', mine: false }],
+    watchRamp: (_o: string, cb: (r: unknown) => void) => { cb({ mailboxes: [{ email: 'jo@send.example', perDay: 10, pending: false }], perDay: 10, held: false, next: { at: '2027-01-11T18:00:00Z', perDay: 15 }, top: 30 }); return () => {}; },
+    check: (...a: unknown[]) => handApi.check(...(a as [])),
+    campaigns: (...a: unknown[]) => handApi.campaigns(...(a as [])),
+    create: (...a: unknown[]) => handApi.create(...(a as [])),
+    handOver: (...a: unknown[]) => handApi.handOver(...(a as [])),
+  },
   sendingToolAPI: {
     status: async () => toolStatus,
     campaigns: (...a: unknown[]) => toolApi.campaigns(...(a as [])),
@@ -100,7 +114,7 @@ describe('emailing owners', () => {
     mailbox = connected;
     await show(<CampaignImport researchCampaignId="c1" organizationId="o1" onScheduled={jest.fn()} />);
     await act(async () => button('Review research emails').click());
-    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(document.body.textContent).toContain('Saved drafts');
     expect(api.approve).not.toHaveBeenCalled();
     expect(api.start).not.toHaveBeenCalled();
   });
@@ -114,7 +128,7 @@ describe('emailing owners', () => {
     expect(document.body.textContent).toContain('1 ready for review · 1 skipped');
     expect(document.body.textContent).toContain('Repair bid');
     await act(async () => button('Save drafts for review').click());
-    expect(document.body.textContent).toContain('Saved Gmail drafts');
+    expect(document.body.textContent).toContain('Saved drafts');
     expect(api.approve).not.toHaveBeenCalled();
     expect(api.start).not.toHaveBeenCalled();
   });
@@ -395,9 +409,11 @@ describe('sending owners to a campaign in the sending tool', () => {
     const close = jest.fn();
     await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
     await flush();
+    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await flush();
+    await flush();
     // The Gmail route isn't offered.
     expect(document.body.querySelector('[data-testid="email-sheet"]')).toBeNull();
-    expect(api.check).not.toHaveBeenCalled();
     const sheet = document.body.querySelector('[data-testid="send-to-campaign"]')!;
     expect(sheet.querySelector('[data-testid="email-intro"]')!.textContent).toContain('2 owners can be sent');
     expect(sheet.querySelector('[data-testid="left-out"]')!.textContent).toContain("1 hasn't had their address checked yet");
@@ -424,13 +440,16 @@ describe('sending owners to a campaign in the sending tool', () => {
     mailbox = connected;
     toolStatus = { ...toolStatus, connected: true };
     await show(<EmailSheet open organizationId="o1" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    await flush();
+    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await flush();
     const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
     expect(select.value).toBe('');
     expect(button('Send 2 to campaign').disabled).toBe(true);
     await pick(select, 'new');
     await type(document.querySelector('[data-testid="new-campaign"] input')!, 'Midland vacant lots');
     await act(async () => button('Create').click());
-    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland vacant lots', true);
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland vacant lots', { mailboxIds: [1], warm: false }, true);
     await act(async () => button('Send 2 to campaign').click());
     expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1', 'r2'], expect.objectContaining({ id: 77 }), { includeUnsure: false, openingLines: false, listId: 'lots' });
   });
@@ -439,12 +458,15 @@ describe('sending owners to a campaign in the sending tool', () => {
     mailbox = connected;
     toolStatus = { ...toolStatus, connected: true };
     await show(<EmailSheet open organizationId="o1" listId="tax" buying="land" contactIds={['r1']} returnTo="/outreach/tax" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    await flush();
+    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await flush();
     const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
     expect(select.value).toBe('');
     await pick(select, 'new');
     await type(document.querySelector('[data-testid="new-campaign"] input')!, 'Midland sellers');
     await act(async () => button('Create').click());
-    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland sellers', false, 'land');
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland sellers', { mailboxIds: [1], warm: false }, false, 'land');
     expect(document.body.textContent).toContain('Created with one email asking to buy');
   });
 
@@ -462,6 +484,9 @@ describe('sending owners to a campaign in the sending tool', () => {
     const scheduled = jest.fn();
     await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={scheduled} />);
     await flush();
+    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await flush();
+    await flush();
     const sheet = document.body.querySelector('[data-testid="send-to-campaign"]')!;
     const select = sheet.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
     await pick(select, 'new');
@@ -471,12 +496,53 @@ describe('sending owners to a campaign in the sending tool', () => {
     await type(row.querySelector('input')!, 'Midland storage');
     await act(async () => button('Create').click());
     await flush();
-    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland storage');
+    expect(toolApi.newCampaign).toHaveBeenCalledWith('o1', 'Midland storage', { mailboxIds: [1], warm: false });
     expect((sheet.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement).value).toBe('77');
     expect(sheet.querySelector('[role="status"]')!.textContent).toBe('Created with three starter emails and 2 mailboxes.');
     await act(async () => button('Send 2 to campaign').click());
     await flush();
     expect(toolApi.push).toHaveBeenCalledWith('o1', ['r1'], { id: 77, name: 'Midland storage' }, { includeUnsure: false, openingLines: true });
     expect(scheduled).toHaveBeenCalled();
+  });
+
+  const review = async (props: Partial<React.ComponentProps<typeof EmailSheet>> = {}) => {
+    mailbox = connected;
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} {...props} />);
+    await flush();
+    await act(async () => pushCampaign!({ id: 'c1', status: 'review', followUps: [], owners: owners(), writing: 0, mailbox: { email: 'jo@gmail.com', dailyCap: 30 }, postal: 'x', footer: 'f', schedule: null }));
+    await flush();
+  };
+
+  it('emails read over here go to a new campaign, from the mailboxes picked', async () => {
+    const scheduled = jest.fn();
+    await review({ onScheduled: scheduled });
+    expect(document.querySelector('[data-testid="ramp"]')!.textContent).toContain('About 10 emails a day');
+    expect(document.querySelector('[data-testid="ramp"]')!.textContent).toContain('Goes to 15 a day on Monday, Jan 11 if few bounce');
+    const send = () => document.querySelector('[data-testid="hand-over-send"]') as HTMLButtonElement;
+    expect(send().disabled).toBe(true);
+    await type(document.querySelector('[aria-label="Campaign name"]')!, 'Apartments');
+    expect(send().textContent).toBe('Approve and send 1 person to Smartlead');
+    await act(async () => send().click());
+    await flush();
+    expect(handApi.create).toHaveBeenCalledWith('o1', 'c1', 'Apartments', { mailboxIds: [1], warm: false });
+    expect(handApi.handOver).toHaveBeenCalledWith('o1', 'c1', 88, false);
+    expect(scheduled).toHaveBeenCalledWith('1 person added to "Apartments" in Smartlead. If it isn’t running yet, start it there.');
+    expect(api.approve).not.toHaveBeenCalled();
+  });
+
+  it('an unanswered hand-over can only be tried again, and Gmail is still a choice before that', async () => {
+    await review();
+    await act(async () => button('Send from Gmail instead').click());
+    expect(document.querySelector('[data-testid="approve-emails"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="hand-over"]')).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(document.body.appendChild(document.createElement('div')));
+    handApi.check.mockResolvedValue({ count: 0, left: [], unchecked: 0, unconfirmed: { campaignId: 88, count: 2 } });
+    await review();
+    expect(document.body.textContent).toContain('hasn’t confirmed 2 people');
+    expect(document.body.textContent).not.toContain('Send from Gmail instead');
+    await act(async () => button('Try again').click());
+    expect(handApi.handOver).toHaveBeenLastCalledWith('o1', 'c1', 88, false);
   });
 });

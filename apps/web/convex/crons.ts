@@ -81,6 +81,9 @@ crons.interval("send outreach emails", { minutes: 5 }, internal.emailOutreach.se
 
 // The lookup queue starts itself (after a request, when a lookup ends); this
 // is the safety net should that chain ever break. One small read when empty.
+// What each Smartlead mailbox may send today: up a step a week, down when too many bounce (toolRamp.ts).
+crons.daily("raise sending limits", { hourUTC: 11, minuteUTC: 20 }, internal.toolRamp.daily, {});
+
 crons.interval("outreach lookup queue", { minutes: 5 }, internal.outreach.pump, {});
 // A new key or a credit refill never authorizes an owner lookup. Retry runs
 // start from the staff review actions in Outreach, not a periodic scanner.

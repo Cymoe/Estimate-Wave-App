@@ -13,6 +13,7 @@ import { callOk } from "./lib/ownerText";
 import { fileThread, momentsOf, threadOf, type Due } from "./lib/ownerThread";
 import { seenAs } from "./lib/ownersSeen";
 import { requirePro } from "./outreach";
+import { inCampaign } from "./toolCampaigns";
 
 const PAGE_MAX = 500;
 const DAY_MS = 86_400_000;
@@ -61,9 +62,10 @@ export const thread = query({
     const asked = await Promise.all(numbers.map(async ([n]) => (await ctx.db.query("doNotCall").withIndex("by_phone", (q) => q.eq("phone", n)).collect()).some((r) => r.list === "asked")));
     const stopped = asked.some(Boolean);
     const optedOut = c.email?.state === "opted_out";
-    // Emails on their way or stuck, as their sheet has always shown.
+    // Emails on their way or stuck, as their sheet has always shown; and those Smartlead has still to send.
+    const leads = (await ctx.db.query("sendLeads").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect()).filter((l) => (l.state === "queued" || l.state === "sent") && !l.pausedAt);
     const coming = (await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect())
-      .filter((e) => ["scheduled", "waiting", "paused", "failed", "sending"].includes(e.status))
+      .filter((e) => ["scheduled", "waiting", "paused", "failed", "sending"].includes(e.status) || (e.status === "handed" && leads.some((l) => l.batchId === e.campaignId && e.step >= (l.sent ?? 0))))
       .map((e) => ({ id: e._id, subject: e.step === 0 ? e.subject : `Follow-up ${e.step}`, status: e.status, sendAt: e.sendAt, error: e.error }));
     return {
       name: seen.name,
@@ -75,6 +77,8 @@ export const thread = query({
       phones: stopped ? [] : numbers.filter(([, p]) => callOk(p)).slice(0, 3).map(([number, p]) => ({ number, mobile: p.type === "mobile" })),
       email: optedOut ? undefined : (seen.emails ?? []).find((e) => e.verified !== false)?.email,
       stopped, optedOut,
+      /** Asked to stop, but Smartlead hasn't taken them out yet. */
+      stillInCampaign: (stopped || optedOut) && leads.length > 0,
       dueAt: row?.dueAt,
       dueWhy: row?.dueWhy,
       coming,
@@ -94,9 +98,10 @@ async function leaveAlone(ctx: MutationCtx, c: Doc<"outreachContacts">, by: Id<"
     email: { ...(c.email?.replyText ? { replyText: c.email.replyText } : {}), state: "opted_out", at: now },
     updatedAt: now,
   });
-  // The sending tool goes on by itself: the app can't take someone out of a campaign there.
-  const inTool = await ctx.db.query("sendLeads").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect();
-  return inTool.some((l) => l.state === "queued" || l.state === "sent");
+  // Smartlead goes on by itself, so they're taken out of its campaigns too. Until that works their page says so.
+  const going = await inCampaign(ctx, c._id);
+  if (going) await ctx.scheduler.runAfter(0, internal.toolCampaigns.leave, { contactId: c._id });
+  return going;
 }
 
 /** Something that happened away from the app: a call, a text from them, or a note. */

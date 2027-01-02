@@ -115,6 +115,7 @@ function Person({ organizationId, contactId, now, onBack }: { organizationId: st
             <p className="text-sm text-gray-400">{[thread.person !== thread.name && thread.person, thread.address].filter(Boolean).join(' · ')}</p>
             {thread.note && <p className="whitespace-pre-line text-sm text-gray-300">{thread.note}</p>}
             {(thread.stopped || thread.optedOut) && <p className="text-sm text-amber-300">{thread.stopped ? 'They asked you to stop. Don’t call or text them.' : 'They unsubscribed from your emails.'}</p>}
+            {thread.stillInCampaign && <p className="text-sm text-amber-300">Not out of Smartlead yet. If this stays here, pause them there yourself.</p>}
             <div className="flex flex-wrap gap-2">
               {thread.phones[0] && <a className={quiet} href={`tel:+1${thread.phones[0].number}`}><Phone className="h-4 w-4" aria-hidden />Call {shown(thread.phones[0].number)}</a>}
               {text && <a className={quiet} href={`sms:+1${text.number}`}><MessageSquare className="h-4 w-4" aria-hidden />Text</a>}
@@ -129,7 +130,7 @@ function Person({ organizationId, contactId, now, onBack }: { organizationId: st
               return 'Saved.';
             }
             const r = await conversationsAPI.add(organizationId, contactId, { ...m, kind: m.kind });
-            return !m.stop ? 'Saved.' : r.stillInCampaign ? 'Saved. Texts and emails from here are off. They’re also in a Smartlead campaign: take them out there too.' : 'Saved. Texts, emails and letters to them are off.';
+            return !m.stop ? 'Saved.' : r.stillInCampaign ? 'Saved. Texts and emails from here are off. They’re being taken out of Smartlead too.' : 'Saved. Texts, emails and letters to them are off.';
           })} />
           {status && <p role="status" className="text-sm text-emerald-300">{status}</p>}
           <Moments thread={thread} onRemove={busy ? undefined : (m) => void work(async () => (m.text ? await ownerTextsAPI.undoSent(organizationId, m.text) : await conversationsAPI.remove(organizationId, m.log!), 'Removed.'))} />

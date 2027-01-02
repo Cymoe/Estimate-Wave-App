@@ -70,7 +70,7 @@ async function lastMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"orga
   const all = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
   return all.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0] ?? null;
 }
-const optedOut = async (ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, email: string) =>
+export const optedOut = async (ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, email: string) =>
   Boolean(await ctx.db.query("emailOptOuts").withIndex("by_organization_and_email", (q) => q.eq("organizationId", organizationId).eq("email", email.toLowerCase())).first());
 
 /** How many emails each Central day already has from the company: what's booked and what went. */
@@ -576,7 +576,7 @@ function withListContext(contact: Doc<"outreachContacts">, context?: ListContext
 }
 
 /** A parcel might change hands, be developed or leave the list while a draft or follow-up waits. */
-async function stillLand(ctx: QueryCtx, email: Doc<"outreachEmails">, contact?: Doc<"outreachContacts">) {
+export async function stillLand(ctx: QueryCtx, email: Doc<"outreachEmails">, contact?: Doc<"outreachContacts">) {
   const context = email.listContext;
   if (!context?.land) return true;
   const list = await ctx.db.get(context.listId);
@@ -738,7 +738,7 @@ export const doneDrafting = internalMutation({
   },
 });
 
-async function campaignOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, campaignId: Id<"emailCampaigns">) {
+export async function campaignOf(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">, campaignId: Id<"emailCampaigns">) {
   const campaign = await ctx.db.get(campaignId);
   if (!campaign || campaign.organizationId !== organizationId) fail("NOT_FOUND", "No such email batch");
   return campaign;
@@ -828,7 +828,8 @@ async function dropFromCampaign(ctx: MutationCtx, campaignId: Id<"emailCampaigns
   let sent = false;
   for (const e of await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect()) {
     if (e.campaignId !== campaignId) continue;
-    if (e.status === "sent") sent = true;
+    // Handed over, it is Smartlead's: taking it out here would only hide it.
+    if (e.status === "sent" || e.status === "handed") sent = true;
     else if (e.status !== "cancelled" && e.status !== "failed") await ctx.db.patch(e._id, { status: "cancelled" });
   }
   const c = await ctx.db.get(contactId);

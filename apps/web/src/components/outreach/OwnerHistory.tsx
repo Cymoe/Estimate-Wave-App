@@ -13,6 +13,7 @@ const coming = (e: OwnerThread['coming'][number]) =>
   e.status === 'scheduled' ? `Goes ${day(e.sendAt)}`
   : e.status === 'sending' ? 'Going now'
   : e.status === 'waiting' ? 'Waits for the first email'
+  : e.status === 'handed' ? 'Smartlead sends it'
   : e.status === 'paused' ? 'Held: Gmail isn’t connected'
   : `Didn’t send: ${e.error ?? 'Gmail refused it'}`;
 

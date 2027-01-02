@@ -1970,7 +1970,7 @@ export type MailboxInfo = {
   replies: boolean;
   today: number;
 };
-export type EmailStatus = 'draft' | 'waiting' | 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'paused';
+export type EmailStatus = 'draft' | 'waiting' | 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'paused' | 'handed';
 export type CampaignEmail = { id: string; step: number; subject: string; body: string; status: EmailStatus; writing: boolean; sendAt?: number; sentAt?: string; error?: string };
 export type EmailCampaign = {
   id: string;
@@ -2035,11 +2035,29 @@ export type ToolPush = {
   more: number;
 };
 
+/** The mailboxes a new campaign sends from, and whether new ones are warmed up already. */
+export type ToolFrom = { mailboxIds: number[]; warm: boolean };
+export type ToolMailbox = { id: number; email: string; mine: boolean };
+export type HandOverCheck = { count: number; left: string[]; unchecked: number; unconfirmed: { campaignId: number; count: number } | null };
+export type ToolRamp = { mailboxes: Array<{ email: string; perDay: number; note?: string; pending: boolean }>; perDay: number; held: boolean; next: { at: string; perDay: number } | null; top: number };
+
+/** Emails written here and sent by the tool (convex/toolCampaigns.ts), and how many a day it may send (toolRamp.ts). */
+export const toolCampaignsAPI = {
+  check: (organizationId: string, batchId: string, includeUnsure: boolean): Promise<HandOverCheck> => run('query', api.toolCampaigns.check, { organizationId, batchId, includeUnsure }),
+  campaigns: (organizationId: string, batchId: string): Promise<Array<{ id: number; name: string }>> => run('query', api.toolCampaigns.forBatch, { organizationId, batchId }),
+  mailboxes: (organizationId: string): Promise<ToolMailbox[]> => run('action', api.toolCampaigns.mailboxes, { organizationId }),
+  create: (organizationId: string, batchId: string, name: string, from: ToolFrom): Promise<{ id: number; name: string }> => run('action', api.toolCampaigns.create, { organizationId, batchId, name, ...from }),
+  handOver: (organizationId: string, batchId: string, campaignId: number, includeUnsure: boolean): Promise<{ sent: number; refused: number; problem?: string }> => run('action', api.toolCampaigns.handOver, { organizationId, batchId, campaignId, includeUnsure }),
+  watchRamp: (organizationId: string, onUpdate: (r: ToolRamp | null) => void, onError?: (e: APIError) => void) => watchOn(api.toolRamp.status, { organizationId }, onUpdate, onError),
+  hold: (organizationId: string, held: boolean): Promise<null> => run('mutation', api.toolRamp.hold, { organizationId, held }),
+  pause: (organizationId: string): Promise<{ paused: number }> => run('action', api.toolRamp.pause, { organizationId }),
+};
+
 /** Outreach email through the sending tool (convex/sendingTool.ts): the campaigns there, and sending owners to one. */
 export const sendingToolAPI = {
   status: (organizationId: string): Promise<ToolStatus> => run('query', api.sendingTool.status, { organizationId }),
   campaigns: (organizationId: string): Promise<ToolCampaign[]> => run('action', api.sendingTool.campaigns, { organizationId }),
-  newCampaign: (organizationId: string, name: string, land = false, buying?: Buying): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, defined({ organizationId, name, land: land || undefined, buying })),
+  newCampaign: (organizationId: string, name: string, from: ToolFrom, land = false, buying?: Buying): Promise<{ id: number; name: string; mailboxes: number; todo: string[] }> => run('action', api.sendingTool.newCampaign, defined({ organizationId, name, land: land || undefined, buying, ...from })),
   check: (organizationId: string, contactIds: string[], includeUnsure: boolean): Promise<ToolCheck> => run('query', api.sendingTool.check, { organizationId, contactIds, includeUnsure }),
   push: (organizationId: string, contactIds: string[], campaign: { id: number; name: string }, opts: { includeUnsure: boolean; openingLines: boolean; listId?: string }): Promise<ToolPush> =>
     run('action', api.sendingTool.push, { organizationId, contactIds, campaignId: campaign.id, campaignName: campaign.name, ...opts }),
@@ -2052,6 +2070,7 @@ export type OwnerThread = {
   email?: string;
   stopped: boolean;
   optedOut: boolean;
+  stillInCampaign?: boolean;
   dueAt?: string;
   dueWhy?: 'reply' | 'callback';
   coming: Array<{ id: string; subject: string; status: EmailStatus; sendAt?: number; error?: string }>;

@@ -161,7 +161,7 @@ describe("sending owners to a campaign", () => {
     expect(await co.as.query(api.sendingTool.status, { organizationId: org })).toMatchObject({ connected: true, tool: "Smartlead" });
     expect(await co.as.action(api.sendingTool.campaigns, { organizationId: org })).toEqual([{ id: 6, name: "Shopping centers", status: "DRAFTED" }]);
 
-    const made = await co.as.action(api.sendingTool.newCampaign, { organizationId: org, name: " Midland offices " });
+    const made = await co.as.action(api.sendingTool.newCampaign, { organizationId: org, name: " Midland offices ", mailboxIds: [1, 2], warm: true });
     expect(made).toEqual({ id: 77, name: "Midland offices", mailboxes: 2, todo: [] });
     const of = (re: RegExp) => calls.find((c) => re.test(c.path))!;
     expect(of(/create$/).body).toEqual({ name: "Midland offices" });
@@ -314,7 +314,7 @@ describe("a new campaign when a step fails", () => {
     );
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const made = await co.as.action(api.sendingTool.newCampaign, { organizationId: co.organizationId, name: "Offices" });
-    expect(made).toEqual({ id: 77, name: "Offices", mailboxes: 0, todo: ["Set its sending days and hours"] });
+    expect(made).toEqual({ id: 77, name: "Offices", mailboxes: 0, todo: ["Set its sending days and hours", "Add your mailboxes to it"] });
     expect(calls.some((c) => /sequences$/.test(c.path))).toBe(true);
     expect(await t.run(async (ctx) => (await ctx.db.query("sendCampaigns").collect()).length)).toBe(1);
     // The key never shows in what's logged.
