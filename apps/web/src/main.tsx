@@ -9,6 +9,7 @@ import "./index.css";
 import "./styles/light-theme.css";
 import "./components/outreach/inbox.css";
 import "./components/outreach/campaigns.css";
+import "./components/outreach/smartlead.css";
 
 guardNumberInputsFromWheel();
 

@@ -2489,7 +2489,17 @@ type InboxSummary = import('convex/server').FunctionReturnType<typeof api.inbox.
 type ReviewPlan = import('../components/outreach/campaignPlan').Plan;
 type DraftInput = import('../components/outreach/campaignPlan').PlanInput;
 
+type MailboxSnapshot = import('../components/outreach/smartleadPlan').MailboxSnapshot;
+type ConnectionResult = import('../components/outreach/smartleadPlan').ConnectionResult;
 export const inboxAPI = {
+  mailboxSnapshot: (organizationId: string, update: (snapshot: MailboxSnapshot) => void, error: () => void) =>
+    watchOn(api.inboxSmartlead.status, { organizationId }, update, error),
+  connectSmartlead: (organizationId: string, revision: number, key: string, emails: string[]) =>
+    run<ConnectionResult>('action', api.inboxSmartlead.connect, { organizationId, revision, key, emails }),
+  refreshSmartlead: (organizationId: string, revision: number) =>
+    run<ConnectionResult>('action', api.inboxSmartlead.refresh, { organizationId, revision }),
+  disconnectSmartlead: (organizationId: string, revision: number) =>
+    run<ConnectionResult>('mutation', api.inboxSmartlead.disconnect, { organizationId, revision }),
   findNumbers: (organizationId: string, data: { accountSid: string; token: string }) =>
     run<{ ok: boolean; message: string; numbers: string[] }>('action', api.inboxPhone.findNumbers, { ...data, organizationId }),
   plans: (organizationId: string, listId: string, update: (plans: ReviewPlan[]) => void, error: () => void) =>

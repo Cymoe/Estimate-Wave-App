@@ -20,16 +20,21 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { SmartleadPanel } from './SmartleadPanel';
+import { senderIssue, type SmartleadContext } from './smartleadPlan';
 import type { Overview, Thread } from './Inbox';
 import {
+  address,
   hold,
   invalid,
+  invalidPersonal,
   latestInbound,
   newPlan,
   personalize,
   stepFor,
   type Book,
   type Channel,
+  type Personal,
   type Plan,
   type PlanInput,
   type Step,
@@ -60,14 +65,41 @@ type Props = {
   onBack?: () => void;
   more?: ReactNode;
   sample?: boolean;
+  smartlead?: SmartleadContext;
+  showMailboxes?: boolean;
 };
 function strip(plan: PlanInput): PlanInput {
-  const { id, name, revision, contactIds, steps } = plan;
-  return { ...(id ? { id } : {}), name, revision, contactIds, steps };
+  const { id, name, revision, contactIds, steps, delivery, personal } = plan;
+  return {
+    ...(id ? { id } : {}),
+    name,
+    revision,
+    contactIds,
+    steps,
+    ...(delivery ? { delivery } : {}),
+    ...(personal?.length ? { personal } : {}),
+  };
 }
 
-export function Campaigns({ book, books, business, sender, rows, overview, plans, onSave, onList, onOpen, onBack, more, sample }: Props) {
+export function Campaigns({
+  book,
+  books,
+  business,
+  sender,
+  rows,
+  overview,
+  plans,
+  onSave,
+  onList,
+  onOpen,
+  onBack,
+  more,
+  sample,
+  smartlead,
+  showMailboxes,
+}: Props) {
   const [plan, setPlan] = useState<PlanInput>(() => (plans[0] ? strip(plans[0]) : newPlan(rows, plans)));
+  const [showSenders, setShowSenders] = useState(!!sample && !!showMailboxes);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -75,7 +107,7 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
   const [index, setIndex] = useState(0);
   const [term, setTerm] = useState('');
   const [focus, setFocus] = useState('');
-  const [mode, setMode] = useState<'edit' | 'preview' | 'draft'>('preview');
+  const [mode, setMode] = useState<'edit' | 'preview' | 'draft' | 'personal'>('preview');
   const [drawer, setDrawer] = useState(false);
   const [add, setAdd] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -92,9 +124,19 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
   const incoming = current && latestInbound(current);
   const currentPlan = plans.find((p) => p.id === plan.id);
   const stale = currentPlan && currentPlan.revision > plan.revision;
-  const problem = invalid(plan, plans, chosen);
+  const mailboxIssue = smartlead && senderIssue(plan.delivery, smartlead.snapshot);
+  const problem = invalid(plan, plans, chosen) || mailboxIssue;
   const Icon = icons[step.channel];
   const text = (msg: string) => (current ? personalize(msg, current, business, sender) : msg);
+
+  const personal = plan.personal || [];
+  const forStep = personal.filter((p) => p.step === index);
+  const copy = forStep.find((p) => p.contactId === current?.id);
+  const recipient = address(current);
+  const changed = copy && (!recipient || copy.to.trim().toLowerCase() !== recipient);
+  const selectedEmail = step.channel === 'email' && !locked && current && plan.contactIds.includes(current.id);
+  const canEdit = selectedEmail && recipient && !changed && (copy || personal.length < 100);
+  const editing = mode === 'personal' && copy && canEdit && current.id === focus;
 
   useEffect(() => {
     if (renaming) rename.current?.focus();
@@ -126,13 +168,59 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
     setRenaming(!p);
   }
   function edit(changes: Partial<PlanInput>) {
-    setPlan({ ...plan, ...changes });
+    const next = { ...plan, ...changes };
+    if (changes.contactIds && personal.length) {
+      next.personal = personal.filter((p) => next.contactIds.includes(p.contactId));
+      if (
+        next.personal.length < personal.length &&
+        !window.confirm('Remove the personalized emails for the contacts leaving this draft?')
+      )
+        return;
+    }
+    setPlan(next);
     setDirty(true);
     setNotice('');
     setError('');
   }
   function update(changes: Partial<Step>) {
-    edit({ steps: plan.steps.map((s, i) => (i === index ? { ...s, ...changes } : s)) });
+    const steps = plan.steps.map((s, i) => (i === index ? { ...s, ...changes } : s));
+    if (step.channel === 'email' && steps[index].channel !== 'email') replaceEmail(steps, false);
+    else edit({ steps });
+  }
+  function replaceEmail(steps: Step[], removed: boolean) {
+    const clearDelivery = plan.delivery && !steps.some((s) => s.channel === 'email');
+    const losses = [forStep.length && 'personalized emails for this step', clearDelivery && 'mailbox selection and ramp'].filter(
+      Boolean,
+    );
+    if (losses.length && !window.confirm('Remove the ' + losses.join(' and ') + ' from this draft?')) return;
+    // Never let an edit follow the next step into a vacated slot.
+    edit({
+      steps,
+      personal: personal.filter((p) => p.step !== index).map((p) => (removed && p.step > index ? { ...p, step: p.step - 1 } : p)),
+      ...(clearDelivery ? { delivery: undefined } : {}),
+    });
+    if (removed) setIndex(Math.max(0, index - 1));
+  }
+  function writeCopy(wording: Pick<Personal, 'subject' | 'body'>) {
+    if (!canEdit || busy) return;
+    const item = { ...wording, contactId: current.id, step: index, to: recipient };
+    edit({ personal: copy ? personal.map((p) => (p === copy ? item : p)) : [...personal, item] });
+  }
+  function openCopy(useDraft = false) {
+    if (!canEdit || busy) return;
+    if (useDraft && draft) {
+      if (copy && !window.confirm('Replace this personalized email with a copy of the saved email?')) return;
+      writeCopy({ subject: draft.subject || text(step.subject), body: draft.body });
+    } else if (!copy) {
+      writeCopy({ subject: text(step.subject), body: text(step.body) });
+    }
+    setFocus(current.id);
+    setMode('personal');
+  }
+  function revertCopy() {
+    if (busy || !window.confirm('Discard this personalized email and use the shared template?')) return;
+    edit({ personal: personal.filter((p) => p !== copy) });
+    setMode('preview');
   }
   function append(channel: Channel) {
     const day = Math.min(30, plan.steps[plan.steps.length - 1].day + 2);
@@ -142,11 +230,13 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
     setAdd(false);
   }
   function toggle(row: Thread) {
-    edit({ contactIds: plan.contactIds.includes(row.id) ? plan.contactIds.filter((id) => id !== row.id) : plan.contactIds.concat(row.id) });
+    edit({
+      contactIds: plan.contactIds.includes(row.id) ? plan.contactIds.filter((id) => id !== row.id) : plan.contactIds.concat(row.id),
+    });
   }
   function choose(row: Thread) {
     setFocus(row.id);
-    if (mode === 'draft') setMode('preview');
+    if (mode === 'draft' || mode === 'personal') setMode('preview');
     setDrawer(false);
   }
   async function save() {
@@ -207,11 +297,41 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
             ))}
           </select>
         </label>
-        <button className="wc-btn wc-new" disabled={busy} onClick={() => load()}>
+        {smartlead && (
+          <button
+            className="wc-btn sl-launch"
+            aria-haspopup="dialog"
+            aria-label="Smartlead"
+            disabled={busy}
+            onClick={() => setShowSenders(true)}
+          >
+            <Mail /> Smartlead
+            {mailboxIssue ? <AlertCircle /> : plan.delivery && <span className="sl-count">{plan.delivery.mailboxIds.length}</span>}
+          </button>
+        )}
+        <button aria-label="New campaign" className="wc-btn wc-new" disabled={busy} onClick={() => load()}>
           <Plus />
-          New campaign
+          <span>
+            New<span className="sl-long"> campaign</span>
+          </span>
         </button>
       </header>
+      {smartlead && showSenders && (
+        <SmartleadPanel
+          business={business}
+          plan={plan}
+          context={smartlead}
+          sample={sample}
+          onApply={(delivery) => {
+            edit({ delivery });
+            setShowSenders(false);
+            setNotice(
+              delivery ? 'Ramp applied. Save the draft to keep it.' : 'Mailbox plan removed. Save the draft to keep this change.',
+            );
+          }}
+          onClose={() => setShowSenders(false)}
+        />
+      )}
       <div className="wc-main">
         <aside>
           <div className="wc-sideset">
@@ -224,7 +344,12 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
             </div>
             <label className="wc-search">
               <Search />
-              <input placeholder="Search contacts" aria-label="Search contacts" value={term} onChange={(e) => setTerm(e.target.value)} />
+              <input
+                placeholder="Search contacts"
+                aria-label="Search contacts"
+                value={term}
+                onChange={(e) => setTerm(e.target.value)}
+              />
             </label>
             <div className="wc-between">
               <span>{rows.length} loaded</span>
@@ -365,11 +490,23 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
             )}
           </div>
           <div className="wc-scroll">
+            {mailboxIssue && smartlead?.snapshot !== undefined && (
+              <div className="wc-alert">
+                <AlertCircle />
+                {mailboxIssue}
+                <button onClick={() => setShowSenders(true)} disabled={busy}>
+                  Review mailboxes
+                </button>
+              </div>
+            )}
             {held.length > 0 && (
               <div className="wc-alert">
                 <AlertCircle />
                 {held.length} on hold.{' '}
-                <button disabled={busy} onClick={() => edit({ contactIds: plan.contactIds.filter((id) => !held.some((r) => r.id === id)) })}>
+                <button
+                  disabled={busy}
+                  onClick={() => edit({ contactIds: plan.contactIds.filter((id) => !held.some((r) => r.id === id)) })}
+                >
                   Remove from draft
                 </button>
               </div>
@@ -382,7 +519,10 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
                 ) : (
                   <>
                     {missing} no longer on this list.{' '}
-                    <button disabled={busy} onClick={() => edit({ contactIds: plan.contactIds.filter((id) => rows.some((r) => r.id === id)) })}>
+                    <button
+                      disabled={busy}
+                      onClick={() => edit({ contactIds: plan.contactIds.filter((id) => rows.some((r) => r.id === id)) })}
+                    >
                       Remove missing contacts
                     </button>
                   </>
@@ -436,8 +576,7 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
                       onClick={() => {
                         const steps = plan.steps.filter((_, i) => i !== index);
                         steps[0] = { ...steps[0], day: 1 };
-                        edit({ steps });
-                        setIndex(Math.max(0, index - 1));
+                        replaceEmail(steps, true);
                       }}
                     >
                       <Trash2 />
@@ -455,6 +594,9 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
                   {step.channel === 'call' ? 'Call script' : 'Message'}
                   <textarea rows={6} maxLength={2000} value={step.body} onChange={(e) => update({ body: e.target.value })} />
                 </label>
+                {!!forStep.length && (
+                  <small>This changes the shared template. {forStep.length} personalized emails keep their own wording.</small>
+                )}
                 <small>Personalize with {['{{contact}}', '{{company}}', '{{sender}}', '{{business}}'].join(', ')}.</small>
               </fieldset>
             ) : current ? (
@@ -487,11 +629,60 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
                     {draft?.subject && <b>{draft.subject}</b>}
                     <p>{draft?.body || 'The saved draft is no longer available.'}</p>
                     <small>Latest saved email from this conversation. This campaign does not change it.</small>
+                    {canEdit && draft && (
+                      <button disabled={busy} onClick={() => openCopy(true)}>
+                        Use saved email
+                      </button>
+                    )}
                   </>
+                ) : changed ? (
+                  <>
+                    <p className="wc-warn">The email address changed. This personal copy is on hold.</p>
+                    <button disabled={busy} onClick={revertCopy}>
+                      Revert to template
+                    </button>
+                  </>
+                ) : editing && copy ? (
+                  <fieldset disabled={busy} className="wc-edit">
+                    <small>Only this contact · Confirm the address and final wording.</small>
+                    <label>
+                      Personal subject
+                      <input
+                        value={copy.subject}
+                        maxLength={150}
+                        onChange={(e) => writeCopy({ subject: e.target.value, body: copy.body })}
+                      />
+                    </label>
+                    <label>
+                      Personal message
+                      <textarea
+                        value={copy.body}
+                        rows={6}
+                        maxLength={2000}
+                        onChange={(e) => writeCopy({ subject: copy.subject, body: e.target.value })}
+                      />
+                    </label>
+                    {invalidPersonal(copy) && <small className="wc-warn">{invalidPersonal(copy)}</small>}
+                    <div className="wc-between" style={{ flexWrap: 'wrap' }}>
+                      {draft && <button onClick={() => openCopy(true)}>Use saved email</button>}
+                      <button onClick={revertCopy}>Revert to template</button>
+                    </div>
+                  </fieldset>
                 ) : (
                   <>
-                    {step.channel === 'email' && <b>{text(step.subject)}</b>}
-                    <p>{text(step.body)}</p>
+                    {step.channel === 'email' && <b>{copy ? copy.subject : text(step.subject)}</b>}
+                    <p>{copy ? copy.body : text(step.body)}</p>
+                    {selectedEmail &&
+                      (canEdit ? (
+                        <button disabled={busy} onClick={() => openCopy()}>
+                          <Pencil />
+                          {copy ? 'Edit personal email' : 'Personalize'}
+                        </button>
+                      ) : (
+                        <small>
+                          {recipient ? 'This draft has 100 personalized emails.' : 'A valid email address is required to personalize.'}
+                        </small>
+                      ))}
                   </>
                 )}
               </div>
@@ -543,7 +734,14 @@ export function Campaigns({ book, books, business, sender, rows, overview, plans
                 </span>
               ) : (
                 <span>
-                  {chosen.length} selected · {plan.steps.length} {plan.steps.length === 1 ? 'step' : 'steps'} · No delivery scheduled
+                  {chosen.length} selected · {plan.steps.length} {plan.steps.length === 1 ? 'step' : 'steps'}
+                  {plan.delivery && !mailboxIssue && (
+                    <>
+                      {' '}
+                      · {plan.delivery.mailboxIds.length} {plan.delivery.mailboxIds.length === 1 ? 'mailbox' : 'mailboxes'}
+                    </>
+                  )}
+                  {' · '}No delivery scheduled
                 </span>
               )}
             </div>

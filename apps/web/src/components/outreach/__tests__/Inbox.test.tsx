@@ -6,7 +6,7 @@ import { CampaignRoute, InboxLink, InboxView } from '../InboxView';
 import { inboxAPI, outreachAPI } from '../../../lib/api';
 
 jest.mock('../../../lib/api', () => ({
-  inboxAPI: { available: jest.fn(), overview: jest.fn(), page: jest.fn(), manage: jest.fn(), plans: jest.fn() },
+  inboxAPI: { available: jest.fn(), overview: jest.fn(), page: jest.fn(), manage: jest.fn(), plans: jest.fn(), mailboxSnapshot: jest.fn() },
   outreachAPI: { lists: jest.fn() },
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,6 +124,7 @@ test('a direct campaign link checks the company before even loading list names a
   expect(outreachAPI.lists).toHaveBeenCalledWith('pinned');
   expect(host.querySelector('[role="alert"]')).toBeTruthy();
   expect(inboxAPI.plans).not.toHaveBeenCalled();
+  expect(inboxAPI.mailboxSnapshot).not.toHaveBeenCalled();
   expect(inboxAPI.page).not.toHaveBeenCalled();
 });
 
@@ -134,6 +135,10 @@ test('campaigns subscribe to the selected active list and release subscriptions 
     { id: 'store', title: 'My list' },
     { id: 'archived', title: 'Inactive list', archived: true },
   ] as unknown as Awaited<ReturnType<typeof outreachAPI.lists>>);
+  jest.mocked(inboxAPI.mailboxSnapshot).mockImplementationOnce((_org, update) => {
+    update({ revision: 0, connected: false, mailboxes: [] });
+    return stop;
+  });
   jest.mocked(inboxAPI.plans).mockImplementationOnce((_org, _list, update) => {
     update([]);
     return stop;
@@ -158,5 +163,6 @@ test('campaigns subscribe to the selected active list and release subscriptions 
   expect(host.textContent).toContain('Sending off');
   expect(inboxAPI.manage).not.toHaveBeenCalled();
   await render(null);
-  expect(stop).toHaveBeenCalledTimes(3);
+  expect(inboxAPI.mailboxSnapshot).toHaveBeenCalledWith('pinned', expect.any(Function), expect.any(Function));
+  expect(stop).toHaveBeenCalledTimes(4);
 });

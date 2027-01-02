@@ -1,8 +1,19 @@
+import { validEmail } from '../../../convex/lib/individualProviders';
 import type { Thread } from './Inbox';
 
 export type Channel = 'call' | 'email' | 'text';
 export type Step = { channel: Channel; day: number; subject: string; body: string };
-export type PlanInput = { id?: string; name: string; contactIds: string[]; steps: Step[]; revision: number };
+export type Delivery = { revision: number; mailboxIds: number[]; start: number; increase: number; cap: number };
+export type Personal = { contactId: string; step: number; to: string; subject: string; body: string };
+export type PlanInput = {
+  id?: string;
+  name: string;
+  contactIds: string[];
+  steps: Step[];
+  revision: number;
+  delivery?: Delivery;
+  personal?: Personal[];
+};
 export type Plan = PlanInput & { id: string; updatedAt: string };
 export type Book = { id: string; title: string };
 
@@ -65,6 +76,18 @@ export function personalize(message: string, row: Thread, business: string, send
   return message.replace(/{{(company|contact|business|sender)}}/g, (_, key: keyof typeof values) => values[key] || '[name needed]');
 }
 
+export function address(row?: Thread) {
+  return validEmail(row?.email || '') || '';
+}
+
+export function invalidPersonal(item: Personal) {
+  if (!item.subject.trim() || item.subject.length > 150 || /[\r\n\u2028\u2029]/.test(item.subject))
+    return 'Use a single-line subject of 1–150 characters.';
+  if (!item.body.trim() || item.body.length > 2000) return 'Use a message of 1–2,000 characters.';
+  if ([item.subject, item.body].some((s) => /{{|}}|\[name needed\]/i.test(s))) return 'Replace the placeholders with final wording.';
+  return '';
+}
+
 export function invalid(plan: PlanInput, plans: Plan[], audience: Thread[]) {
   if (!plan.id && plans.length >= 50) return 'This list has 50 drafts. Edit an existing one.';
   if (!plan.name.trim()) return 'Name the campaign.';
@@ -74,6 +97,20 @@ export function invalid(plan: PlanInput, plans: Plan[], audience: Thread[]) {
   if (plan.contactIds.length > 100) return 'Select up to 100 contacts.';
   if (audience.length !== plan.contactIds.length) return 'Some contacts are missing. Load more or remove unavailable contacts.';
   if (audience.some(hold)) return 'Remove the contacts on hold before saving.';
+  if (plan.delivery && !plan.steps.some((s) => s.channel === 'email')) return 'Add an email step for the selected mailboxes.';
+  if ((plan.personal?.length ?? 0) > 100) return 'Keep at most 100 personalized emails in this draft.';
+  if (plan.delivery || plan.personal?.length) {
+    const addresses = audience.map((r) => r.email?.trim().toLowerCase()).filter(Boolean);
+    if (new Set(addresses).size !== addresses.length) return 'Select only one contact per email address.';
+  }
+  for (const item of plan.personal || []) {
+    const recipient = audience.find((r) => r.id === item.contactId);
+    const issue =
+      !recipient || !address(recipient) || address(recipient) !== item.to.trim().toLowerCase()
+        ? 'The email address changed. Revert to the template before personalizing again.'
+        : invalidPersonal(item);
+    if (issue) return [recipient?.name, 'step ' + (item.step + 1), issue].join(' · ');
+  }
   for (const [i, step] of plan.steps.entries()) {
     if (!Number.isInteger(step.day) || step.day < 1 || step.day > 30 || (!i && step.day !== 1) || (i && step.day < plan.steps[i - 1].day))
       return 'Start on day 1 and keep steps in order through day 30.';

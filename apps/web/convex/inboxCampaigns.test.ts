@@ -254,6 +254,16 @@ test("a full 100-contact audience can be saved, while 101 contacts are rejected"
       }),
     ),
   );
+  // Each message is within the character limit, but the combined encoded
+  // payload would leave insufficient room for the document envelope.
+  const large = ids.map((contactId, i) => ({
+    contactId,
+    to: "person" + i + "@example.test",
+    step: 1,
+    subject: "Sample",
+    body: "Example" + "\u0001".repeat(1400),
+  }));
+  await expect(as.mutation(campaign.save, { ...draft, contactIds: ids, personal: large })).rejects.toThrow(/too much saved copy/);
   const full = await as.mutation(campaign.save, { ...draft, contactIds: ids });
   expect(full.contactIds).toEqual(ids);
   await expect(as.mutation(campaign.save, { ...draft, contactIds: [...ids, ...draft.contactIds] })).rejects.toThrow(/100/);
@@ -332,4 +342,193 @@ test("an incoming reply before saving or a completed conversation holds the cont
   );
   await expect(as.mutation(campaign.save, edited)).rejects.toThrow(/on hold/);
   expect(await get()).toEqual([initial]);
+});
+
+const ramp = { revision: 3, mailboxIds: [41, 42], start: 5, increase: 5, cap: 20 };
+const copy = {
+  step: 1,
+  to: "office@example.test",
+  subject: "Vendor list at the office",
+  body: "Hi Sam,\n\nWho reviews vendor paperwork?",
+};
+
+async function withMailboxes() {
+  const data = await fixture();
+  const {
+    t,
+    scope: { organizationId },
+    userId,
+    contactId,
+  } = data;
+  vi.stubEnv("MAILBOX_KEY", btoa("x".repeat(32)));
+  const connection = await t.run(async ({ db }) => {
+    const mailboxId = await db.insert("mailboxes", {
+      organizationId,
+      userId,
+      email: "owner@example.test",
+      dailyCap: 5,
+      connectedAt: at,
+      refreshTokenEnc: "fixture",
+    });
+    return db.insert("inboxSmartleadConnections", {
+      organizationId,
+      userId,
+      mailboxId,
+      revision: 3,
+      keyEnc: "fixture",
+      checkedAt: new Date().toISOString(),
+      mailboxes: [
+        { id: 41, email: "west@example.test", cap: 25, active: true },
+        { id: 42, email: "east@example.test", cap: 20, active: true },
+        { id: 43, email: "off@example.test", cap: 30, active: false },
+      ],
+    });
+  });
+  return { ...data, connection, personal: [{ ...copy, contactId }] };
+}
+
+test("a mailbox selection, ramp and exact individual email round trip as a private draft only", async () => {
+  const { t, as, draft, connection, personal, get } = await withMailboxes();
+  const snapshot = () =>
+    t.run(async ({ db }) => ({
+      connection: await db.get(connection),
+      mailboxes: await db.query("mailboxes").collect(),
+      emails: await db.query("outreachEmails").collect(),
+      toolLeads: await db.query("sendLeads").collect(),
+      jobs: await db.system.query("_scheduled_functions").collect(),
+    }));
+  const before = await snapshot();
+  const input = { ...draft, delivery: ramp, personal };
+  const saved = await as.mutation(campaign.save, input);
+  expect(saved).toMatchObject({ personal, delivery: ramp, revision: 1 });
+  expect(await as.mutation(campaign.save, input)).toEqual(saved);
+  expect(await get()).toEqual([saved]);
+  await expect(as.mutation(campaign.save, { ...input, delivery: { ...ramp, start: 1 } })).rejects.toThrow(/different name/);
+  await expect(as.mutation(campaign.save, { ...input, personal: [{ ...personal[0], body: "Another note." }] })).rejects.toThrow(
+    /different name/,
+  );
+  const revised = await as.mutation(campaign.save, {
+    ...input,
+    id: saved.id,
+    revision: 1,
+    delivery: { ...ramp, increase: 0 },
+    personal: [{ ...personal[0], body: "Another note." }],
+  });
+  expect(revised.personal?.[0].body).toBe("Another note.");
+  expect(revised.delivery?.increase).toBe(0);
+  const cleared = await as.mutation(campaign.save, { ...draft, id: saved.id, revision: 2, personal: [] });
+  expect(cleared.delivery).toBeUndefined();
+  expect(cleared.personal).toBeUndefined();
+  expect(await get()).toEqual([cleared]);
+  expect(await snapshot()).toEqual(before);
+});
+
+test("only a current, active, explicitly selected sender can be planned within its own provider limit", async () => {
+  const { t, as, draft, connection, get } = await withMailboxes();
+  for (const change of [
+    { mailboxIds: [] },
+    { mailboxIds: [41, 41] },
+    { mailboxIds: [9999] },
+    { mailboxIds: [43] },
+    { mailboxIds: Array.from({ length: 11 }, (_, i) => i + 1) },
+    { mailboxIds: [41.1] },
+    { revision: 2 },
+    { start: 0 },
+    { start: 4.5 },
+    { start: 21 },
+    { increase: -1 },
+    { increase: 21 },
+    { increase: 2.5 },
+    { cap: 10.1 },
+    { cap: 0 },
+    { cap: 21 },
+    { cap: 201 },
+  ])
+    await expect(as.mutation(campaign.save, { ...draft, delivery: { ...ramp, ...change } })).rejects.toThrow();
+  await expect(as.mutation(campaign.save, { ...draft, steps: [call], delivery: ramp })).rejects.toThrow(/email step/);
+  expect(await get()).toEqual([]);
+  const saved = await as.mutation(campaign.save, { ...draft, delivery: { ...ramp, mailboxIds: [41], cap: 25 } });
+  await t.run(({ db }) => db.patch(connection, { revision: 4 }));
+  await expect(as.mutation(campaign.save, { ...draft, delivery: ramp, id: saved.id, revision: 1 })).rejects.toThrow();
+  expect(await get()).toEqual([saved]);
+  const unlinked = await as.mutation(campaign.save, { ...draft, id: saved.id, revision: 1 });
+  expect(unlinked.delivery).toBeUndefined();
+});
+
+test("personal copy is bound to the selected contact, current primary address and email step", async () => {
+  const { t, as, draft, contactId, foreign, get } = await fixture();
+  const message = { ...copy, contactId };
+  for (const change of [
+    { contactId: foreign },
+    { step: -1 },
+    { step: 0 },
+    { step: 1.2 },
+    { step: 2 },
+    { step: 3 },
+    { to: "other@example.test" },
+    { to: copy.to + "\n" },
+    { to: "" },
+    { subject: "\nSubject" },
+    { subject: " " },
+    { subject: "A".repeat(151) },
+    { body: "A".repeat(2001) },
+    { body: " " },
+    { subject: "{{company}}" },
+    { body: "Hello {{contact}}" },
+    { body: "From [name needed]" },
+  ])
+    await expect(as.mutation(campaign.save, { ...draft, personal: [{ ...message, ...change }] })).rejects.toThrow();
+  await expect(as.mutation(campaign.save, { ...draft, personal: [message, message] })).rejects.toThrow(/one personal/);
+  await expect(as.mutation(campaign.save, { ...draft, personal: Array(101).fill(message) })).rejects.toThrow(/100/);
+  expect(await get()).toEqual([]);
+  const input = {
+    ...draft,
+    personal: [
+      { ...message, to: "  OFFICE@example.test " },
+      { ...message, step: 2 },
+    ],
+    steps: [call, email, email],
+  };
+  const saved = await as.mutation(campaign.save, input);
+  expect(saved.personal).toEqual([message, { ...message, step: 2 }]);
+  await t.run(({ db }) =>
+    db.patch(contactId, {
+      emails: [
+        { email: "new@example.test", source: "test" },
+        { email: copy.to, source: "test" },
+      ],
+    }),
+  );
+  await expect(as.mutation(campaign.save, input)).rejects.toThrow(/recipient changed/);
+  await expect(as.mutation(campaign.save, { ...input, id: saved.id, revision: 1 })).rejects.toThrow(/recipient changed/);
+  expect(await get()).toEqual([saved]);
+});
+
+test("shared recipient addresses and new opt-outs block mailbox plans and personal copy", async () => {
+  const { t, as, draft, scope, base, get, personal } = await withMailboxes();
+  const otherId = await t.run(async ({ db }) => {
+    const contactId = await db.insert("outreachContacts", {
+      ...base,
+      key: "shared",
+      listIds: [scope.listId],
+      emails: [{ email: "OFFICE@example.test", source: "test" }],
+    });
+    await db.insert("outreachMembers", { ...scope, contactId });
+    return contactId;
+  });
+  const contactIds = [...draft.contactIds, otherId];
+  await expect(as.mutation(campaign.save, { ...draft, contactIds, personal })).rejects.toThrow(/one contact per email/);
+  await expect(as.mutation(campaign.save, { ...draft, contactIds, delivery: ramp })).rejects.toThrow(/one contact per email/);
+  const input = { ...draft, delivery: ramp, personal };
+  const saved = await as.mutation(campaign.save, input);
+  await t.run(({ db }) =>
+    db.insert("emailOptOuts", {
+      organizationId: scope.organizationId,
+      email: copy.to,
+      at,
+      how: "reply",
+    }),
+  );
+  await expect(as.mutation(campaign.save, input)).rejects.toThrow(/blocked/);
+  expect(await get()).toEqual([saved]);
 });

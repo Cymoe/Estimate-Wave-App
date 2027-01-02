@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Campaigns } from '../Campaigns';
-import { hold, newPlan, personalize, type Plan, type PlanInput } from '../campaignPlan';
+import { hold, invalid, invalidPersonal, newPlan, personalize, type Plan, type PlanInput } from '../campaignPlan';
 import type { Thread } from '../Inbox';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -215,4 +215,164 @@ test('removing a reply from a draft keeps selected contacts whose pages are stil
   expect(checkbox(second.name).checked).toBe(true);
   await click('Save draft');
   expect(onSave.mock.calls[0][0].contactIds).toEqual([second.id]);
+});
+
+const custom = {
+  contactId: first.id,
+  step: 1,
+  to: first.email!,
+  subject: 'Personal subject line',
+  body: 'Quick question for Lee',
+};
+const withCopy: Plan = {
+  ...newPlan([first, second], []),
+  id: 'draft',
+  revision: 3,
+  personal: [custom],
+  delivery: { revision: 2, mailboxIds: [917], start: 5, increase: 5, cap: 30 },
+  updatedAt: at,
+};
+
+test('only the chosen email gets final wording and changing the template preserves it', async () => {
+  await render();
+  await click('Day 3');
+  await click('Personalize');
+  const subject = host.querySelector<HTMLInputElement>('.wc-paper input')!;
+  const message = host.querySelector('textarea')!;
+  expect(subject.value).toContain(first.name);
+  expect(message.value).toContain('Hello Lee,');
+  await typeValue(subject, custom.subject);
+  await typeValue(message, custom.body);
+  await click('Edit step');
+  await typeValue(host.querySelector('textarea')!, 'How is {{company}} today?');
+  await click('Preview');
+  expect(host.textContent).toContain(custom.body);
+  await act(async () =>
+    buttons()
+      .find((b) => b.textContent?.includes(second.name))!
+      .click(),
+  );
+  expect(host.textContent).toContain('How is Sample Offices today?');
+  expect(host.textContent).not.toContain(custom.body);
+  await click('Save draft');
+  expect(onSave.mock.calls[0][0].personal).toEqual([custom]);
+  expect(onSave.mock.calls[0][0].steps[1].body).toEqual('How is {{company}} today?');
+});
+
+test('copying a saved email is explicit, validates resolved values and leaves the conversation untouched', async () => {
+  await render();
+  await click('Day 3');
+  await click('Saved email');
+  await click('Use saved email');
+  const message = host.querySelector('textarea')!;
+  expect(message.value).toBe('Preserve this email.');
+  await typeValue(message, 'Hello {{contact}}');
+  await click('Save draft');
+  expect(onSave).not.toHaveBeenCalled();
+  await typeValue(message, custom.body);
+  await click('Save draft');
+  expect(onSave.mock.calls[0][0].personal).toEqual([{ ...custom, subject: 'Existing subject' }]);
+  expect(first.events[0].body).toBe('Preserve this email.');
+});
+
+test('changing the email address blocks stale personalization until explicitly removed', async () => {
+  await render([first, second], [withCopy]);
+  await click('Day 3');
+  expect(host.textContent).toContain(custom.body);
+  await render([{ ...first, email: 'new@example.test' }, second], [withCopy]);
+  expect(host.textContent).not.toContain(custom.body);
+  expect(host.textContent).toContain('The email address changed');
+  await click('Save draft');
+  expect(onSave).not.toHaveBeenCalled();
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+  try {
+    await click('Revert to template');
+    await click('Save draft');
+    expect(onSave.mock.calls[0][0].personal).toBeUndefined();
+    expect(onSave.mock.calls[0][0].delivery).toEqual(withCopy.delivery);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+test('removing an earlier step remaps the personalized copy without altering the previous draft', async () => {
+  await render([first, second], [withCopy]);
+  await click('Edit step');
+  await click('Remove');
+  await click('Save draft');
+  const saved = onSave.mock.calls[0][0];
+  expect(saved.steps[0]).toMatchObject({ day: 1, channel: 'email' });
+  expect(saved.personal).toEqual([{ ...custom, step: 0 }]);
+  expect(saved.delivery).toEqual(withCopy.delivery);
+  expect(withCopy.steps[1].day).toBe(3);
+  expect(withCopy.personal?.[0].step).toBe(1);
+});
+
+test.each(['remove', 'convert'])(
+  'trying to %s the last email requires confirmation before discarding mailbox choices and personalized copy',
+  async (method) => {
+    await render([first, second], [withCopy]);
+    await click('Day 3');
+    await click('Edit step');
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const change = () =>
+      method === 'remove'
+        ? click('Remove')
+        : act(async () => {
+            const select = host.querySelector<HTMLSelectElement>('.wc-fields select')!;
+            select.value = 'call';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+          });
+    try {
+      await change();
+      expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/mailbox selection and ramp/));
+      expect(host.querySelector<HTMLSelectElement>('.wc-fields select')!.value).toBe('email');
+      await change();
+      await click('Save draft');
+      expect(onSave.mock.calls[0][0].personal).toBeUndefined();
+      expect(onSave.mock.calls[0][0].delivery).toBeUndefined();
+    } finally {
+      confirm.mockRestore();
+    }
+  },
+);
+
+test('removing the selected contact discards only its custom copy after confirmation', async () => {
+  const other = { ...custom, contactId: second.id, to: second.email! };
+  await render([first, second], [{ ...withCopy, personal: [custom, other] }]);
+  const confirm = jest.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    await act(async () => checkbox(first.name).click());
+    expect(checkbox(first.name).checked).toBe(true);
+    await act(async () => checkbox(first.name).click());
+    await click('Save draft');
+    expect(onSave.mock.calls[0][0].personal).toEqual([other]);
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+test('blocked, non-selected, missing and malformed recipients cannot personalize an email step', async () => {
+  await render();
+  await click('Day 3');
+  const isEditable = () => buttons().some((b) => b.textContent?.includes('Personalize'));
+  expect(isEditable()).toBe(true);
+  await click('Clear');
+  expect(isEditable()).toBe(false);
+  await click('Select eligible');
+  for (const row of [replied, { ...first, email: undefined }, { ...first, email: 'abc@example.test,abc2@example.test' }]) {
+    await render([row, second]);
+    expect(isEditable()).toBe(false);
+  }
+});
+
+test('personal delivery validates addresses and final wording against the current contact', () => {
+  expect(invalid(withCopy, [withCopy], [first, { ...second, email: first.email!.toUpperCase() }])).toContain(
+    'one contact per email address',
+  );
+  expect(invalid(withCopy, [withCopy], [{ ...first, email: first.email!.toUpperCase() }, second])).toBe('');
+  expect(invalidPersonal({ ...custom, subject: 'Subject\u2028Unexpected header' })).toContain('single-line');
+  expect(invalidPersonal({ ...custom, subject: 'Subject {{first}}' })).toContain('placeholders');
+  expect(invalidPersonal({ ...custom, body: 'x'.repeat(2001) })).toContain('2,000');
+  expect(invalid({ ...withCopy, personal: Array(101).fill(custom) }, [withCopy], [first, second])).toContain('at most 100');
 });

@@ -4,8 +4,9 @@ import { createRoot } from 'react-dom/client';
 import '../index.css';
 import '../components/outreach/inbox.css';
 import '../components/outreach/campaigns.css';
+import '../components/outreach/smartlead.css';
 import { Campaigns } from '../components/outreach/Campaigns';
-import { type Plan } from '../components/outreach/campaignPlan';
+import { type Plan, newPlan } from '../components/outreach/campaignPlan';
 import { Inbox, type Thread, type Overview, type Edit } from '../components/outreach/Inbox';
 import { centralDay } from '../../convex/lib/emailOutreach';
 import { planFollowUp, requestsStop } from '../../convex/lib/inboxPlan';
@@ -14,6 +15,16 @@ const books = [
   { id: 'local', title: 'Midland property managers' },
   { id: 'commercial', title: 'Odessa office buildings' },
 ];
+const snapshot = {
+  revision: 1,
+  connected: true,
+  mailboxes: [
+    { id: 1, email: 'sam@pecos.example', active: true, cap: 30 },
+    { id: 2, email: 'team@pecos.example', active: true, cap: 30 },
+    { id: 3, email: 'office@pecos.example', active: false, cap: 0 },
+  ],
+};
+const openMailboxes = new URLSearchParams(window.location.search).get('panel') === 'smartlead';
 const business = 'Pecos Lantern Property Care';
 const sender = 'Sam';
 const overview: Overview = { unmatched: [], more: false, capture: false, setup: { phone: 'off', gmail: 'off', canConnect: false } };
@@ -107,6 +118,14 @@ export function Demo() {
       }),
     );
   }
+  const example: Plan = {
+    ...newPlan(rows, []),
+    id: 'sample',
+    revision: 1,
+    updatedAt: new Date().toISOString(),
+    delivery: { revision: 1, mailboxIds: [1], start: 5, increase: 5, cap: 30 },
+  };
+  const list = plans[book.id] ?? [example];
   const replied = rows[0].events.some((e) => e.direction === 'in');
   return (
     <>
@@ -149,11 +168,12 @@ export function Demo() {
           rows={rows}
           overview={overview}
           sample
-          plans={plans[book.id] ?? []}
+          plans={list}
+          smartlead={{ snapshot }}
+          showMailboxes={openMailboxes && !reset && !plans[book.id] && book.id === books[0].id}
           onList={(id) => setBook(books.find((b) => b.id === id)!)}
           onOpen={(r) => setOpen(r?.id || '')}
           onSave={async (draft) => {
-            const list = plans[book.id] ?? [];
             const saved = {
               ...draft,
               id: draft.id || 'plan' + list.length,

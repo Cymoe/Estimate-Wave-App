@@ -7,6 +7,7 @@ import { Inbox, type Thread, type Overview } from './Inbox';
 
 import { Campaigns } from './Campaigns';
 import type { Book, Plan } from './campaignPlan';
+import type { MailboxSnapshot } from './smartleadPlan';
 
 const basePath = (id?: string) => (id ? '/outreach/' + encodeURIComponent(id) : '/outreach');
 
@@ -47,10 +48,34 @@ export function InboxView({ org, listId, campaign }: { org: string; listId?: str
     !campaign && state?.campaignList === listId && typeof state?.campaignContact === 'string' ? state.campaignContact : undefined;
   const [params, setParams] = useSearchParams();
   const [summary, setSummary] = useState<Overview>();
+  const [snapshot, setSnapshot] = useState<MailboxSnapshot | null>();
+  const [refresh, setRefresh] = useState(0);
+  const campaignList = campaign?.listId;
+  useEffect(() => {
+    // Subscribe to the saved connection only for an authorized campaign.
+    // Opening a list never touches the provider.
+    if (!campaignList) return;
+    let live = true;
+    const stop = inboxAPI.mailboxSnapshot(
+      org,
+      (s) => {
+        if (live) setSnapshot(s);
+      },
+      () => {
+        if (live) setSnapshot(null);
+      },
+    );
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [org, campaignList, refresh]);
   const [pages, setPages] = useState<Page[]>([]);
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
-  const [limit, setLimit] = useState(requested && Number.isInteger(state?.loadedPages) ? Math.max(5, Math.min(100, state.loadedPages)) : 5);
+  const [limit, setLimit] = useState(
+    requested && Number.isInteger(state?.loadedPages) ? Math.max(5, Math.min(100, state.loadedPages)) : 5,
+  );
   const [day, setDay] = useState(() => centralDay(Date.now()));
   useEffect(() => {
     const timer = window.setInterval(() => setDay(centralDay(Date.now())), 30_000);
@@ -154,6 +179,20 @@ export function InboxView({ org, listId, campaign }: { org: string; listId?: str
         overview={summary}
         business={pages[0].business}
         sender={campaign.sender}
+        smartlead={{
+          snapshot,
+          retry: () => {
+            setSnapshot(undefined);
+            setRefresh((n) => n + 1);
+          },
+          actions: summary.setup?.canConnect
+            ? {
+                connect: (revision, key, emails) => inboxAPI.connectSmartlead(org, revision, key, emails),
+                refresh: (revision) => inboxAPI.refreshSmartlead(org, revision),
+                disconnect: (revision) => inboxAPI.disconnectSmartlead(org, revision),
+              }
+            : undefined,
+        }}
         book={book}
         books={campaign.books}
         plans={campaign.plans}
