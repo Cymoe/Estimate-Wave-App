@@ -90,6 +90,8 @@ describe("moving lists to it", () => {
     await t.run(async (ctx) => {
       await ctx.db.insert("ownerTexts", { organizationId: old, contactId: ids[0], phone: "4325550100", userId: boss.userId, at: AT, outcome: "sent" });
       const orderId = await ctx.db.insert("letterOrders", { organizationId: old, userId: boss.userId, at: AT, count: 1, cents: 256, state: "placed" });
+      await ctx.db.insert("ownerLog", { organizationId: old, contactId: ids[0], kind: "note", words: "Hi", at: AT });
+      await ctx.db.insert("ownerThreads", { organizationId: old, contactId: ids[0], lastAt: AT, lastKind: "note", line: "Note: Hi" });
       await ctx.db.insert("letterMails", { organizationId: old, contactId: ids[0], key: "OWNER 0|1 MAIN ST|79701", orderId, at: AT });
       const parcelId = await ctx.db.insert("parcels", { county: "Midland", cadId: "T1", useCode: "D1", siteAddress: "RURAL", addressKey: "RURAL", owner: "OWNER 0", mailing: {}, companyOwned: false, ownerOccupied: false, importedAt: AT } as never);
       await ctx.db.insert("landDeals", { organizationId: old, contactId: ids[0], parcelId, input: { stage: "offered", comps: [] }, version: 1, history: [], followUpOrder: "Y", updatedAt: AT, updatedBy: boss.userId } as never);
@@ -105,7 +107,7 @@ describe("moving lists to it", () => {
       expect(c.note).toBe(was.note);
     }
     await t.run(async (ctx) => {
-      for (const table of ["outreachMembers", "ownerTexts", "letterMails", "landDeals", "outreachLists"] as const)
+      for (const table of ["outreachMembers", "ownerTexts", "letterMails", "ownerLog", "ownerThreads", "landDeals", "outreachLists"] as const)
         for (const row of await ctx.db.query(table).collect()) expect(row.organizationId).toBe(land);
       // Nothing looked up, nothing charged.
       expect(await ctx.db.query("outreachQueue").collect()).toEqual([]);
@@ -198,15 +200,23 @@ describe("moving lists to it", () => {
   });
 
   it("can be looked over again afterwards, and notices anything that didn't come along", async () => {
-    const { t, boss, old, list, owner, move, all } = await world();
+    const { t, boss, old, land, list, owner, move, all } = await world();
     const [a, b, roofs] = [await list("Land"), await list("Likely", "likely_seller"), await list("Roofs", "commercial")];
     await owner("ALONE", [a, b], { phones: [phone("4325550101")], note: "Hi" });
     const shared = await owner("SHARED", [b, roofs], { phones: [phone("4325550102", { dnc: true })], emails: [{ email: "no@owner.example", source: "x" }], status: "skip" });
     await t.run(async (ctx) => {
       await ctx.db.insert("emailOptOuts", { organizationId: old, email: "no@owner.example", at: AT, how: "reply" });
       await ctx.db.insert("ownerTexts", { organizationId: old, contactId: shared, phone: "4325550102", userId: boss.userId, at: AT, outcome: "sent" });
+      await ctx.db.insert("ownerLog", { organizationId: old, contactId: shared, kind: "text_in", words: "Who is this?", at: AT });
+      await ctx.db.insert("ownerThreads", { organizationId: old, contactId: shared, lastAt: AT, lastKind: "text_in", line: "x", dueAt: AT, dueWhy: "reply" });
     });
     await move([a, b]);
+    // Both accounts keep what was said, and who is waiting.
+    await t.run(async (ctx) => {
+      const threads = (await ctx.db.query("ownerThreads").collect()).filter((r) => r.dueAt);
+      expect(threads.map((r) => r.organizationId).sort()).toEqual([old, land].sort());
+      expect((await ctx.db.query("ownerLog").collect()).map((r) => r.words)).toEqual(["Who is this?", "Who is this?"]);
+    });
     const look = async () => {
       const pages = [];
       let next: { at: number; cursor: string | null } | null = { at: 0, cursor: null };

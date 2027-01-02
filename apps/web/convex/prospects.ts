@@ -4,6 +4,7 @@
 // kept. "Don't call again" goes on the same list the homeowner calls obey
 // (calls.ts), as do the calling hours. Rules: lib/prospects.ts.
 import { v, type Infer } from "convex/values";
+import { fileThread } from "./lib/ownerThread";
 import { seesList } from "./lib/ownersSeen";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
@@ -938,12 +939,14 @@ export async function recordProspectCall(ctx: MutationCtx, { organizationId, id,
   await ctx.db.insert("prospectCalls", { organizationId, prospectId: id, callerId: user._id, outcome, note: said, at });
   const called = { lastCalledAt: at, lastOutcome: outcome, lastNote: said ?? prospect.lastNote };
   if (MISSED.has(outcome)) {
+    if (prospect.contactId) await fileThread(ctx, prospect.contactId);
     const wait = missesIn(await callsOf(ctx, id), now) >= MAX_TRIES ? CALL_WINDOW_DAYS * DAY_MS : RETRY_MS;
     // Someone who said yes, or asked for a call, stays there when they miss the next one.
     if (prospect.status === "interested" || prospect.status === "callback") await move(ctx, prospect, prospect.status, called);
     else await move(ctx, prospect, "to_call", { ...called, place: now + wait });
     return null;
   }
+  if (prospect.contactId) await fileThread(ctx, prospect.contactId, outcome === "callback" ? { at: new Date(due).toISOString(), why: "callback" } : null);
   await move(ctx, prospect, outcome as ProspectStatus, { ...called, place: outcome === "callback" ? due : now });
   if (prospect.webbDealId && outcome !== "interested" && "webbSales" in await salesNavigation(ctx, user, organization)) {
     const deal = await ctx.db.get(prospect.webbDealId);

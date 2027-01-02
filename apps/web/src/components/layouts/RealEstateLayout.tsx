@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
 import { Navigate, Link, useLocation } from 'react-router-dom';
-import { Home, Kanban, LayoutList, UserPlus, Users, Wallet } from 'lucide-react';
+import { Home, Kanban, LayoutList, MessagesSquare, UserPlus, Users, Wallet } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWallet } from '../../lib/live';
 import { RE_BUYERS, RE_DEALS, RE_LISTS, RE_SELLERS, realEstateHome } from '../../lib/realEstate';
 import { isStaff } from '../../lib/roles';
+import { CONVERSATIONS, useWaiting } from '../../lib/conversations';
 import { money } from '../market/wallet';
 import { fundErrorText, openFundingPage } from '../market/WalletBar';
 import { SideMenu } from '../outreach/OutreachViews';
@@ -35,6 +36,7 @@ export function RealEstateLayout({ selectedOrg, organizations, chooseOrg, childr
 }) {
   const { user } = useAuth();
   const staff = isStaff(user);
+  const waiting = useWaiting(selectedOrg.id);
   const { pathname, search, state } = useLocation();
   // Estimates, projects, bids and the rest have no place here. Leads stays: a reply to an email arrives there.
   if ((state?.home && pathname === '/leads') || !/^\/(outreach|leads)(\/|$)/.test(pathname) && !/^\/settings\/organization\/?$/.test(pathname)) return <Navigate to={realEstateHome(staff)} replace />;
@@ -42,13 +44,14 @@ export function RealEstateLayout({ selectedOrg, organizations, chooseOrg, childr
   const view = params.get('view');
   const active = !/^\/outreach(\/|$)/.test(pathname) || /^\/outreach\/sources\/?$/.test(pathname)
     ? undefined
-    : params.get('sellers') === '1' ? (view === 'cash' ? 'buyers' : 'sellers') : view === 'deals' ? 'deals' : 'lists';
+    : params.get('sellers') === '1' ? (view === 'cash' ? 'buyers' : 'sellers') : view === 'deals' ? 'deals' : view === 'conversations' ? 'conversations' : 'lists';
   const items = [
     ...(staff ? [['sellers', 'Find sellers', RE_SELLERS, Home] as const] : []),
     ['lists', 'My lists', RE_LISTS, LayoutList] as const,
     ['deals', 'Deals', RE_DEALS, Kanban] as const,
+    ['conversations', 'Conversations', CONVERSATIONS, MessagesSquare] as const,
     ...(staff ? [['buyers', 'Buyers', RE_BUYERS, Users] as const] : []),
-  ].map(([key, label, to, Icon]) => ({ key, label, to, Icon }));
+  ].map(([key, label, to, Icon]) => ({ key, label, to, Icon, badge: key === 'conversations' ? waiting : undefined }));
   return (
     <AccountFrame selectedOrg={selectedOrg} organizations={organizations} chooseOrg={chooseOrg} under="Real estate"
       rows={(close) => <AccountRows organizationId={selectedOrg.id} close={close} />}>

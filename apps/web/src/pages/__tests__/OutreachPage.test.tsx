@@ -179,6 +179,7 @@ const mockCalls = {
 };
 const mockSales = jest.fn(async () => ({ today: [], pipeline: [], hours: { open: true }, callsDone: 0, pilotCash: 0, activeMrr: 0 }));
 jest.mock('../../lib/api', () => ({
+  conversationsAPI: { watchList: () => () => {}, watchThread: () => () => {} },
   webbSalesAPI: { startToday: async () => null, workspace: () => mockSales() },
   get prospectsAPI() { return mockCalls; },
   letterMailAPI: { status: async () => ({ allowed: false, connected: false, orders: [] }) },
@@ -1288,8 +1289,8 @@ describe('the Outreach page', () => {
     ]);
     await act(async () => (empty.querySelector('[data-testid="county-switch"]') as HTMLButtonElement).click());
     expect(empty.querySelectorAll('[data-testid="starter-list"]')).toHaveLength(39);
-    // Just the title: no paragraph of explanation under it.
-    expect(document.body.querySelector('header')!.textContent).toBe('Outreach');
+    // Just the title and the way to Conversations: no paragraph of explanation under it.
+    expect(document.body.querySelector('header')!.textContent).toBe('OutreachConversations');
     clearPage();
     lists = [list];
     contacts = twoContacts();
