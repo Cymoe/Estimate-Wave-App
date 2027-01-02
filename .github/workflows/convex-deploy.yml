@@ -84,9 +84,9 @@ jobs:
       # The first Platform Ops automation release has no data migration.
       # Scope this exception to the push from its exact production base.
       # Later releases and manual deployments keep the usual maintenance.
-      # The review inbox also has no migrations. Limit this exception to
-      # its specific push and base. Never run another account's checks here.
-      OPS_ONLY: ${{ github.event_name == 'push' && (github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' || (github.event.before == 'b876887caaeb036410b395d00e7c9e6750942985' && startsWith(github.event.head_commit.message, 'Connect incoming calls, texts and Gmail replies for the review inbox'))) }}
+      # Campaign planning needs only tests and deploy. Limit the exception
+      # to this release title and base, with no account maintenance.
+      OPS_ONLY: ${{ github.event_name == 'push' && (github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' || (github.event.before == 'd296e18be80e11c25f57db0c647f0959c9b696c4' && startsWith(github.event.head_commit.message, 'Release private outreach campaign planning with delivery disabled'))) }}
       # The site users sign in from, and where alert links and assistant
       # sign-in point. Set the SITE_URL repository variable for production;
       # until then it's this branch's Vercel preview (never localhost, which

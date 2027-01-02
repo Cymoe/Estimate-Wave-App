@@ -869,7 +869,49 @@ export const webbSalesStage = v.union(
 export const prospectStatus = v.union(...PROSPECT_STATUSES.map((s) => v.literal(s)));
 export const prospectOutcome = v.union(...PROSPECT_OUTCOMES.map((o) => v.literal(o)));
 
+export const inboxCampaignStep = v.object({
+  channel: v.union(v.literal("call"), v.literal("email"), v.literal("text")),
+  day: v.number(),
+  subject: v.string(),
+  body: v.string(),
+});
+
+// These envelopes belong to the private draft, never a sending queue.
+export const inboxDelivery = v.object({
+  revision: v.number(), mailboxIds: v.array(v.number()),
+  start: v.number(), increase: v.number(), cap: v.number(),
+});
+export const inboxPersonal = v.object({
+  contactId: v.id("outreachContacts"), step: v.number(),
+  to: v.string(), subject: v.string(), body: v.string(),
+});
+
 export default defineSchema({
+  // Only the explicit mailbox allowlist is retained. Disconnect invalidates
+  // references from prior plans even when the same address is reconnected.
+  inboxSmartleadConnections: defineTable({
+    mailboxId: v.optional(v.id("mailboxes")),
+    organizationId: v.id("organizations"), userId: v.id("users"), revision: v.number(),
+    keyEnc: v.optional(v.string()), checkedAt: v.optional(v.string()),
+    mailboxes: v.array(v.object({
+      id: v.number(), email: v.string(), cap: v.number(), active: v.boolean(),
+    })),
+  }).index("by_org", ["organizationId"]),
+
+  // Owner review plans only. No delivery states, jobs or links to a sending worker.
+  inboxCampaigns: defineTable({
+    organizationId: v.id("organizations"),
+    listId: v.id("outreachLists"),
+    name: v.string(),
+    contactIds: v.array(v.id("outreachContacts")),
+    steps: v.array(inboxCampaignStep),
+    delivery: v.optional(inboxDelivery),
+    personal: v.optional(v.array(inboxPersonal)),
+    revision: v.number(),
+    updatedAt: v.string(),
+    by: v.id("users"),
+  }).index("by_list", ["organizationId", "listId", "updatedAt"]),
+
   // Incoming-only connections are separate from mailbox send permissions.
   inboxGmailStates: defineTable({
     organizationId: v.id("organizations"), userId: v.id("users"), mailboxId: v.id("mailboxes"),

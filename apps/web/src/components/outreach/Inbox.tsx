@@ -63,6 +63,7 @@ type Props = {
   overview: Overview;
   business: string;
   onSave: Save;
+  initialContact?: string;
   connections?: ConnectionActions;
   navigation?: ReactNode;
   more?: ReactNode;
@@ -441,11 +442,11 @@ function Unmatched({ overview, rows, onSave }: { overview: Overview; rows: Threa
   );
 }
 
-export function Inbox({ rows, overview, business, onSave, navigation, more, connections }: Props) {
+export function Inbox({ rows, overview, business, onSave, navigation, more, connections, initialContact }: Props) {
   const [term, setTerm] = useState('');
   const [tab, setTab] = useState<Tab>('All');
-  const [id, setId] = useState<string>();
-  const [detail, setDetail] = useState(false);
+  const [id, setId] = useState<string>(initialContact || '');
+  const [detail, setDetail] = useState(!!initialContact);
   const [unmatched, setUnmatched] = useState(false);
   const visible = rows.filter(
     (r) => testTab(r, tab) && [r.name, r.person, r.phone, r.email].some((x) => x?.toLowerCase().includes(term.trim().toLowerCase())),

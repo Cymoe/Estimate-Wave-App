@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ChevronRight, Mail, PhoneIncoming, X } from 'lucide-react';
 import type { Overview } from './Inbox';
 
+type Inventory = { ok: boolean; message: string; numbers: string[] };
 export type ConnectionActions = {
+  findNumbers?: (data: { accountSid: string; token: string }) => Promise<Inventory>;
   connectLine: (data: {
     number: string;
     forwardTo: string;
@@ -22,21 +24,33 @@ function localNumber(input: string) {
   return /^432(?![2-9]11)[2-9]\d{6}$/.test(digits) ? '+1' + digits : '';
 }
 
-function LineSetup({ overview, connect }: { overview: Overview; connect?: ConnectionActions['connectLine'] }) {
+function LineSetup({ overview, actions }: { overview: Overview; actions?: ConnectionActions }) {
+  const connect = actions?.connectLine;
+  const [looking, setLooking] = useState(false);
+  const [inventory, setInventory] = useState<Inventory>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
   const connected = overview.setup ? overview.setup.phone === 'connected' : !!overview.number;
   const pending = overview.setup?.phone === 'pending';
 
+  const finder = !pending && actions?.findNumbers;
+  const search = looking && finder;
+  function switchMode() {
+    setError('');
+    setInventory(undefined);
+    setLooking(!looking);
+  }
+
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!connect || busy || connected) return;
     const form = e.currentTarget;
     const field = (key: string) => form.elements.namedItem(key) as HTMLInputElement;
-    const number = localNumber(field('number').value);
-    const forwardTo = localNumber(field('forwardTo').value);
-    if (!number || !forwardTo || number === forwardTo) {
+    setInventory(undefined);
+    const number = search ? '' : localNumber(field('number').value);
+    const forwardTo = search ? '' : localNumber(field('forwardTo').value);
+    if (!search && (!number || !forwardTo || number === forwardTo)) {
       setError('Enter two different 432 numbers. The second number is where your calls will ring.');
       return;
     }
@@ -52,11 +66,19 @@ function LineSetup({ overview, connect }: { overview: Overview; connect?: Connec
     setError('');
     setBusy(true);
     try {
+      if (search) {
+        const result = await search({ accountSid, token });
+        if (result.ok) setInventory(result);
+        else setError(result.message || 'Could not check availability.');
+        return;
+      }
       const result = await connect({ number, forwardTo, accountSid, token });
       if (result.ok) setSaved('Line connected. Incoming calls now forward to ' + displayPhone(forwardTo) + '.');
       else setError(result.message || 'The line could not be verified. Check your Twilio settings.');
     } catch {
-      setError('Could not confirm the connection. Check the line status before trying again.');
+      setError(
+        search ? 'Could not check availability. Try again later.' : 'Could not confirm the connection. Check the line status before trying again.',
+      );
     } finally {
       setBusy(false);
     }
@@ -76,22 +98,36 @@ function LineSetup({ overview, connect }: { overview: Overview; connect?: Connec
   return (
     <>
       {pending && <p role="alert">Setup is incomplete. Check the existing number before reconnecting it.</p>}
-      <p>
-        Use a paid Twilio account or subaccount with one unused 432 voice and SMS number. It must have no Messaging Services or custom
-        routing. The number and forwarding destination must be different 432 numbers.
-      </p>
+      {finder && (
+        <button type="button" onClick={switchMode} disabled={busy}>
+          {search ? 'I already own a 432 number' : 'Find a 432 number'}
+        </button>
+      )}
+      {search ? (
+        <p>
+          Use an empty subaccount under your paid Twilio account. Enter only its credentials here. This check saves nothing and cannot
+          buy or reserve a number.
+        </p>
+      ) : (
+        <p>
+          Use a paid Twilio account or subaccount with one unused 432 voice and SMS number. It must have no Messaging Services or custom
+          routing. The number and forwarding destination must be different 432 numbers.
+        </p>
+      )}
       {connect && (
-        <form className="wi-connection-form" method="post" autoComplete="off" onSubmit={submit}>
-          <div className="wi-connection-pair">
-            <label>
-              Dedicated 432 number
-              <input type="tel" name="number" required defaultValue={overview.number} autoComplete="off" />
-            </label>
-            <label>
-              Forward calls to
-              <input type="tel" name="forwardTo" required defaultValue={overview.setup?.forwardTo} autoComplete="off" />
-            </label>
-          </div>
+        <form key={search ? 'search' : 'connect'} className="wi-connection-form" method="post" autoComplete="off" onSubmit={submit}>
+          {!search && (
+            <div className="wi-connection-pair">
+              <label>
+                Dedicated 432 number
+                <input type="tel" name="number" required defaultValue={overview.number} autoComplete="off" />
+              </label>
+              <label>
+                Forward calls to
+                <input type="tel" name="forwardTo" required defaultValue={overview.setup?.forwardTo} autoComplete="off" />
+              </label>
+            </div>
+          )}
           <label>
             Twilio Account SID
             <input name="accountSid" required autoComplete="off" autoCapitalize="none" spellCheck={false} />
@@ -100,11 +136,24 @@ function LineSetup({ overview, connect }: { overview: Overview; connect?: Connec
             Twilio Auth Token
             <input type="password" name="token" required autoComplete="new-password" autoCapitalize="none" spellCheck={false} />
           </label>
-          <p>This connects incoming calls and texts. Twilio charges for usage and may reply to opt-out keywords. No test calls or messages.</p>
+          {!search && <p>This connects incoming calls and texts. Twilio charges for usage and may reply to opt-out keywords. No test calls or messages.</p>}
           {error && <p role="alert">{error}</p>}
           <button type="submit" className="wi-primary" disabled={busy}>
-            {busy ? 'Connecting…' : 'Connect and forward calls'}
+            {search ? (busy ? 'Checking…' : 'Check 432 availability') : busy ? 'Connecting…' : 'Connect and forward calls'}
           </button>
+          {search && inventory && (
+            <div className="wi-preview-info" role="status">
+              <p>{inventory.message}</p>
+              {inventory.numbers.length > 0 && (
+                <>
+                  <ul aria-label="432 numbers with voice and SMS">
+                    {inventory.numbers.map((value) => <li key={value}>{displayPhone(value)}</li>)}
+                  </ul>
+                  <p>Prices are unverified. Review fees in Twilio. After purchasing a number in this subaccount, return here to connect it.</p>
+                </>
+              )}
+            </div>
+          )}
         </form>
       )}
     </>
@@ -252,7 +301,7 @@ export function InboxConnections({ overview, actions }: { overview: Overview; ac
           {!live && <p className="wi-preview-info">Preview only. Connections are disabled.</p>}
           {live && !allowed && <p role="alert">Connection setup is unavailable. Check your active mailbox and owner access.</p>}
           {panel === 'phone' ? (
-            <LineSetup overview={overview} connect={allowed?.connectLine} />
+            <LineSetup key={line + (allowed ? '-owner' : '-review')} overview={overview} actions={allowed} />
           ) : (
             <MailSetup overview={overview} actions={allowed} />
           )}

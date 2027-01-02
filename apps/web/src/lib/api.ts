@@ -2501,10 +2501,29 @@ export type MetaLookup = {
   problems: string[];
 };
 
-// An isolated, owner-only review surface. No send, campaign or lookup API.
+// Owner-only planning and connection setup. No delivery, enrollment or paid contact lookups.
 type InboxPage = import('convex/server').FunctionReturnType<typeof api.inbox.page>;
 type InboxSummary = import('convex/server').FunctionReturnType<typeof api.inbox.overview>;
+type ReviewPlan = import('../components/outreach/campaignPlan').Plan;
+type DraftInput = import('../components/outreach/campaignPlan').PlanInput;
+
+type MailboxSnapshot = import('../components/outreach/smartleadPlan').MailboxSnapshot;
+type ConnectionResult = import('../components/outreach/smartleadPlan').ConnectionResult;
 export const inboxAPI = {
+  mailboxSnapshot: (organizationId: string, update: (snapshot: MailboxSnapshot) => void, error: () => void) =>
+    watchOn(api.inboxSmartlead.status, { organizationId }, update, error),
+  connectSmartlead: (organizationId: string, revision: number, key: string, emails: string[]) =>
+    run<ConnectionResult>('action', api.inboxSmartlead.connect, { organizationId, revision, key, emails }),
+  refreshSmartlead: (organizationId: string, revision: number) =>
+    run<ConnectionResult>('action', api.inboxSmartlead.refresh, { organizationId, revision }),
+  disconnectSmartlead: (organizationId: string, revision: number) =>
+    run<ConnectionResult>('mutation', api.inboxSmartlead.disconnect, { organizationId, revision }),
+  findNumbers: (organizationId: string, data: { accountSid: string; token: string }) =>
+    run<{ ok: boolean; message: string; numbers: string[] }>('action', api.inboxPhone.findNumbers, { ...data, organizationId }),
+  plans: (organizationId: string, listId: string, update: (plans: ReviewPlan[]) => void, error: () => void) =>
+    watchOn(api.inboxCampaigns.plans, { organizationId, listId }, update, error),
+  savePlan: (organizationId: string, listId: string, plan: DraftInput) =>
+    run<ReviewPlan>('mutation', api.inboxCampaigns.save, defined({ ...plan, organizationId, listId })),
   startReplies: (organizationId: string) => run<{ url: string }>('mutation', api.inboxGmail.start, { organizationId }),
   disconnectReplies: (organizationId: string) => run<void>('mutation', api.inboxGmail.disconnect, { organizationId }),
   connectLine: (organizationId: string, data: { number: string; forwardTo: string; accountSid: string; token: string }) =>

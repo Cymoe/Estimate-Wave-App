@@ -2,10 +2,13 @@ import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { Inbox, type Thread } from '../Inbox';
-import { InboxLink, InboxView } from '../InboxView';
-import { inboxAPI } from '../../../lib/api';
+import { CampaignRoute, InboxLink, InboxView } from '../InboxView';
+import { inboxAPI, outreachAPI } from '../../../lib/api';
 
-jest.mock('../../../lib/api', () => ({ inboxAPI: { available: jest.fn(), overview: jest.fn(), page: jest.fn(), manage: jest.fn() } }));
+jest.mock('../../../lib/api', () => ({
+  inboxAPI: { available: jest.fn(), overview: jest.fn(), page: jest.fn(), manage: jest.fn(), plans: jest.fn(), mailboxSnapshot: jest.fn() },
+  outreachAPI: { lists: jest.fn() },
+}));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const overview = { unmatched: [], more: false, capture: false };
 const row: Thread = {
@@ -81,6 +84,7 @@ test('no link on another account or an unavailable backend', async () => {
   expect(host.querySelector('a')).toBeNull();
   await render(link('pinned'));
   expect(host.querySelector('a')?.getAttribute('href')).toBe('/outreach/store?view=communications');
+  expect(host.querySelectorAll('a')[1]?.getAttribute('href')).toBe('/outreach/store?view=campaigns');
   await render(link('another'));
   expect(host.querySelector('a')).toBeNull();
 });
@@ -103,4 +107,62 @@ test('live view scopes saves and removes subscriptions on unmount', async () => 
   expect(inboxAPI.manage).toHaveBeenCalledWith('pinned', 'a', 1, { kind: 'pause' });
   await render(null);
   expect(stop).toHaveBeenCalledTimes(2);
+});
+
+test('a direct campaign link checks the company before even loading list names and rejects foreign lists', async () => {
+  jest.mocked(inboxAPI.available).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const route = (org: string) => (
+    <MemoryRouter>
+      <CampaignRoute key={org} org={org} listId="foreign" sender="Alex" />
+    </MemoryRouter>
+  );
+  await render(route('other'));
+  expect(host.querySelector('[role="alert"]')).toBeTruthy();
+  expect(outreachAPI.lists).not.toHaveBeenCalled();
+  jest.mocked(outreachAPI.lists).mockResolvedValueOnce([]);
+  await render(route('pinned'));
+  expect(outreachAPI.lists).toHaveBeenCalledWith('pinned');
+  expect(host.querySelector('[role="alert"]')).toBeTruthy();
+  expect(inboxAPI.plans).not.toHaveBeenCalled();
+  expect(inboxAPI.mailboxSnapshot).not.toHaveBeenCalled();
+  expect(inboxAPI.page).not.toHaveBeenCalled();
+});
+
+test('campaigns subscribe to the selected active list and release subscriptions on exit', async () => {
+  const stop = jest.fn();
+  jest.mocked(inboxAPI.available).mockResolvedValueOnce(true);
+  jest.mocked(outreachAPI.lists).mockResolvedValueOnce([
+    { id: 'store', title: 'My list' },
+    { id: 'archived', title: 'Inactive list', archived: true },
+  ] as unknown as Awaited<ReturnType<typeof outreachAPI.lists>>);
+  jest.mocked(inboxAPI.mailboxSnapshot).mockImplementationOnce((_org, update) => {
+    update({ revision: 0, connected: false, mailboxes: [] });
+    return stop;
+  });
+  jest.mocked(inboxAPI.plans).mockImplementationOnce((_org, _list, update) => {
+    update([]);
+    return stop;
+  });
+  jest.mocked(inboxAPI.page).mockImplementationOnce((_org, _list, _cursor, _day, update) => {
+    update({ rows: [row], cursor: null, business: 'Sample Co' } as unknown as Parameters<typeof update>[0]);
+    return stop;
+  });
+  jest.mocked(inboxAPI.overview).mockImplementationOnce((_org, update) => {
+    update(overview as unknown as Parameters<typeof update>[0]);
+    return stop;
+  });
+  await render(
+    <MemoryRouter>
+      <CampaignRoute org="pinned" listId="store" sender="Alex" />
+    </MemoryRouter>,
+  );
+  expect(inboxAPI.plans).toHaveBeenCalledWith('pinned', 'store', expect.any(Function), expect.any(Function));
+  expect(host.textContent).toContain('My list');
+  expect(host.textContent).not.toContain('Inactive list');
+  expect(host.textContent).toContain('Please email me.');
+  expect(host.textContent).toContain('Sending off');
+  expect(inboxAPI.manage).not.toHaveBeenCalled();
+  await render(null);
+  expect(inboxAPI.mailboxSnapshot).toHaveBeenCalledWith('pinned', expect.any(Function), expect.any(Function));
+  expect(stop).toHaveBeenCalledTimes(4);
 });
