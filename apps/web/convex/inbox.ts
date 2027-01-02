@@ -5,9 +5,10 @@ import type { Doc } from "./_generated/dataModel";
 import { internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { fail, nowIso } from "./lib/access";
 import { centralDay } from "./lib/emailOutreach";
-import { enabledFor, inboxOwner, requireInbox } from "./lib/inboxAccess";
+import { connectionOwner, enabledFor, inboxOwner, requireInbox } from "./lib/inboxAccess";
 import { planFor, reviewAgain, revise, usPhone } from "./lib/inboxEvents";
 import { historicalEvents, type HistoryEvent } from "./lib/inboxHistory";
+import { separateLine, setupOrigin } from "./lib/inboxPhone";
 import { lineConfigured } from "./lib/inboxLine";
 import { planFollowUp, requestsStop } from "./lib/inboxPlan";
 import { seenAs } from "./lib/ownersSeen";
@@ -179,6 +180,16 @@ export const overview = query({
       .withIndex("by_organization", (q) => q.eq("organizationId", org))
       .filter((q) => q.eq(q.field("revokedAt"), undefined))
       .first();
+    const owner = await connectionOwner(ctx, org);
+    const phone = await ctx.db.query("inboxPhoneConnections").withIndex("by_organization", q => q.eq("organizationId", org)).unique();
+    const replies = await ctx.db.query("inboxGmailConnections").withIndex("by_organization", q => q.eq("organizationId", org)).unique();
+    const fixed = lineConfigured(org) && await enabledFor(ctx, org, true);
+    const managed = !!phone && phone.userId === owner?._id && phone.status === "connected" &&
+      phone.origin === setupOrigin() && separateLine(phone);
+    const reading = !!replies && replies.userId === owner?._id && replies.mailboxId === mailbox?._id &&
+      replies.email === mailbox?.email.toLowerCase();
+    const replyState = reading ? replies.error ?? "connected" as const : replies ? "reconnect" as const : "off" as const;
+    const phoneState = fixed || managed ? "connected" as const : phone ? "pending" as const : "off" as const;
     return {
       unmatched: unmatched.slice(0, 50).map((e) => ({
         id: e._id,
@@ -190,7 +201,11 @@ export const overview = query({
         stop: e.stop,
       })),
       more: unmatched.length > 50,
-      number: lineConfigured(org) ? process.env.OUTREACH_INBOX_NUMBER : undefined,
+      number: fixed ? process.env.OUTREACH_INBOX_NUMBER : managed ? phone.number : undefined,
+      setup: {
+        phone: phoneState, forwardTo: managed ? phone.forwardTo : undefined, canConnect: !!owner,
+        gmail: replyState, lastCheckedAt: reading ? replies.lastCheckedAt : undefined,
+      },
       mailbox: mailbox?.email,
       capture: !!process.env.REPLY_DOMAIN,
     };

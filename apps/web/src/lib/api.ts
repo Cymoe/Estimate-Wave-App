@@ -2487,6 +2487,10 @@ export type MetaLookup = {
 type InboxPage = import('convex/server').FunctionReturnType<typeof api.inbox.page>;
 type InboxSummary = import('convex/server').FunctionReturnType<typeof api.inbox.overview>;
 export const inboxAPI = {
+  startReplies: (organizationId: string) => run<{ url: string }>('mutation', api.inboxGmail.start, { organizationId }),
+  disconnectReplies: (organizationId: string) => run<void>('mutation', api.inboxGmail.disconnect, { organizationId }),
+  connectLine: (organizationId: string, data: { number: string; forwardTo: string; accountSid: string; token: string }) =>
+    run<{ ok: boolean; message: string }>('action', api.inboxPhone.connect, { ...data, organizationId }),
   available: (organizationId: string) => run<boolean>('query', api.inbox.available, { organizationId }),
   overview: (organizationId: string, update: (value: InboxSummary) => void, error: () => void) =>
     watchOn(api.inbox.overview, { organizationId }, update, error),

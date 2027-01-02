@@ -158,10 +158,90 @@
   padding: 7px 0;
   min-height: 32px;
 }
+/* Provider authorization lives outside the activity editor. */
 .wi .wi-setup {
-  margin: 3px 0 9px;
+  display: flex;
+  gap: 8px;
+  margin: 9px 0 12px;
 }
-.wi .wi-setup[open],
+.wi .wi-setup > button {
+  color: var(--ink);
+  min-height: 44px;
+  border-color: #344153;
+}
+.wi .wi-setup > button svg,
+.wi .wi-setup > button span {
+  color: var(--blue);
+}
+.wi .wi-setup > button span {
+  margin-left: 5px;
+  font-size: 12px;
+}
+.wi .wi-setup > button .wi-ready {
+  color: var(--mint);
+}
+.wi .wi-connection {
+  width: min(462px, 94vw);
+  max-width: none;
+  max-height: 88dvh;
+  margin: auto;
+  padding: 18px 22px 22px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid #38475a;
+  border-radius: 17px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 20px 80px #050a13a6;
+  overflow-wrap: anywhere;
+}
+.wi .wi-connection::backdrop {
+  background: #000a14c9;
+}
+.wi .wi-connection[open],
+.wi .wi-connection-form {
+  display: grid;
+  gap: 14px;
+}
+.wi .wi-connection p {
+  color: #c2cfdf;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.wi .wi-connection small {
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+.wi .wi-connection button {
+  min-height: 44px;
+}
+.wi .wi-connection .wi-between button {
+  background: var(--paper);
+}
+.wi .wi-connection .wi-preview-info {
+  background: #1d3049;
+  color: var(--blue);
+  padding: 10px;
+  border-radius: 8px;
+}
+.wi .wi-connection-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.wi .wi-connection label {
+  color: #bfcee2;
+  font-size: 13px;
+  font-weight: 550;
+}
+.wi .wi-connection input {
+  margin-top: 4px;
+  width: 100%;
+  font-size: 16px;
+  min-height: 44px;
+  background: var(--paper);
+  font-weight: 400;
+}
 .wi .wi-head details[open] {
   max-height: 140px;
   overflow: auto;
@@ -503,7 +583,7 @@
     min-height: 600px;
   }
   .wi .wi-setup {
-    margin: 0 0 4px;
+    margin: 6px 0 8px;
   }
   .wi .wi-head,
   .wi .wi-tools,
@@ -592,5 +672,34 @@
   }
   .wi .wi-meta {
     font-size: 12px;
+  }
+}
+
+@media (max-width: 520px) {
+  .wi .wi-setup {
+    gap: 6px;
+  }
+  .wi .wi-setup > button {
+    flex: 1;
+    display: grid;
+    text-align: left;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 1px 6px;
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+  .wi .wi-setup > button span {
+    grid-column: 2;
+    margin: 0;
+    font-size: 11px;
+  }
+  .wi .wi-setup > button svg:last-child {
+    display: none;
+  }
+  .wi .wi-connection {
+    padding: 14px 16px;
+  }
+  .wi .wi-connection-pair {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

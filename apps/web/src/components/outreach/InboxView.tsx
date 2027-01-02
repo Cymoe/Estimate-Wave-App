@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, MessagesSquare } from 'lucide-react';
 import { centralDay } from '../../../convex/lib/emailOutreach';
 import { inboxAPI } from '../../lib/api';
@@ -34,6 +34,7 @@ export function InboxLink({ org, listId }: { org: string; listId?: string }) {
 // when a page boundary changes. No inbox rows are cached across accounts.
 type Page = { rows: Thread[]; cursor: string | null; title?: string; business: string };
 export function InboxView({ org, listId }: { org: string; listId?: string }) {
+  const [params, setParams] = useSearchParams();
   const [summary, setSummary] = useState<Overview>();
   const [pages, setPages] = useState<Page[]>([]);
   const [failed, setFailed] = useState(false);
@@ -130,6 +131,17 @@ export function InboxView({ org, listId }: { org: string; listId?: string }) {
     <Inbox
       rows={rows}
       overview={summary}
+      connections={{
+        startReplies: () => inboxAPI.startReplies(org),
+        disconnectReplies: () => inboxAPI.disconnectReplies(org),
+        connectLine: (data) => inboxAPI.connectLine(org, data),
+        replyResult: params.get('replies'),
+        clearResult: () => {
+          const next = new URLSearchParams(params);
+          next.delete('replies');
+          setParams(next, { replace: true });
+        },
+      }}
       navigation={nav}
       business={[pages[0].business, pages[0].title].filter(Boolean).join(' · ')}
       more={

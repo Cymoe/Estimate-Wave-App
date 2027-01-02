@@ -11,6 +11,7 @@ import { WEBHOOK_EVENTS, campaignOf, eventOf } from "./smartlead";
 import { webhookSecret } from "../sendingTool";
 import type { MailChecks } from "./recordOffices";
 import { exchangeCode, GMAIL_SCOPE } from "./gmail";
+import { REPLY_SCOPE } from "../inboxGmail";
 import { DRIVE_SCOPE } from "./googleDrive";
 import { seal } from "./secretBox";
 import { sha256 } from "./oauth";
@@ -41,6 +42,25 @@ export function addEmailRoutes(http: HttpRouter) {
       const url = new URL(request.url);
       const state = url.searchParams.get("state");
       const stateHash = state ? await sha256(state) : null;
+      // Reply access reuses the registered redirect, never the send callback.
+      if (state?.startsWith("replies.") && stateHash) {
+        const back = (result: string) => Response.redirect(
+          `${siteUrl()}/outreach?view=communications&replies=${encodeURIComponent(result)}`, 302,
+        );
+        const id = await ctx.runMutation(internal.inboxGmail.claim, { hash: stateHash });
+        if (!id) return back("expired");
+        const code = url.searchParams.get("code");
+        if (!code) return back(url.searchParams.get("error") === "access_denied" ? "denied" : "failed");
+        try {
+          const tokens = await exchangeCode(code);
+          if (!tokens.email || !tokens.refresh || !tokens.scope.split(" ").includes(REPLY_SCOPE)) return back("failed");
+          return back(await ctx.runMutation(internal.inboxGmail.complete, {
+            id, email: tokens.email, refreshTokenEnc: await seal(tokens.refresh),
+          }));
+        } catch {
+          return back("failed");
+        }
+      }
       // The Ads library's Drive folder (adDrive.ts) comes back here too, with its own state.
       const drive = stateHash ? await ctx.runMutation(internal.adDrive.takeState, { state: stateHash }) : null;
       if (drive) {

@@ -138,3 +138,40 @@ test("missing, insecure, recycled or looping configuration leaves the line off e
   }
   expect(await events()).toHaveLength(0);
 });
+
+test("signed incoming events use only a connected, verified managed line with its own secret", async () => {
+  const { post, t, events } = await fixture();
+  const { seal } = await import("./lib/secretBox");
+  vi.stubEnv("MAILBOX_KEY", btoa("m".repeat(32)));
+  vi.stubEnv("CONVEX_SITE_URL", origin);
+  for (const suffix of ["BASE_URL", "NUMBER", "FORWARD_TO", "ACCOUNT_SID", "AUTH_TOKEN"]) vi.stubEnv("OUTREACH_INBOX_" + suffix, "");
+  const owner = await t.run(ctx => ctx.db.query("users").unique());
+  const managed = await signUp(t, "company@example.test");
+  const organizationId = managed.organizationId;
+  vi.stubEnv("OUTREACH_INBOX_ORG_ID", organizationId);
+  const tokenEnc = await seal(token);
+  const { mailboxId, connectionId } = await t.run(async ctx => {
+    await ctx.db.patch(organizationId, { toolsUnlockedAt: new Date().toISOString() });
+    const userId = owner!._id;
+    const connectedAt = new Date().toISOString();
+    const mailboxId = await ctx.db.insert("mailboxes", { organizationId, userId, email: "mail@example.test", connectedAt, refreshTokenEnc: "fixture", dailyCap: 1 });
+    const connectionId = await ctx.db.insert("inboxPhoneConnections", {
+      organizationId, userId, number: dedicated, forwardTo: forward, accountSid: base.AccountSid, phoneSid: "PN" + "b".repeat(32),
+      tokenEnc, origin, connectedAt, status: "pending",
+    });
+    return { mailboxId, connectionId };
+  });
+  expect((await post(voice, call)).status).toBe(503);
+  await t.run(ctx => ctx.db.patch(connectionId, { status: "connected" }));
+  expect((await post(voice, call, "wrong")).status).toBe(403);
+  expect((await post(voice, { ...call, From: forward })).status).toBe(403);
+  const dial = await post(voice, call);
+  expect(dial.status).toBe(200);
+  expect(await dial.text()).toContain(">" + forward + "</Dial>");
+  expect(await (await post(sms, text)).text()).toBe("<Response></Response>");
+  await post(sms, text);
+  expect(await events()).toHaveLength(2);
+  expect((await events()).every(e => e.organizationId === organizationId)).toBe(true);
+  await t.run(ctx => ctx.db.patch(mailboxId, { revokedAt: new Date().toISOString() }));
+  expect((await post(voice, call)).status).toBe(503);
+});
