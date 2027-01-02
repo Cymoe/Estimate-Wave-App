@@ -10,7 +10,7 @@ import { SalesWorkspaceView } from '../components/outreach/SalesWorkspaceView';
 import { OutreachViews } from '../components/outreach/OutreachViews';
 import { OutreachCalls, CallDialog } from '../components/outreach/OutreachCalls';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { CalendarDays, Check, ChevronDown, Download, FileText, LayoutList, Mail, MessageSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
+import { CalendarDays, Check, ChevronDown, Download, FileText, LayoutList, Mail, MessageSquare, MessagesSquare, MoreHorizontal, Search, Send, SlidersHorizontal, Table2, Trash2, Undo2, X } from 'lucide-react';
 import { likelyBoomer, isBoomer } from '../../convex/lib/ownerAge';
 import { addressFor } from '../../convex/lib/emailOutreach';
 import { OrganizationContext } from '../components/layouts/DashboardLayout';
@@ -31,6 +31,8 @@ import { ScoutSearch } from '../components/outreach/ScoutSearch';
 import { EmailSheet } from '../components/outreach/EmailSheet';
 import { TextSheet } from '../components/outreach/TextSheet';
 import { LetterSheet } from '../components/outreach/LetterSheet';
+import { Conversations } from '../components/outreach/Conversations';
+import { CONVERSATIONS, useWaiting } from '../lib/conversations';
 import { GMAIL_RESULT } from '../lib/gmailConnect';
 import { ContactCards, ContactsTable, ContactSheet, type OwnerSort } from '../components/outreach/ContactsTable';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -339,6 +341,15 @@ const LoadingRows: React.FC<{ label: string; rows?: number }> = ({ label, rows =
   </div>
 );
 
+function ConversationsLink({ organizationId }: { organizationId: string }) {
+  const waiting = useWaiting(organizationId);
+  return (
+    <Link to={CONVERSATIONS} className="inline-flex min-h-[44px] items-center gap-2 text-sm text-[#7fb0e0] hover:text-white" data-testid="conversations-link">
+      <MessagesSquare className="h-4 w-4" aria-hidden />Conversations{waiting && <span className="rounded-full bg-amber-400 px-1.5 text-xs font-semibold text-black">{waiting} waiting</span>}
+    </Link>
+  );
+}
+
 const OutreachPage: React.FC = () => {
   const { user } = useAuth();
   const location = useLocation();
@@ -368,6 +379,9 @@ const OutreachPage: React.FC = () => {
         <button type="button" onClick={() => setSelectedOrg(realEstate)} className="min-h-[44px] px-5 rounded bg-[#336699] hover:bg-[#2a5580] text-sm font-medium text-white">Open {realEstate.name}</button>
       </div>
     );
+  }
+  if (view === 'conversations' && selectedOrg && /^\/outreach\/?$/.test(location.pathname) && !isSellerResearch(user, location)) {
+    return <Conversations key={selectedOrg.id} organizationId={selectedOrg.id} />;
   }
   if (isOutreachCalls(user, location)) {
     return (
@@ -1492,6 +1506,8 @@ const OutreachLists: React.FC = () => {
       <header className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h1 className="sr-only">Outreach</h1>
+          {/* Webb Leads and the real estate account have it in their own menu. */}
+          {!isWebbSales(selectedOrg) && !isRealEstate(selectedOrg) && <ConversationsLink organizationId={organizationId} />}
           {/* On a wide screen the open list's name is the page's title, a tap away from the others. */}
           {lists && lists.length > 0 && !narrow && <ListPicker lists={lists} currentId={listId} narrow={false} onPick={pickList} onPin={(id, pinned) => void organize(id, { pinned })} onManage={openManage} unlisted={unlistedCount} count={list ? undefined : data?.rows.length} />}
           {isStaff(user) && (

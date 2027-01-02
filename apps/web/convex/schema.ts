@@ -1445,6 +1445,7 @@ export default defineSchema({
     .index("by_trade_and_place", ["organizationId", "trade", "status", "place"])
     .index("by_trade_first_call", ["organizationId", "trade", "status", "lastCalledAt", "createdAt"])
     .index("by_import", ["organizationId", "importId", "lastCalledAt"])
+    .index("by_contact", ["contactId"])
     .index("by_business_email", ["organizationId", "email"])
     .searchIndex("search_company", { searchField: "company", filterFields: ["organizationId"] }),
 
@@ -2237,6 +2238,8 @@ export default defineSchema({
     ),
     /** When someone here last texted them from their own phone (ownerTexts.ts). */
     texted: v.optional(v.string()),
+    /** When someone last typed in a call, a text or a note about them (conversations.ts). */
+    talked: v.optional(v.string()),
     createdAt: v.string(),
     updatedAt: v.optional(v.string()),
   })
@@ -2392,6 +2395,8 @@ export default defineSchema({
     at: v.string(),
     // stop: they asked for no more, and the number is on our own Do Not Call list too.
     outcome: v.union(v.literal("sent"), v.literal("stop")),
+    // What it said, when it was typed in under Conversations.
+    words: v.optional(v.string()),
   })
     .index("by_organization_and_phone", ["organizationId", "phone"])
     .index("by_contact", ["contactId"])
@@ -2424,6 +2429,35 @@ export default defineSchema({
     .index("by_contact", ["contactId"])
     .index("by_order", ["orderId"])
     .index("by_organization_and_key", ["organizationId", "key"]),
+
+  // What has happened with an owner that nothing else keeps (conversations.ts): each reply to our emails, and the calls,
+  // texts from them and notes someone typed in.
+  ownerLog: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    kind: v.union(v.literal("reply"), v.literal("call"), v.literal("text_in"), v.literal("note")),
+    at: v.string(),
+    words: v.optional(v.string()),
+    outcome: v.optional(v.union(v.literal("answered"), v.literal("voicemail"), v.literal("no_answer"))),
+    /** They asked to be left alone. */
+    stop: v.optional(v.boolean()),
+    userId: v.optional(v.id("users")),
+  }).index("by_contact", ["contactId"]),
+
+  // One row per owner the company has been in touch with, so the Conversations page never reads every owner. Always
+  // worked out from the records themselves (lib/ownerThread.ts). `dueAt`: when they next need attention.
+  ownerThreads: defineTable({
+    organizationId: v.id("organizations"),
+    contactId: v.id("outreachContacts"),
+    lastAt: v.string(),
+    lastKind: v.string(),
+    line: v.string(),
+    dueAt: v.optional(v.string()),
+    dueWhy: v.optional(v.union(v.literal("reply"), v.literal("callback"))),
+  })
+    .index("by_contact", ["contactId"])
+    .index("by_organization_and_last", ["organizationId", "lastAt"])
+    .index("by_organization_and_due", ["organizationId", "dueAt"]),
 
   // A company's own message for those texts. {name}, {me} and {address} are filled in for each owner.
   textTemplates: defineTable({

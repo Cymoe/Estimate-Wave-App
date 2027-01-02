@@ -28,6 +28,7 @@ import { personalRequest, personalSources, unusualName } from "./lib/personalSou
 import { FREE_LIMIT, NOT_READ, answered, eligibleSources, freeCut, pairBundledOffers, recentMiss, retainHistory, retryFields, type SourceRetries } from "./lib/sourceRetries";
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
+import { forgetThread } from "./lib/ownerThread";
 import { kindsLeft, seenAs, seenBy, seenIds, seesList } from "./lib/ownersSeen";
 import { mailsOutsideCounty } from "./lib/counties";
 import { isWholesaleKey, wholesaleKeyOf, wholesaleOn } from "./lib/wholesale";
@@ -3183,6 +3184,7 @@ export async function dropOwner(ctx: MutationCtx, contactId: Id<"outreachContact
   if (candidate) await ctx.db.delete(candidate._id);
   const retry = await ctx.db.query("outreachDncRetries").withIndex("by_contact", (q) => q.eq("contactId", contactId)).first();
   if (retry) await ctx.db.delete(retry._id);
+  await forgetThread(ctx, contactId);
   const c = await ctx.db.get(contactId);
   await ctx.db.delete(contactId);
   if (c) await ownersRemoved(ctx, c.organizationId);
@@ -3277,7 +3279,7 @@ function worthKeeping(c: Doc<"outreachContacts">, leadGone = false) {
   if (isSampleRun(c)) return false;
   // A research answer counts only when it's real: the simulated chain writes a made-up one too.
   const research = Boolean(c.research) && !cellsOf(c).research?.simulated;
-  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || c.texted || (c.touches?.length ?? 0) > 0) return true;
+  if (c.status !== "new" || c.note?.trim() || research || c.followUpOn || c.texted || c.talked || (c.touches?.length ?? 0) > 0) return true;
   // A lookup someone asked for or paid for; a name or number the permits or a license gave for free at build doesn't count (the next list has it again).
   return Object.values(cellsOf(c)).some((cell) => cell?.status === "found" && !cell.simulated && (cell.requestedBy !== undefined || (cell.chargedCents ?? 0) > 0));
 }
@@ -3301,6 +3303,7 @@ export const clearLeftovers = internalMutation({
     for (const c of page.page) {
       if (c.listIds.length > 0 || worthKeeping(c, await leadGone(ctx, c))) continue;
       await leaveLists(ctx, c._id);
+      await forgetThread(ctx, c._id);
       await ctx.db.delete(c._id);
       await ownersRemoved(ctx, c.organizationId);
       removed++;

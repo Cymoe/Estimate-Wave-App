@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { TregProviders } from './TregProviders';
 import { SellerLetter } from './LandLetter';
+import { OwnerHistory } from './OwnerHistory';
 import type { Buying } from '../../../convex/lib/fillIns';
 import { AgeBadge, OwnerAgeEditor } from './OwnerAge';
 import { individual } from '../../../convex/lib/ownerSearch';
@@ -16,7 +17,7 @@ import { fullAddress } from '../../lib/mapsLinks';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { forOfficer, primaryChannels } from '../../../convex/lib/emailOutreach';
 import { tidyCase } from '../../../convex/lib/addressCase';
-import { emailAPI, outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho, type OwnerEmails } from '../../lib/api';
+import { outreachAPI, type OwnerPerson, type OwnerProperties, type OutreachCell, type OutreachContact, type OutreachContacts, type OutreachCoverage, type OutreachField, type OutreachPhone, type OutreachRowStatus, type OutreachSignal, type OutreachTry, type OutreachWho } from '../../lib/api';
 import { shortMoney, WHO_LABEL, cityOf, knownCounty } from '../../../convex/lib/outreach';
 import { isCommercialUse, isMultifamilyUse, landKind } from '../../../convex/lib/parcels';
 import { askingText, callOk, historyOnly, tableBrief, cutShort, foundNothing, notTheirs, markColor, deedSearch, emailStateText, textedText, dueAgain, isSimulated, LEAD_STAGE, lookupFields, mailingLine, newSourcesOnly, oneLineAddress, nobodyToReach, parcelSize, phoneKind, phoneText, sourceList, sourceName, STATUS_LABEL, tryAgainFrom, QUEUED_AFTER_MS } from './format';
@@ -1575,7 +1576,7 @@ export const ContactSheet: React.FC<{
               </div>
             ) : null}
           </div>
-          {organizationId && row.email && <OwnerEmailsSection organizationId={organizationId} contactId={row.id} label={label} />}
+          {organizationId && <OwnerHistory organizationId={organizationId} contactId={row.id} label={label} />}
           <div className="py-3" data-testid="research">
             <div className={label}>Research</div>
             {row.research ? (
@@ -1953,45 +1954,5 @@ const PersonSheet: React.FC<{ organizationId: string; contactId: string; name: s
         )}
       </div>
     </SlideOutDrawer>
-  );
-};
-
-/** An owner's emails from Outreach, in their sheet: each one sent or waiting, and their reply. */
-const OwnerEmailsSection: React.FC<{ organizationId: string; contactId: string; label: string }> = ({ organizationId, contactId, label }) => {
-  const [mine, setMine] = useState<OwnerEmails | null>(null);
-  useEffect(() => emailAPI.watchOwner(organizationId, contactId, setMine, () => {}), [organizationId, contactId]);
-  if (!mine || (mine.emails.length === 0 && !mine.replyText)) return null;
-  const day = (iso?: string, ms?: number) => new Date(iso ?? ms ?? 0).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  const what = (e: OwnerEmails['emails'][number]) =>
-    e.status === 'sent'
-      ? `${e.sample ? 'Sample, not really sent' : 'Sent'} ${day(e.sentAt)}`
-      : e.status === 'scheduled'
-        ? `Goes ${day(undefined, e.sendAt)}`
-        : e.status === 'waiting'
-          ? 'Waits for the first email'
-          : e.status === 'paused'
-            ? 'Held: Gmail isn\u2019t connected'
-            : e.status === 'failed'
-              ? `Didn\u2019t send: ${e.error ?? 'Gmail refused it'}`
-              : e.status;
-  return (
-    <div className="py-3" data-testid="owner-emails">
-      <div className={label}>Emails</div>
-      {mine.replyText && (
-        <div className="mt-1 mb-2 border-l-2 border-emerald-400/60 pl-3">
-          <p className="text-xs text-emerald-300">Replied {day(mine.repliedAt)}</p>
-          <p className="text-[15px] text-gray-200 whitespace-pre-line">{mine.replyText}</p>
-        </div>
-      )}
-      <ul className="space-y-1.5 pt-1">
-        {mine.emails.map((e) => (
-          <li key={e.id} className="text-sm">
-            <span className="text-gray-200">{e.step === 0 ? e.subject : `Follow-up ${e.step}`}</span>
-            <span className="block text-xs text-gray-500">{what(e)}</span>
-          </li>
-        ))}
-      </ul>
-      {mine.state === 'opted_out' && <p className="text-xs text-gray-500 pt-1">Unsubscribed: they won’t be emailed again.</p>}
-    </div>
   );
 };

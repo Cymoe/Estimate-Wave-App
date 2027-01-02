@@ -266,6 +266,10 @@ jobs:
         # Owners worked and results in Leads, stored on each list so the lists read without reading every owner.
         # In the background; safe to re-run: a list already counted is left alone.
         run: npx convex run outreach:recountAll
+      - name: File everyone already written to, texted or called under Conversations
+        if: env.OPS_ONLY == 'false'
+        # In the background; safe to re-run: an owner already there is left alone.
+        run: npx convex run conversations:backfill '{}'
       - name: Key permits by address for Outreach
         if: env.OPS_ONLY == 'false'
         # Permits imported before the key existed get theirs; finishes in the background. Safe to re-run.

@@ -13,7 +13,10 @@ const companies = [
 let user: { id: string; role?: string } = { id: 'owner', role: 'super_admin' };
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user, signOut: jest.fn(), session: {} }) }));
 jest.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'dark', toggleTheme: jest.fn() }) }));
-jest.mock('../../../lib/api', () => ({ organizationsAPI: { list: async () => companies }, industriesAPI: { list: async () => [] }, leadsAPI: {} }));
+jest.mock('../../../lib/api', () => ({
+  conversationsAPI: { watchList: () => () => {}, watchThread: () => () => {} },
+  organizationsAPI: { list: async () => companies }, industriesAPI: { list: async () => [] }, leadsAPI: {},
+}));
 jest.mock('../../../lib/live', () => ({ useWallet: () => ({ balanceCents: 0 }) }));
 jest.mock('../../market/WalletBar', () => ({ openFundingPage: jest.fn(), fundErrorText: String }));
 jest.mock('../../settings/TradesEditor', () => ({ TRADES_CHANGED: 'refresh-trades' }));
@@ -77,12 +80,12 @@ describe('a real estate account', () => {
 
   it.each([
     ['/outreach?sellers=1&view=wholesale', 'Find sellers'], ['/outreach?sellers=1', 'Find sellers'], ['/outreach?sellers=1&view=cash', 'Buyers'],
-    ['/outreach', 'My lists'], ['/outreach/list1?owner=c1', 'My lists'], ['/outreach?view=bring', 'My lists'], ['/outreach?view=deals', 'Deals'],
+    ['/outreach', 'My lists'], ['/outreach/list1?owner=c1', 'My lists'], ['/outreach?view=bring', 'My lists'], ['/outreach?view=deals', 'Deals'], ['/outreach?view=conversations', 'Conversations'],
     ['/outreach/sources', undefined], ['/settings/organization', undefined], ['/leads?lead=l1', undefined],
   ])('keeps %s and marks where you are', async (path, here) => {
     await render(path);
     expect(text()).toContain('land ' + path);
-    expect(Array.from(menu()!.querySelectorAll('a'), (a) => a.textContent)).toEqual(['Find sellers', 'My lists', 'Deals', 'Buyers']);
+    expect(Array.from(menu()!.querySelectorAll('a'), (a) => a.textContent)).toEqual(['Find sellers', 'My lists', 'Deals', 'Conversations', 'Buyers']);
     expect(menu()!.querySelector('[aria-current="page"]')?.textContent).toBe(here);
   });
 
@@ -97,7 +100,7 @@ describe('a real estate account', () => {
     user = { id: 'helper' };
     await render('/work');
     expect(text()).toContain('land /outreach');
-    expect(Array.from(menu()!.querySelectorAll('a'), (a) => a.textContent)).toEqual(['My lists', 'Deals']);
+    expect(Array.from(menu()!.querySelectorAll('a'), (a) => a.textContent)).toEqual(['My lists', 'Deals', 'Conversations']);
   });
 
   it('opens an alert about its own lead on that lead, from another company', async () => {

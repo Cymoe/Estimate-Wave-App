@@ -16,6 +16,7 @@ const signOut = jest.fn();
 jest.mock('../../../contexts/AuthContext', () => ({ useAuth: () => ({ user, signOut, session: {} }) }));
 jest.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'dark', toggleTheme: jest.fn() }) }));
 jest.mock('../../../lib/api', () => ({
+  conversationsAPI: { watchList: () => () => {}, watchThread: () => () => {} },
   organizationsAPI: { list: () => list() }, industriesAPI: { list: async () => [] },
   leadsAPI: { companyOf: () => companyOf() },
 }));
@@ -90,11 +91,11 @@ describe('Webb Leads company navigation', () => {
   });
   it.each([
     ['/outreach', 'Companies'], ['/outreach/list1', 'Companies'], ['/outreach?view=today', 'Today'],
-    ['/outreach?view=pipeline', 'Pipeline'], ['/outreach?view=calls', 'Calls'], ['/outreach/sources', undefined], ['/settings/organization', undefined],
+    ['/outreach?view=pipeline', 'Pipeline'], ['/outreach?view=calls', 'Calls'], ['/outreach?view=conversations', 'Conversations'], ['/outreach/sources', undefined], ['/settings/organization', undefined],
   ])('keeps the whole menu on %s and marks where you are', async (path, here) => {
     await render(path);
     const menu = document.querySelector('nav[aria-label="Outreach views"]')!;
-    expect(Array.from(menu.querySelectorAll('a'), a => a.textContent)).toEqual(['Today', 'Pipeline', 'Companies', 'Calls']);
+    expect(Array.from(menu.querySelectorAll('a'), a => a.textContent)).toEqual(['Today', 'Pipeline', 'Companies', 'Calls', 'Conversations']);
     expect(menu.querySelector('[aria-current="page"]')?.textContent).toBe(here);
   });
   it('switches in and out without carrying a deep link or layout into the next company', async () => {

@@ -18,6 +18,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { fail, isSuperAdmin, nowIso, requireMember } from "./lib/access";
 import { sendEmail } from "./lib/email";
+import { fileThread, logReply } from "./lib/ownerThread";
 import { openingLine, writeDraft, type Draft, type DraftInput } from "./lib/emailDraft";
 import { FILL_INS, badFillIns, fill, buyInquiry, landInquiry, starterTemplate, uses, valuesFor, type Sender } from "./lib/fillIns";
 import {
@@ -967,6 +968,7 @@ async function sent(ctx: MutationCtx, e: Doc<"outreachEmails">, ids: { gmailId?:
   const now = nowIso();
   await ctx.db.patch(e._id, { status: "sent", sentAt: now, error: undefined, ...ids });
   await ctx.db.patch(e.contactId, { email: { state: "emailed", at: now }, updatedAt: now });
+  await fileThread(ctx, e.contactId);
   if (e.step !== 0) return;
   const campaign = await ctx.db.get(e.campaignId);
   const days = campaign?.followUps ?? [];
@@ -1157,7 +1159,7 @@ export const optOut = internalMutation({
 });
 
 /** Nothing more goes to this owner: every send not yet gone is cancelled. */
-async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
+export async function stopFor(ctx: MutationCtx, contactId: Id<"outreachContacts">) {
   for (const x of await ctx.db.query("outreachEmails").withIndex("by_contact", (q) => q.eq("contactId", contactId)).collect()) {
     if (x.status === "scheduled" || x.status === "waiting" || x.status === "paused" || x.status === "draft") await ctx.db.patch(x._id, { status: "cancelled" });
   }
@@ -1176,6 +1178,7 @@ export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreach
   if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
   if (contact.organizationId === process.env.OUTREACH_INBOX_ORG_ID) await beforeReply(ctx, contact, words);
   await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
+  await logReply(ctx, contact, words, now);
   const current = (await ctx.db.get(contact._id))!;
   const leadId = await leadFromReply(ctx, withListContext(current, a.listContext), a.by, words);
   // The contractor hears at their connected Gmail, or at their own login's address.
