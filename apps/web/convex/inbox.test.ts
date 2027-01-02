@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FunctionArgs } from "convex/server";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { beforeReply, recordIncoming } from "./lib/inboxEvents";
 import { setup, signUp } from "./test.setup";
 
@@ -287,4 +287,39 @@ test("replacing the captured reply keeps earlier words and reopens review in the
   expect(next.plan.state).toBe("review");
   expect(next.revision).toBe(2);
   expect(await t.run((ctx) => ctx.db.query("inboxEvents").collect())).toHaveLength(1);
+});
+
+test("sealed setup checks the saved list, visible drafts and owner without exposing contacts or changing the app", async () => {
+  const { t, as, userId, organizationId, listId, contactId, staff, org } = await fixture();
+  const company = "Identical names";
+  const check = () => t.query(internal.inbox.reviewSetup, { company, listId });
+  expect(await check()).toEqual({ blocked: "list" });
+  const campaignId = await t.run(async ({ db }) => {
+    const campaignId = await db.insert("emailCampaigns", {
+      ...org, createdBy: userId, createdAt: when, followUps: [], status: "review", imported: true,
+    });
+    await db.patch(listId, { research: { campaignId, digest: "example" } });
+    await db.insert("outreachEmails", {
+      ...org, contactId, campaignId, step: 0, to: "private@example.test", subject: "Draft", body: "Review",
+      replyToken: "fixture", status: "draft",
+    });
+    return campaignId;
+  });
+  vi.stubEnv("OUTREACH_INBOX_ORG_ID", "");
+  const valid = { organizationId, enabled: false, threads: 1, drafts: 1 };
+  expect(await check()).toEqual(valid);
+  expect(await as.query(api.inbox.available, org)).toBe(false);
+  expect(await t.query(internal.inbox.reviewSetup, { company: "Different", listId })).toEqual({ blocked: "account" });
+  vi.stubEnv("OUTREACH_INBOX_ORG_ID", staff.organizationId);
+  expect(await check()).toEqual({ blocked: "otherPin" });
+  vi.stubEnv("OUTREACH_INBOX_ORG_ID", organizationId);
+  expect(await check()).toEqual({ ...valid, enabled: true });
+  expect(await as.query(api.inbox.available, { organizationId: staff.organizationId })).toBe(false);
+  vi.stubEnv("OUTREACH_INBOX_FORWARD_TO", phone);
+  expect(await check()).toEqual({ blocked: "line" });
+  vi.stubEnv("OUTREACH_INBOX_FORWARD_TO", "");
+  await t.run(({ db }) => db.patch(campaignId, { status: "sending" }));
+  expect(await check()).toEqual({ blocked: "list" });
+  await t.run(({ db }) => db.patch(organizationId, { isActive: false }));
+  expect(await check()).toEqual({ blocked: "scope" });
 });

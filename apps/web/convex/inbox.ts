@@ -2,10 +2,10 @@
 // There is no outbox, delivery transition, scheduler or provider call here.
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
-import { mutation, query, type QueryCtx } from "./_generated/server";
+import { internalQuery, mutation, query, type QueryCtx } from "./_generated/server";
 import { fail, nowIso } from "./lib/access";
 import { centralDay } from "./lib/emailOutreach";
-import { requireInbox } from "./lib/inboxAccess";
+import { enabledFor, inboxOwner, requireInbox } from "./lib/inboxAccess";
 import { planFor, reviewAgain, revise, usPhone } from "./lib/inboxEvents";
 import { historicalEvents, type HistoryEvent } from "./lib/inboxHistory";
 import { lineConfigured } from "./lib/inboxLine";
@@ -88,6 +88,45 @@ async function thread(ctx: QueryCtx, c: Doc<"outreachContacts">, sender: string,
     truncated: history.truncated || entries.length > 50,
   };
 }
+
+// Internal preflight and readback for the sealed owner workflow. No supplied
+// organization, account edits, message delivery or contact data in the reply.
+export const reviewSetup = internalQuery({
+  args: { company: v.string(), listId: v.id("outreachLists") },
+  handler: async (ctx, { company, listId }) => {
+    const list = await ctx.db.get(listId);
+    if (!list?.research || list.archivedAt || list.removing || list.definition.who !== "custom") return { blocked: "list" };
+    const { organizationId } = list;
+    const org = await ctx.db.get(organizationId);
+    if (!company.trim() || !org || org.name !== company) return { blocked: "account" };
+    const owner = await inboxOwner(ctx, organizationId);
+    if (!owner) return { blocked: "scope" };
+    const pin = process.env.OUTREACH_INBOX_ORG_ID;
+    if (pin && pin !== organizationId) return { blocked: "otherPin" };
+    if (process.env.OUTREACH_INBOX_NUMBER || process.env.OUTREACH_INBOX_FORWARD_TO ||
+        process.env.OUTREACH_INBOX_ACCOUNT_SID || process.env.OUTREACH_INBOX_AUTH_TOKEN ||
+        process.env.OUTREACH_INBOX_BASE_URL) return { blocked: "line" };
+    const campaign = await ctx.db.get(list.research.campaignId);
+    if (!campaign?.imported || campaign.organizationId !== organizationId || campaign.createdBy !== list.createdBy ||
+        campaign.status !== "review" || campaign.approvedAt || campaign.followUps.length) return { blocked: "list" };
+
+    // Exercise the same timeline builder the first page will use. Limit
+    // the receipt to counts of visible threads and their unsent first drafts.
+    const members = await ctx.db.query("outreachMembers").withIndex("by_list", q => q.eq("listId", listId)).order("desc").take(8);
+    if (!members.length) return { blocked: "empty" };
+    let drafts = 0;
+    for (const member of members) {
+      if (member.organizationId !== organizationId) return { blocked: "scope" };
+      const c = await ctx.db.get(member.contactId);
+      if (!c || c.organizationId !== organizationId || !c.listIds.includes(listId) || !seenAs(owner, c)) return { blocked: "scope" };
+      const row = await thread(ctx, c, owner.name || "", org.name);
+      const mail = await ctx.db.query("outreachEmails").withIndex("by_contact", q => q.eq("contactId", c._id)).order("desc").take(51);
+      const first = mail.find(e => e.campaignId === campaign._id && e.organizationId === organizationId && e.step === 0);
+      if (first?.status === "draft" && row.events.some(e => e.id === first._id && e.draft)) drafts++;
+    }
+    return { organizationId, enabled: await enabledFor(ctx, organizationId), threads: members.length, drafts };
+  },
+});
 
 export const page = query({
   args: {
