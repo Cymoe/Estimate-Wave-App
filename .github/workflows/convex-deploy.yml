@@ -288,7 +288,9 @@ jobs:
         # One row per owner and per office that gets several owners' tax
         # bills (lib/outreach.ts). Skipped when a clean build is newer than
         # the roll read above.
-        run: npx convex run outreachRebuild:rebuild '{"ifStale":true,"background":true}'
+        run: |
+          npx convex run outreachRebuild:rebuild '{"ifStale":true,"background":true}'
+          npx convex run outreachRebuild:rebuild '{"county":"Ector","ifStale":true,"background":true}'
       - name: Check Midland's land against the flood and wetland maps
         if: env.OPS_ONLY == 'false'
         # How much of each parcel a flood zone (the City of Midland's maps) or a wetland (the national inventory)
