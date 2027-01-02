@@ -130,6 +130,7 @@ function Person({ organizationId, contactId, now, onBack }: { organizationId: st
               return 'Saved.';
             }
             const r = await conversationsAPI.add(organizationId, contactId, { ...m, kind: m.kind });
+            if (m.kind === 'email_in' && !m.stop) return `Saved. No more emails go to them by themselves.${r.stillInCampaign ? ' They’re being taken out of Smartlead too.' : ''}`;
             return !m.stop ? 'Saved.' : r.stillInCampaign ? 'Saved. Texts and emails from here are off. They’re being taken out of Smartlead too.' : 'Saved. Texts, emails and letters to them are off.';
           })} />
           {status && <p role="status" className="text-sm text-emerald-300">{status}</p>}
@@ -142,7 +143,7 @@ function Person({ organizationId, contactId, now, onBack }: { organizationId: st
 
 /** A text of ours is kept with the others marked sent, so nobody is texted twice. */
 type Entry = Omit<NewMoment, 'kind'> & { kind: NewMoment['kind'] | 'text' };
-const KINDS = [['call', 'I called'], ['text', 'I texted'], ['text_in', 'They texted'], ['note', 'Note']] as const;
+const KINDS = [['call', 'I called'], ['text', 'I texted'], ['text_in', 'They texted'], ['email_in', 'They emailed'], ['note', 'Note']] as const;
 const OUTCOMES = [['answered', 'They answered'], ['voicemail', 'Voicemail'], ['no_answer', 'No answer']] as const;
 
 /** What happened away from the app. */
@@ -174,7 +175,7 @@ function AddMoment({ busy, texts, onAdd }: { busy: boolean; texts: boolean; onAd
               {OUTCOMES.map(([o, label]) => <button key={o} type="button" aria-pressed={outcome === o} className={choice(outcome === o)} onClick={() => setOutcome(o)}>{label}</button>)}
             </div>
           )}
-          <label className="block text-sm text-gray-300">{kind === 'text_in' ? 'What they said' : kind === 'text' ? 'What you said (optional)' : kind === 'call' ? 'Notes (optional)' : 'Note'}
+          <label className="block text-sm text-gray-300">{kind === 'text_in' ? 'What they said' : kind === 'email_in' ? 'What they said (optional)' : kind === 'text' ? 'What you said (optional)' : kind === 'call' ? 'Notes (optional)' : 'Note'}
             <textarea rows={3} className={field} value={words} onChange={(e) => setWords(e.target.value)} />
           </label>
           {!stop && kind !== 'text' && (

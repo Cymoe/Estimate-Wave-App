@@ -18,6 +18,7 @@ const api = {
   disconnect: jest.fn(async () => null),
   sendTest: jest.fn(async () => null),
   setDailyCap: jest.fn(async () => null),
+  setPaused: jest.fn(async () => null),
   template: jest.fn(async () => ({ subject: 'About {{property_address}}', body: 'Hi {{first_name}},\n\n{{opening_line}}\n\nJo', followUps: ['Nudge one', 'Nudge two'], saved: false, fillIns: ['first_name', 'property_address', 'opening_line'] })),
   saveTemplate: jest.fn(async () => null),
 };
@@ -63,6 +64,7 @@ jest.mock('../../../lib/api', () => ({
     connect: (...a: unknown[]) => api.connect(...(a as [])),
     disconnect: (...a: unknown[]) => api.disconnect(...(a as [])),
     sendTest: (...a: unknown[]) => api.sendTest(...(a as [])),
+    setPaused: (...a: unknown[]) => api.setPaused(...(a as [])),
     setDailyCap: (...a: unknown[]) => api.setDailyCap(...(a as [])),
     template: (...a: unknown[]) => api.template(...(a as [])),
     saveTemplate: (...a: unknown[]) => api.saveTemplate(...(a as [])),
@@ -221,10 +223,10 @@ describe('emailing owners', () => {
     await act(async () => (cards[1].querySelector('button[aria-label="Take Dana Reyes out"]') as HTMLButtonElement).click());
     expect(api.removeOwner).toHaveBeenCalledWith('o1', 'c1', 'r2');
     // The schedule, then Approve.
-    expect(sheet.querySelector('[data-testid="email-schedule"]')!.textContent).toBe('Sends up to 30 a day from jo@gmail.com, weekdays 8 to 5 Central. First Tue 2:10 PM, last Tue 2:14 PM.');
+    expect(sheet.querySelector('[data-testid="email-schedule"]')!.textContent).toBe('30 a day now from jo@gmail.com. Weekdays 8 to 5 Central. First Tue, Nov 10, 2:10 PM, last Tue, Nov 10, 2:14 PM, then the follow-ups.');
     await act(async () => button('Approve and send 2').click());
     expect(api.approve).toHaveBeenCalledWith('o1', 'c1');
-    expect(scheduled).toHaveBeenCalledWith('2 emails are scheduled from jo@gmail.com: the first goes Tue 2:10 PM, the last Tue 2:14 PM.');
+    expect(scheduled).toHaveBeenCalledWith('2 emails are scheduled from jo@gmail.com: the first goes Tue, Nov 10, 2:10 PM, the last Tue, Nov 10, 2:14 PM.');
     expect(close).toHaveBeenCalled();
   });
 
@@ -409,7 +411,8 @@ describe('sending owners to a campaign in the sending tool', () => {
     const close = jest.fn();
     await show(<EmailSheet open organizationId="o1" contactIds={['r1', 'r2', 'r3']} returnTo="/outreach/l1?email=1" onClose={close} onScheduled={scheduled} />);
     await flush();
-    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await act(async () => button('Smartlead').click());
+    await act(async () => button('One shared email').click());
     await flush();
     await flush();
     // The Gmail route isn't offered.
@@ -441,7 +444,8 @@ describe('sending owners to a campaign in the sending tool', () => {
     toolStatus = { ...toolStatus, connected: true };
     await show(<EmailSheet open organizationId="o1" listId="lots" isLand contactIds={['r1', 'r2']} returnTo="/outreach/lots" onClose={jest.fn()} onScheduled={jest.fn()} />);
     await flush();
-    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await act(async () => button('Smartlead').click());
+    await act(async () => button('One shared email').click());
     await flush();
     const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
     expect(select.value).toBe('');
@@ -459,7 +463,8 @@ describe('sending owners to a campaign in the sending tool', () => {
     toolStatus = { ...toolStatus, connected: true };
     await show(<EmailSheet open organizationId="o1" listId="tax" buying="land" contactIds={['r1']} returnTo="/outreach/tax" onClose={jest.fn()} onScheduled={jest.fn()} />);
     await flush();
-    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await act(async () => button('Smartlead').click());
+    await act(async () => button('One shared email').click());
     await flush();
     const select = document.querySelector('[data-testid="tool-campaign"]') as HTMLSelectElement;
     expect(select.value).toBe('');
@@ -475,7 +480,7 @@ describe('sending owners to a campaign in the sending tool', () => {
     toolStatus = { ...toolStatus, connected: true };
     await show(<EmailSetting organizationId="o1" />);
     await flush();
-    expect(document.body.querySelector('[data-testid="tool-setting"]')!.textContent).toBe('Smartlead is connected. Emails to owners on your Outreach lists go out through its campaigns: tap Email these and pick one.');
+    expect(document.body.querySelector('[data-testid="tool-setting"]')!.textContent).toBe('Smartlead is connected too. When you email owners you can pick it instead of your Gmail.');
   });
 
   it('starts a new campaign with starter emails, then sends to it', async () => {
@@ -484,7 +489,8 @@ describe('sending owners to a campaign in the sending tool', () => {
     const scheduled = jest.fn();
     await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={scheduled} />);
     await flush();
-    await act(async () => (document.querySelector('[role="radio"]:nth-child(2)') as HTMLButtonElement).click());
+    await act(async () => button('Smartlead').click());
+    await act(async () => button('One shared email').click());
     await flush();
     await flush();
     const sheet = document.body.querySelector('[data-testid="send-to-campaign"]')!;
@@ -517,6 +523,8 @@ describe('sending owners to a campaign in the sending tool', () => {
   it('emails read over here go to a new campaign, from the mailboxes picked', async () => {
     const scheduled = jest.fn();
     await review({ onScheduled: scheduled });
+    await act(async () => button('Smartlead').click());
+    await flush();
     expect(document.querySelector('[data-testid="ramp"]')!.textContent).toContain('About 10 emails a day');
     expect(document.querySelector('[data-testid="ramp"]')!.textContent).toContain('Goes to 15 a day on Monday, Jan 11 if few bounce');
     const send = () => document.querySelector('[data-testid="hand-over-send"]') as HTMLButtonElement;
@@ -531,9 +539,9 @@ describe('sending owners to a campaign in the sending tool', () => {
     expect(api.approve).not.toHaveBeenCalled();
   });
 
-  it('an unanswered hand-over can only be tried again, and Gmail is still a choice before that', async () => {
+  it('Gmail comes first, and an unanswered hand-over opens on trying it again', async () => {
     await review();
-    await act(async () => button('Send from Gmail instead').click());
+    expect(button('Your Gmail (free)').getAttribute('aria-checked')).toBe('true');
     expect(document.querySelector('[data-testid="approve-emails"]')).not.toBeNull();
     expect(document.querySelector('[data-testid="hand-over"]')).toBeNull();
     act(() => root.unmount());
@@ -541,8 +549,53 @@ describe('sending owners to a campaign in the sending tool', () => {
     handApi.check.mockResolvedValue({ count: 0, left: [], unchecked: 0, unconfirmed: { campaignId: 88, count: 2 } });
     await review();
     expect(document.body.textContent).toContain('hasn’t confirmed 2 people');
-    expect(document.body.textContent).not.toContain('Send from Gmail instead');
     await act(async () => button('Try again').click());
     expect(handApi.handOver).toHaveBeenLastCalledWith('o1', 'c1', 88, false);
+  });
+
+  it('new emails go from Gmail unless Smartlead is picked; follow-ups start off when replies can’t be seen', async () => {
+    mailbox = { ...connected, replies: false };
+    toolStatus = { ...toolStatus, connected: true };
+    await show(<EmailSheet open organizationId="o1" contactIds={['r1']} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+    await flush();
+    await flush();
+    const followUps = () => document.querySelector('[data-testid="email-intro"] input[type="checkbox"]') as HTMLInputElement;
+    expect(button('Your Gmail (free)').getAttribute('aria-checked')).toBe('true');
+    expect(document.body.textContent).not.toContain('One shared email');
+    expect(followUps().checked).toBe(false);
+    expect(document.body.textContent).toContain('can’t see replies in your Gmail');
+    // Smartlead tells the app about replies.
+    await act(async () => button('Smartlead').click());
+    expect(followUps().checked).toBe(true);
+  });
+
+  it('the pace, unchecked addresses and a pause are said before approving', async () => {
+    toolStatus = { ...toolStatus, connected: false };
+    mailbox = { ...connected, paused: true, connected: { ...connected.connected!, warmup: { limit: 5, cleanDays: 2 } } };
+    const batch = { id: 'c1', status: 'review' as const, followUps: [], owners: owners().map((o, i) => ({ ...o, unchecked: i === 0 })), writing: 0, mailbox: { email: 'jo@gmail.com', dailyCap: 5 }, postal: 'x', footer: 'f', schedule: null };
+    const open = async () => {
+      await show(<EmailSheet open importedId="c1" organizationId="o1" contactIds={[]} returnTo="/outreach" onClose={jest.fn()} onScheduled={jest.fn()} />);
+      await flush();
+    };
+    await open();
+    await act(async () => pushCampaign!(batch));
+    const approve = () => document.querySelector('[data-testid="approve-emails"]') as HTMLButtonElement;
+    expect(approve().disabled).toBe(true);
+    expect(approve().textContent).toBe('Sending is paused');
+    expect(document.body.textContent).toContain('1 address isn’t confirmed as working');
+    await act(async () => button('Resume sending').click());
+    expect(api.setPaused).toHaveBeenCalledWith('o1', false);
+    act(() => root.unmount());
+    mailbox = { ...mailbox, paused: false };
+    await open();
+    await act(async () => pushCampaign!({ ...batch, schedule: { first: Date.parse('2026-11-10T20:10:00Z'), last: Date.parse('2026-11-10T20:14:00Z'), days: 1 } }));
+    expect(document.querySelector('[data-testid="email-schedule"]')!.textContent).toBe('5 a day now from jo@gmail.com, 10 after 3 more good sending days. Weekdays 8 to 5 Central. First Tue, Nov 10, 2:10 PM, last Tue, Nov 10, 2:14 PM.');
+  });
+
+  it('Settings pauses and resumes', async () => {
+    mailbox = connected;
+    await show(<EmailSetting organizationId="o1" />);
+    await act(async () => button('Pause sending').click());
+    expect(api.setPaused).toHaveBeenCalledWith('o1', true);
   });
 });

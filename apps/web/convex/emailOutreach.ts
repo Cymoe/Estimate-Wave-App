@@ -66,6 +66,11 @@ async function liveMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"orga
   const all = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
   return all.find((m) => !m.revokedAt) ?? null;
 }
+/** The mailbox emails may go out from now: connected, and not paused. */
+async function sendingMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
+  const live = await liveMailbox(ctx, organizationId);
+  return live?.pausedAt ? null : live;
+}
 async function lastMailbox(ctx: QueryCtx | MutationCtx, organizationId: Id<"organizations">) {
   const all = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
   return all.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0] ?? null;
@@ -112,6 +117,7 @@ export const mailbox = query({
       setupMissing: setupMissing(),
       postal: postalOf(organization) ?? null,
       replies: Boolean(process.env.REPLY_DOMAIN),
+      paused: Boolean(live?.pausedAt),
       today: booked[centralDay(Date.now())] ?? 0,
     };
   },
@@ -162,10 +168,11 @@ export const saveMailbox = internalMutation({
   handler: async (ctx, args) => {
     const now = nowIso();
     const earlier = await ctx.db.query("mailboxes").withIndex("by_organization", (q) => q.eq("organizationId", args.organizationId)).collect();
-    const cap = earlier.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0]?.dailyCap ?? DEFAULT_DAILY_CAP;
+    const latest = earlier.sort((a, b) => b.connectedAt.localeCompare(a.connectedAt))[0];
+    const cap = latest?.dailyCap ?? DEFAULT_DAILY_CAP;
     const warmup = earlier.find(m => m.email === args.email.toLowerCase())?.warmup;
     for (const m of earlier) if (!m.revokedAt) await ctx.db.patch(m._id, { revokedAt: now, lastError: "Another Gmail was connected" });
-    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, warmup, connectedAt: now });
+    const id = await ctx.db.insert("mailboxes", { ...args, email: args.email.toLowerCase(), dailyCap: cap, warmup, connectedAt: now, ...(latest?.pausedAt ? { pausedAt: latest.pausedAt } : {}) });
     await replan(ctx, args.organizationId, "paused");
     return id;
   },
@@ -173,7 +180,7 @@ export const saveMailbox = internalMutation({
 
 /** Sends of one status planned again from now (after a reconnect, or a pause), within the daily limit. */
 async function replan(ctx: MutationCtx, organizationId: Id<"organizations">, status: "paused" | "scheduled") {
-  const mailbox = await liveMailbox(ctx, organizationId);
+  const mailbox = await sendingMailbox(ctx, organizationId);
   if (!mailbox) return 0;
   const rows = (await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", status)).collect()).sort(
     (a, b) => (a.sendAt ?? 0) - (b.sendAt ?? 0),
@@ -209,6 +216,22 @@ async function pauseAll(ctx: MutationCtx, organizationId: Id<"organizations">) {
     for (const r of rows) await ctx.db.patch(r._id, { status: "paused" });
   }
 }
+
+/** Stops the company's Gmail sends where they are, or starts them again from now. One already on its way still goes. */
+export const setPaused = mutation({
+  args: { organizationId: v.id("organizations"), paused: v.boolean() },
+  handler: async (ctx, { organizationId, paused }) => {
+    await requireMember(ctx, organizationId, "admin");
+    const live = await liveMailbox(ctx, organizationId);
+    if (!live) fail("NOT_FOUND", "Connect Gmail first");
+    if (Boolean(live.pausedAt) === paused) return null;
+    await ctx.db.patch(live._id, { pausedAt: paused ? nowIso() : undefined });
+    if (!paused) await replan(ctx, organizationId, "paused");
+    // "sending" is left alone: it's with Google already, and paused it would go a second time on resuming.
+    else for (const r of await ctx.db.query("outreachEmails").withIndex("by_organization_and_status", (q) => q.eq("organizationId", organizationId).eq("status", "scheduled")).collect()) await ctx.db.patch(r._id, { status: "paused" });
+    return null;
+  },
+});
 
 export const setDailyCap = mutation({
   args: { organizationId: v.id("organizations"), dailyCap: v.number() },
@@ -767,6 +790,7 @@ export const campaign = query({
         researchNote: campaign.imported ? c.why : undefined,
         sample: Boolean(list[0].sample),
         replied: c.email?.state === "replied",
+        unchecked: !list[0].sample && c.emails?.find((e) => e.email.trim().toLowerCase() === list[0].to.trim().toLowerCase())?.verified !== true,
         emails: list.sort((a, b) => a.step - b.step).map((e) => ({ id: e._id, step: e.step, subject: e.subject, body: e.body, status: e.status, writing: Boolean(e.writing), sendAt: e.sendAt, sentAt: e.sentAt, error: e.error })),
       });
     }
@@ -859,6 +883,7 @@ export const approve = mutation({
     if (campaign.status !== "review" && campaign.status !== "drafting") fail("INVALID", "This batch has already been approved");
     const mailbox = await liveMailbox(ctx, organizationId);
     if (!mailbox) fail("INVALID", "Connect Gmail first");
+    if (mailbox.pausedAt) fail("INVALID", "Sending is paused. Resume it first.");
     if (!postalOf(organization)) fail("INVALID", "Add the company's street address first: the law asks every email to carry it");
     const emails = (await ctx.db.query("outreachEmails").withIndex("by_campaign", (q) => q.eq("campaignId", campaignId)).collect()).filter((e) => e.status === "draft");
     if (emails.some((e) => e.writing)) fail("INVALID", "Still writing; one moment");
@@ -918,7 +943,7 @@ export const claim = internalMutation({
       await dropFromCampaign(ctx, e.campaignId, e.contactId);
       return null;
     }
-    const mailbox = await liveMailbox(ctx, e.organizationId);
+    const mailbox = await sendingMailbox(ctx, e.organizationId);
     if (!mailbox) {
       await ctx.db.patch(emailId, { status: "paused" });
       return null;
@@ -980,7 +1005,7 @@ async function sent(ctx: MutationCtx, e: Doc<"outreachEmails">, ids: { gmailId?:
     if (after === undefined) continue;
     const { booked } = await bookedDays(ctx, e.organizationId);
     const [at] = plan(1, { now: Date.now() + after * DAY_MS, cap: mailbox ? warmupFor(mailbox, Date.now()).limit : 5, booked });
-    await ctx.db.patch(f._id, { status: "scheduled", sendAt: at, ...(ids.threadId ? { threadId: ids.threadId } : {}) });
+    await ctx.db.patch(f._id, { status: mailbox?.pausedAt ? "paused" : "scheduled", sendAt: at, ...(ids.threadId ? { threadId: ids.threadId } : {}) });
   }
 }
 
@@ -1016,9 +1041,9 @@ export const markFailed = internalMutation({
     await ctx.db.patch(emailId, { status: "failed", tries, error });
     await noteHealth(ctx, e, "error");
     if (tries >= 2) return;
-    const mailbox = await liveMailbox(ctx, e.organizationId);
+    const mailbox = await sendingMailbox(ctx, e.organizationId);
     if (!mailbox) {
-      await ctx.db.patch(emailId, { status: "paused" });
+      await ctx.db.patch(emailId, { status: "paused", sendAt: Date.now() + RETRY_MS });
       return;
     }
     const { booked } = await bookedDays(ctx, e.organizationId);

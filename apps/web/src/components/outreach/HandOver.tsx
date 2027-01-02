@@ -9,12 +9,21 @@ const quiet = 'min-h-[44px] border border-[#444444] px-3 text-sm text-white hove
 const primary = 'min-h-[48px] w-full bg-[#336699] px-4 text-sm font-medium text-white hover:bg-[#2A5580] disabled:opacity-40';
 const NEW = 'new';
 
+/** What the emails go out from, with the sending tool connected. */
+export function SendFrom({ smartlead, onChange }: { smartlead: boolean; onChange: (smartlead: boolean) => void }) {
+  return <Choice label="Send from" value={smartlead} onChange={onChange} options={['Your Gmail (free)', 'Smartlead']} />;
+}
+
 /** Emails written one by one here, or one shared email written in the sending tool. */
 export function RouteChoice({ shared, onChange }: { shared: boolean; onChange: (shared: boolean) => void }) {
+  return <Choice label="What goes out" value={shared} onChange={onChange} options={['An email for each person', 'One shared email']} />;
+}
+
+function Choice({ label: name, value, onChange, options }: { label: string; value: boolean; onChange: (v: boolean) => void; options: [string, string] }) {
   return (
-    <div className="grid grid-cols-2 border border-[#333333]" role="radiogroup" aria-label="What goes out">
-      {([[false, 'An email for each person'], [true, 'One shared email']] as const).map(([v, label]) => (
-        <button key={label} type="button" role="radio" aria-checked={shared === v} onClick={() => onChange(v)} className={`min-h-[44px] px-3 text-sm ${shared === v ? 'bg-[#336699] font-medium text-white' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'}`}>{label}</button>
+    <div className="grid grid-cols-2 border border-[#333333]" role="radiogroup" aria-label={name}>
+      {([[false, options[0]], [true, options[1]]] as const).map(([v, label]) => (
+        <button key={label} type="button" role="radio" aria-checked={value === v} onClick={() => onChange(v)} className={`min-h-[44px] px-3 text-sm ${value === v ? 'bg-[#336699] font-medium text-white' : 'bg-[#1A1A1A] text-gray-300 hover:bg-[#2A2A2A]'}`}>{label}</button>
       ))}
     </div>
   );
@@ -92,8 +101,8 @@ export function RampCard({ organizationId }: { organizationId: string }) {
 }
 
 /** The end of reading over a batch: which campaign its emails go to. Nothing is sent until that's started in Smartlead. */
-export function HandOver({ organizationId, batchId, drafts, writing, onGmail, onDone }: {
-  organizationId: string; batchId: string; drafts: number; writing: number; onGmail: () => void; onDone: (line: string, more: boolean) => void;
+export function HandOver({ organizationId, batchId, drafts, writing, onDone }: {
+  organizationId: string; batchId: string; drafts: number; writing: number; onDone: (line: string, more: boolean) => void;
 }) {
   const [check, setCheck] = useState<HandOverCheck>();
   const [campaigns, setCampaigns] = useState<Array<{ id: number; name: string }>>();
@@ -174,7 +183,6 @@ export function HandOver({ organizationId, batchId, drafts, writing, onGmail, on
       <button type="button" disabled={busy || !ready} onClick={() => void send()} className={primary} data-testid="hand-over-send">
         {busy ? 'Sending to Smartlead…' : again ? 'Try again' : writing ? `Writing ${writing} more…` : `Approve and send ${people(check?.count ?? 0)} to Smartlead`}
       </button>
-      {!again && <button type="button" disabled={busy} onClick={onGmail} className="min-h-[44px] text-sm text-[#7fb0e0] hover:text-white">Send from Gmail instead</button>}
     </div>
   );
 }

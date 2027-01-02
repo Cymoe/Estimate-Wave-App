@@ -311,6 +311,61 @@ describe("Gmail warm-up", () => {
 });
 
 describe("emailing owners from the company's Gmail", () => {
+  test("paused: nothing goes, not follow-ups, a retry or after reconnecting; resumed, each goes once", async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+    vi.stubEnv("AUTH_GOOGLE_ID", "client");
+    vi.stubEnv("AUTH_GOOGLE_SECRET", "secret");
+    vi.stubEnv("MAILBOX_KEY", KEY);
+    const t = setup();
+    const co = await company(t);
+    const organizationId = co.organizationId;
+    const sent = fakeGoogle();
+    await connect(t, co);
+    await t.run(async (ctx) => ctx.db.patch(organizationId, { address: "1 Main St", city: "Midland", state: "TX" }));
+    const ids = [await owner(t, organizationId, "pa"), await owner(t, organizationId, "pb"), await owner(t, organizationId, "pc", { emails: [{ email: "pc@oakplaza.com", source: "x" }] })];
+    const { campaignId } = await co.as.mutation(api.emailOutreach.start, { organizationId, contactIds: ids, followUps: true });
+    await t.finishAllScheduledFunctions(() => {});
+    const view = await co.as.query(api.emailOutreach.campaign, { organizationId, campaignId: campaignId! });
+    expect(view.owners.map((o) => o.unchecked).sort()).toEqual([false, false, true]);
+    const pause = (paused: boolean) => co.as.mutation(api.emailOutreach.setPaused, { organizationId, paused });
+    await pause(true);
+    await expect(co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! })).rejects.toThrow("Resume it first");
+    await pause(false);
+    await co.as.mutation(api.emailOutreach.approve, { organizationId, campaignId: campaignId! });
+    const rows = () => t.run((ctx) => ctx.db.query("outreachEmails").collect());
+    const firsts = (await rows()).filter((e) => e.step === 0);
+    // One is with Google when it's paused, and another is failing there.
+    await t.run(async (ctx) => { for (const e of firsts) await ctx.db.patch(e._id, { sendAt: NOW }); });
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId: firsts[0]._id })).not.toBeNull();
+    expect(await t.mutation(internal.emailOutreach.claim, { emailId: firsts[1]._id })).not.toBeNull();
+    await pause(true);
+    const status = async (id: Id<"outreachEmails">) => (await rows()).find((e) => e._id === id)!.status;
+    expect(await status(firsts[0]._id)).toBe("sending");
+    expect(await status(firsts[2]._id)).toBe("paused");
+    await t.mutation(internal.emailOutreach.markSent, { emailId: firsts[0]._id, gmailId: "m", threadId: "th", messageId: "<x>" });
+    await t.mutation(internal.emailOutreach.markFailed, { emailId: firsts[1]._id, error: "busy" });
+    await co.as.mutation(api.emailOutreach.setDailyCap, { organizationId, dailyCap: 20 });
+    await co.as.mutation(api.emailOutreach.disconnect, { organizationId });
+    await connect(t, co);
+    expect((await co.as.query(api.emailOutreach.mailbox, { organizationId })).paused).toBe(true);
+    expect((await rows()).filter((e) => e.status === "scheduled")).toEqual([]);
+    vi.setSystemTime(NOW + 14 * 86_400_000);
+    await t.action(internal.emailOutreach.sendDue, {});
+    expect(sent).toEqual([]);
+
+    vi.setSystemTime(NOW + 3_600_000);
+    await pause(false);
+    const after = await rows();
+    expect(after.filter((e) => e.status === "scheduled")).toHaveLength(4);
+    // Its follow-ups keep their days.
+    expect(after.filter((e) => e.contactId === firsts[0].contactId && e.step > 0).every((e) => e.sendAt! > NOW + 2 * 86_400_000)).toBe(true);
+    vi.setSystemTime(NOW + 7_200_000);
+    await t.action(internal.emailOutreach.sendDue, {});
+    await t.action(internal.emailOutreach.sendDue, {});
+    expect(sent).toHaveLength(2);
+    expect(await status(firsts[0]._id)).toBe("sent");
+  });
+
   test("connect, draft, approve, send from Gmail with follow-ups planned; nothing for owners who can't be emailed", async () => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     vi.stubEnv("AUTH_GOOGLE_ID", "client");

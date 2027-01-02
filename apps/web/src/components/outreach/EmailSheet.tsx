@@ -3,13 +3,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { HandOver, MailboxPicker, RouteChoice } from './HandOver';
-import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolFrom, type ToolStatus } from '../../lib/api';
+import { HandOver, MailboxPicker, RouteChoice, SendFrom } from './HandOver';
+import { emailAPI, sendingToolAPI, toolCampaignsAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolFrom, type ToolStatus } from '../../lib/api';
 import { connectGmail } from '../../lib/gmailConnect';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
-/** "Tue 2:10 PM" in Central time, as the sender plans it. */
-const when = (ms: number) => new Date(ms).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago' });
+/** "Tue, Nov 10, 2:10 PM" in Central time, as the sender plans it. */
+const when = (ms: number) => new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago' });
 
 type Checked = { count: number; sample: number; skipped: string[]; left?: EmailLeftOut[] };
 
@@ -38,7 +38,7 @@ export const EmailSheet: React.FC<{
 }> = ({ open, importedId, senderName, listId, isLand = false, buying, organizationId, companyName, contactIds, returnTo, onClose, onScheduled }) => {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [mailbox, setMailbox] = useState<MailboxInfo | null>(null);
-  const [followUps, setFollowUps] = useState(true);
+  const [pickedFollowUps, setPickedFollowUps] = useState<boolean | null>(null);
   // Who writes: the company's own template, filled in for each owner, or the AI, one email at a time.
   const [mode, setMode] = useState<'template' | 'land' | 'buy' | 'ai'>('template');
   const [saved, setSaved] = useState<EmailTemplate | null>(null);
@@ -54,29 +54,27 @@ export const EmailSheet: React.FC<{
   const batchMode = isLand ? 'land' : buying ? 'buy' : null;
   const [tpl, setTpl] = mode === 'land' || mode === 'buy' ? [landTpl, setLandTpl] as const : [companyTpl, setCompanyTpl] as const;
   const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
-  // With the sending tool connected: emails written here one by one, or one shared email written there.
+  // The company's own Gmail unless the person picks the sending tool: then emails written here one by one, or one shared email written there.
   const [shared, setShared] = useState(false);
-  const [viaGmail, setViaGmail] = useState(false);
+  const [smartlead, setSmartlead] = useState(false);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
 
   useEffect(() => {
     if (!open) return;
+    setSmartlead(false);
+    setShared(false);
     if (importedId) {
-      setViaGmail(false);
       // Until it's known, and when it can't be read, these go out from Gmail as they always have.
       setTool(null);
       sendingToolAPI.status(organizationId).then(setTool, () => {});
       return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
     }
     setMode(batchMode ?? 'template');
-    // Asking to buy goes once unless the person wants the follow-ups.
-    setFollowUps(!buying);
+    setPickedFollowUps(null);
     setCompanyTpl(null);
     setLandTpl(null);
     setTool(undefined);
-    setShared(false);
-    setViaGmail(false);
     let live = true;
     sendingToolAPI.status(organizationId).then(
       (t) => live && setTool(t),
@@ -88,7 +86,17 @@ export const EmailSheet: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, organizationId, listId, isLand, buying, importedId]);
 
-  const viaTool = tool === undefined ? undefined : Boolean(tool?.connected) && shared;
+  const byTool = Boolean(tool?.connected) && smartlead;
+  const viaTool = tool === undefined ? undefined : byTool && shared;
+  // Asking to buy goes once. So do emails whose answers the app can't see: a follow-up would go to someone who replied.
+  const followUps = pickedFollowUps ?? (!buying && (byTool || mailbox?.replies === true));
+  // Handed to Smartlead without an answer: that has to be settled there before anything else.
+  useEffect(() => {
+    if (!tool?.connected || !campaignId) return;
+    let live = true;
+    toolCampaignsAPI.check(organizationId, campaignId, false).then((c) => live && c.unconfirmed && setSmartlead(true), () => {});
+    return () => { live = false; };
+  }, [tool?.connected, organizationId, campaignId]);
   useEffect(() => {
     // The Gmail route's own checks wait until it's known the sending tool isn't the route.
     if (importedId || !open || viaTool !== false) return;
@@ -168,15 +176,18 @@ export const EmailSheet: React.FC<{
 
   const connected = mailbox?.connected;
   const reviewing = Boolean(campaign);
-  const byTool = Boolean(tool?.connected) && !viaGmail;
   const firsts = campaign?.owners.filter((o) => o.emails[0]?.status === 'draft').length ?? 0;
-  const blocker = !connected ? 'Connect Gmail to send' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
+  const warmup = connected?.warmup;
+  const limit = warmup?.limit ?? campaign?.mailbox?.dailyCap ?? connected?.dailyCap ?? 5;
+  const goodDays = 5 - (warmup?.cleanDays ?? 0);
+  const unchecked = campaign?.owners.filter((o) => o.unchecked && o.emails[0]?.status === 'draft').length ?? 0;
+  const blocker = !connected ? 'Connect Gmail to send' : mailbox?.paused ? 'Sending is paused' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
 
   // One shared email: owners go to one of the tool's campaigns, which has the words.
   if (tool === undefined || viaTool) {
     return (
       <SlideOutDrawer isOpen={open} onClose={onClose} title="Email owners" width="lg">
-        {tool?.connected && <div className="px-6 pt-6"><RouteChoice shared onChange={setShared} /></div>}
+        {tool?.connected && <div className="space-y-3 px-6 pt-6"><SendFrom smartlead onChange={setSmartlead} /><RouteChoice shared onChange={setShared} /></div>}
         {tool?.connected && (
           <SendToCampaign
             organizationId={organizationId}
@@ -203,7 +214,8 @@ export const EmailSheet: React.FC<{
             {error}
           </p>
         )}
-        {tool?.connected && !importedId && !reviewing && <RouteChoice shared={false} onChange={setShared} />}
+        {tool?.connected && !importedId && !reviewing && <SendFrom smartlead={smartlead} onChange={setSmartlead} />}
+        {byTool && !importedId && !reviewing && <RouteChoice shared={false} onChange={setShared} />}
         {connected && !byTool && (
           <p className="text-sm text-gray-300 break-words">
             {companyName || 'This company'} sends from <strong>{connected.email}</strong>
@@ -282,10 +294,10 @@ export const EmailSheet: React.FC<{
                     </div>
                   )}
                   <label className="flex items-start gap-3 text-sm text-gray-300">
-                    <input type="checkbox" checked={followUps} onChange={(e) => setFollowUps(e.target.checked)} className="mt-1 w-4 h-4" />
+                    <input type="checkbox" checked={followUps} onChange={(e) => setPickedFollowUps(e.target.checked)} className="mt-1 w-4 h-4" />
                     <span>
                       Two short follow-ups, 3 and 7 days later
-                      <span className="block text-xs text-gray-500">They stop as soon as the owner replies.</span>
+                      <span className="block text-xs text-gray-500">{byTool || mailbox?.replies ? 'They stop as soon as the owner replies.' : 'Webb Leads can’t see replies in your Gmail. If someone answers, add it under Conversations or the follow-ups still go.'}</span>
                     </span>
                   </label>
                   <button type="button" disabled={busy || (mode !== 'ai' && !tpl)} onClick={() => void write()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-50" data-testid="write-drafts">
@@ -311,13 +323,13 @@ export const EmailSheet: React.FC<{
             </ul>
           </div>
         )}
+        {reviewing && tool?.connected && firsts > 0 && <SendFrom smartlead={smartlead} onChange={setSmartlead} />}
         {reviewing && byTool && (
           <HandOver
             organizationId={organizationId}
             batchId={campaign!.id}
             drafts={firsts}
             writing={campaign!.writing}
-            onGmail={() => setViaGmail(true)}
             onDone={(line, more) => {
               onScheduled(line);
               // Drafts that couldn't go stay open to fix.
@@ -331,9 +343,11 @@ export const EmailSheet: React.FC<{
           <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] space-y-2" data-testid="email-approve">
             <p className="text-xs text-gray-400" data-testid="email-schedule">
               {connected && campaign!.schedule
-                ? `Sends up to ${campaign!.mailbox?.dailyCap ?? connected.warmup?.limit ?? connected.dailyCap} a day from ${connected.email}, weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}.`
+                ? `${limit} a day now from ${connected.email}${limit < connected.dailyCap ? `, ${Math.min(limit + 5, connected.dailyCap)} after ${goodDays} more good sending ${goodDays === 1 ? 'day' : 'days'}` : ''}. Weekdays 8 to 5 Central. First ${when(campaign!.schedule.first)}, last ${when(campaign!.schedule.last)}${campaign!.followUps.length ? ', then the follow-ups' : ''}.`
                 : blocker}
             </p>
+            {unchecked > 0 && <p className="text-sm text-amber-300">{unchecked} {unchecked === 1 ? 'address isn’t' : 'addresses aren’t'} confirmed as working. Gmail can’t tell Webb Leads if one bounces.</p>}
+            {mailbox?.paused && <button type="button" disabled={busy} onClick={() => void act(() => emailAPI.setPaused(organizationId, false))} className="min-h-[44px] w-full border border-[#444444] px-4 text-sm text-white hover:bg-[#222222] disabled:opacity-50">Resume sending</button>}
             <button type="button" disabled={busy || Boolean(blocker) || firsts === 0} onClick={() => void approve()} className="w-full min-h-[48px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40" data-testid="approve-emails">
               {blocker ?? `Approve and send ${firsts}`}
             </button>

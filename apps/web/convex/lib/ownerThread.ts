@@ -52,7 +52,7 @@ export async function momentsOf(ctx: QueryCtx | MutationCtx, c: Doc<"outreachCon
   }
   for (const l of log) {
     const what = l.kind === "call" ? CALL_WORDS[l.outcome ?? "answered"] : { reply: "They replied by email", text_in: "They texted", note: "Note" }[l.kind];
-    out.push({ id: l._id, at: l.at, kind: l.kind, what: l.stop ? `${what}. They asked you to stop` : what, words: l.words, ...(l.kind === "reply" ? {} : { log: l._id }) });
+    out.push({ id: l._id, at: l.at, kind: l.kind, what: l.stop ? `${what}. They asked you to stop` : what, words: l.words, ...(l.kind === "reply" && !l.userId ? {} : { log: l._id }) });
   }
   if (business)
     for (const p of await ctx.db.query("prospectCalls").withIndex("by_prospect", (q) => q.eq("prospectId", business._id)).order("desc").take(EACH))

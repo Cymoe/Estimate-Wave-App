@@ -2302,6 +2302,8 @@ export default defineSchema({
       issue: v.optional(v.union(v.literal("error"), v.literal("unsubscribe"))),
     })),
     testAttempts: v.optional(v.array(v.number())),
+    /** Paused by the company: nothing is sent until they resume it. */
+    pausedAt: v.optional(v.string()),
     connectedAt: v.string(),
     /** Disconnected, or Google took the permission back (lastError says which). */
     revokedAt: v.optional(v.string()),

@@ -78,7 +78,7 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
       )}
       {tool?.connected && (
         <p className="text-sm text-emerald-300" data-testid="tool-setting">
-          {tool.tool} is connected. Emails to owners on your Outreach lists go out through its campaigns: tap Email these and pick one.
+          {tool.tool} is connected too. When you email owners you can pick it instead of your Gmail.
         </p>
       )}
       {tool?.connected && <RampCard organizationId={organizationId} />}
@@ -120,6 +120,11 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
             <p className="text-xs text-gray-400">
               {m.supportsTestEmail ? 'Sends immediately without creating a lead or follow-ups. One per minute, up to five in 24 hours.' : 'Test sending is unavailable until the server update is live.'}
             </p>
+          </div>
+          {!m.replies && <p className="text-sm text-amber-300">Follow-ups can’t stop by themselves when someone answers. Add the reply under Outreach → Conversations and the rest won’t go.</p>}
+          <div className="flex flex-wrap items-center gap-3">
+            <p className={`min-w-0 flex-1 text-sm ${m.paused ? 'text-amber-300' : 'text-gray-300'}`}>{m.paused ? 'Paused. Nothing goes out until you resume.' : 'Emails you approve go out by themselves.'}</p>
+            <button type="button" disabled={busy} onClick={() => void act(() => emailAPI.setPaused(organizationId, !m.paused), m.paused ? 'Sending again.' : 'Paused. One already on its way may still go.')} className="min-h-[44px] border border-[#444444] px-4 text-sm text-white hover:bg-[#222222] disabled:opacity-50">{m.paused ? 'Resume sending' : 'Pause sending'}</button>
           </div>
           <section aria-label="Automatic warm-up" className="space-y-2">
             <h3 className="text-sm font-semibold text-white">Automatic warm-up</h3>

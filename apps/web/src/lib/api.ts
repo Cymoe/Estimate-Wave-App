@@ -1968,6 +1968,8 @@ export type MailboxInfo = {
   postal: string | null;
   /** Replies are caught and sent to Leads. */
   replies: boolean;
+  /** Nothing goes out until it's resumed. */
+  paused?: boolean;
   today: number;
 };
 export type EmailStatus = 'draft' | 'waiting' | 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'paused' | 'handed';
@@ -1976,7 +1978,7 @@ export type EmailCampaign = {
   id: string;
   status: 'drafting' | 'review' | 'sending' | 'done' | 'cancelled';
   followUps: number[];
-  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; to: string; sample: boolean; replied: boolean; emails: CampaignEmail[] }>;
+  owners: Array<{ contactId: string; name: string; company?: string; property?: string; researchNote?: string; to: string; sample: boolean; replied: boolean; unchecked?: boolean; emails: CampaignEmail[] }>;
   writing: number;
   mailbox: { email: string; dailyCap: number } | null;
   postal: string | null;
@@ -2008,6 +2010,7 @@ export const emailAPI = {
   watchMailbox: (organizationId: string, onUpdate: (m: MailboxInfo) => void, onError?: (e: APIError) => void) => watchOn(api.emailOutreach.mailbox, { organizationId }, onUpdate, onError),
   connect: (organizationId: string, returnTo: string): Promise<string> => run('mutation', api.emailOutreach.connectGmail, { organizationId, returnTo }),
   disconnect: (organizationId: string): Promise<null> => run('mutation', api.emailOutreach.disconnect, { organizationId }),
+  setPaused: (organizationId: string, paused: boolean): Promise<null> => run('mutation', api.emailOutreach.setPaused, { organizationId, paused }),
   setDailyCap: (organizationId: string, dailyCap: number): Promise<null> => run('mutation', api.emailOutreach.setDailyCap, { organizationId, dailyCap }),
   check: (organizationId: string, contactIds: string[]): Promise<{ count: number; sample: number; skipped: string[]; left?: EmailLeftOut[] }> => run('query', api.emailOutreach.check, { organizationId, contactIds }),
   /** useTemplate: each draft is the company's saved template, filled in for the owner, instead of written by the AI. */
@@ -2077,7 +2080,7 @@ export type OwnerThread = {
   moments: OwnerMoment[];
 };
 export type ConversationList = { people: Array<{ owner: string; name: string; person?: string; lastAt: string; kind: OwnerMoment['kind']; line: string; dueAt?: string; dueWhy?: 'reply' | 'callback' }>; more: boolean };
-export type NewMoment = { kind: 'call' | 'text_in' | 'note'; words: string; outcome?: 'answered' | 'voicemail' | 'no_answer'; callBackAt?: string; stop?: boolean };
+export type NewMoment = { kind: 'call' | 'text_in' | 'email_in' | 'note'; words: string; outcome?: 'answered' | 'voicemail' | 'no_answer'; callBackAt?: string; stop?: boolean };
 
 /** Everyone a company has been in touch with from Outreach (convex/conversations.ts). Nothing here sends anything. */
 export const conversationsAPI = {

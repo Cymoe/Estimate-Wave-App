@@ -78,7 +78,7 @@ export const thread = query({
       email: optedOut ? undefined : (seen.emails ?? []).find((e) => e.verified !== false)?.email,
       stopped, optedOut,
       /** Asked to stop, but Smartlead hasn't taken them out yet. */
-      stillInCampaign: (stopped || optedOut) && leads.length > 0,
+      stillInCampaign: (stopped || optedOut || c.email?.state === "replied") && leads.length > 0,
       dueAt: row?.dueAt,
       dueWhy: row?.dueWhy,
       coming,
@@ -104,11 +104,20 @@ async function leaveAlone(ctx: MutationCtx, c: Doc<"outreachContacts">, by: Id<"
   return going;
 }
 
-/** Something that happened away from the app: a call, a text from them, or a note. */
+/** They wrote back to an inbox the app doesn't see: nothing more goes to them by itself. True if Smartlead has still to stop. */
+async function wroteBack(ctx: MutationCtx, c: Doc<"outreachContacts">, words: string, at: string): Promise<boolean> {
+  await stopFor(ctx, c._id);
+  if (c.email?.state !== "opted_out") await ctx.db.patch(c._id, { email: { state: "replied", at, ...(words ? { replyText: words } : {}) }, updatedAt: at });
+  const going = await inCampaign(ctx, c._id);
+  if (going) await ctx.scheduler.runAfter(0, internal.toolCampaigns.leave, { contactId: c._id });
+  return going;
+}
+
+/** Something that happened away from the app: a call, a text or email from them, or a note. */
 export const add = mutation({
   args: {
     ...ownerArgs,
-    kind: v.union(v.literal("call"), v.literal("text_in"), v.literal("note")),
+    kind: v.union(v.literal("call"), v.literal("text_in"), v.literal("email_in"), v.literal("note")),
     outcome: v.optional(v.union(v.literal("answered"), v.literal("voicemail"), v.literal("no_answer"))),
     words: v.string(),
     callBackAt: v.optional(v.string()),
@@ -117,19 +126,20 @@ export const add = mutation({
   handler: async (ctx, { organizationId, contactId, kind, outcome, words, callBackAt, stop = false }): Promise<{ stillInCampaign: boolean }> => {
     const { user } = await mine(ctx, organizationId, contactId);
     const said = words.trim().slice(0, 4000);
-    if (!said && kind !== "call" && !stop) fail("INVALID", kind === "note" ? "Write the note first" : "Write what they said first");
+    if (!said && kind !== "call" && kind !== "email_in" && !stop) fail("INVALID", kind === "note" ? "Write the note first" : "Write what they said first");
     const at = nowIso();
     const back = callBackAt ? Date.parse(callBackAt) : undefined;
     if (back !== undefined && !(back > Date.now())) fail("INVALID", "Pick a later day to call back");
     await ctx.db.insert("ownerLog", {
-      organizationId, contactId, kind, at, userId: user._id,
+      organizationId, contactId, kind: kind === "email_in" ? "reply" : kind, at, userId: user._id,
       ...(said ? { words: said } : {}), ...(kind === "call" ? { outcome: outcome ?? "answered" } : {}), ...(stop ? { stop } : {}),
     });
     // An owner someone has written about stays when their list is deleted.
     await ctx.db.patch(contactId, { talked: at, updatedAt: at });
-    const stillInCampaign = stop && (await leaveAlone(ctx, (await ctx.db.get(contactId))!, user._id));
-    // A call or a stop settles what was waiting; a note leaves it, and a text from them waits for an answer.
-    const due: Due | null | undefined = stop ? null : back !== undefined ? { at: new Date(back).toISOString(), why: "callback" } : kind === "text_in" ? { at, why: "reply" } : kind === "call" && outcome !== "no_answer" && outcome !== "voicemail" ? null : undefined;
+    const emailed = kind === "email_in" && (await wroteBack(ctx, (await ctx.db.get(contactId))!, said, at));
+    const stillInCampaign = stop ? await leaveAlone(ctx, (await ctx.db.get(contactId))!, user._id) : emailed;
+    // A call or a stop settles what was waiting; a note leaves it, and a text or email from them waits for an answer.
+    const due: Due | null | undefined = stop ? null : back !== undefined ? { at: new Date(back).toISOString(), why: "callback" } : kind === "text_in" || kind === "email_in" ? { at, why: "reply" } : kind === "call" && outcome !== "no_answer" && outcome !== "voicemail" ? null : undefined;
     await fileThread(ctx, contactId, due);
     return { stillInCampaign };
   },
@@ -140,7 +150,7 @@ export const remove = mutation({
   args: { organizationId: v.id("organizations"), id: v.id("ownerLog") },
   handler: async (ctx, { organizationId, id }) => {
     const row = await ctx.db.get(id);
-    if (!row || row.organizationId !== organizationId || row.kind === "reply") fail("NOT_FOUND", "That isn't here any more");
+    if (!row || row.organizationId !== organizationId || (row.kind === "reply" && !row.userId)) fail("NOT_FOUND", "That isn't here any more");
     await mine(ctx, organizationId, row.contactId);
     await ctx.db.delete(id);
     const thread = await threadOf(ctx, row.contactId);

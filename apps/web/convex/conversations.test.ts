@@ -87,6 +87,29 @@ describe("the Conversations page", () => {
     expect((await w.list(false)).people).toEqual([]);
   });
 
+  test("they emailed an inbox the app can't see: what was coming stops, and they wait for an answer", async () => {
+    const w = await world();
+    const id = await w.owner("SMITH PAT");
+    await w.t.run(async (ctx) => {
+      const campaignId = await ctx.db.insert("emailCampaigns", { organizationId: w.organizationId, createdBy: w.co.userId, createdAt: AT, followUps: [3], status: "sending" });
+      await ctx.db.insert("outreachEmails", { organizationId: w.organizationId, campaignId, contactId: id, step: 1, to: "pat@owner.example", subject: "Re", body: "Nudge", status: "scheduled", replyToken: "t" });
+    });
+    expect(await w.add(id, { kind: "email_in", words: "Call me Friday" })).toEqual({ stillInCampaign: false });
+    expect(await w.t.run(async (ctx) => [(await ctx.db.query("outreachEmails").first())!.status, (await ctx.db.get(id))!.email?.state])).toEqual(["cancelled", "replied"]);
+    expect((await w.list(true)).people).toMatchObject([{ dueWhy: "reply", line: "They replied by email: Call me Friday" }]);
+    // Not a stop: they can still be written to by hand.
+    expect(await w.thread(id)).toMatchObject({ optedOut: false, stopped: false, email: "pat@owner.example" });
+    const [m] = (await w.thread(id)).moments;
+    await w.co.as.mutation(api.conversations.remove, { organizationId: w.organizationId, id: m.log! });
+    expect((await w.list(true)).people).toEqual([]);
+    // In Smartlead, they're taken out there too; asked to stop, it's a stop.
+    const other = await w.owner("JONES LEE");
+    await w.campaign(other, "lee@owner.example");
+    expect(await w.add(other, { kind: "email_in" })).toEqual({ stillInCampaign: true });
+    await w.add(other, { kind: "email_in", stop: true });
+    expect(await w.thread(other)).toMatchObject({ optedOut: true });
+  });
+
   test("asked to stop: no texts, emails or letters from here, and a word about a campaign still going", async () => {
     const w = await world();
     const id = await w.owner("SMITH PAT");
