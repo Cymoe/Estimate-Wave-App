@@ -1,6 +1,8 @@
 // Texas counties, for standing bids ("landscaping leads in Midland County")
 // and for placing leads. Stored without the word "County".
 
+import { MIDLAND_ZIPS, ODESSA_ZIPS } from "./leadAgent";
+
 export const TEXAS_COUNTIES: readonly string[] = [
   "Anderson",
   "Andrews",
@@ -291,6 +293,9 @@ const TOWN_COUNTIES: Record<string, string> = {
   greenwood: "Midland",
   odessa: "Ector",
   gardendale: "Ector",
+  goldsmith: "Ector",
+  notrees: "Ector",
+  penwell: "Ector",
   "big spring": "Howard",
   andrews: "Andrews",
   stanton: "Martin",
@@ -310,6 +315,26 @@ const TOWN_COUNTIES: Record<string, string> = {
 export function countyForTown(city: string | undefined): string | undefined {
   if (!city) return undefined;
   return TOWN_COUNTIES[city.trim().toLowerCase()];
+}
+
+/** The ZIP codes mail inside a county goes to, first to last, for the counties sellers are found in. */
+const COUNTY_ZIPS: Record<string, Array<readonly [number, number]>> = {
+  Midland: [MIDLAND_ZIPS],
+  Ector: [ODESSA_ZIPS, [79758, 79759], [79741, 79741], [79776, 79776]],
+};
+
+/**
+ * Whether an owner's mail goes to Texas but not to the property's own county. ZIP codes don't follow county lines, so
+ * a city or a ZIP that is local is enough to say no, and so is an address that gives neither.
+ */
+export function mailsOutsideCounty(mailing: { city?: string; state?: string; zip?: string }, county: string): boolean {
+  const zips = COUNTY_ZIPS[county];
+  const state = mailing.state?.trim().toUpperCase();
+  if (!zips || (state !== "TX" && state !== "TEXAS")) return false;
+  const city = mailing.city?.trim();
+  const zip = Number(mailing.zip?.trim().match(/^\d{5}/)?.[0] ?? 0);
+  if (!city && !zip) return false;
+  return countyForTown(city) !== county && !zips.some(([from, to]) => zip >= from && zip <= to);
 }
 
 /** "midland county" / "Midland" → "Midland"; unknown names come back as given, trimmed. */

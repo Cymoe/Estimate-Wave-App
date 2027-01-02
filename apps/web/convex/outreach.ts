@@ -29,6 +29,7 @@ import { FREE_LIMIT, NOT_READ, answered, eligibleSources, freeCut, pairBundledOf
 import { maxMicros, openBudget, providerBudget, recordResults, screeningPriced, screeningRateMicros } from "./outreachCosts";
 import { LISTS, isEstateName, isSellerCounty } from "./lib/signals";
 import { kindsLeft, seenAs, seenBy, seenIds, seesList } from "./lib/ownersSeen";
+import { mailsOutsideCounty } from "./lib/counties";
 import { isWholesaleKey, wholesaleKeyOf, wholesaleOn } from "./lib/wholesale";
 import { mutationDef, queryDef } from "./lib/actor";
 import { callClaude } from "./lib/claude";
@@ -171,12 +172,14 @@ export const sellerPage = internalQuery({
       .query("distress")
       .withIndex("by_county_and_score", (q) => q.eq("county", county))
       .paginate({ cursor: cursor ?? null, numItems: 500 });
-    const rows: Array<{ parcelId: Id<"parcels">; score: number; lists: string[]; property: { parcelId: Id<"parcels">; address: string; useCode: string; valueCents?: number } }> = [];
+    const rows: Array<{ parcelId: Id<"parcels">; score: number; lists: string[]; signs: string[]; property: { parcelId: Id<"parcels">; address: string; useCode: string; valueCents?: number } }> = [];
     const parcels = await Promise.all(page.page.map((d) => ctx.db.get(d.parcelId)));
     page.page.forEach((d, i) => {
       const p = parcels[i];
       if (!p || p.retiredAt) return;
-      rows.push({ parcelId: p._id, score: d.score, lists: d.lists, property: { parcelId: p._id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents } });
+      // For the wholesale lists alone: it isn't scored, so likely to sell stays as it was.
+      const signs = d.lists.includes("long_owned") && !p.ownerOccupied && mailsOutsideCounty(p.mailing, county) ? ["texas_long_owned"] : [];
+      rows.push({ parcelId: p._id, score: d.score, lists: d.lists, signs, property: { parcelId: p._id, address: p.siteAddress, useCode: p.useCode, valueCents: p.marketValueCents } });
     });
     return { rows, continueCursor: page.continueCursor, isDone: page.isDone };
   },

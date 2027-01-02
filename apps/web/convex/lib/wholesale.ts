@@ -22,6 +22,7 @@ export const WHOLESALE = {
   lien: { label: "Liens", blurb: "A debt recorded against the owner or the property", lists: ["lien"] },
   tax_suit: { label: "Sued over back taxes", blurb: "A lawsuit filed to collect property taxes", lists: ["tax_suit"] },
   out_of_state: { label: "Out-of-state, owned 20+ years", blurb: "Long-time home owners who live outside Texas", lists: ["far_long_owned"] },
+  out_of_county: { label: "In Texas, out of county, owned 20+ years", blurb: "Long-time home owners whose mail goes elsewhere in Texas", lists: ["texas_long_owned"] },
   high_equity: { label: "Likely high equity", blurb: "Homes owned 20+ years, or 15+ by an owner over 65. An estimate: loans aren't checked", lists: ["likely_equity"] },
 } as const satisfies Record<string, { label: string; blurb: string; lists: readonly string[] }>;
 export type WholesaleKey = keyof typeof WHOLESALE;
@@ -36,11 +37,11 @@ export const wholesaleKeyOf = (facet: string): WholesaleKey | undefined => {
 };
 
 /** Lists that aren't a kind of record of their own: a tax suit is the same debt, and living far away or having owned it for years is no record at all. */
-const NOT_A_KIND: ReadonlySet<WholesaleKey> = new Set(["best", "tax", "tax_land", "tax_suit", "out_of_state", "high_equity"]);
+const NOT_A_KIND: ReadonlySet<WholesaleKey> = new Set(["best", "tax", "tax_land", "tax_suit", "out_of_state", "out_of_county", "high_equity"]);
 const KINDS: ReadonlyArray<readonly string[]> = [["tax_delinquent", "tax_suit"], ...WHOLESALE_KEYS.filter((k) => !NOT_A_KIND.has(k)).map((k) => WHOLESALE[k].lists)];
 const SIGNS = new Set<string>(WHOLESALE_KEYS.flatMap((k) => [...WHOLESALE[k].lists]));
 /** Ranked by value: these go by the roll or the city's standing lists, not by a dated filing. */
-const UNDATED: ReadonlySet<WholesaleKey> = new Set(["vacant", "rundown", "out_of_state", "high_equity"]);
+const UNDATED: ReadonlySet<WholesaleKey> = new Set(["vacant", "rundown", "out_of_state", "out_of_county", "high_equity"]);
 
 /** One property with records, as the owners rebuild attaches it to its owner. */
 export type WholesaleProperty = Property & {

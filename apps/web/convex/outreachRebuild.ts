@@ -39,7 +39,7 @@ async function readAll<T>(read: (cursor?: string) => Promise<Page<T>>, into: { a
 const readRoll = (ctx: ActionCtx, county: string, into: { addAll: (rows: Condensed[]) => unknown }) => readAll<Condensed>((cursor) => ctx.runQuery(internal.outreach.parcelPage, { cursor, county }), into);
 
 type SignalRow = { parcelId: string; signal: { kind: "code_violation" | "dilapidated" | "demolition" | "stalled_permit"; detail: string; date: string }; property: Property };
-type SellerRow = { parcelId: string; score: number; lists: string[]; property: Property };
+type SellerRow = { parcelId: string; score: number; lists: string[]; /** What only the wholesale lists go by. */ signs: string[]; property: Property };
 
 /** The roll's parcel at each address key, for a permit company's property. */
 const parcelsAt = (ctx: ActionCtx, county: string) => (addressKeys: string[]): Promise<Record<string, Property>> => ctx.runQuery(internal.outreach.parcelsAt, { addressKeys, county });
@@ -89,7 +89,7 @@ async function rebuildOwners(ctx: ActionCtx, county: string = MIDLAND_PARCELS.co
         grouper.addSellers(rows);
         // What's posted for foreclosure is read below, as it stands now: a home's score can be from before its sale.
         for (const r of rows) {
-          const lists = wholesaleSigns(r.lists).filter((l) => l !== "pre_foreclosure");
+          const lists = wholesaleSigns([...r.lists, ...r.signs]).filter((l) => l !== "pre_foreclosure");
           if (lists.length) wholesale.push({ ...r.property, lists });
         }
       },
