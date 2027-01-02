@@ -433,7 +433,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 25;
+export const OWNERS_VERSION = 26;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -2034,7 +2034,7 @@ export function listOrder(def: Definition): { label: string; key: (row: { proper
   if (facet === "storage_seller" || facet === "industrial_seller" || isRecentSeller(facet)) return { label: "newest sale first", key: () => 0 };
   if (facet === "likely_seller") return { label: "most signs of selling first", key: () => 0 };
   const list = wholesaleKeyOf(facet);
-  if (list) return { label: list === "tax" || list === "tax_land" ? "most owed first" : list === "best" ? "most records first" : list === "vacant" || list === "rundown" || list === "out_of_state" ? "highest value first" : list === "pre_foreclosure" ? "soonest sale first" : "newest record first", key: () => 0 };
+  if (list) return { label: list === "tax" || list === "tax_land" ? "most owed first" : list === "best" ? "most records first" : list === "vacant" || list === "rundown" || list === "out_of_state" || list === "high_equity" ? "highest value first" : list === "pre_foreclosure" ? "soonest sale first" : "newest record first", key: () => 0 };
   if (facet === "active_buyer") return { label: "most bought first", key: () => 0 };
   if (facet === "flipper") return { label: "most resales first", key: () => 0 };
   return { label: "highest value first", key: (r) => r.property?.valueCents ?? r.totalValueCents };
@@ -2238,6 +2238,7 @@ const SELLER_WORDS: Record<string, string> = {
   fire: "Building fire",
   unsafe_building: "Unsafe building",
   far_long_owned: "Owner out of state, owned 20+ years",
+  likely_equity: "Likely high equity",
   senior_long_owned: "Over 65",
   absentee: "Owner lives elsewhere",
   long_owned: "Owned 20+ years",

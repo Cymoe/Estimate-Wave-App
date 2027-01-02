@@ -22,6 +22,7 @@ export const WHOLESALE = {
   lien: { label: "Liens", blurb: "A debt recorded against the owner or the property", lists: ["lien"] },
   tax_suit: { label: "Sued over back taxes", blurb: "A lawsuit filed to collect property taxes", lists: ["tax_suit"] },
   out_of_state: { label: "Out-of-state, owned 20+ years", blurb: "Long-time home owners who live outside Texas", lists: ["far_long_owned"] },
+  high_equity: { label: "Likely high equity", blurb: "Homes owned 20+ years, or 15+ by an owner over 65. An estimate: loans aren't checked", lists: ["likely_equity"] },
 } as const satisfies Record<string, { label: string; blurb: string; lists: readonly string[] }>;
 export type WholesaleKey = keyof typeof WHOLESALE;
 export const WHOLESALE_KEYS = Object.keys(WHOLESALE) as WholesaleKey[];
@@ -34,12 +35,12 @@ export const wholesaleKeyOf = (facet: string): WholesaleKey | undefined => {
   return isWholesaleKey(key) ? key : undefined;
 };
 
-/** Lists that aren't a kind of record of their own: a tax suit is the same debt, and living far away is no record at all. */
-const NOT_A_KIND: ReadonlySet<WholesaleKey> = new Set(["best", "tax", "tax_land", "tax_suit", "out_of_state"]);
+/** Lists that aren't a kind of record of their own: a tax suit is the same debt, and living far away or having owned it for years is no record at all. */
+const NOT_A_KIND: ReadonlySet<WholesaleKey> = new Set(["best", "tax", "tax_land", "tax_suit", "out_of_state", "high_equity"]);
 const KINDS: ReadonlyArray<readonly string[]> = [["tax_delinquent", "tax_suit"], ...WHOLESALE_KEYS.filter((k) => !NOT_A_KIND.has(k)).map((k) => WHOLESALE[k].lists)];
 const SIGNS = new Set<string>(WHOLESALE_KEYS.flatMap((k) => [...WHOLESALE[k].lists]));
 /** Ranked by value: these go by the roll or the city's standing lists, not by a dated filing. */
-const UNDATED: ReadonlySet<WholesaleKey> = new Set(["vacant", "rundown", "out_of_state"]);
+const UNDATED: ReadonlySet<WholesaleKey> = new Set(["vacant", "rundown", "out_of_state", "high_equity"]);
 
 /** One property with records, as the owners rebuild attaches it to its owner. */
 export type WholesaleProperty = Property & {
@@ -56,9 +57,16 @@ export type WholesaleProperty = Property & {
 /** How many of an owner's properties with records a row keeps. */
 export const WHOLESALE_KEEP = 20;
 
-/** Only the records these lists go by, in a fixed order. Out of state and owned 20+ years count only together. */
-export const wholesaleSigns = (lists: string[]) =>
-  [...SIGNS].filter((l) => lists.includes(l) || (l === "far_long_owned" && lists.includes("out_of_state") && lists.includes("long_owned")));
+/**
+ * Signs worked out from a home's seller score. Out of state and owned 20+ years count only together. Nothing the app
+ * reads says what is owed on a home, so likely equity goes by how long they've owned it.
+ */
+const DERIVED: Record<string, (lists: string[]) => boolean> = {
+  far_long_owned: (lists) => lists.includes("out_of_state") && lists.includes("long_owned"),
+  likely_equity: (lists) => lists.includes("long_owned") || lists.includes("senior_long_owned"),
+};
+/** Only the records these lists go by, in a fixed order. */
+export const wholesaleSigns = (lists: string[]) => [...SIGNS].filter((l) => lists.includes(l) || DERIVED[l]?.(lists));
 /** How many different kinds of record a property has: probate and an estate on the deed are one kind, as are back taxes and a suit for them. */
 export const kindsOn = (p: Pick<WholesaleProperty, "lists">) => KINDS.filter((k) => k.some((l) => p.lists.includes(l))).length;
 export const onWholesale = (p: Pick<WholesaleProperty, "lists" | "useCode">, key: WholesaleKey) =>
@@ -67,13 +75,13 @@ export const onWholesale = (p: Pick<WholesaleProperty, "lists" | "useCode">, key
     : (key !== "tax_land" || isLandUse(p.useCode)) && (WHOLESALE[key].lists as readonly string[]).some((l) => p.lists.includes(l));
 
 const DOLLAR_CAP = 1e12 - 1;
-/** What a property ranks by on a list: the most owed, the most kinds of record, else the newest record, then the value. */
+/** What a property ranks by on a list: the most owed, the most kinds of record (likely equity first among equals), else the newest record, then the value. */
 function rank(p: WholesaleProperty, key: WholesaleKey): number {
   const worth = Math.min(p.valueCents ?? 0, 1e11);
   if (key === "tax" || key === "tax_land") return Math.min(p.owedCents ?? 0, DOLLAR_CAP);
   // The soonest sale first, the most valuable first within one.
   if (key === "pre_foreclosure") return 1e13 - (p.saleDate ? Date.parse(p.saleDate) : 9e12) + worth / 1e4;
-  if (key === "best") return kindsOn(p) * 1e12 + Math.min((p.owedCents ?? 0) + worth, DOLLAR_CAP);
+  if (key === "best") return kindsOn(p) * 2e12 + (p.lists.includes("likely_equity") ? 1e12 : 0) + Math.min((p.owedCents ?? 0) + worth, DOLLAR_CAP);
   // A dated court record outranks what the roll alone says (an estate's name on the deed).
   const at = p.date && !(key === "probate" && !p.lists.includes("probate") && !p.lists.includes("heirship")) && !UNDATED.has(key) ? Date.parse(p.date) : NaN;
   return Number.isFinite(at) ? at : worth;

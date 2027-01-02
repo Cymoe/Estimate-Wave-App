@@ -5,7 +5,7 @@ import { DEFINITION_SCHEMA, definitionFromArgs, mailKey, ownerKey } from "./lib/
 import { addressKey, looseKey } from "./lib/parcels";
 import { moneyCents, parseRecords, readRecordFile, type RecordKind } from "./lib/signals";
 import { draftFacts } from "./emailOutreach";
-import { WHOLESALE_KEYS, kindsOn, mergeWholesale, type WholesaleKey } from "./lib/wholesale";
+import { WHOLESALE_KEYS, kindsOn, mergeWholesale, wholesaleFacets, type WholesaleKey } from "./lib/wholesale";
 import { UPLOAD_CHUNK } from "./signals";
 import { setup, signUp } from "./test.setup";
 
@@ -342,7 +342,7 @@ describe("the wholesale lists", () => {
     expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
     expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
-    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0 });
+    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0, high_equity: 0 });
     expect(lists.lists.find((l) => l.key === "probate")!.newest).toBe("2026-12-01");
     expect(lists.lists.find((l) => l.key === "divorce")).toMatchObject({ empty: true });
     // Likely to sell is as it was: people's homes only.
@@ -380,11 +380,38 @@ describe("the wholesale lists", () => {
     expect(await names(co, "out_of_state")).toEqual(["Far Fran"]);
     expect(await names(co, "best")).toEqual(["Shabby Sam"]);
     const why = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("out_of_state") })).rows[0].why;
-    expect(why).toBe("7 Main St: Owner out of state, owned 20+ years");
+    expect(why).toBe("7 Main St: Owner out of state, owned 20+ years · Likely high equity");
     // Odessa's run-down houses have to be asked for; Midland's are read by the app, so nobody is told to.
     const empty = async (county: string) => (await co.as.query(api.signals.wholesaleLists, { county })).lists.find((l) => l.key === "rundown")!.empty;
     expect([await empty("Midland"), await empty("Ector")]).toEqual([false, true]);
     expect((await co.as.query(api.signals.recordsDue, {})).records.some((r) => r.county === "Midland" && r.kind === "unsafe_building")).toBe(false);
+  });
+
+  test("likely high equity goes by years owned, in both counties; it is no kind of record, and only breaks a tie on Best bets", async () => {
+    const t = setup();
+    const co = await staffCompany(t);
+    await parcel(t, "1 MAIN ST", "LONG LOU", { deedDate: "1999-01-01", marketValueCents: 20_000_000 });
+    await parcel(t, "2 MAIN ST", "SENIOR SUE", { deedDate: "2010-01-01", over65: true, marketValueCents: 30_000_000 });
+    await parcel(t, "3 MAIN ST", "YOUNGER YAZ", { deedDate: "2010-01-01" });
+    await parcel(t, "4 MAIN ST", "RECENT RAY", { deedDate: "2020-01-01", over65: true });
+    await parcel(t, "5 MAIN ST", "UNDATED UMA", { deedDate: undefined });
+    await parcel(t, "9 ELM ST", "ODESSA OTIS", { county: "Ector", deedDate: "1999-01-01" });
+    for (const county of ["Midland", "Ector"] as const) await t.mutation(internal.signals.recomputePage, { county });
+    await settle(t);
+    for (const county of ["Midland", "Ector"] as const) await t.action(internal.outreachRebuild.rebuild, { county });
+    await settle(t);
+    expect(await names(co, "high_equity")).toEqual(["Senior Sue", "Long Lou"]);
+    expect(await names(co, "best")).toEqual([]);
+    const odessa = await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: { ...def("high_equity"), county: "Ector" } });
+    expect(odessa.rows.map((r) => [r.name, r.why])).toEqual([["Odessa Otis", "9 Elm St: Likely high equity"]]);
+    const card = (await co.as.query(api.signals.wholesaleLists, { county: "Ector" })).lists.find((l) => l.key === "high_equity");
+    expect(card).toMatchObject({ count: 1, empty: false });
+
+    const p = { parcelId: "p", address: "1 A ST", useCode: "A1" };
+    const sort = (lists: string[], valueCents: number) => wholesaleFacets({ wholesale: [{ ...p, lists, valueCents }] }).find((f) => f.facet === "wholesale_best")?.sort ?? 0;
+    expect(kindsOn({ lists: ["fire", "likely_equity"] })).toBe(1);
+    expect(sort(["fire", "lien", "likely_equity"], 1)).toBeGreaterThan(sort(["fire", "lien"], 90_000_000));
+    expect(sort(["fire", "lien", "divorce"], 1)).toBeGreaterThan(sort(["fire", "lien", "likely_equity"], 90_000_000));
   });
 
   test("saved: an estate comes with its executor, and an owner who paid comes off while a worked one stays", async () => {
