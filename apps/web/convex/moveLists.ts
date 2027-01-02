@@ -2,6 +2,7 @@
 // so the phones, emails, notes and history stay on it. One who is also on a list that stays behind, or became a lead or
 // a client there, keeps their record in the old company and gets a full copy in the new one. Nobody is removed, nothing
 // is looked up and no wallet is touched. It runs a page at a time in the background and any page can run twice.
+import { fileThread, threadOf } from "./lib/ownerThread";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -237,6 +238,8 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
       ...(candidate ? [candidate] : []),
       ...(await ctx.db.query("ownerTexts").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
       ...(await ctx.db.query("letterMails").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
+      ...(await ctx.db.query("ownerLog").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
+      ...(await ctx.db.query("ownerThreads").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()),
       ...(await ctx.db.query("outreachProgress").withIndex("by_contact_and_field", (q) => q.eq("contactId", c._id)).collect()),
       ...(await ctx.db.query("outreachFreeReviews").withIndex("by_contact_list", (q) => q.eq("contactId", c._id)).collect()),
     ];
@@ -265,6 +268,13 @@ async function handOver(ctx: MutationCtx, m: Move, c: Owner, staying: Map<string
   for (const l of await ctx.db.query("letterMails").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()) {
     await ctx.db.insert("letterMails", { ...without(l, "_id", "_creationTime"), organizationId: m.toId, contactId });
   }
+  for (const l of await ctx.db.query("ownerLog").withIndex("by_contact", (q) => q.eq("contactId", c._id)).collect()) {
+    await ctx.db.insert("ownerLog", { ...without(l, "_id", "_creationTime"), organizationId: m.toId, contactId });
+  }
+  const was = await threadOf(ctx, c._id);
+  // What is waiting there waits here too, unless this account already has something of its own waiting.
+  const waits = was?.dueAt && was.dueWhy && !(await threadOf(ctx, contactId))?.dueAt ? { at: was.dueAt, why: was.dueWhy } : undefined;
+  await fileThread(ctx, contactId, waits);
   let kept = 0;
   for (const d of deals) {
     const same = await ctx.db.query("landDeals").withIndex("by_owner_parcel", (q) => q.eq("organizationId", m.toId).eq("contactId", contactId).eq("parcelId", d.parcelId)).first();

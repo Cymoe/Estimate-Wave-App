@@ -10,6 +10,7 @@ import { tidyCase } from "./lib/addressCase";
 import { centralMidnight } from "./lib/calls";
 import { normalizePhone } from "./lib/intake";
 import { greetingName, ON_DNC, TEXT_BODY, textNumber, textProblem } from "./lib/ownerText";
+import { fileThread, threadOf } from "./lib/ownerThread";
 import { seenAs } from "./lib/ownersSeen";
 import { cellsOf, contactForList, requireList, requirePro } from "./outreach";
 
@@ -157,18 +158,21 @@ export const check = query({
  * would look unsent. A second tap within a minute gives the same record back.
  */
 export const sent = mutation({
-  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), phone: v.string() },
-  handler: async (ctx, { organizationId, contactId, phone }): Promise<Id<"ownerTexts">> => {
+  args: { organizationId: v.id("organizations"), contactId: v.id("outreachContacts"), phone: v.string(), words: v.optional(v.string()) },
+  handler: async (ctx, { organizationId, contactId, phone, words }): Promise<Id<"ownerTexts">> => {
     const { user } = await requirePro(ctx, organizationId);
     const c = await ctx.db.get(contactId);
     const normalized = normalizePhone(phone);
     if (!c || c.organizationId !== organizationId || !seenAs(user, c) || !normalized || !c.phones?.some((p) => normalizePhone(p.number) === normalized))
       fail("NOT_FOUND", "That owner isn't here any more");
     const [before] = await textsTo(ctx, organizationId, normalized);
-    if (before?.contactId === contactId && Date.now() - Date.parse(before.at) < 60_000) return before._id;
+    if (before?.contactId === contactId && Date.now() - Date.parse(before.at) < 60_000 && !words?.trim()) return before._id;
     const at = nowIso();
     await ctx.db.patch(contactId, { texted: at, updatedAt: at });
-    return await ctx.db.insert("ownerTexts", { organizationId, contactId, phone: normalized, userId: user._id, at, outcome: "sent" });
+    const id = await ctx.db.insert("ownerTexts", { organizationId, contactId, phone: normalized, userId: user._id, at, outcome: "sent", ...(words?.trim() ? { words: words.trim().slice(0, 4000) } : {}) });
+    // A text to someone who wrote back is the answer; a day set to call them back stands.
+    await fileThread(ctx, contactId, (await threadOf(ctx, contactId))?.dueWhy === "reply" ? null : undefined);
+    return id;
   },
 });
 
@@ -182,6 +186,7 @@ export const undoSent = mutation({
     await ctx.db.delete(id);
     const c = await ctx.db.get(row.contactId);
     if (c?.texted === row.at) await ctx.db.patch(c._id, { texted: (await textsTo(ctx, organizationId, row.phone)).find((r) => r.contactId === c._id)?.at, updatedAt: nowIso() });
+    await fileThread(ctx, row.contactId);
     return null;
   },
 });
@@ -201,6 +206,7 @@ export const stop = mutation({
     // Their number reads Do Not Call on the page too, so its Call and Text buttons go.
     if (c && c.organizationId === organizationId)
       await ctx.db.patch(c._id, { phones: c.phones?.map((p) => (normalizePhone(p.number) === normalized ? { ...p, dnc: true } : p)), updatedAt: nowIso() });
+    for (const id of new Set(rows.map((r) => r.contactId))) await fileThread(ctx, id, null);
     return { name: c && seenAs(user, c) ? c.name : "" };
   },
 });
