@@ -41,7 +41,9 @@ export async function momentsOf(ctx: QueryCtx | MutationCtx, c: Doc<"outreachCon
     if (!t.sent && t.state !== "bounced") continue;
     const campaign = await ctx.db.query("sendCampaigns").withIndex("by_campaign", (q) => q.eq("campaignId", t.campaignId)).first();
     const sent = `${t.sent ?? 0} ${t.sent === 1 ? "email" : "emails"} from ${campaign?.name ?? "your campaign"}`;
-    out.push({ id: t._id, at: t.at, kind: "email", what: t.state === "bounced" ? "Email bounced: that address doesn’t work" : t.state === "unsubscribed" ? `${sent}, then they unsubscribed` : sent });
+    // Written here, so what the last one said is known.
+    const last = t.batchId && t.sent ? emails.find((e) => e.campaignId === t.batchId && e.status === "handed" && e.step === t.sent! - 1) : undefined;
+    out.push({ id: t._id, at: t.at, kind: "email", ...(last ? { words: `${last.subject}\n\n${last.body}` } : {}), what: t.state === "bounced" ? "Email bounced: that address doesn’t work" : t.state === "unsubscribed" ? `${sent}, then they unsubscribed` : sent });
   }
   for (const t of texts) out.push({ id: t._id, at: t.at, kind: "text", what: t.outcome === "stop" ? "Text. They asked you to stop" : "Text", words: t.words, ...(t.outcome === "sent" ? { text: { id: t._id, by: t.userId } } : {}) });
   for (const l of letters) {

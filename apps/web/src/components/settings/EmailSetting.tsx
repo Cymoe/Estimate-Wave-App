@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { RampCard } from '../outreach/HandOver';
 import { Mail } from 'lucide-react';
 import { emailAPI, sendingToolAPI, type MailboxInfo, type ToolStatus } from '../../lib/api';
 import { connectGmail, GMAIL_RESULT } from '../../lib/gmailConnect';
@@ -80,6 +81,7 @@ export const EmailSetting: React.FC<{ organizationId: string; companyName?: stri
           {tool.tool} is connected. Emails to owners on your Outreach lists go out through its campaigns: tap Email these and pick one.
         </p>
       )}
+      {tool?.connected && <RampCard organizationId={organizationId} />}
       {m.connected ? (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">

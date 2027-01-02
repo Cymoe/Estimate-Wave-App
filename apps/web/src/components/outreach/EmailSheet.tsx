@@ -3,7 +3,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Mail, X } from 'lucide-react';
 import { SlideOutDrawer } from '../common/SlideOutDrawer';
 import { useConfirm } from '../common/ConfirmDialog';
-import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolStatus } from '../../lib/api';
+import { HandOver, MailboxPicker, RouteChoice } from './HandOver';
+import { emailAPI, sendingToolAPI, type CampaignEmail, type EmailCampaign, type EmailLeftOut, type EmailTemplate, type MailboxInfo, type ToolCampaign, type ToolCheck, type ToolFrom, type ToolStatus } from '../../lib/api';
 import { connectGmail } from '../../lib/gmailConnect';
 
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : "That didn't work");
@@ -53,13 +54,19 @@ export const EmailSheet: React.FC<{
   const batchMode = isLand ? 'land' : buying ? 'buy' : null;
   const [tpl, setTpl] = mode === 'land' || mode === 'buy' ? [landTpl, setLandTpl] as const : [companyTpl, setCompanyTpl] as const;
   const [tool, setTool] = useState<ToolStatus | null | undefined>(undefined);
+  // With the sending tool connected: emails written here one by one, or one shared email written there.
+  const [shared, setShared] = useState(false);
+  const [viaGmail, setViaGmail] = useState(false);
   const ids = useMemo(() => contactIds.slice(0, 1000), [contactIds]);
   const key = ids.join(',');
 
   useEffect(() => {
     if (!open) return;
     if (importedId) {
+      setViaGmail(false);
+      // Until it's known, and when it can't be read, these go out from Gmail as they always have.
       setTool(null);
+      sendingToolAPI.status(organizationId).then(setTool, () => {});
       return emailAPI.watchMailbox(organizationId, setMailbox, (err) => setError(errorText(err)));
     }
     setMode(batchMode ?? 'template');
@@ -68,6 +75,8 @@ export const EmailSheet: React.FC<{
     setCompanyTpl(null);
     setLandTpl(null);
     setTool(undefined);
+    setShared(false);
+    setViaGmail(false);
     let live = true;
     sendingToolAPI.status(organizationId).then(
       (t) => live && setTool(t),
@@ -79,7 +88,7 @@ export const EmailSheet: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, organizationId, listId, isLand, buying, importedId]);
 
-  const viaTool = tool === undefined ? undefined : Boolean(tool?.connected);
+  const viaTool = tool === undefined ? undefined : Boolean(tool?.connected) && shared;
   useEffect(() => {
     // The Gmail route's own checks wait until it's known the sending tool isn't the route.
     if (importedId || !open || viaTool !== false) return;
@@ -159,13 +168,15 @@ export const EmailSheet: React.FC<{
 
   const connected = mailbox?.connected;
   const reviewing = Boolean(campaign);
+  const byTool = Boolean(tool?.connected) && !viaGmail;
   const firsts = campaign?.owners.filter((o) => o.emails[0]?.status === 'draft').length ?? 0;
   const blocker = !connected ? 'Connect Gmail to send' : !mailbox?.postal ? "Add your company's street address in Settings first" : campaign && campaign.writing > 0 ? `Writing ${campaign.writing} more…` : null;
 
-  // With the sending tool connected, owners go to one of its campaigns instead of out from the company's Gmail.
-  if (tool === undefined || tool?.connected) {
+  // One shared email: owners go to one of the tool's campaigns, which has the words.
+  if (tool === undefined || viaTool) {
     return (
       <SlideOutDrawer isOpen={open} onClose={onClose} title="Email owners" width="lg">
+        {tool?.connected && <div className="px-6 pt-6"><RouteChoice shared onChange={setShared} /></div>}
         {tool?.connected && (
           <SendToCampaign
             organizationId={organizationId}
@@ -185,19 +196,20 @@ export const EmailSheet: React.FC<{
   }
 
   return (
-    <SlideOutDrawer isOpen={open} onClose={() => void close()} title={importedId ? "Saved Gmail drafts" : "Email owners"} width="lg">
+    <SlideOutDrawer isOpen={open} onClose={() => void close()} title={importedId ? 'Saved drafts' : 'Email owners'} width="lg">
       <div className="p-6 space-y-5 min-h-full flex flex-col" data-testid="email-sheet">
         {error && (
           <p className="text-sm text-red-300" role="alert">
             {error}
           </p>
         )}
-        {connected && (
+        {tool?.connected && !importedId && !reviewing && <RouteChoice shared={false} onChange={setShared} />}
+        {connected && !byTool && (
           <p className="text-sm text-gray-300 break-words">
             {companyName || 'This company'} sends from <strong>{connected.email}</strong>
           </p>
         )}
-        {!connected && mailbox && (
+        {!connected && mailbox && !byTool && (
           <div className="border border-[#333333] bg-[#1A1A1A] p-4 space-y-2" data-testid="email-connect">
             <p className="text-white">Choose the Gmail sender for {companyName || 'this company'}.</p>
             <p className="text-sm text-gray-400">It can differ from your Webb Leads login. Webb Leads can send email and it never reads your inbox.</p>
@@ -299,7 +311,23 @@ export const EmailSheet: React.FC<{
             </ul>
           </div>
         )}
-        {reviewing && (
+        {reviewing && byTool && (
+          <HandOver
+            organizationId={organizationId}
+            batchId={campaign!.id}
+            drafts={firsts}
+            writing={campaign!.writing}
+            onGmail={() => setViaGmail(true)}
+            onDone={(line, more) => {
+              onScheduled(line);
+              // Drafts that couldn't go stay open to fix.
+              if (more) return;
+              setCampaignId(null);
+              onClose();
+            }}
+          />
+        )}
+        {reviewing && !byTool && (
           <div className="sticky bottom-0 -mx-6 -mb-6 px-6 py-4 bg-[#121212] border-t border-[#333333] space-y-2" data-testid="email-approve">
             <p className="text-xs text-gray-400" data-testid="email-schedule">
               {connected && campaign!.schedule
@@ -341,6 +369,7 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
   const [campaigns, setCampaigns] = useState<ToolCampaign[] | null>(null);
   const [picked, setPicked] = useState('');
   const [name, setName] = useState('');
+  const [from, setFrom] = useState<ToolFrom>({ mailboxIds: [], warm: false });
   const [made, setMade] = useState<{ name: string; mailboxes: number; todo: string[] } | null>(null);
   const [includeUnsure, setIncludeUnsure] = useState(false);
   // These lists choose their campaign: the newest one may be a service pitch.
@@ -391,7 +420,7 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
   };
   const create = () =>
     act(async () => {
-      const c = buying ? await sendingToolAPI.newCampaign(organizationId, name, false, buying) : isLand ? await sendingToolAPI.newCampaign(organizationId, name, true) : await sendingToolAPI.newCampaign(organizationId, name);
+      const c = buying ? await sendingToolAPI.newCampaign(organizationId, name, from, false, buying) : isLand ? await sendingToolAPI.newCampaign(organizationId, name, from, true) : await sendingToolAPI.newCampaign(organizationId, name, from);
       setCampaigns((list) => [{ id: c.id, name: c.name, status: 'DRAFTED' }, ...(list ?? [])]);
       setPicked(String(c.id));
       setMade({ name: c.name, mailboxes: c.mailboxes, todo: c.todo ?? [] });
@@ -461,11 +490,12 @@ const SendToCampaign: React.FC<{ organizationId: string; listId?: string; isLand
         {picked === NEW && campaigns !== null && (
           <div className="flex gap-2" data-testid="new-campaign">
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder={buying ? "Name, like Midland tax sellers" : isLand ? "Name, like Midland vacant lots" : "Name, like Midland shopping centers"} aria-label="Campaign name" className={field} />
-            <button type="button" disabled={busy || !name.trim()} onClick={() => void create()} className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40 whitespace-nowrap">
+            <button type="button" disabled={busy || !name.trim() || !from.mailboxIds.length} onClick={() => void create()} className="px-4 min-h-[44px] text-sm font-medium text-white bg-[#336699] hover:bg-[#2A5580] disabled:opacity-40 whitespace-nowrap">
               {busy ? 'Creating…' : 'Create'}
             </button>
           </div>
         )}
+        {picked === NEW && campaigns !== null && <MailboxPicker organizationId={organizationId} value={from} onChange={setFrom} />}
         {picked === NEW && <p className="text-xs text-gray-500">{buying ? `It starts as a draft with one email asking to buy. Edit it in ${tool.tool}, then start it there.` : `It starts as a draft with three starter emails. Edit them in ${tool.tool}, then start it there.`}</p>}
         {made && campaign?.name === made.name && (
           <p className="text-sm text-emerald-300" role="status">
