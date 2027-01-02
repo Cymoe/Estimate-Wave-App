@@ -3,6 +3,7 @@
 // origin, no path). Dial supplies its own action URL. No sender or assistant fallback.
 import type { HttpRouter } from "convex/server";
 import { internal } from "../_generated/api";
+import { open } from "./secretBox";
 import { httpAction } from "../_generated/server";
 import { twilioSignatureOk } from "./sms";
 import { requestsStop } from "./inboxPlan";
@@ -96,7 +97,9 @@ export function addInboxLineRoutes(http: HttpRouter) {
       path,
       method: "POST",
       handler: httpAction(async (ctx, request): Promise<Response> => {
-        const line = configuration();
+        const fixed = configuration();
+        const managed = !fixed && process.env.OUTREACH_INBOX_ORG_ID ? await ctx.runQuery(internal.inboxIntake.line, {}) : null;
+        const line = fixed ?? managed;
         if (!line) return new Response(null, { status: 503 });
         if (new URL(request.url).search || !/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get("content-type") ?? "")) {
           return new Response(null, { status: 400 });
@@ -108,17 +111,19 @@ export function addInboxLineRoutes(http: HttpRouter) {
           if (key in fields) return new Response(null, { status: 400 });
           fields[key] = value;
         }
-        if (
-          fields.AccountSid !== line.accountSid ||
-          fields.To !== line.number ||
-          fields.From === line.number ||
-          !(await twilioSignatureOk(line.token, line.origin + path, fields, request.headers.get("x-twilio-signature")))
-        ) {
+        if (fields.AccountSid !== line.accountSid || fields.To !== line.number ||
+            fields.From === line.number || (kind === "voice" && fields.From === line.forwardTo)) {
+          return new Response(null, { status: 403 });
+        }
+        const token = fixed ? fixed.token : managed && await open(managed.tokenEnc).catch(() => null);
+        if (!token || !(await twilioSignatureOk(token, line.origin + path, fields, request.headers.get("x-twilio-signature")))) {
           return new Response(null, { status: 403 });
         }
         const event = inbound(kind, fields);
         if (!event) return new Response(null, { status: 400 });
-        const ok = await ctx.runMutation(internal.inboxIntake.receive, { organizationId: line.organizationId, ...event });
+        const ok = await ctx.runMutation(internal.inboxIntake.receive, {
+          organizationId: line.organizationId, ...(managed && { connectionId: managed.connectionId }), ...event,
+        });
         if (!ok) return new Response(null, { status: 403 });
 
         // Only signed initial voice calls can produce Dial. Destination and callback

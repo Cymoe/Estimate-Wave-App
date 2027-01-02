@@ -3,6 +3,9 @@ import { internal } from "./_generated/api";
 
 const crons = cronJobs();
 
+// Read only sent Outreach threads, and only after separate read consent.
+crons.interval("check authorized inbox replies", { minutes: 5 }, internal.inboxGmailSync.poll, {});
+
 // Isolate each run. Its own Central schedule, verified account and settings
 // are checked again in the same transaction as the work.
 for (const kind of ["recovery", "reactivation", "development"] as const) {

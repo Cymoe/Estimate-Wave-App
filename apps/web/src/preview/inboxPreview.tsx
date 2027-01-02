@@ -169,6 +169,7 @@ function sampleData(): Model {
     ],
     overview: {
       number: '+14325550110',
+      setup: { phone: 'connected', forwardTo: '+14325550120', gmail: 'connected', canConnect: false },
       mailbox: 'office@example.com',
       capture: false,
       more: false,
@@ -247,6 +248,7 @@ export function Preview() {
   const [model, setModel] = useState(sampleData);
   const latest = useRef(model);
   const [reset, setReset] = useState(0);
+  const [arrived, setArrived] = useState(false);
   const replace = (data: Model) => {
     latest.current = data;
     setModel(data);
@@ -254,11 +256,38 @@ export function Preview() {
   return (
     <>
       <div id="preview-strip">
-        <span>Sample data · No delivery</span>
+        <span>Sample only</span>
+        <button
+          type="button"
+          disabled={arrived}
+          onClick={() => {
+            const current = latest.current;
+            const selected = current.contacts[0];
+            const incoming = ([
+              ['call', 'Completed', 'Forwarded call · completed'],
+              ['text', 'Received', 'The suite is open for a walk-through on Tuesday.'],
+              ['email', 'Reply', 'Can you meet me at Suite 204 at 10 on Tuesday? I’ll bring the vendor forms.'],
+            ] as const).map(([channel, status, body], i): Entry => ({
+              channel, direction: 'in', id: 'received-' + i, status, body, at: new Date(Date.now() - 2 + i).toISOString(),
+            }));
+            replace({
+              ...current,
+              contacts: [
+                { ...selected, revision: selected.revision + 1, events: selected.events.concat(incoming), done: false, due: undefined, task: undefined },
+                ...current.contacts.slice(1),
+              ],
+            });
+            setArrived(true);
+            setReset((n) => n + 1);
+          }}
+        >
+          {arrived ? 'Juniper updated' : 'Simulate replies'}
+        </button>
         <button
           type="button"
           onClick={() => {
             replace(sampleData());
+            setArrived(false);
             setReset((n) => n + 1);
           }}
         >

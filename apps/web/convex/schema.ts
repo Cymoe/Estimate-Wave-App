@@ -870,6 +870,23 @@ export const prospectStatus = v.union(...PROSPECT_STATUSES.map((s) => v.literal(
 export const prospectOutcome = v.union(...PROSPECT_OUTCOMES.map((o) => v.literal(o)));
 
 export default defineSchema({
+  // Incoming-only connections are separate from mailbox send permissions.
+  inboxGmailStates: defineTable({
+    organizationId: v.id("organizations"), userId: v.id("users"), mailboxId: v.id("mailboxes"),
+    stateHash: v.string(), expiresAt: v.number(),
+  }).index("by_state", ["stateHash"]).index("by_organization", ["organizationId"]),
+  inboxGmailConnections: defineTable({
+    organizationId: v.id("organizations"), userId: v.id("users"), mailboxId: v.id("mailboxes"),
+    email: v.string(), refreshTokenEnc: v.string(), connectedAt: v.string(),
+    cursor: v.optional(v.string()), lastCheckedAt: v.optional(v.string()),
+    error: v.optional(v.union(v.literal("reconnect"), v.literal("retry"))),
+  }).index("by_organization", ["organizationId"]),
+  inboxPhoneConnections: defineTable({
+    organizationId: v.id("organizations"), userId: v.id("users"),
+    number: v.string(), forwardTo: v.string(), accountSid: v.string(), phoneSid: v.string(),
+    tokenEnc: v.string(), origin: v.string(), connectedAt: v.string(),
+    status: v.union(v.literal("pending"), v.literal("connected")),
+  }).index("by_organization", ["organizationId"]),
   // An internal log and review queue. Neither table is read by a delivery worker.
   inboxEvents: defineTable({
     organizationId: v.id("organizations"),

@@ -18,6 +18,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { InboxConnections, type ConnectionActions } from './InboxConnections';
 import type { FollowUpPlan } from '../../../convex/lib/inboxPlan';
 import type { HistoryEvent } from '../../../convex/lib/inboxHistory';
 import { centralDay } from '../../../convex/lib/emailOutreach';
@@ -48,6 +49,13 @@ export type Overview = {
   number?: string;
   mailbox?: string;
   capture: boolean;
+  setup?: {
+    phone: 'off' | 'pending' | 'connected';
+    forwardTo?: string;
+    gmail: 'off' | 'connected' | 'reconnect' | 'retry';
+    lastCheckedAt?: string;
+    canConnect: boolean;
+  };
 };
 type Save = (row: Thread, edit: Edit) => Promise<void>;
 type Props = {
@@ -55,6 +63,7 @@ type Props = {
   overview: Overview;
   business: string;
   onSave: Save;
+  connections?: ConnectionActions;
   navigation?: ReactNode;
   more?: ReactNode;
 };
@@ -432,7 +441,7 @@ function Unmatched({ overview, rows, onSave }: { overview: Overview; rows: Threa
   );
 }
 
-export function Inbox({ rows, overview, business, onSave, navigation, more }: Props) {
+export function Inbox({ rows, overview, business, onSave, navigation, more, connections }: Props) {
   const [term, setTerm] = useState('');
   const [tab, setTab] = useState<Tab>('All');
   const [id, setId] = useState<string>();
@@ -454,24 +463,7 @@ export function Inbox({ rows, overview, business, onSave, navigation, more }: Pr
           <LockKeyhole size={14} /> Sending off
         </div>
       </div>
-      <details className="wi-setup">
-        <summary>
-          432 line · {overview.number ? phone(overview.number) + ' configured' : 'Setup pending'} &nbsp; / &nbsp; Email ·{' '}
-          {overview.capture ? 'Reply capture' : 'Manual replies'}
-        </summary>
-        <p>
-          {overview.number
-            ? 'Incoming call details and texts appear here when connected. Calls forward to the configured phone.'
-            : 'The dedicated line and forwarding are pending. Log calls and texts manually.'}
-        </p>
-        <p>
-          {overview.mailbox || 'No connected mailbox'} ·{' '}
-          {overview.capture
-            ? 'Captured replies appear in the timeline.'
-            : 'Log replies from your mailbox here. This view cannot read your inbox.'}
-        </p>
-        <p>Follow-ups are internal review tasks. No automatic calls, texts or emails.</p>
-      </details>
+      <InboxConnections overview={overview} actions={connections} />
       <div className="wi-board">
         <aside className="wi-list" aria-label="Conversations">
           <div className="wi-find">
