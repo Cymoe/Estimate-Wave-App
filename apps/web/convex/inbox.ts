@@ -101,6 +101,7 @@ export const reviewSetup = internalQuery({
     if (!company.trim() || !org || org.name !== company) return { blocked: "account" };
     const owner = await inboxOwner(ctx, organizationId);
     if (!owner) return { blocked: "scope" };
+    if (list.createdBy !== owner._id) return { blocked: "creator" };
     const pin = process.env.OUTREACH_INBOX_ORG_ID;
     if (pin && pin !== organizationId) return { blocked: "otherPin" };
     if (process.env.OUTREACH_INBOX_NUMBER || process.env.OUTREACH_INBOX_FORWARD_TO ||
@@ -116,9 +117,9 @@ export const reviewSetup = internalQuery({
     if (!members.length) return { blocked: "empty" };
     let drafts = 0;
     for (const member of members) {
-      if (member.organizationId !== organizationId) return { blocked: "scope" };
+      if (member.organizationId !== organizationId) return { blocked: "row" };
       const c = await ctx.db.get(member.contactId);
-      if (!c || c.organizationId !== organizationId || !c.listIds.includes(listId) || !seenAs(owner, c)) return { blocked: "scope" };
+      if (!c || c.organizationId !== organizationId || !c.listIds.includes(listId) || !seenAs(owner, c)) return { blocked: "row" };
       const row = await thread(ctx, c, owner.name || "", org.name);
       const mail = await ctx.db.query("outreachEmails").withIndex("by_contact", q => q.eq("contactId", c._id)).order("desc").take(51);
       const first = mail.find(e => e.campaignId === campaign._id && e.organizationId === organizationId && e.step === 0);

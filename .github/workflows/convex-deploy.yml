@@ -86,7 +86,7 @@ jobs:
       # Later releases and manual deployments keep the usual maintenance.
       # The review inbox also has no migrations. Limit this exception to
       # its specific push and base. Never run another account's checks here.
-      OPS_ONLY: ${{ github.event_name == 'push' && (github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' || (github.event.before == '4071c02a8eb7833cac858d55affef1aa402f0475' && startsWith(github.event.head_commit.message, 'Release review-only Outreach conversations'))) }}
+      OPS_ONLY: ${{ github.event_name == 'push' && (github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' || (github.event.before == '2d102001d78e7ad8389587a97f7b3eb2c1159ae3' && startsWith(github.event.head_commit.message, 'Verify the review mailbox owner'))) }}
       # The site users sign in from, and where alert links and assistant
       # sign-in point. Set the SITE_URL repository variable for production;
       # until then it's this branch's Vercel preview (never localhost, which

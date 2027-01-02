@@ -21,7 +21,7 @@ export function validateInboxInput(input) {
 function blocked(result) {
   if (!result || !Object.hasOwn(result, "blocked")) return false;
   exact(result, ["blocked"]);
-  if (!["account", "list", "line", "scope", "otherPin", "empty"].includes(result.blocked)) throw Error();
+  if (!["account", "list", "line", "scope", "row", "creator", "otherPin", "empty"].includes(result.blocked)) throw Error();
   return true;
 }
 
