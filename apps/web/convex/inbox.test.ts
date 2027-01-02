@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api";
+import { enabledFor } from "./lib/inboxAccess";
 import { beforeReply, recordIncoming } from "./lib/inboxEvents";
 import { setup, signUp } from "./test.setup";
 
@@ -322,4 +323,33 @@ test("sealed setup checks the saved list, visible drafts and owner without expos
   expect(await check()).toEqual({ blocked: "list" });
   await t.run(({ db }) => db.patch(organizationId, { isActive: false }));
   expect(await check()).toEqual({ blocked: "scope" });
+});
+
+test("a managed review requires the exact platform owner, private pin and their active mailbox, without granting phone access", async () => {
+  const { t, as, staff, userId, foreignList, organizationId } = await fixture();
+  const managed = { organizationId: staff.organizationId };
+  const setupArgs = { company: "Identical names", listId: foreignList };
+  const mailbox = await t.run(async ({ db }) => {
+    const campaignId = await db.insert("emailCampaigns", {
+      ...managed, createdBy: userId, createdAt: when, followUps: [], status: "review", imported: true,
+    });
+    await db.patch(foreignList, { research: { campaignId, digest: "example" } });
+    return db.insert("mailboxes", {
+      ...managed, userId: staff.userId, email: "mail@example.test", dailyCap: 5, connectedAt: when, refreshTokenEnc: "mock",
+    });
+  });
+  const check = () => t.query(internal.inbox.reviewSetup, setupArgs);
+  expect(await check()).toEqual({ blocked: "scope" });
+  await t.run(({ db }) => db.patch(mailbox, { userId }));
+  expect(await check()).toEqual({ blocked: "otherPin" });
+  expect(await as.query(api.inbox.available, managed)).toBe(false);
+  vi.stubEnv("OUTREACH_INBOX_ORG_ID", managed.organizationId);
+  expect(await as.query(api.inbox.available, managed)).toBe(true);
+  expect(await as.query(api.inbox.available, { organizationId })).toBe(false);
+  await expect(staff.as.query(api.inbox.overview, managed)).rejects.toThrow();
+  expect(await t.run(ctx => enabledFor(ctx, managed.organizationId, true))).toBe(false);
+  await t.run(({ db }) => db.patch(foreignList, { createdBy: staff.userId }));
+  expect(await check()).toEqual({ blocked: "creator" });
+  await t.run(({ db }) => db.patch(mailbox, { revokedAt: when }));
+  await expect(as.query(api.inbox.overview, managed)).rejects.toThrow();
 });

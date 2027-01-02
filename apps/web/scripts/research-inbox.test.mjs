@@ -35,7 +35,7 @@ test("check-only and existing pins never write and receipts exclude organization
 });
 
 test("refusals return only sealed reasons and invalid results cannot set a pin", async () => {
-  for (const blocked of ["account", "list", "line", "scope", "otherPin", "empty"]) {
+  for (const blocked of ["account", "list", "line", "scope", "row", "creator", "otherPin", "empty"]) {
     assert.deepEqual(await request(input, () => ({ blocked })), { blocked });
   }
   for (const bad of [

@@ -18,7 +18,7 @@ export const receive = internalMutation({
   },
   handler: async (ctx, args): Promise<boolean> => {
     const organizationId = ctx.db.normalizeId("organizations", args.organizationId);
-    if (!organizationId || !lineConfigured(organizationId) || !(await enabledFor(ctx, organizationId))) return false;
+    if (!organizationId || !lineConfigured(organizationId) || !(await enabledFor(ctx, organizationId, true))) return false;
     await recordIncoming(ctx, { ...args, organizationId });
     return true;
   },
