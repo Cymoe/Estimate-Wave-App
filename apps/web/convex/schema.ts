@@ -520,7 +520,7 @@ export const outreachDefinition = v.object({
   minAcres: v.optional(v.number()),
   sellerLists: v.optional(v.array(v.string())),
   minSellerLists: v.optional(v.number()),
-  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("tax_land"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"), v.literal("rundown"), v.literal("fire"), v.literal("lien"), v.literal("tax_suit"), v.literal("out_of_state"), v.literal("high_equity"))),
+  wholesale: v.optional(v.union(v.literal("best"), v.literal("tax"), v.literal("tax_land"), v.literal("pre_foreclosure"), v.literal("probate"), v.literal("lis_pendens"), v.literal("divorce"), v.literal("eviction"), v.literal("vacant"), v.literal("rundown"), v.literal("fire"), v.literal("lien"), v.literal("tax_suit"), v.literal("out_of_state"), v.literal("out_of_county"), v.literal("high_equity"))),
   minParcelAcres: v.optional(v.number()),
   maxParcelAcres: v.optional(v.number()),
   maxParcels: v.optional(v.number()),

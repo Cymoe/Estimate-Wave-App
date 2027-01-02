@@ -342,7 +342,7 @@ describe("the wholesale lists", () => {
     expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
     expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
-    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0, high_equity: 0 });
+    expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0, out_of_county: 0, high_equity: 0 });
     expect(lists.lists.find((l) => l.key === "probate")!.newest).toBe("2026-12-01");
     expect(lists.lists.find((l) => l.key === "divorce")).toMatchObject({ empty: true });
     // Likely to sell is as it was: people's homes only.
@@ -412,6 +412,38 @@ describe("the wholesale lists", () => {
     expect(kindsOn({ lists: ["fire", "likely_equity"] })).toBe(1);
     expect(sort(["fire", "lien", "likely_equity"], 1)).toBeGreaterThan(sort(["fire", "lien"], 90_000_000));
     expect(sort(["fire", "lien", "divorce"], 1)).toBeGreaterThan(sort(["fire", "lien", "likely_equity"], 90_000_000));
+  });
+
+  test("long-time owners elsewhere in Texas have a list; local, out-of-state, newer and unclear ones aren't on it", async () => {
+    const t = setup();
+    const co = await staffCompany(t);
+    const old = { ownerOccupied: false, deedDate: "1999-01-01" };
+    const mail = (address: string, city?: string, zip?: string, state: string | undefined = "TX") => ({ address, city, state, zip });
+    const dallas = await parcel(t, "1 MAIN ST", "DALLAS DAN", { ...old, marketValueCents: 30_000_000, mailing: mail("1 ELM ST", "DALLAS", "75201") });
+    await parcel(t, "2 MAIN ST", "ODESSA OTIS", { ...old, mailing: mail("2 ELM ST", "ODESSA", "79762") });
+    await parcel(t, "3 MAIN ST", "LOCAL LOU", { ...old, mailing: mail("3 ELM ST", "MIDLAND", "79705") });
+    await parcel(t, "4 MAIN ST", "EDGE ED", { ...old, mailing: mail("4 ELM ST", "ODESSA", "79706") });
+    await parcel(t, "5 MAIN ST", "MIAMI MO", { ...old, mailing: mail("5 ELM ST", "MIAMI", "33101", "FL") });
+    await parcel(t, "6 MAIN ST", "NEWER NED", { ...old, deedDate: "2018-01-01", mailing: mail("6 ELM ST", "DALLAS", "75201") });
+    await parcel(t, "7 MAIN ST", "HOME HAL", { ...old, ownerOccupied: true, mailing: mail("PO BOX 7", "DALLAS", "75201") });
+    await parcel(t, "8 MAIN ST", "BLANK BO", { ...old, mailing: mail("8 ELM ST") });
+    await parcel(t, "9 ELM ST", "MIDLAND MIA", { ...old, county: "Ector", mailing: mail("9 OAK ST", "MIDLAND", "79705") });
+    await parcel(t, "10 ELM ST", "GOLDSMITH GIL", { ...old, county: "Ector", mailing: mail("10 OAK ST", "GOLDSMITH", "79741") });
+    for (const county of ["Midland", "Ector"] as const) await t.mutation(internal.signals.recomputePage, { county });
+    await settle(t);
+    for (const county of ["Midland", "Ector"] as const) await t.action(internal.outreachRebuild.rebuild, { county });
+    await settle(t);
+    const rows = async (county: string) => (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("out_of_county", county) })).rows;
+    const midland = await rows("Midland");
+    expect(midland.map((r) => r.name)).toEqual(["Dallas Dan", "Odessa Otis"]);
+    expect(midland[0].why).toBe("1 Main St: Owner elsewhere in Texas, owned 20+ years · Likely high equity");
+    expect((await rows("Ector")).map((r) => r.name)).toEqual(["Midland Mia"]);
+    expect(await names(co, "out_of_state")).toEqual(["Miami Mo"]);
+    expect(await names(co, "best")).toEqual([]);
+    const scored = await t.run((ctx) => ctx.db.query("distress").withIndex("by_parcel", (q) => q.eq("parcelId", dallas)).unique());
+    expect(scored).toMatchObject({ lists: ["absentee", "long_owned"], score: 2 });
+    const owner = (await t.run((ctx) => ctx.db.query("owners").collect())).find((o) => o.name === "Dallas Dan");
+    expect(JSON.stringify(owner?.seller)).not.toContain("texas_long_owned");
   });
 
   test("saved: an estate comes with its executor, and an owner who paid comes off while a worked one stays", async () => {
