@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { fail, isStaff, nowIso, platformOwner, requireStaff } from "./lib/access";
+import { fail, nowIso, platformOwner, requireStaff } from "./lib/access";
 import { OFFICES, officeOf } from "./lib/recordOffices";
 import { recordKind } from "./schema";
 import { SELLER_COUNTIES, isSellerCounty, type RecordLine } from "./lib/signals";
@@ -31,7 +31,7 @@ export const list = query({
       if (pending && !["set_aside", "saved"].includes(pending.status)) files.unshift(pending);
     }
     return files.map((f) => ({
-      id: f._id, directMcad: !!f.mcad, county: f.county, kind: f.kind, source: f.source, name: f.name, from: f.from, requestId: f.requestId, receivedAt: f.receivedAt,
+      id: f._id, directMcad: !!f.mcad, webFile: f.mcad?.kind === "web", county: f.county, kind: f.kind, source: f.source, name: f.name, from: f.from, requestId: f.requestId, receivedAt: f.receivedAt,
       status: stuck(f) ? ("failed" as const) : f.status, error: stuck(f) ? "It stopped part way." : f.error, check: f.check, progress: f.progress, saved: f.saved, uploadId: f.uploadId, placed: f.placed ?? [],
     }));
   },
@@ -110,9 +110,11 @@ async function beginSave(ctx: MutationCtx, f: Doc<"recordFiles"> | null, started
   if (f.mcad) {
     const schedule = await ctx.db.query("mcadSync").unique();
     if (schedule?.latest !== f._id || schedule.fetching) fail("INVALID", "Check the latest MCAD file before saving.");
+    if (!f.owingId) fail("INVALID", "Tap Check now first. This file was checked before paid owners could be found.");
     const prior = schedule.lastSaved && await ctx.db.get(schedule.lastSaved);
     if (prior?.mcad?.fileDate && (!f.mcad.fileDate || f.mcad.fileDate < prior.mcad.fileDate))
       fail("INVALID", "This MCAD posting is older than the saved file.");
+    if (prior?.cleared?.state === "taking") fail("INVALID", "Wait until the owners who paid are off the list.");
   }
   const uploadId: Id<"sellerUploads"> = await ctx.runMutation(internal.signals.startUpload, { county: f.county, kind: f.kind, rows: f.check.rows, source: f.source, startedBy, ...(f.mcad ? { directMcad: true } : {}) });
   await ctx.db.patch(f._id, { status: "saving", uploadId, progress: 0, error: undefined, updatedAt: nowIso() });
@@ -138,7 +140,7 @@ export const original = query({
   },
 });
 
-/** Page through only the matched homes while the first file waits for staff review. */
+/** Page through only the matched properties while a file waits for staff review. */
 type ReviewHome = { account: string; owner: string; address: string; years: string; baseCents?: number };
 export const reviewMcad = action({
   args: { id: v.id("recordFiles"), offset: v.number() },
@@ -211,16 +213,18 @@ export const stopped = internalMutation({
 /** What the check found, with anything about the list that doesn't look right. */
 export const checked = internalMutation({
   args: {
-    id: v.id("recordFiles"), rowsId: v.id("_storage"),
+    id: v.id("recordFiles"), rowsId: v.id("_storage"), owingId: v.optional(v.id("_storage")),
     principal: v.optional(v.object({ held: v.number(), outside: v.number(), multi: v.number() })),
-    mcad: v.optional(v.object({ fileDate: v.string(), snapshot: v.boolean(), excluded: v.number() })),
+    mcad: v.optional(v.object({ fileDate: v.string(), snapshot: v.boolean(), excluded: v.number(), owing: v.number(), held: v.number() })),
     found: v.object({ read: v.number(), rows: v.number(), matched: v.number(), unclear: v.number(), paid: v.number(), empty: v.number(), foreclosures: v.number(), skipped: v.optional(v.number()), newest: v.optional(v.string()), amounts: v.boolean() }),
   },
-  handler: async (ctx, { id, rowsId, mcad, principal, found: { amounts, ...found } }) => {
+  handler: async (ctx, { id, rowsId, owingId, mcad, principal, found: { amounts, ...found } }) => {
     const f = await ctx.db.get(id);
-    if (!f || f.status !== "checking") return ctx.storage.delete(rowsId);
+    if (!f || f.status !== "checking") {
+      if (owingId) await ctx.storage.delete(owingId);
+      return ctx.storage.delete(rowsId);
+    }
     if (Boolean(mcad) !== Boolean(f.mcad)) fail("INVALID", "The file check did not match its source.");
-    let autoSaveBy: Id<"users"> | undefined;
     const warnings: string[] = [];
     if (found.matched < found.rows / 2) warnings.push(`Only ${n(found.matched)} of ${n(found.rows)} match a property here. It may be the wrong county or the wrong kind of list.`);
     if (f.kind === "tax_delinquent") {
@@ -235,24 +239,19 @@ export const checked = internalMutation({
         const previous = prior?.saved?.matched;
         const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", q => q.eq("county", f.county).eq("kind", f.kind))
           .order("desc").filter(q => q.eq(q.field("source"), "cad")).first();
-        if (!previous || !when) warnings.push("Review the first file. Saving it allows later checks to update these records automatically while turned on.");
         if (newest && (newest._id !== prior?.uploadId || newest.status !== "done"))
-          warnings.push("There is another MCAD import. Compare the two before saving.");
+          warnings.push("Another list from the appraisal district is on file. Amounts that are newer than this file stay as they are.");
         if (when && mcad.fileDate <= when) warnings.push("This posting is no newer than the last one saved.");
         if (!mcad.snapshot && previous) warnings.push("The ZIP date alone cannot confirm when these balances were checked.");
         if (Date.now() - Date.parse(mcad.fileDate) > 120 * DAY_MS) warnings.push("The file is over 120 days old. Check for payments since then.");
         if (previous && (found.rows < previous * 0.8 || found.rows > previous * 1.5))
-          warnings.push("The residential count changed substantially. Check coverage before saving.");
+          warnings.push("The count changed substantially. Check coverage before saving.");
         if (found.empty) warnings.push("Some real estate accounts lacked both owner and property address.");
-        if (!warnings.length && schedule?.enabled && schedule.latest === id && schedule.attempt === f.mcad.attempt) {
-          const by = await ctx.db.get(schedule.enabledBy);
-          if (by && isStaff(by)) autoSaveBy = by._id;
-        }
         if (principal) {
-          warnings.push(`${n(principal.multi)} homes show two or more unpaid tax years. These appear first. Estimated base tax equals tax less payments. Fees and interest are excluded.`);
-          warnings.push(`Held out ${n(principal.held)} accounts with payment arrangements, legal flags or uncertain details. Ignored ${n(principal.outside)} rows beyond the posted tax year.`);
+          warnings.push(`${n(principal.multi)} properties show two or more unpaid tax years. These appear first. Amounts are unpaid tax, before penalties and interest.`);
+          warnings.push(`Held out ${n(principal.held)} accounts with payment plans, lawsuits, postponed taxes, bankruptcies or unclear details.${principal.outside ? ` Ignored ${n(principal.outside)} rows beyond the posted tax year.` : ""}`);
         }
-        warnings.push(`${mcad.snapshot ? "Balance date" : "ZIP entry date"} ${mcad.fileDate}. Only residential matches are included. ${n(mcad.excluded)} other or uncertain accounts were left out. Verify balances before contact.`);
+        warnings.push(`${mcad.snapshot ? "Balance date" : "ZIP entry date"} ${mcad.fileDate}. Houses and land only. ${n(mcad.excluded)} other accounts were left out: under $250, another kind of property, or a different owner now. Verify balances before contact.`);
       }
     } else if (found.newest && Date.now() - Date.parse(found.newest) > 120 * DAY_MS) {
       warnings.push(`The newest record is from ${new Date(`${found.newest}T12:00:00Z`).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}. The list may be old.`);
@@ -265,18 +264,19 @@ export const checked = internalMutation({
     }
     if (found.foreclosures) warnings.push(`${n(found.foreclosures)} foreclosure ${found.foreclosures === 1 ? "notice was" : "notices were"} left out. Add those homes in Auction. Don't contact the owners.`);
     if (f.rowsId) await ctx.storage.delete(f.rowsId);
-    await ctx.db.patch(id, { status: "ready", rowsId, ...(f.mcad && mcad ? { mcad: { ...f.mcad, ...mcad } } : {}), check: { ...found, warnings }, error: undefined, updatedAt: nowIso() });
-    if (autoSaveBy) await beginSave(ctx, await ctx.db.get(id), autoSaveBy);
+    if (f.owingId) await ctx.storage.delete(f.owingId);
+    await ctx.db.patch(id, { status: "ready", rowsId, owingId, ...(f.mcad && mcad ? { mcad: { ...f.mcad, ...mcad } } : {}), check: { ...found, warnings }, error: undefined, updatedAt: nowIso() });
   },
 });
 
 export const saved = internalMutation({
-  args: { id: v.id("recordFiles"), uploadId: v.id("sellerUploads"), unclearId: v.id("_storage"), saved: v.object({ matched: v.number(), unclear: v.number(), notFound: v.number(), missing: v.number(), partial: v.boolean() }) },
-  handler: async (ctx, { id, uploadId, unclearId, saved }) => {
+  args: { id: v.id("recordFiles"), uploadId: v.id("sellerUploads"), unclearId: v.id("_storage"), saved: v.object({ matched: v.number(), unclear: v.number(), notFound: v.number(), missing: v.number(), partial: v.boolean() }),
+    cleared: v.optional(v.object({ found: v.number(), of: v.number() })) },
+  handler: async (ctx, { id, uploadId, unclearId, saved, cleared }) => {
     const f = await ctx.db.get(id);
     if (!f || f.uploadId !== uploadId) return;
     if (f.unclearId) await ctx.storage.delete(f.unclearId);
-    await ctx.db.patch(id, { status: "saved", saved, unclearId, placed: [], error: undefined, updatedAt: nowIso() });
+    await ctx.db.patch(id, { status: "saved", saved, cleared, unclearId, placed: [], error: undefined, updatedAt: nowIso() });
     if (f.mcad) {
       const schedule = await ctx.db.query("mcadSync").unique();
       if (schedule?.latest === id && saved.matched) await ctx.db.patch(schedule._id, { lastSaved: id, unchanged: false });

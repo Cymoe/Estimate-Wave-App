@@ -25,7 +25,7 @@ const wholesaleLists = jest.fn(async (county: string) => ({
   county,
   countedAt: '2026-12-24T12:00:00.000Z',
   lists: [
-    { key: 'tax', label: 'Tax-delinquent', blurb: 'Behind on property taxes, most owed first', count: 212, newest: '2026-12-20', empty: false },
+    { key: 'tax', label: 'Tax-delinquent', blurb: 'Behind on property taxes, most owed first', count: 212, newest: '2026-12-20', amountsAsOf: '2026-08-06', empty: false },
     { key: 'pre_foreclosure', label: 'Pre-foreclosure', blurb: 'Posted for the courthouse foreclosure auction', count: noneposted ? 0 : 27, saleDate: '2027-01-05', empty: noneposted },
     { key: 'divorce', label: 'Divorce', blurb: 'A divorce filed by or against the owner', count: 0, empty: true },
     { key: 'fire', label: 'Fire damage', blurb: 'A building fire at the property', count: 0, empty: true },
@@ -166,7 +166,7 @@ it('wholesale lists: each with its count and newest records, one tap to a previe
   await act(async () => link('Wholesale lists')!.click());
   const card = (key: string) => document.querySelector<HTMLElement>(`[data-testid="wholesale-${key}"]`)!;
   expect(card('tax').textContent).toContain('212');
-  expect(card('tax').textContent).toContain('Newest record Dec 20, 2026');
+  expect(card('tax').textContent).toContain('Amounts as of August 6, 2026');
   expect(card('divorce').tagName).toBe('DIV');
   expect(card('divorce').querySelector('a')!.getAttribute('href')).toBe('/ops?tab=sources');
   await click('Odessa (Ector)');

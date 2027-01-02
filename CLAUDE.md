@@ -51,6 +51,8 @@ Only when the owner asks for a county list (behind on taxes, probate, lis penden
 
 To see where a list is, send only `importId`. After a failure send the identical request again: the same list is one file and nothing goes on twice. A list staff set aside can be sent afresh. Owners missing from a new tax list are only counted under `missing`. Removing them is the owner's choice in Ops, and never right for a filtered list. Never load homeowners as a call list. Keep county files and anything made from them out of this repository.
 
+The app also checks Midland's tax balances by itself every month (Ops → Sources), from the newest file the appraisal district posts. That file already includes Midland County's taxes, so never add a county tax office list to raise what someone owes. Saving a new file, and taking off owners who no longer owe, are the owner's taps in Ops.
+
 ## Loading a call list into Outreach
 
 Staff work from Outreach. The company list and Outreach → Calls share call records. Use the Prospects importer below once for both views. Never create a second Outreach list for the same batch.

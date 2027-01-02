@@ -28,6 +28,8 @@ const records = {
   watchMcad: jest.fn<() => void, [(value: unknown) => void, (error: Error) => void]>(() => jest.fn()),
   setMcadEnabled: jest.fn<Promise<null>, [boolean]>(async () => null),
   checkMcad: jest.fn<Promise<null>, []>(async () => null),
+  takeOffCleared: jest.fn<Promise<null>, [string, boolean?]>(async () => null),
+  keepCleared: jest.fn<Promise<null>, [string]>(async () => null),
   reviewMcad: jest.fn<Promise<McadReview>, [string, number]>(),
   original: jest.fn<Promise<null>, [string]>(async () => null),
   add: jest.fn<Promise<string>, [Record<string, unknown>]>(async () => 'f1'),
@@ -58,6 +60,8 @@ jest.mock('../../../lib/api', () => ({
     watchMcad: (update: (state: unknown) => void, error: (problem: Error) => void) => records.watchMcad(update, error),
     setMcadEnabled: (enabled: boolean) => records.setMcadEnabled(enabled),
     checkMcad: () => records.checkMcad(),
+    takeOffCleared: (id: string, most?: boolean) => records.takeOffCleared(id, most),
+    keepCleared: (id: string) => records.keepCleared(id),
     reviewMcad: (id: string, offset: number) => records.reviewMcad(id, offset),
     offices: async () => ({ offices: Object.entries(asks).map(([key, asked]) => ({ key, asked })), signature: { name: 'Sam Staff', phone: '' } }),
     files: async () => files,
@@ -339,16 +343,16 @@ describe('Ops Data Sources', () => {
   const file = (over: Record<string, unknown>) => ({ id: 'f1', county: 'Midland', kind: 'tax_delinquent', name: 'roll.csv', from: 'tax101@co.midland.tx.us', requestId: 'q1', receivedAt: '2026-12-24T15:00:00.000Z', placed: [], ...over });
   const check = { read: 4300, rows: 4200, matched: 3900, unclear: 12, paid: 0, empty: 0, foreclosures: 0, warnings: [] };
 
-  it('starts quarterly MCAD checks, refreshes the inbox on completion and keeps other records', async () => {
+  it('starts monthly MCAD checks, refreshes the inbox on completion and asks before taking paid owners off', async () => {
     const box = await render('/ops?tab=sources');
     const card = box.querySelector('[aria-label="MCAD tax-delinquent list"]')!;
     expect(card.textContent).toContain('Loading');
     const [update] = records.watchMcad.mock.calls[0];
     await act(async () => update(null));
-    expect(card.textContent).toContain('Residential matches only');
+    expect(card.textContent).toContain('for houses and land');
     expect(card.querySelector('a')!.href).toBe('https://midcad.org/open-records/');
     expect(records.setMcadEnabled).not.toHaveBeenCalled();
-    await press(card, 'Turn on quarterly checks');
+    await press(card, 'Turn on monthly checks');
     expect(records.setMcadEnabled).toHaveBeenCalledWith(true);
     await act(async () => update({ enabled: true, running: true, outcome: 'checking' }));
     expect(find(card, 'Checking').disabled).toBe(true);
@@ -356,11 +360,15 @@ describe('Ops Data Sources', () => {
 
     const ready = { directMcad: true, source: 'cad', name: 'mcad.zip', from: 'MCAD Open Records', requestId: undefined, check };
     files = [file({ ...ready, status: 'ready' })];
-    const result = { enabled: true, running: false, year: 2025, matched: 3900, fileDate: '2026-03-04', lastChecked: '2027-01-01T12:00:00Z', nextAt: '2027-04-01T12:00:00Z' };
+    const result = { enabled: true, running: false, year: 2025, matched: 3900, fileDate: '2026-03-04', lastChecked: '2027-01-01T12:00:00Z', nextAt: '2027-02-01T12:00:00Z', owing: 6970, held: 1200, note: 'The attorney file is missing.' };
     await act(async () => update({ ...result, outcome: 'review', message: 'Check the first file.' }));
     expect(card.textContent).toContain('File dated Mar 4, 2026');
-    expect(card.textContent).toContain('Next check Apr 1, 2027');
+    expect(card.textContent).toContain('Next check Feb 1, 2027');
     expect(card.textContent).toContain('3,900 matched');
+    expect(card.textContent).toContain('6,970 accounts still owe');
+    expect(card.textContent).toContain('1,200 held out');
+    expect(card.textContent).toContain('The attorney file is missing.');
+    expect(card.querySelector('[data-testid="mcad-cleared"]')).toBeNull();
     expect(box.querySelector('[data-testid="record-file"]')!.textContent).toContain('From MCAD Open Records');
     expect(records.save).not.toHaveBeenCalled();
     await press(box, 'Save to my lists');
@@ -368,7 +376,23 @@ describe('Ops Data Sources', () => {
     files = [file({ ...ready, status: 'saved', uploadId: 'up1', saved: { matched: 3900, unclear: 0, notFound: 0, missing: 300, partial: false } })];
     await act(async () => update({ ...result, outcome: 'saved', message: 'Saved.' }));
     expect(box.querySelector('[data-testid="records-replace"]')).toBeNull();
-    expect(box.textContent).toContain('Other MCAD records were kept');
+    const cleared = { id: 'f1', found: 1200, of: 4000, most: false, asOf: '2027-01-20' };
+    await act(async () => update({ ...result, outcome: 'saved', cleared }));
+    expect(card.textContent).toContain('1,200 properties on your list no longer owe as of Jan 20, 2027.');
+    expect(records.takeOffCleared).not.toHaveBeenCalled();
+    await press(card, 'Keep them');
+    expect(records.keepCleared).toHaveBeenCalledWith('f1');
+    await act(async () => update({ ...result, outcome: 'saved', cleared: { ...cleared, state: 'kept' } }));
+    expect(card.textContent).toContain('You kept them on.');
+    await press(card, 'Take them off');
+    expect(records.takeOffCleared).toHaveBeenLastCalledWith('f1', undefined);
+    await act(async () => update({ ...result, outcome: 'saved', cleared: { ...cleared, id: 'f2', found: 2100, most: true } }));
+    expect(find(card, 'Take them off').disabled).toBe(true);
+    await act(async () => card.querySelector<HTMLInputElement>('[data-testid="mcad-cleared"] input')!.click());
+    await press(card, 'Take them off');
+    expect(records.takeOffCleared).toHaveBeenLastCalledWith('f2', true);
+    await act(async () => update({ ...result, outcome: 'saved', cleared: { ...cleared, state: 'off', gone: 1200 } }));
+    expect(card.textContent).toContain('1,200 taken off your list');
     await press(card, 'Check now');
     expect(records.checkMcad).toHaveBeenCalledTimes(1);
     await act(async () => update({ ...result, outcome: 'unchanged', message: 'Same file.' }));
@@ -410,8 +434,8 @@ describe('Ops Data Sources', () => {
     ];
     const box = await render('/ops?tab=sources');
     const [ready, manual, saving] = Array.from(box.querySelectorAll('[data-testid="record-file"]'));
-    expect(find(manual, 'Review homes')).toBeUndefined();
-    expect(find(saving, 'Review homes')).toBeUndefined();
+    expect(find(manual, 'Review properties')).toBeUndefined();
+    expect(find(saving, 'Review properties')).toBeUndefined();
     expect(ready.textContent).toContain('17 had no positive tax balance in this file.');
     expect(records.reviewMcad).not.toHaveBeenCalled();
     const rows = Array.from({ length: 20 }, (_, i) => ({
@@ -419,11 +443,11 @@ describe('Ops Data Sources', () => {
     }));
     let resolve!: (value: McadReview) => void;
     records.reviewMcad.mockReturnValueOnce(new Promise((done) => { resolve = done; }));
-    await press(ready, 'Review homes');
-    expect(ready.textContent).toContain('Loading homes');
+    await press(ready, 'Review properties');
+    expect(ready.textContent).toContain('Loading properties');
     expect(records.reviewMcad).toHaveBeenCalledWith('f1', 0);
     await act(async () => resolve({ total: 21, rows }));
-    expect(ready.textContent).toContain('Homes 1–20 of 21');
+    expect(ready.textContent).toContain('Properties 1–20 of 21');
     expect(ready.textContent).toContain('Sample Owner');
     expect(ready.textContent).toContain('Account R000000001');
     expect(ready.textContent).toContain('Tax years 2024, 2025');
@@ -433,7 +457,7 @@ describe('Ops Data Sources', () => {
     records.reviewMcad.mockRejectedValueOnce(new Error('unavailable'));
     await press(ready, 'Next');
     expect(ready.querySelector('[role="alert"]')!.textContent).toContain('Couldn’t load');
-    expect(ready.textContent).toContain('Homes 1–20 of 21');
+    expect(ready.textContent).toContain('Properties 1–20 of 21');
     records.reviewMcad.mockResolvedValueOnce({ total: 21, rows: [{ account: 'R000000021', address: '21 Example St', owner: 'Last Example', years: '2025' }] });
     await press(ready, 'Retry');
     expect(records.reviewMcad).toHaveBeenLastCalledWith('f1', 20);
@@ -444,7 +468,7 @@ describe('Ops Data Sources', () => {
     records.reviewMcad.mockResolvedValueOnce({ total: 21, rows });
     await press(ready, 'Previous');
     expect(records.reviewMcad).toHaveBeenLastCalledWith('f1', 0);
-    await press(ready, 'Hide homes');
+    await press(ready, 'Hide properties');
     expect(ready.textContent).not.toContain('Sample Owner');
     expect(records.save).not.toHaveBeenCalled();
     expect(records.original).not.toHaveBeenCalled();

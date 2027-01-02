@@ -546,6 +546,7 @@ export const wholesaleProperty = v.object({
   lists: v.array(v.string()),
   date: v.optional(v.string()),
   owedCents: v.optional(v.number()),
+  owedAsOf: v.optional(v.string()),
   yearsOwed: v.optional(v.number()),
   saleDate: v.optional(v.string()),
   contactName: v.optional(v.string()),
@@ -1682,6 +1683,10 @@ export default defineSchema({
     // Midland's city, school, college and hospital taxes are billed by the appraisal district ("cad"), the county's by
     // the tax office: the same account can owe both, and a new roll from one never drops the other's.
     source: v.optional(v.literal("cad")),
+    // The day the district's own file says this amount was owed. None when that isn't known.
+    asOf: v.optional(v.string()),
+    // The district's file of this day shows nothing owed any more. Still on the list until staff take it off.
+    clearedAsOf: v.optional(v.string()),
   })
     .index("by_source_id", ["sourceId"])
     .index("by_parcel", ["parcelId"])
@@ -1722,6 +1727,8 @@ export default defineSchema({
     failures: v.number(),
     retryAt: v.optional(v.string()),
     unchanged: v.optional(v.boolean()),
+    // One of the district's two files couldn't be read, so only the other was looked at.
+    note: v.optional(v.string()),
     latest: v.optional(v.id("recordFiles")),
     lastSaved: v.optional(v.id("recordFiles")),
   }),
@@ -1781,6 +1788,10 @@ export default defineSchema({
     mcad: v.optional(v.object({
       url: v.string(), year: v.number(), digest: v.string(), attempt: v.number(),
       fileDate: v.optional(v.string()), snapshot: v.optional(v.boolean()), excluded: v.optional(v.number()), layout: v.optional(v.string()),
+      // Which of the district's files: its web file, or the delinquent attorney file (the ones before this was kept).
+      kind: v.optional(v.union(v.literal("web"), v.literal("attorney"))),
+      // Accounts that still owe, and the ones of them held back (payment plans, lawsuits and so on).
+      owing: v.optional(v.number()), held: v.optional(v.number()),
     })),
     // The email's own id for this attachment, so one read twice is one file.
     attachmentId: v.optional(v.string()),
@@ -1792,6 +1803,8 @@ export default defineSchema({
     originalId: v.id("_storage"),
     rowsId: v.optional(v.id("_storage")),
     unclearId: v.optional(v.id("_storage")),
+    // Every account that still owes in the district's file, held back or not: one that isn't here has paid.
+    owingId: v.optional(v.id("_storage")),
     status: v.union(
       v.literal("held"), v.literal("checking"), v.literal("ready"), v.literal("saving"), v.literal("saved"), v.literal("unreadable"), v.literal("failed"), v.literal("set_aside"),
     ),
@@ -1813,6 +1826,8 @@ export default defineSchema({
     // Rows saved so far; then what saving did.
     progress: v.optional(v.number()),
     saved: v.optional(v.object({ matched: v.number(), unclear: v.number(), notFound: v.number(), missing: v.number(), partial: v.boolean() })),
+    // The district's records on file that no longer owe, out of how many, and what staff said to do about them.
+    cleared: v.optional(v.object({ found: v.number(), of: v.number(), state: v.optional(v.union(v.literal("taking"), v.literal("off"), v.literal("kept"))), gone: v.optional(v.number()) })),
     // Lines staff have placed by hand since.
     placed: v.optional(v.array(v.number())),
     // Sent by the owner's agent (agentPart): what the list says, as a hash, so one sent twice is one file.

@@ -48,7 +48,7 @@ describe("MCAD attorney ZIP", () => {
     ];
     const result = readAttorneyZip(archive(rows.join("\r\n")), 2025);
     expect(result).toEqual({
-      snapshotDate: "2026-03-01", fileDate: "2026-03-13",
+      snapshotDate: "2026-03-01", fileDate: "2026-03-13", bankrupt: [], owing: { R000000009: [30224, 2], R000000010: [0, 0] },
       file: { read: 10, paid: 1, empty: 0, foreclosures: 0, rows: [
         { line: 2, caseNumber: "R000000009", owner: "SAMPLE OWNER", address: "20 W TEST ST", owedCents: 30224,
           yearsOwed: 2, detail: "MCAD tax years 2024, 2025", date: "2026-03-01" },
@@ -159,6 +159,11 @@ test("the 57-column district format uses base tax less payments per year and uni
   const r=check(row(1),row(1),row(1,{code:"COUNTY"}),row(1,{yr:"2024"}),row(1,{yr:"2026"}),row(2),row(2,{yr:"2023",isdefer:"True"}),
     row(3,{payplan:"P"}),row(4,{paid:"-2.25"}),row(5,{paid:"70.55"}),row(6,{isbankrupt:"True"}),row(7),row(7,{ownerid:"2",yr:"2024"}));
   expect(r.principal).toEqual({held:5,outside:1});
+  // Held back or not, whoever owes is there; only the account paid in full isn't. An unclear amount is no amount.
+  expect(Object.keys(r.owing).sort()).toEqual([1,2,3,4,6,7].map(n=>"R00000000"+n));
+  expect(r.owing.R000000001).toEqual([12150,2]);
+  expect(r.owing.R000000004).toEqual([0,0]);
+  expect(r.bankrupt).toEqual(["R000000006"]);
   expect(r.file.rows).toHaveLength(1);
   expect(r.file.rows[0]).toMatchObject({caseNumber:"R000000001",owedCents:12150,yearsOwed:2,address:"8 TEST"});
   expect(r.file.paid).toBe(1);

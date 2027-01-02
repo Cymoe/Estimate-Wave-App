@@ -7,6 +7,7 @@ import { parseCsv } from "./ads";
 import { DISTRICT_ROLL } from "./districtRoll";
 import { fileText, MAX_FILE_BYTES, Unreadable } from "./sheet";
 import { moneyCents, recordDate, type RecordFile, type RecordLine } from "./signals";
+import type { Owing } from "./mcadWeb";
 import { zipEntries } from "./zip";
 
 /** Never fall back to last year's list when this year's link is broken or ambiguous. */
@@ -47,6 +48,9 @@ function tableEntry(bytes: Uint8Array) {
   return tables[0];
 }
 
+/** When the list inside the ZIP was written. */
+export const attorneyDate = (bytes: Uint8Array) => tableEntry(bytes).date;
+
 function tableOf(bytes: Uint8Array) {
   const { method, size, data, date } = tableEntry(bytes);
   if (size > MAX_FILE_BYTES || (method !== 0 && method !== 8)) throw new Unreadable("The MCAD table is too large or uses unsupported compression.");
@@ -84,7 +88,7 @@ function columns(header: string[]) {
       .split(" ").every(n => names.includes(n));
   const cols = {
     standard,
-    paid: names.indexOf("paid"), plan: names.indexOf("payplan"), ownerId: names.indexOf("ownerid"),
+    bankrupt: names.indexOf("isbankrupt"), paid: names.indexOf("paid"), plan: names.indexOf("payplan"), ownerId: names.indexOf("ownerid"),
     holds: "isnsf iswarrant isinstall isquarter issplit isbankrupt isdefer issuit ispersonal isinterestonly".split(" ").map(n => names.indexOf(n)),
     account: pick(accountHeader),
     owner: pick(/^(?:owner(?:name)?1?|taxpayer(?:name)?)$/, /^name$/),
@@ -125,7 +129,7 @@ function yearsOf(text: string, latest: number) {
 
 type Account = { ownerId?: string; row: RecordLine; charges: Map<string, number>; years: Set<number>; aggregate: boolean };
 
-type AttorneyResult = { file: RecordFile; principal?: { held: number; outside: number }; fileDate?: string; snapshotDate?: string };
+type AttorneyResult = { file: RecordFile; owing: Owing; /** Accounts in bankruptcy, which the web file doesn't mark. */ bankrupt: string[]; principal?: { held: number; outside: number }; fileDate?: string; snapshotDate?: string };
 const MAX_LINE = 16_384;
 const MAX_TABLE = 192 * 1024 * 1024;
 
@@ -135,6 +139,11 @@ function attorneyReader(year: number, date: string | undefined, maxRows: number)
   const file: RecordFile = { rows: [], read: 0, empty: 0, paid: 0, foreclosures: 0 };
   const accounts = new Map<string, Account>();
   const excluded = new Set<string>();
+  // Every account's unpaid bills, held back or not: whoever isn't here has paid. `unsure` owe an amount that isn't clear.
+  const debts = new Map<string, Map<string, number>>();
+  const unsure = new Set<string>();
+  const later = new Set<string>();
+  const bankrupt = new Set<string>();
   let snapshotDate: string | undefined;
   let header: string[] | undefined;
   let at: ReturnType<typeof columns> | undefined;
@@ -160,7 +169,13 @@ function attorneyReader(year: number, date: string | undefined, maxRows: number)
     if (/^[A-QS-Z]\d{9}$/.test(id)) return;
     if (!/^R\d{9}$/.test(id)) throw new Unreadable("An MCAD account number is missing or malformed.");
     // Count later years even if this account was already held back.
-    if (at.standard && /^\d{4}$/.test(get(at.year)) && Number(get(at.year)) > year) { outside++; return; }
+    if (at.standard && /^\d{4}$/.test(get(at.year)) && Number(get(at.year)) > year) { outside++; later.add(id); return; }
+    if (at.standard) {
+      if (!/^(?:false|0|no|n)?$/i.test(get(at.bankrupt))) bankrupt.add(id);
+      const [tax, paid] = [moneyCents(get(at.amount)), moneyCents(get(at.paid))];
+      if (tax === undefined || paid === undefined || paid < 0 || paid > tax) unsure.add(id);
+      else if (tax > paid) debts.set(id, (debts.get(id) ?? new Map<string, number>()).set(`${get(at.year)}|${get(at.unit).toUpperCase()}`, tax - paid));
+    }
     const owner = get(at.owner);
     const address = get(at.site) || (get(at.number) && get(at.street) ? [get(at.number), get(at.direction), get(at.street)].filter(Boolean).join(" ") : "");
     if (!/^(?:N|NO|FALSE|0)?$/i.test(get(at.confidential)) || /\b(?:confidential|withheld|redacted)\b/i.test(owner + " " + address)) excluded.add(id);
@@ -228,7 +243,15 @@ function attorneyReader(year: number, date: string | undefined, maxRows: number)
       file.rows.push({ ...row, yearsOwed: years.size, detail: `MCAD tax years ${[...years].sort().join(", ")}${at?.standard ? " · Estimated base tax after payments, excluding fees and interest" : ""}`, ...(stamp && { date: stamp }) });
     }
     if (!file.rows.length) throw new Unreadable("No eligible real property accounts with balances found in the MCAD file.");
-    return { file, fileDate, snapshotDate, ...(at?.standard ? { principal: { held: excluded.size, outside } } : {}) };
+    const owing: Owing = {};
+    if (at?.standard) for (const [id, bills] of debts) owing[id] = [[...bills.values()].reduce((a, b) => a + b, 0), new Set([...bills.keys()].map((k) => k.slice(0, 4))).size];
+    else {
+      for (const r of file.rows) owing[r.caseNumber!] = [r.owedCents!, r.yearsOwed!];
+      for (const id of excluded) unsure.add(id);
+    }
+    for (const id of unsure) owing[id] = [0, 0];
+    for (const id of later) owing[id] ??= [0, 0];
+    return { file, owing, bankrupt: [...bankrupt], fileDate, snapshotDate, ...(at?.standard ? { principal: { held: excluded.size, outside } } : {}) };
   }
   return { add, finish };
 }

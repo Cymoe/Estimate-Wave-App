@@ -433,7 +433,7 @@ export const ownersSource = (county: string) => (county === "Midland" ? OWNERS_S
 /** Where the daily records pass (outreachRefresh.ts) records how it went. */
 export const REFRESH_SOURCE = "midland-owners-records";
 /** Bumped when the facets or rows change shape: the deploy rebuilds owners made by an older version. */
-export const OWNERS_VERSION = 27;
+export const OWNERS_VERSION = 28;
 /** A build id for the owners table: the instant it started, then a few random characters, so ids sort by time. */
 export const newBuildId = () => `${new Date().toISOString()}|${Math.random().toString(36).slice(2, 8)}`;
 /** What unlocking a contact's phone and email costs, charged only when the trace finds something. */
@@ -2041,11 +2041,13 @@ export function listOrder(def: Definition): { label: string; key: (row: { proper
 }
 
 /** "4407 Erie Dr: Tax-delinquent, owes $12,400 over 3 years · Mail returned; 2 more properties on this list". */
+/** "2026-08-06" → "Aug 6, 2026". */
+const shortDay = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 function wholesaleWhy(row: OwnerRow, key: WholesaleKey): string {
   const [p, ...more] = wholesaleOn(row, key);
   if (!p) return WHOLESALE[key].label;
   const words = p.lists.map((l) => {
-    if (l === "tax_delinquent" && p.owedCents) return `Tax-delinquent, owes ${shortMoney(p.owedCents)}${p.yearsOwed ? ` over ${plural(p.yearsOwed, "year")}` : ""}`;
+    if (l === "tax_delinquent" && p.owedCents) return `Tax-delinquent, owes ${shortMoney(p.owedCents)}${p.yearsOwed ? ` over ${plural(p.yearsOwed, "year")}` : ""}${p.owedAsOf ? ` as of ${shortDay(p.owedAsOf)}` : ", balance date unknown"}`;
     if (l === "pre_foreclosure" && p.saleDate) return `Pre-foreclosure, sale ${saleLabel(p.saleDate)}`;
     if (l === "probate" && p.contactName) return `Probate, executor ${p.contactName}`;
     return SELLER_WORDS[l] ?? l.replace(/_/g, " ");

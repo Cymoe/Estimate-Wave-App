@@ -49,6 +49,8 @@ export type WholesaleProperty = Property & {
   /** When the newest court or tax record on it is from. */
   date?: string;
   owedCents?: number;
+  /** The day it was owed, when the office said. */
+  owedAsOf?: string;
   yearsOwed?: number;
   /** The foreclosure sale it's posted for. */
   saleDate?: string;
@@ -108,7 +110,7 @@ export function mergeWholesale(had: WholesaleProperty | undefined, p: WholesaleP
     ...had,
     lists: wholesaleSigns([...had.lists, ...p.lists]),
     ...(p.date && (!had.date || p.date > had.date) ? { date: p.date } : {}),
-    ...(p.owedCents !== undefined ? { owedCents: p.owedCents } : {}),
+    ...(p.owedCents !== undefined ? { owedCents: p.owedCents, owedAsOf: p.owedAsOf } : {}),
     ...(p.yearsOwed !== undefined ? { yearsOwed: p.yearsOwed } : {}),
     ...(p.saleDate && (!had.saleDate || p.saleDate < had.saleDate) ? { saleDate: p.saleDate } : {}),
     ...(p.contactName ? { contactName: p.contactName } : {}),

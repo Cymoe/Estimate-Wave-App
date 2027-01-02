@@ -46,7 +46,7 @@ export const WEB_SALES = "export_websale.txt";
  * memory with it; kept by the hundred thousand, that is the file itself (350 MB of roll). Copied, it is only its
  * own few letters.
  */
-const own = (s: string) => (s.length < 2 ? s : Array.from(s).join(""));
+export const own = (s: string) => (s.length < 2 ? s : Array.from(s).join(""));
 const squash = (s: string | undefined) => own((s ?? "").replace(/\s+/g, " ").trim());
 const cents = (dollars: number) => (dollars > 0 ? Math.round(dollars * 100) : undefined);
 const COMPASS = new Set(["N", "S", "E", "W", "NE", "NW", "SE", "SW"]);

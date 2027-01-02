@@ -261,7 +261,7 @@ describe("uploading a county file", () => {
     expect(await upload(as, "tax_delinquent", roll)).toMatchObject({ added: 0, already: 1, unmatched: [], missing: 0 });
   });
 
-  test("two tax offices: what's owed to both is one debt, and a new roll from one never drops the other's", async () => {
+  test("two tax offices: what's owed to both is one debt, counted once, and a new roll from one never drops the other's", async () => {
     const t = setup();
     const co = await staffCompany(t);
     await parcel(t, "1 MAIN ST", "ADAMS AMY");
@@ -271,7 +271,7 @@ describe("uploading a county file", () => {
     await upload(co.as, "tax_delinquent", roll("A1,ADAMS AMY,1 MAIN ST,3,2000"), "Midland", "cad");
     await settle(t);
     const rows = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax") })).rows;
-    expect(rows.map((r) => r.why)).toEqual(["1 Main St: Tax-delinquent, owes $2,500 over 3 years", "2 Main St: Tax-delinquent, owes $100 over 1 year"]);
+    expect(rows.map((r) => r.why)).toEqual(["1 Main St: Tax-delinquent, owes $2,000 over 3 years, balance date unknown", "2 Main St: Tax-delinquent, owes $100 over 1 year, balance date unknown"]);
     // The county's next roll has only Baker: Adams paid the county, and still owes the city and schools.
     vi.setSystemTime(Date.now() + 90 * 24 * 3600_000);
     const next = await upload(co.as, "tax_delinquent", roll("A2,BAKER BOB,2 MAIN ST,1,100"));
@@ -339,7 +339,7 @@ describe("the wholesale lists", () => {
     expect((await names(co, "best")).sort()).toEqual(["Jones Mary", "Posted Pam"]);
     expect(await names(co, "divorce")).toEqual([]);
     const rows = (await co.as.query(api.outreach.preview, { organizationId: co.organizationId, definition: def("tax") })).rows;
-    expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years" });
+    expect(rows[0]).toMatchObject({ company: "Rentals LLC", property: { parcelId: ids.rental }, properties: 1, why: "1 Main St: Tax-delinquent, owes $12,400 over 3 years, balance date unknown" });
     expect(rows[3].property?.parcelId).toBe(ids.lot);
     const lists = await co.as.query(api.signals.wholesaleLists, { county: "Midland" });
     expect(Object.fromEntries(lists.lists.map((l) => [l.key, l.count]))).toEqual({ best: 2, tax: 4, tax_land: 2, pre_foreclosure: 1, probate: 2, lis_pendens: 0, divorce: 0, eviction: 0, vacant: 1, rundown: 0, fire: 0, lien: 0, tax_suit: 0, out_of_state: 0, out_of_county: 0, high_equity: 0 });

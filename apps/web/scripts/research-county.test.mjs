@@ -38,7 +38,7 @@ function app(statuses, started = { ok: true }) {
 test("MCAD starts once and a slow sealed reply only polls the status, without importing or saving", async () => {
   const ready = {
     state: "ready", enabled: true, nextAt: "2027-04-01T12:12:00.000Z", lastChecked: "2027-01-01T15:00:00.000Z",
-    year: 2025, fileDate: "2026-12-01", read: 10, matched: 8, excluded: 2, warnings: ["Review this file"],
+    year: 2025, fileDate: "2026-12-01", read: 10, matched: 8, excluded: 2, owing: 12, held: 3, cleared: 4, warnings: ["Review this file"],
   };
   const a = app([...Array(40).fill({ state: "checking", enabled: true }), ready]);
   assert.deepEqual(JSON.parse(await researchRequest({ step: "mcadStart" }, mode, a.send)), ready);
@@ -63,7 +63,7 @@ test("MCAD rejects extra arguments, unexpected receipts and private result field
   const off = { state: "off", enabled: false };
   for (const started of [{ ok: false }, { ok: true, owner: "x" }])
     await assert.rejects(researchRequest({ step: "mcadStart" }, mode, app([off], started).send));
-  for (const invalid of [{ importId }, { state: "saving" }, { enabled: 0 }, { read: -1 }, { warnings: [{}] }, { fileDate: 2027 }, { owner: "x" }])
+  for (const invalid of [{ importId }, { state: "saving" }, { enabled: 0 }, { read: -1 }, { cleared: -1 }, { owing: "x" }, { warnings: [{}] }, { fileDate: 2027 }, { owner: "x" }])
     await assert.rejects(researchRequest({ step: "mcadStatus" }, mode, app([{ ...off, ...invalid }]).send));
 });
 

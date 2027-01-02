@@ -1517,7 +1517,7 @@ export type UnplacedRecord = {
 export type RecordsDue = { records: Array<{ county: string; kind: RecordKind; last?: string; due: boolean }>; auction: { saleDate: string; homes: number; due: boolean } };
 export type WholesaleCounts = {
   county: string;
-  lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; /** Pre-foreclosure: the next sale. */ saleDate?: string; empty: boolean }>;
+  lists: Array<{ key: WholesaleKey; label: string; blurb: string; count: number; newest?: string; /** The day what is owed was last known. */ amountsAsOf?: string; /** Pre-foreclosure: the next sale. */ saleDate?: string; empty: boolean }>;
   countedAt?: string;
 };
 
@@ -1528,6 +1528,8 @@ export type RecordFileRow = {
   kind: RecordKind;
   source?: 'cad';
   directMcad?: boolean;
+  /** Read from the district's web file: only its balances are kept, so there is no original to open. */
+  webFile?: boolean;
   name: string;
   from?: string;
   requestId?: string;
@@ -1568,6 +1570,9 @@ export const recordsAPI = {
   watchMcad: (update: (value: McadStatus) => void, error: (e: APIError) => void) => watchOn(api.mcadSync.status, {}, update, error),
   setMcadEnabled: (enabled: boolean) => run('mutation', api.mcadSync.setEnabled, { enabled }),
   checkMcad: () => run('mutation', api.mcadSync.checkNow, {}),
+  /** The owners the district's newest file shows owing nothing: off the lists, or kept. */
+  takeOffCleared: (id: string, mostGone?: boolean) => run('mutation', api.signals.takeOffCleared, defined({ id, mostGone })),
+  keepCleared: (id: string) => run('mutation', api.signals.keepCleared, { id }),
   reviewMcad: (id: string, offset: number): Promise<McadReview> => run('action', api.recordFiles.reviewMcad, { id, offset }),
   offices: (): Promise<OfficeAsks> => run('query', api.recordRequests.offices, {}),
   send: (args: { office: string; email: string; name: string; phone: string; subject: string; body: string; repeat: boolean }): Promise<{ ok: boolean; error?: string }> =>

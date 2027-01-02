@@ -13,7 +13,7 @@ import { WriteBack } from './WriteBack';
 const SHOWN = 25;
 type Saved = RecordFileRow & { uploadId: string; saved: NonNullable<RecordFileRow['saved']> };
 
-const titleOf = (f: RecordFileRow) => `${countyName(f.county)}: ${f.source === 'cad' ? 'behind on city and school taxes' : (OFFICES.find((o) => o.county === f.county && o.kind === f.kind && !o.source)?.label.toLowerCase() ?? kindName(f.kind))}`;
+const titleOf = (f: RecordFileRow) => `${countyName(f.county)}: ${f.source === 'cad' ? 'behind on property taxes' : (OFFICES.find((o) => o.county === f.county && o.kind === f.kind && !o.source)?.label.toLowerCase() ?? kindName(f.kind))}`;
 
 /** The lists that have come in: what the check found, and Save. */
 export function RecordsInbox({ files, onChange }: { files: RecordFileRow[]; onChange: () => void }) {
@@ -70,9 +70,11 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
         <span className="block text-white">{titleOf(f)}</span>
         <span className="block text-xs text-gray-500 break-words">
           {f.from ? `From ${f.from}` : 'Added by hand'} · {day(f.receivedAt)} ·{' '}
-          <button type="button" className="py-1 text-[#7fb2e5] underline underline-offset-2 break-all text-left" disabled={busy} onClick={openOriginal}>
-            {f.name}
-          </button>
+          {f.webFile ? f.name : (
+            <button type="button" className="py-1 text-[#7fb2e5] underline underline-offset-2 break-all text-left" disabled={busy} onClick={openOriginal}>
+              {f.name}
+            </button>
+          )}
         </span>
       </div>
       {f.status === 'checking' && <p role="status">Checking it…</p>}
@@ -125,9 +127,7 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
           <p role="status" data-testid="record-saved">
             Saved. {n(f.saved.matched)} are on your lists in a few minutes.
           </p>
-          {f.saved.missing > 0 && (f.directMcad
-            ? <p>This update covers residential matches only. Other MCAD records were kept.</p>
-            : <Replace file={f as Saved} onReplaced={onChange} />)}
+          {f.saved.missing > 0 && !f.directMcad && <Replace file={f as Saved} onReplaced={onChange} />}
           {f.saved.unclear + f.saved.notFound - f.placed.length > 0 && <Unplaced file={f as Saved} />}
         </>
       )}
@@ -154,7 +154,7 @@ function FileRow({ file: f, onChange }: { file: RecordFileRow; onChange: () => v
   );
 }
 
-/** Staff can review the matched homes without opening the district's ZIP or saving the file. */
+/** Staff can review the matched properties without opening the district's ZIP or saving the file. */
 function ReviewHomes({ id, disabled }: { id: string; disabled: boolean }) {
   const [page, setPage] = useState<McadReview & { offset: number }>();
   const [loading, setLoading] = useState(false);
@@ -177,25 +177,25 @@ function ReviewHomes({ id, disabled }: { id: string; disabled: boolean }) {
     <div className="space-y-2">
       <button type="button" className={button} disabled={disabled || loading} aria-expanded={open}
         onClick={() => { if (open) { setPage(undefined); setRetry(undefined); } else load(0); }}>
-        {open ? 'Hide homes' : 'Review homes'}
+        {open ? 'Hide properties' : 'Review properties'}
       </button>
-      {loading && <p role="status">Loading homes…</p>}
+      {loading && <p role="status">Loading properties…</p>}
       {retry !== undefined && (
         <p role="alert" className="text-amber-300">
-          Couldn’t load these homes. <button type="button" className={button} disabled={disabled} onClick={() => load(retry)}>Retry</button>
+          Couldn’t load these properties. <button type="button" className={button} disabled={disabled} onClick={() => load(retry)}>Retry</button>
         </p>
       )}
-      {page && (page.rows.length === 0 ? <p role="status">No homes available for review.</p> : (
-        <section className="rounded border border-[#333] p-3 space-y-2" aria-label="MCAD homes">
+      {page && (page.rows.length === 0 ? <p role="status">No properties available for review.</p> : (
+        <section className="rounded border border-[#333] p-3 space-y-2" aria-label="MCAD properties">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span role="status">Homes {n(page.offset + 1)}–{n(end)} of {n(page.total)}</span>
+            <span role="status">Properties {n(page.offset + 1)}–{n(end)} of {n(page.total)}</span>
             <div className="flex gap-2">
               <button type="button" className={button} disabled={disabled || loading || page.offset === 0} onClick={() => load(Math.max(0, page.offset - 20))}>Previous</button>
               <button type="button" className={button} disabled={disabled || loading || end >= page.total} onClick={() => load(end)}>Next</button>
             </div>
           </div>
           <p className="text-xs text-amber-300">Unpaid base tax is an estimate only. Verify the current balance with MCAD before outreach.</p>
-          <ul key={page.offset} tabIndex={0} aria-label="Homes on this page" className="max-h-[45vh] overflow-y-auto divide-y divide-[#333]">
+          <ul key={page.offset} tabIndex={0} aria-label="Properties on this page" className="max-h-[45vh] overflow-y-auto divide-y divide-[#333]">
             {page.rows.map((row) => (
               <li key={row.account} className="py-3 pr-2 grid sm:grid-cols-2 gap-x-3 gap-y-1 break-words">
                 <div className="min-w-0">

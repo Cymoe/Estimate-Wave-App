@@ -74,7 +74,7 @@ export function RecordsUpload({ version, onAdded }: { version: number; onAdded: 
           {kind === 'tax_delinquent' && county === 'Midland' && (
             <select aria-label="Which taxes" value={cad ? 'cad' : 'county'} disabled={busy} onChange={(e) => setCad(e.target.value === 'cad')} className={field}>
               <option value="county">From the county or anyone else</option>
-              <option value="cad">From the appraisal district (city and school)</option>
+              <option value="cad">From the appraisal district (all offices)</option>
             </select>
           )}
           <label className={`${secondary} min-h-[44px] cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-[#336699]`}>

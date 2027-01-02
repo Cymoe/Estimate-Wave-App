@@ -35,7 +35,7 @@ const ECTOR_LAND = "http://ectorcountytx-web.tylerhost.net/web";
 
 export const OFFICES: Office[] = [
   { key: "midland_tax", county: "Midland", kind: "tax_delinquent", label: "Behind on county taxes", office: "Midland County tax office", email: "tax101@co.midland.tx.us", phone: "432-688-4810", domains: MIDLAND_DOMAINS },
-  { key: "midland_cad", county: "Midland", kind: "tax_delinquent", label: "Behind on city and school taxes", office: "Midland Central Appraisal District", email: "recordsrequest@midcad.org", phone: "432-699-4991", source: "cad" },
+  { key: "midland_cad", county: "Midland", kind: "tax_delinquent", label: "Behind on property taxes (all offices)", office: "Midland Central Appraisal District", email: "recordsrequest@midcad.org", phone: "432-699-4991", source: "cad" },
   { key: "midland_probate", county: "Midland", kind: "probate", label: "Passed away (probate)", office: "Midland County Clerk, probate", email: "CCcrtcopy@co.midland.tx.us", phone: "432-688-4402", domains: MIDLAND_DOMAINS, lookup: MIDLAND_COURTS },
   { key: "midland_lis_pendens", county: "Midland", kind: "lis_pendens", label: "Lawsuit over the property (lis pendens)", office: "Midland County Clerk, land records", email: "ccland@co.midland.tx.us", phone: "432-688-4401", domains: MIDLAND_DOMAINS, lookup: MIDLAND_LAND },
   { key: "midland_divorce", county: "Midland", kind: "divorce", label: "Divorce", office: "Midland County District Clerk", phone: "432-688-4500", domains: MIDLAND_DOMAINS },

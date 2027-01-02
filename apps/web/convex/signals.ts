@@ -22,11 +22,12 @@ import {
 import { fail, nowIso, requireStaff } from "./lib/access";
 import { foreclosuresOn } from "./lib/foreclosuresAt";
 import { syncContactSignals } from "./lib/contactSignals";
-import { MIDLAND_PARCELS, addressKey, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
+import { MIDLAND_PARCELS, addressKey, isLandUse, isResidentialUse, looseKey, ownerName } from "./lib/parcels";
 import { OFFICES } from "./lib/recordOffices";
 import { recordKind } from "./schema";
 import { ownerKey, ownersSource } from "./lib/outreach";
 import { WHOLESALE, WHOLESALE_KEYS, wholesaleFacet } from "./lib/wholesale";
+import { mostGone } from "./mcadSync";
 import { centralToday, nextAuction } from "./lib/foreclosures";
 import { MIDLAND, isOccupancy } from "./lib/permits";
 import {
@@ -154,18 +155,26 @@ async function parcelByAccount(ctx: QueryCtx, r: RecordLine, county: string): Pr
 // property by name, a previous manual placement, or an address with a different owner.
 async function directHome(ctx: QueryCtx, row: RecordLine): Promise<Placed & { site?: string }> {
   const p = await parcelByAccount(ctx, row, "Midland");
-  if (!p || !isResidentialUse(p.useCode) || p.cadId !== row.caseNumber) return NOWHERE;
+  if (!p || !(isResidentialUse(p.useCode) || isLandUse(p.useCode)) || p.cadId !== row.caseNumber) return NOWHERE;
   if (row.owner && !ownedBy(p, row.owner)) return NOWHERE;
   if (!row.owner && (!row.address || addressKey(row.address) !== addressKey(p.siteAddress))) return NOWHERE;
   if (p.deedDate && row.date && p.deedDate > row.date) return NOWHERE;
   const existing = await ctx.db.query("sellerRecords").withIndex("by_parcel", q => q.eq("parcelId", p._id)).collect();
   if (existing.some(x => x.source === "cad" && x.kind === "tax_delinquent" &&
-      (x.caseNumber?.toUpperCase() !== row.caseNumber || !row.date || x.date > row.date))) return NOWHERE;
+      (x.caseNumber?.toUpperCase() !== row.caseNumber || !row.date || newerBalance(x, row.date, row.owedCents)))) return NOWHERE;
   return { ids: [p._id], candidates: [], site: p.siteAddress };
 }
 
+/** The day a district record's amount was owed. One that came without a date was only stamped with the day it was loaded. */
+const balanceDate = (r: Doc<"sellerRecords">) => r.asOf ?? (r.mcadOwnerKey !== undefined ? r.date : undefined);
+/** Newer than a file of this day, as far as anyone can tell. Loaded since with the same amount, it is that file's. */
+function newerBalance(r: Doc<"sellerRecords">, fileDate: string, owedCents: number | undefined) {
+  const at = balanceDate(r);
+  return at ? at > fileDate : r.date > fileDate && r.owedCents !== owedCents;
+}
+
 function stillMatches(r: Doc<"sellerRecords">, p: Doc<"parcels"> | null) {
-  return r.mcadOwnerKey === undefined || !!(p && !p.retiredAt && isResidentialUse(p.useCode) && p.cadId === r.caseNumber &&
+  return r.mcadOwnerKey === undefined || !!(p && !p.retiredAt && (isResidentialUse(p.useCode) || isLandUse(p.useCode)) && p.cadId === r.caseNumber &&
     r.mcadOwnerKey === ownerKey(p.owner) && (!p.deedDate || p.deedDate <= r.date));
 }
 
@@ -814,6 +823,9 @@ async function keepRecord(ctx: MutationCtx, a: { county: string; kind: RecordKin
     const existing = legacy?.parcelId === parcelId ? legacy : await ctx.db.query("sellerRecords").withIndex("by_source_id", (q) => q.eq("sourceId", sourceId)).first();
     const facts = {
       mcadOwnerKey: a.directMcad ? ownerKey((await ctx.db.get(parcelId))!.owner) : undefined,
+      // Only the district's own file says what day its amounts are from.
+      asOf: a.directMcad ? row.date : undefined,
+      clearedAsOf: undefined,
       ...(row.address ? { address: row.address.slice(0, 200) } : {}),
       ...(row.owner ? { owner: row.owner.slice(0, 200) } : {}),
       ...(row.detail ? { detail: row.detail.slice(0, 200) } : {}),
@@ -898,7 +910,7 @@ export const addRecords = mutation({
   },
 });
 
-// Keep the direct feed to confirmed residential accounts. Recheck again at write time.
+// Keep the direct feed to confirmed houses and land. Recheck again at write time.
 export const directMatches = internalQuery({
   args: { rows: v.array(recordLine) },
   handler: async (ctx, { rows }) => {
@@ -993,7 +1005,7 @@ export const replaceRoll = mutation({
   handler: async (ctx, { uploadId, mostGone }) => {
     await requireStaff(ctx);
     const u = await ctx.db.get(uploadId);
-    if (u?.directMcad) fail("INVALID", "A residential subset cannot replace an entire tax roll.");
+    if (u?.directMcad) fail("INVALID", "A matched subset cannot replace an entire tax roll.");
     if (!u || u.kind !== "tax_delinquent" || u.status !== "done" || !u.matched) fail("INVALID", "Only a finished tax roll can replace the last one");
     const newest = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", u.county).eq("kind", u.kind)).order("desc").filter((q) => q.eq(q.field("source"), u.source)).first();
     if (newest?._id !== uploadId) fail("INVALID", "A newer tax roll has been uploaded since. Use that one.");
@@ -1023,6 +1035,93 @@ export const dropMissing = internalMutation({
     await ctx.db.patch(uploadId, { status: "replaced", dropped });
     checkCounty(u.county);
     await relist(ctx, u.county);
+    return null;
+  },
+});
+
+/** "4331" or "R000004331" → the district's account number. */
+const districtAccount = (s: string | undefined) => {
+  const m = s?.trim().toUpperCase().match(/^R?(\d{1,9})$/);
+  return m ? `R${m[1].padStart(9, "0")}` : undefined;
+};
+const onFile = (ctx: QueryCtx) => ctx.db.query("sellerRecords").withIndex("by_county_kind_source_and_upload", (q) => q.eq("county", COUNTY).eq("kind", "tax_delinquent").eq("source", "cad"));
+
+/** One page of the district's tax records on file, by account (recordFilesRun.ts compare). */
+export const districtRecords = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { cursor }) => {
+    // In the order they came, which comparing them doesn't change.
+    const page = await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", COUNTY).eq("kind", "tax_delinquent")).paginate({ cursor, numItems: 300 });
+    return { rows: page.page.filter((r) => r.source === "cad").map((r) => ({ id: r._id, account: districtAccount(r.caseNumber) })), cursor: page.continueCursor, done: page.isDone };
+  },
+});
+
+/** Brings records on file in line with what the district's file says each account owes. No amount at all: it owes nothing. */
+export const compareDistrict = internalMutation({
+  args: { uploadId: v.id("sellerUploads"), fileDate: v.string(), rows: v.array(v.object({ id: v.id("sellerRecords"), account: v.string(), owedCents: v.optional(v.number()), yearsOwed: v.optional(v.number()) })) },
+  handler: async (ctx, { uploadId, fileDate, rows }) => {
+    let cleared = 0;
+    for (const { id, account, owedCents, yearsOwed } of rows) {
+      const r = await ctx.db.get(id);
+      // Saved from this very file a moment ago, or its account isn't the one that was looked up.
+      if (!r || r.uploadId === uploadId || districtAccount(r.caseNumber) !== account || newerBalance(r, fileDate, owedCents)) continue;
+      if (owedCents === undefined) {
+        cleared++;
+        if (r.clearedAsOf !== fileDate) await ctx.db.patch(id, { clearedAsOf: fileDate });
+      } else if (owedCents === 0) await ctx.db.patch(id, { clearedAsOf: undefined });
+      else await ctx.db.patch(id, { clearedAsOf: undefined, asOf: fileDate, ...(r.owedCents !== owedCents ? { owedCents, yearsOwed, detail: undefined } : {}) });
+    }
+    return { cleared };
+  },
+});
+
+/** The last saved district file, whose paid owners staff are being asked about. */
+async function clearedFile(ctx: MutationCtx, id: Id<"recordFiles">) {
+  const schedule = await ctx.db.query("mcadSync").unique();
+  const latest = schedule?.latest && (await ctx.db.get(schedule.latest));
+  const f = await ctx.db.get(id);
+  if (!f?.cleared?.found || schedule?.lastSaved !== id || (latest && latest.status === "saving")) fail("INVALID", "That list has changed. Look at the newest one.");
+  if (f.cleared.state === "taking" || f.cleared.state === "off") fail("INVALID", "They are already coming off.");
+  return { ...f, cleared: f.cleared };
+}
+
+/** Takes off the owners the district's file shows owing nothing. More than half of the list only when that was said out loud. */
+export const takeOffCleared = mutation({
+  args: { id: v.id("recordFiles"), mostGone: v.optional(v.boolean()) },
+  handler: async (ctx, { id, mostGone: said }) => {
+    await requireStaff(ctx);
+    const { cleared } = await clearedFile(ctx, id);
+    if (mostGone(cleared) && !said) fail("INVALID", "This would remove more than half of the tax list. Check that the file is whole.");
+    await ctx.db.patch(id, { cleared: { ...cleared, state: "taking", gone: 0 } });
+    await ctx.scheduler.runAfter(0, internal.signals.dropCleared, { id, cursor: null });
+    return null;
+  },
+});
+
+/** They stay on the list, until a newer file is saved and staff are asked again. */
+export const keepCleared = mutation({
+  args: { id: v.id("recordFiles") },
+  handler: async (ctx, { id }) => {
+    await requireStaff(ctx);
+    const { cleared } = await clearedFile(ctx, id);
+    await ctx.db.patch(id, { cleared: { ...cleared, state: "kept" } });
+    return null;
+  },
+});
+
+/** One step of takeOffCleared: only the district's own records, and only ones this file marked as paid. */
+export const dropCleared = internalMutation({
+  args: { id: v.id("recordFiles"), cursor: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, cursor }) => {
+    const f = await ctx.db.get(id);
+    if (f?.cleared?.state !== "taking" || !f.mcad?.fileDate) return null;
+    const page = await onFile(ctx).paginate({ cursor, numItems: 200 });
+    const gone = page.page.filter((r) => r.clearedAsOf === f.mcad!.fileDate);
+    for (const r of gone) await ctx.db.delete(r._id);
+    await restackSoon(ctx, [...new Set(gone.flatMap((r) => (r.parcelId ? [r.parcelId] : [])))]);
+    await ctx.db.patch(id, { cleared: { ...f.cleared, gone: (f.cleared.gone ?? 0) + gone.length, ...(page.isDone ? { state: "off" as const } : {}) } });
+    if (page.isDone) await relist(ctx, COUNTY);
+    else await ctx.scheduler.runAfter(0, internal.signals.dropCleared, { id, cursor: page.continueCursor });
     return null;
   },
 });
@@ -1116,6 +1215,11 @@ export const wholesaleLists = query({
     // Midland's auction only: nobody pastes another county's.
     const today = centralToday();
     const coming = (await ctx.db.query("foreclosures").withIndex("by_county_and_sale", (q) => q.eq("county", county).gte("saleDate", today)).take(1000)).filter((f) => f.status === "posted");
+    // The day the amounts are from: the district's file last saved, unless another tax list has been loaded since.
+    const schedule = county === COUNTY ? await ctx.db.query("mcadSync").unique() : null;
+    const district = schedule?.lastSaved ? await ctx.db.get(schedule.lastSaved) : null;
+    const lastTax = await ctx.db.query("sellerUploads").withIndex("by_county_kind_and_start", (q) => q.eq("county", county).eq("kind", "tax_delinquent")).order("desc").filter((q) => q.neq(q.field("finishedAt"), undefined)).first();
+    const amountsAsOf = district && district.uploadId === lastTax?._id ? district.mcad?.fileDate : undefined;
     const lists = [];
     for (const key of WHOLESALE_KEYS) {
       if (key === "pre_foreclosure") {
@@ -1134,6 +1238,7 @@ export const wholesaleLists = query({
         blurb: WHOLESALE[key].blurb,
         count: owners?.facetCounts?.[wholesaleFacet(key)] ?? 0,
         ...(dates.length ? { newest: dates[dates.length - 1] } : {}),
+        ...((key === "tax" || key === "tax_land") && amountsAsOf ? { amountsAsOf } : {}),
         /** Goes only by records staff upload, and none are on file. The city's own building records are Midland's only. */
         empty: uploads.length > 0 && (uploads.length === WHOLESALE[key].lists.length || (key === "rundown" && county !== COUNTY)) && !dates.length,
       });
@@ -1150,26 +1255,26 @@ export const wholesaleRecordPage = internalQuery({
     const page = await ctx.db.query("sellerRecords").withIndex("by_county_and_kind", (q) => q.eq("county", county)).paginate({ cursor: cursor ?? null, numItems: 500 });
     const kept = page.page.filter((r) => r.parcelId && r.date >= since);
     const parcels = await Promise.all(kept.map((r) => ctx.db.get(r.parcelId!)));
-    // Owed to both tax offices, it's one debt: the newest from each, together.
+    // The district collects for every office in Midland, the county included: the county's own list is part of the same
+    // debt, never on top of it. The larger of the two is used.
     const owed = await Promise.all(kept.map(async (r, i) => {
       if (r.kind !== "tax_delinquent") return {};
       const all = (await ctx.db.query("sellerRecords").withIndex("by_parcel", (q) => q.eq("parcelId", r.parcelId)).take(50)).filter((x) => x.kind === "tax_delinquent" && x.date >= since && stillMatches(x, parcels[i]));
       const offices = [...new Map(all.map((x) => [x.source ?? "", x])).values()];
-      if (offices.length < 2) return { owedCents: r.owedCents, yearsOwed: r.yearsOwed };
-      const cents = offices.flatMap((x) => x.owedCents ?? []);
+      const most = offices.length < 2 ? r : offices.reduce((a, b) => ((b.owedCents ?? -1) > (a.owedCents ?? -1) ? b : a));
       const years = offices.flatMap((x) => x.yearsOwed ?? []);
-      return { owedCents: cents.length ? cents.reduce((a, b) => a + b) : undefined, yearsOwed: years.length ? Math.max(...years) : undefined };
+      return { owedCents: most.owedCents, owedAsOf: balanceDate(most), yearsOwed: most.yearsOwed ?? (years.length ? Math.max(...years) : undefined) };
     }));
     const rows = kept.flatMap((r, i) => {
       const p = parcels[i];
-      const { owedCents, yearsOwed } = owed[i];
+      const { owedCents, owedAsOf, yearsOwed } = owed[i];
       if (!p || p.retiredAt || !stillMatches(r, p)) return [];
       return [{
         parcelId: p._id, address: p.siteAddress, useCode: p.useCode, ...(p.marketValueCents !== undefined ? { valueCents: p.marketValueCents } : {}),
         lists: [r.kind as string],
         // A tax roll's date is only the day it was sent.
         ...(r.kind !== "tax_delinquent" ? { date: r.date } : {}),
-        ...(owedCents !== undefined ? { owedCents } : {}),
+        ...(owedCents !== undefined ? { owedCents, ...(owedAsOf ? { owedAsOf } : {}) } : {}),
         ...(yearsOwed !== undefined ? { yearsOwed } : {}),
         ...(r.contactName ? { contactName: r.contactName } : {}),
       }];

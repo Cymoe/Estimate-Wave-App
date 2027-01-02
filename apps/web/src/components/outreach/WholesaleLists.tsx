@@ -10,7 +10,7 @@ const COUNTIES: Array<[string, string]> = [
 ];
 /** Lists a city keeps the records for, not the county. */
 const CITY: ReadonlySet<WholesaleKey> = new Set(['fire', 'rundown']);
-const day = (iso: string) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const day = (iso: string, month: 'short' | 'long' = 'short') => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString('en-US', { month, day: 'numeric', year: 'numeric' });
 const errorText = (err: unknown) => (err instanceof Error && err.message ? err.message : 'server error');
 
 /** The lists to buy houses and lots from, one tap each: how many owners are on it and how new its records are. */
@@ -94,7 +94,7 @@ export function WholesaleLists({ onPick, heading, children }: {
                   <span className={`${heading ? 'text-2xl' : 'text-lg'} font-semibold text-white tabular-nums`}>{l.count.toLocaleString('en-US')}</span>
                 </span>
                 <span className="block text-xs text-gray-400">{l.blurb}</span>
-                <span className={chip}>{l.saleDate ? `Next sale ${saleLabel(l.saleDate)}` : l.newest ? `Newest record ${day(l.newest)}` : l.key === 'best' ? 'From all the lists here' : heading ? 'Updated weekly' : 'From the appraisal roll, read weekly'}</span>
+                <span className={chip}>{l.saleDate ? `Next sale ${saleLabel(l.saleDate)}` : l.amountsAsOf ? `Amounts as of ${day(l.amountsAsOf, 'long')}` : l.newest && (l.key === 'tax' || l.key === 'tax_land') ? `Loaded ${day(l.newest)}, balance date unknown` : l.newest ? `Newest record ${day(l.newest)}` : l.key === 'best' ? 'From all the lists here' : heading ? 'Updated weekly' : 'From the appraisal roll, read weekly'}</span>
               </button>
             )}
           </li>

@@ -64,11 +64,11 @@ export function validateCountyInput(input) {
 
 export function validateCountyResult(input, result) {
   if (mcad(input.step)) {
-    exact(result, ["state", "enabled"], ["nextAt", "lastChecked", "year", "fileDate", "read", "matched", "excluded", "warnings", "error"]);
+    exact(result, ["state", "enabled"], ["nextAt", "lastChecked", "year", "fileDate", "read", "matched", "excluded", "owing", "held", "cleared", "warnings", "error"]);
     if (!["checking", "ready", "off", "failed", "saved", "set_aside"].includes(result.state) || typeof result.enabled !== "boolean") throw Error();
     for (const key of ["nextAt", "lastChecked", "fileDate", "error"])
       if (result[key] !== undefined && typeof result[key] !== "string") throw Error();
-    for (const key of ["year", "read", "matched", "excluded"])
+    for (const key of ["year", "read", "matched", "excluded", "owing", "held", "cleared"])
       if (result[key] !== undefined && !count(result[key])) throw Error();
     if (result.warnings !== undefined && (!Array.isArray(result.warnings) || result.warnings.some(w => typeof w !== "string"))) throw Error();
     return;
