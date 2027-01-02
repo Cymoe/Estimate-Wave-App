@@ -532,3 +532,20 @@ test("shared recipient addresses and new opt-outs block mailbox plans and person
   await expect(as.mutation(campaign.save, input)).rejects.toThrow(/blocked/);
   expect(await get()).toEqual([saved]);
 });
+
+test("a reply logged through Conversations holds the campaign, ignoring other organizations and duplicate snapshots", async () => {
+  const { t, as, other, scope, contactId, draft } = await fixture();
+  const { organizationId } = scope;
+  await t.run(async ({ db }) => {
+    await db.insert("ownerLog", { organizationId: other.organizationId, contactId, kind: "text_in", words: "Unrelated", at });
+  });
+  const saved = await as.mutation(campaign.save, draft);
+  await t.run(async ({ db }) => {
+    await db.patch(contactId, { email: { state: "replied", at, replyText: "Which service?" } });
+    await db.insert("ownerLog", { organizationId, contactId, kind: "reply", words: "Which service?", at });
+    await db.insert("ownerLog", { organizationId, contactId, kind: "text_in", words: "Can we talk?", at: "2026-02-02T00:00:00Z" });
+  });
+  const page = await as.query(api.inbox.page, { ...scope, day: "2026-02-03", cursor: null });
+  expect(page.rows[0].events.map(e => e.body)).toEqual(["Which service?", "Can we talk?"]);
+  await expect(as.mutation(campaign.save, { ...draft, id: saved.id, revision: saved.revision })).rejects.toThrow(/hold/);
+});

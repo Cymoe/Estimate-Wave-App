@@ -91,7 +91,7 @@ export async function historicalEvents(
     truncated ||= event.body.length > MAX_BODY;
     events.push({ ...event, body: limited(event.body, MAX_BODY) });
   }
-  const [emails, texts, lead] = await Promise.all([
+  const [emails, texts, lead, manual] = await Promise.all([
     ctx.db
       .query("outreachEmails")
       .withIndex("by_contact", (q) => q.eq("contactId", id))
@@ -103,6 +103,11 @@ export async function historicalEvents(
       .order("desc")
       .take(MAX_PER_SOURCE + 1),
     contact.leadId ? ctx.db.get(contact.leadId) : null,
+    ctx.db
+      .query("ownerLog")
+      .withIndex("by_contact", (q) => q.eq("contactId", id))
+      .order("desc")
+      .take(MAX_PER_SOURCE + 1),
   ]);
 
   const campaigns = new Map<string, Doc<"emailCampaigns"> | null>();
@@ -124,8 +129,24 @@ export async function historicalEvents(
       ...(draft && { draft: true }),
     });
   }
-  // This snapshot is the most recent reply captured through Outreach, not
-  // a Gmail inbox sync. Never use Lead notes to reconstruct earlier replies.
+  // The private campaign and its Communications view must observe a reply
+  // or stop logged in Conversations. Keep only one copy of the contact snapshot.
+  for (const row of recent(manual)) {
+    if (row.organizationId !== org) continue;
+    restricted ||= !!row.stop;
+    if (row.kind === "reply" && contact.email?.state === "replied" && contact.email.at === row.at) continue;
+    const inbound = row.kind === "reply" || row.kind === "text_in";
+    const call = row.kind === "call";
+    const outcome = row.outcome === "voicemail" ? "Voicemail" : row.outcome === "no_answer" ? "No answer" : "Answered";
+    add({
+      id: row._id,
+      at: row.at,
+      channel: call ? "call" : row.kind === "text_in" ? "text" : row.kind === "reply" ? "email" : "note",
+      direction: inbound ? "in" : call ? "out" : "internal",
+      status: row.stop ? "Opted out" : inbound ? "Reply" : call ? outcome : "Note",
+      body: row.words ?? "",
+    });
+  }
   if (contact.email?.state === "replied" || contact.email?.state === "opted_out") {
     const reply = contact.email.state === "replied";
     add({
