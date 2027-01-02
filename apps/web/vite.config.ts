@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+const inboxDemo = process.env.VERCEL_ENV === 'preview' || process.env.INBOX_DEMO === '1';
+
 // https://vitejs.dev/config/
 export default defineConfig({  
   server: {
@@ -24,6 +26,9 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: true,
     rollupOptions: {
+      ...(inboxDemo && {
+        input: [path.resolve(__dirname, 'index.html'), path.resolve(__dirname, 'communications-preview.html')],
+      }),
       output: {
         manualChunks: {
           vendor: ['react', 'react-dom', 'react-router-dom'],

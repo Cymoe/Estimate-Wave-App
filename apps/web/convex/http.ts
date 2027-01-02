@@ -11,6 +11,7 @@ import { addAgentImportRoutes } from "./lib/agentImportRoutes";
 import { agentSpec } from "./lib/agentSpec";
 import { addRecruitingRoutes } from "./recruiting/routes";
 import { addEmailRoutes } from "./lib/emailRoutes";
+import { addInboxLineRoutes } from "./lib/inboxLine";
 import { WEBHOOK_EVENTS, webhookAuthOk } from "./lib/voiceActors";
 import { addAdRoutes } from "./lib/adRoutes";
 import { addPrivacyRoute } from "./lib/privacyRoute";
@@ -206,6 +207,9 @@ http.route({
     return new Response("<?xml version=\"1.0\" encoding=\"UTF-8\"?><Response></Response>", { headers: { "content-type": "text/xml" } });
   }),
 });
+
+// The separate Outreach number never goes through the office or recruiting agents.
+addInboxLineRoutes(http);
 
 // Email outreach: Gmail's connect callback, replies, and unsubscribe (lib/emailRoutes.ts).
 addEmailRoutes(http);

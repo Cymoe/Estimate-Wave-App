@@ -7,6 +7,7 @@
 // go to Leads with the reply, and the contractor gets the reply by email.
 // Every email carries the company's postal address and a one-tap
 // unsubscribe; an address that unsubscribes is never emailed again.
+import { beforeReply } from "./lib/inboxEvents";
 import { scoutBrief } from "./schema";
 import { completeRun, currentRun, priorBusinesses, registerPlan, weeklyDuplicates, weeklyKey, weeklyPlan } from "./scoutWeekly";
 import { toolsUnlocked } from "./lib/tools";
@@ -1173,6 +1174,7 @@ export async function ownerReplied(ctx: MutationCtx, a: { contact: Doc<"outreach
   const now = nowIso();
   await stopFor(ctx, contact._id);
   if (STOP_WORDS.test(words) && !(await optedOut(ctx, contact.organizationId, a.to))) await ctx.db.insert("emailOptOuts", { organizationId: contact.organizationId, email: a.to.toLowerCase(), at: now, how: "reply" });
+  if (contact.organizationId === process.env.OUTREACH_INBOX_ORG_ID) await beforeReply(ctx, contact, words);
   await ctx.db.patch(contact._id, { email: { state: "replied", at: now, replyText: words }, updatedAt: now });
   const current = (await ctx.db.get(contact._id))!;
   const leadId = await leadFromReply(ctx, withListContext(current, a.listContext), a.by, words);

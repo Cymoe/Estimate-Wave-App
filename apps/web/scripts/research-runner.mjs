@@ -8,6 +8,7 @@ import { prospectList, validateGapInput, validateGapResult } from "./research-ga
 import { todayNotices, validateTodayInput, validateTodayResult, validateReplenishInput, validateReplenishResult } from "./research-today.mjs";
 import { runCounty, validateCountyInput, validateCountyResult } from "./research-county.mjs";
 import { checkMoves, validateMovesInput, validateMovesResult } from "./research-moves.mjs";
+import { reviewInbox, setInboxPin, validateInboxInput } from "./research-inbox.mjs";
 import { validateDue, validateWeekly } from "./research-weekly.mjs";
 
 // Both public notices carry one opaque packet. Only pass an issued public
@@ -16,10 +17,18 @@ function packet(sealed) {
   return Buffer.from(sealed, "utf8").toString("base64url");
 }
 
-export async function runResearch(key, envelope, invoke, { splitToday = false, wait = sleep } = {}) {
+export async function runResearch(key, envelope, invoke, { splitToday = false, wait = sleep, pinInbox } = {}) {
   if (!envelope) return "key " + packet(JSON.stringify(await issue(key)));
   const { attach, weeklyMode, replyTo, ...input } = await unseal(key, envelope);
   const convex = name => invoke(name, input);
+  if (Object.hasOwn(input, "inboxReview")) {
+    if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
+    validateInboxInput(input.inboxReview);
+    validateContactReplyKey(replyTo);
+    await sealReply(replyTo, {}); // Require a working private receipt before any change.
+    const result = await reviewInbox(input.inboxReview, invoke, pinInbox, wait);
+    return "sealed " + packet(await sealReply(replyTo, result));
+  }
   if (Object.hasOwn(input, "prospectToday") || Object.hasOwn(input, "replenishHvac")) {
     if (Object.keys(input).length !== 1 || attach !== undefined || weeklyMode !== undefined) throw Error();
     const replenish = Object.hasOwn(input, "replenishHvac");
@@ -130,10 +139,20 @@ export async function runResearch(key, envelope, invoke, { splitToday = false, w
   return state + " " + members + " drafts verified, zero scheduled";
 }
 
+async function readInboxSetup(key, input) {
+  const { ConvexHttpClient } = await import("convex/browser");
+  const { makeFunctionReference } = await import("convex/server");
+  const client = new ConvexHttpClient("https://basic-owl-573.convex.cloud", { logger: false });
+  client.setAdminAuth(key);
+  return client.query(makeFunctionReference("inbox:reviewSetup"), input);
+}
+
 async function run() {
   const key = process.env.CONVEX_DEPLOY_KEY?.replace(/%7c/gi, "|");
   if (!/^(dev|prod):basic-owl-573\|.+$/.test(key)) throw Error();
   return runResearch(key, process.env.ENVELOPE, (name, input) => {
+    // Use the same SDK as convex run so neither the company nor the list goes in argv.
+    if (name === "inbox:reviewSetup") return readInboxSetup(key, input);
     const result = spawnSync(
       "../../node_modules/.bin/convex",
       ["run", name.includes(":") ? name : "emailOutreach:" + name, JSON.stringify(input)],
@@ -146,7 +165,7 @@ async function run() {
     // Never relay CLI output or validation errors to a public log.
     if (result.status !== 0) throw Error();
     return JSON.parse(result.stdout);
-  }, { splitToday: true });
+  }, { splitToday: true, pinInbox: id => setInboxPin(id, key, spawnSync) });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) run()
   .then((output) => {

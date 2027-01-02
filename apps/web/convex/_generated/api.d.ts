@@ -13,6 +13,8 @@ import type {
   FilterApi,
   FunctionReference,
 } from "convex/server";
+import type * as inbox from "../inbox.js";
+import type * as inboxIntake from "../inboxIntake.js";
 import type * as followUps from "../followUps.js";
 import type * as opsAutomations from "../opsAutomations.js";
 import type * as lib_automationRules from "../lib/automationRules.js";
@@ -156,6 +158,8 @@ import type * as users from "../users.js";
  * ```
  */
 declare const fullApi: ApiFromModules<{
+  inbox: typeof inbox;
+  inboxIntake: typeof inboxIntake;
   followUps: typeof followUps;
   opsAutomations: typeof opsAutomations;
   "lib/automationRules": typeof lib_automationRules;

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#111b2b" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'" />
+    <link rel="icon" href="data:," />
+    <title>Outreach · Communications preview</title>
+    <style>
+      #preview { --header-height: 44px; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+      #preview-strip { flex: none; display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0 16px; background: #111b2b; border-bottom: 1px solid #2d415a; font: 500 13px system-ui, sans-serif; color: #c4dbf2; }
+      #preview-strip button { min-height: 44px; padding: 0 6px; margin-right: -6px; color: #c4e1ff; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+      @media (max-width: 364px) { #preview-strip { padding: 0 10px; font-size: 12px; } }
+    </style>
+  </head>
+  <body>
+    <div id="preview"></div>
+    <script type="module" src="/src/preview/inboxPreview.tsx"></script>
+  </body>
+</html>

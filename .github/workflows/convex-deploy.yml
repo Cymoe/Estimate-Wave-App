@@ -84,7 +84,9 @@ jobs:
       # The first Platform Ops automation release has no data migration.
       # Scope this exception to the push from its exact production base.
       # Later releases and manual deployments keep the usual maintenance.
-      OPS_ONLY: ${{ github.event_name == 'push' && github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' }}
+      # The review inbox also has no migrations. Limit this exception to
+      # its specific push and base. Never run another account's checks here.
+      OPS_ONLY: ${{ github.event_name == 'push' && (github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a' || (github.event.before == '4071c02a8eb7833cac858d55affef1aa402f0475' && startsWith(github.event.head_commit.message, 'Release review-only Outreach conversations'))) }}
       # The site users sign in from, and where alert links and assistant
       # sign-in point. Set the SITE_URL repository variable for production;
       # until then it's this branch's Vercel preview (never localhost, which
@@ -156,7 +158,7 @@ jobs:
         run: npx convex run "$FUNCTION" "$ARGS"
 
       - name: Verify Webb Leads automations without changing records
-        if: env.OPS_ONLY == 'true'
+        if: env.OPS_ONLY == 'true' && github.event.before == '535f8b9e2e6cef2cdbece7905c222306bc79054a'
         run: npx convex run opsAutomations:readiness
 
       - name: Set up Convex Auth
